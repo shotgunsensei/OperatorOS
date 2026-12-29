@@ -7829,14 +7829,14 @@
       "type": "apiRoute",
       "key": "GET `${base}/call-history`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 689,
+      "line": 702,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
       "type": "apiRoute",
       "key": "GET `${base}/calls/:id`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1016,
+      "line": 1029,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -8368,7 +8368,7 @@
       "type": "apiRoute",
       "key": "GET `${base}/route-cleanup`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 975,
+      "line": 988,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -8522,7 +8522,7 @@
       "type": "apiRoute",
       "key": "GET `${base}/workspace`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 716,
+      "line": 729,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -13849,7 +13849,7 @@
       "type": "apiRoute",
       "key": "PATCH `${base}/${entity}/:id`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1123,
+      "line": 1136,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -13940,7 +13940,7 @@
       "type": "apiRoute",
       "key": "PATCH `${base}/channels/:id`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 788,
+      "line": 801,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -14108,7 +14108,7 @@
       "type": "apiRoute",
       "key": "PATCH `${base}/switchboard/sessions/:id`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1153,
+      "line": 1166,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -14731,56 +14731,56 @@
       "type": "apiRoute",
       "key": "POST /v1/modules/callcommand-ai/twilio/voice/consent",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1404,
+      "line": 1445,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/callcommand-ai/twilio/voice/gather",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1542,
+      "line": 1596,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/callcommand-ai/twilio/voice/incoming",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1315,
+      "line": 1356,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/callcommand-ai/twilio/voice/recording",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1589,
+      "line": 1643,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/callcommand-ai/twilio/voice/refer",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1631,
+      "line": 1696,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/callcommand-ai/twilio/voice/security-confirmation",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1293,
+      "line": 1334,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/callcommand-ai/twilio/voice/status",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1748,
+      "line": 1813,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/callcommand-ai/twilio/voice/transfer-result",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1699,
+      "line": 1764,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -16999,7 +16999,7 @@
       "type": "apiRoute",
       "key": "POST `${base}/${path}/:id/archive`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 990,
+      "line": 1003,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -17013,7 +17013,7 @@
       "type": "apiRoute",
       "key": "POST `${base}/automation-rules`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 999,
+      "line": 1012,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -17069,14 +17069,14 @@
       "type": "apiRoute",
       "key": "POST `${base}/calls/:id/process`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1009,
+      "line": 1022,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
       "type": "apiRoute",
       "key": "POST `${base}/calls/:id/report`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1032,
+      "line": 1045,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -17174,7 +17174,7 @@
       "type": "apiRoute",
       "key": "POST `${base}/channels`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 762,
+      "line": 775,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -17384,14 +17384,14 @@
       "type": "apiRoute",
       "key": "POST `${base}/flows/:id/publish`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 966,
+      "line": 979,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
       "type": "apiRoute",
       "key": "POST `${base}/flows`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 936,
+      "line": 949,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -17426,14 +17426,14 @@
       "type": "apiRoute",
       "key": "POST `${base}/ingest/:source`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1081,
+      "line": 1094,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
       "type": "apiRoute",
       "key": "POST `${base}/ingestion-tokens`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1072,
+      "line": 1085,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -17629,7 +17629,7 @@
       "type": "apiRoute",
       "key": "POST `${base}/profiles`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 857,
+      "line": 870,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -17692,7 +17692,7 @@
       "type": "apiRoute",
       "key": "POST `${base}/route-cleanup`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 978,
+      "line": 991,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -17727,7 +17727,7 @@
       "type": "apiRoute",
       "key": "POST `${base}/simulate`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1162,
+      "line": 1175,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -17790,14 +17790,14 @@
       "type": "apiRoute",
       "key": "POST `${base}/switchboard/sessions/:id/end`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1177,
+      "line": 1190,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
       "type": "apiRoute",
       "key": "POST `${base}/switchboard/sessions/:id/transfer`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1190,
+      "line": 1203,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -17853,7 +17853,7 @@
       "type": "apiRoute",
       "key": "POST `${base}/transfer-targets`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 919,
+      "line": 932,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -17881,14 +17881,14 @@
       "type": "apiRoute",
       "key": "POST `${base}/upload-intents/:id/content`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1058,
+      "line": 1071,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
       "type": "apiRoute",
       "key": "POST `${base}/upload-intents`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1046,
+      "line": 1059,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -21304,7 +21304,7 @@
       "type": "apiRoute",
       "key": "PUT `${base}/flows/:id`",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 950,
+      "line": 963,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -23019,7 +23019,7 @@
       "type": "backgroundJob",
       "key": "enqueueOutboundWebhook:{ tenantId: input.tenantId, moduleId: modId, endpointId, eventType: actionType === 'slack' ? 'callcommand.slack' : 'callcommand.call.processed', payload: { callId: input.call.id, priority: input.call.priority, intent: input.call.intent, summary: String(input.call.summary ?? '').slice(0, 1_500) }, idempotencyKey: key, correlationId: input.correlationId }",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 598,
+      "line": 611,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -24699,7 +24699,7 @@
       "type": "provider",
       "key": "APP_URL",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 158,
+      "line": 159,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -24790,7 +24790,7 @@
       "type": "provider",
       "key": "CALLCOMMAND_SIP_ROUTE_SECRET",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 374,
+      "line": 387,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -25140,7 +25140,7 @@
       "type": "provider",
       "key": "OPENAI_PROJECT_ID",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 381,
+      "line": 394,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -26442,7 +26442,7 @@
       "type": "provider",
       "key": "TWILIO_PUBLIC_BASE_URL",
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 158,
+      "line": 159,
       "ownerCapabilityId": "module-callcommand-ai"
     },
     {
@@ -36398,7 +36398,7 @@
     },
     {
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 149,
+      "line": 150,
       "term": "MODULE_UNAVAILABLE",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36406,7 +36406,7 @@
     },
     {
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 350,
+      "line": 348,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36414,7 +36414,7 @@
     },
     {
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 357,
+      "line": 355,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36422,7 +36422,15 @@
     },
     {
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 672,
+      "line": 360,
+      "term": "disabled",
+      "classification": "reviewed-runtime-language",
+      "status": "APPROVED_PRODUCT_BOUNDARY",
+      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
+    },
+    {
+      "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
+      "line": 685,
       "term": "Disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -36430,7 +36438,7 @@
     },
     {
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 882,
+      "line": 895,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36438,7 +36446,7 @@
     },
     {
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 883,
+      "line": 896,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36446,7 +36454,7 @@
     },
     {
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1109,
+      "line": 1122,
       "term": "unsupported",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36454,7 +36462,7 @@
     },
     {
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1169,
+      "line": 1182,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36462,7 +36470,7 @@
     },
     {
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1339,
+      "line": 1294,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36470,7 +36478,7 @@
     },
     {
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1496,
+      "line": 1313,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36478,7 +36486,7 @@
     },
     {
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1530,
+      "line": 1380,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36486,7 +36494,7 @@
     },
     {
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1596,
+      "line": 1424,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36494,7 +36502,55 @@
     },
     {
       "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
-      "line": 1770,
+      "line": 1501,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
+      "line": 1550,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
+      "line": 1584,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
+      "line": 1649,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
+      "line": 1658,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
+      "line": 1658,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/api/src/routes/callcommand-phase35-routes.ts",
+      "line": 1835,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
