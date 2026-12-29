@@ -9,6 +9,7 @@ import PosSaleAssociation from './PosSaleAssociation';
 import PosSaleBatch from './PosSaleBatch';
 import PosMappedBatchDesk from './PosMappedBatchDesk';
 import PosExceptionDisposition from './PosExceptionDisposition';
+import PosExceptionBatch from './PosExceptionBatch';
 import PosUnknownResolution from './PosUnknownResolution';
 import PosHeaderMapping from './PosHeaderMapping';
 import type {PosHeaderMap} from './pos-header-mapping';
@@ -28,6 +29,7 @@ function SavedPosEvidence({source,ops,canEdit}:{source:Ops['records'][number];op
   return <div style={box}>
     <PosSourceReplacement source={source} sources={ops.records} canEdit={canEdit&&!superseded} onSuperseded={()=>setSuperseded(true)} onOpen={id=>{const el=document.getElementById('pos-source-'+id);if(el instanceof HTMLDetailsElement){el.open=true;el.scrollIntoView({block:'start'});el.querySelector('summary')?.focus();}}}/>
     <PosImportReconciliation key={source.id} source={source} ops={ops} canEdit={canEdit&&!superseded}/>
+    {parsed.lines.some(l=>['invalid','conflict','duplicate'].includes(l.flag))&&<PosExceptionBatch key={source.id+':'+source.version} source={source} canEdit={canEdit&&!superseded}/>}
     {data.mappingVersion===CONSIGNMENT_MAPPED_POS_MAPPING?<PosMappedBatchDesk key={source.id+':'+source.version} source={source} ops={ops} canEdit={canEdit&&!superseded}/>:<>
       <PosSaleBatch key={source.id+':'+source.version} source={source} ops={ops} canEdit={canEdit&&!superseded}/>
       <PosSaleBatch key={source.id+':refund:'+source.version} source={source} ops={ops} canEdit={canEdit&&!superseded} refund/>
@@ -47,7 +49,7 @@ function SavedPosEvidence({source,ops,canEdit}:{source:Ops['records'][number];op
       {rows.slice(page*20,page*20+20).map(line=><li key={line.line} style={box}>
         <strong>Row {line.line} · {line.flag}</strong><span>{line.detail}</span>
         {line.flag==='reviewed'&&<small>Reviewed basis {usd(line.basis)}</small>}
-        {['invalid','conflict','duplicate'].includes(line.flag)&&<PosExceptionDisposition tenantId={source.tenantId} sourceId={source.id} row={line.line} canEdit={canEdit}/>}
+        {['invalid','conflict','duplicate'].includes(line.flag)&&<PosExceptionDisposition tenantId={source.tenantId} sourceId={source.id} row={line.line} canEdit={canEdit&&!superseded}/>}
         {line.reason==='missing_sku'&&<PosUnknownResolution ops={ops} source={source} row={line.line} canEdit={canEdit}/>}
         {line.reason==='matched'&&line.basis<0&&<PosRefundAssociation ops={ops} source={source} row={line.line} basis={line.basis} canEdit={canEdit&&!superseded}/>}
         {line.reason==='matched'&&line.basis>0&&<PosSaleAssociation ops={ops} source={source} row={line.line} basis={line.basis} canEdit={canEdit&&!superseded}/>}
