@@ -1,5 +1,6 @@
 'use client';
 import Link from 'next/link';
+import ChurchFollowupBatch from './ChurchFollowupBatch';
 import {useAuth} from '@/components/AuthProvider';
 import { useEffect,useRef,useState,type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
@@ -161,7 +162,7 @@ export function ChurchServiceFollowupCoordinator({tenantId,service,records,disab
       <label>Due date <input name="due" type="date" required/></label>
       <label>Operational task only (no private or family details) <textarea name="task" required maxLength={450}/></label>
       <button type="submit" disabled={disabled||working||!exactOwner}>Assign handoff task</button>
-    </form></>}
+    </form><ChurchFollowupBatch key={archive.id} tenantId={tenantId} serviceId={service.id} archiveId={archive.id} disabled={disabled||working} onSaved={()=>onChanged?.()}/></>}
     {returnRecord&&<p role="status">Returned to the same owner · Receipt {returnRecord.returnReceiptId}</p>}
     {operationalResult&&<p role="status">{operationalResult.decision==='verify'?'Operational completion independently verified.':'Operational completion returned to the same owner.'} Receipt {operationalResult.id}</p>}
     <ul aria-label="Assigned follow-ups">{rows.map(row=>{

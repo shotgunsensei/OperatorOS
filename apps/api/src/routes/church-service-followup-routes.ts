@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import type { FastifyInstance,FastifyReply } from 'fastify';
 import { and,desc,eq,inArray,isNull,sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -5,7 +6,8 @@ import { db } from '../db.js';
 import { activityFeed,moduleWorkflowItems as items,tenantUsers,users } from '../schema.js';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
-import {churchArchivedCues, churchScope,getChurchArchive } from '../lib/industry/church-service-handoff.js';
+import {churchArchivedCues,churchScope,getChurchArchive,enforceChurchFollowupCreate} from '../lib/industry/church-service-handoff.js';
+import {churchContract} from '../lib/industry/church.js';
 
 import {activeChurchNewcomerOwner} from '../lib/industry/church-newcomer-intake.js';
 import { churchFollowupDue,compareChurchFollowupDue } from '../lib/industry/church-followup-due.js';
@@ -79,6 +81,7 @@ function projection(row:NonNullable<Awaited<ReturnType<typeof getChurchArchive>>
     closedAt:row.data.closedAt,cueArchiveTruncated:row.data.cueArchiveTruncated===true,cues:churchArchivedCues(row.data)};
 }
 export async function registerChurchServiceFollowupRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
+  registerChurchFollowupBatch(app,hasManagerAccess);
   const access=async(request:unknown,reply:FastifyReply)=>{
     const {authSession}=request as {authSession?:{sessionType:string;moduleId?:string}};
     if(authSession?.sessionType==='module'&&authSession.moduleId!==slug)
@@ -514,4 +517,78 @@ export async function registerChurchServiceFollowupRoutes(app:FastifyInstance,ha
       });
     } catch(e){return fail(reply,e);}
   });
+}
+
+
+const batchKind='church_service_followup_batch_v1';
+const batchDigest=z.string().regex(/^[a-f0-9]{64}$/);
+const batchLine=z.object({title:z.string().trim().min(2).max(160),team:z.string().trim().min(1).max(90),due:civilDate,
+ task:z.string().trim().min(2).max(450),ownerEmail:z.string().trim().max(254).email().transform(v=>v.toLowerCase())}).strict();
+const batchDraft=z.object({archiveId:id,lines:z.array(batchLine).min(2).max(8)}).strict();
+const batchCommand=batchDraft.extend({requestId:id,digest:batchDigest,confirmed:z.literal(true)}).strict();
+const batchRow=z.object({id,title:z.string(),team:z.string(),due:civilDate,ownerId:id,ownerName:z.string(),version:z.literal(1)}).strict();
+const batchReceipt=z.object({tenantId:id,serviceId:id,archiveId:id,requestId:id,actorId:id,membershipId:id,digest:batchDigest,
+ commandHash:batchDigest,rows:z.array(batchRow).min(2).max(8)}).strict();
+const hashBatch=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const batchDuplicate=()=>new Refusal(409,'A selected after-action task is already recorded or repeated in this batch. Nothing was added.');
+async function batchMembership(tx:Tx,a:Actor){
+ const [m]=await tx.select({id:tenantUsers.id}).from(tenantUsers).where(and(eq(tenantUsers.tenantId,a.tenantId),eq(tenantUsers.userId,a.userId),inArray(tenantUsers.role,['owner','admin','member']))).limit(1).for('share');
+ if(!m||!await activeChurchNewcomerOwner(tx,a.tenantId,{id:a.userId}))throw missing();return m.id;
+}
+async function batchBasis(tx:Tx,a:Actor,serviceId:string,d:z.infer<typeof batchDraft>){
+ const archive=await getChurchArchive(tx,a.tenantId,serviceId);
+ const [service]=await tx.select({status:items.status}).from(items).where(and(...churchScope(a.tenantId,'service'),eq(items.id,serviceId))).limit(1);
+ if(!archive||archive.id!==d.archiveId||service?.status!=='completed')throw stale();
+ const limit=1000;
+ const existing=await tx.select({title:items.title,data:items.data}).from(items).where(and(...churchScope(a.tenantId,'church_service_followup'),sql`${items.data}->>'serviceId'=${serviceId}`)).limit(limit+1);
+ if(existing.length>limit)throw new Refusal(409,'Too many existing tasks to review this service safely.');
+ const fingerprint=(title:string,data:Record<string,unknown>)=>hashBatch([title.trim().toLowerCase(),String(data.team).trim().toLowerCase(),data.ownerUserId,data.due,String(data.task).trim()]);
+ const seen=new Set(existing.map(x=>fingerprint(x.title,x.data))),rows=[];
+ for(const l of d.lines){
+  const owner=await activeChurchNewcomerOwner(tx,a.tenantId,{email:l.ownerEmail});
+  if(!owner)throw new Refusal(409,'One selected owner is not a current active organization account.');
+  const data=churchContract.church_service_followup.parse({serviceId,ownerUserId:owner.id,team:l.team,due:l.due,task:l.task});
+  churchContract.church_service_followup.validateState({status:'assigned',data},undefined);
+  const key=fingerprint(l.title,data);if(seen.has(key))throw batchDuplicate();seen.add(key);
+  rows.push({title:l.title,ownerId:owner.id,ownerName:owner.name.includes('@')?'Verified organization member':owner.name,team:l.team,due:l.due,task:l.task,data});
+ }
+ const view=rows.map(({data:_,...r})=>r);
+ return {archive,rows,view,digest:hashBatch([a.tenantId,a.userId,serviceId,archive.id,archive.data.serviceVersion,view])};
+}
+async function batchSaved(tx:Tx,a:Actor,serviceId:string,requestId:string,mid:string){
+ const rows=await tx.select().from(items).where(and(...churchScope(a.tenantId,batchKind),sql`${items.data}->>'requestId'=${requestId}`)).limit(2);
+ if(rows.length>1)throw stale();const r=rows[0];if(!r)return null;
+ if(r.createdByUserId!==a.userId||r.status!=='recorded'||typeof r.data.payload!=='string')throw missing();
+ const parsed=batchReceipt.safeParse(JSON.parse(r.data.payload));if(!parsed.success||hashBatch(parsed.data)!==r.data.sha256)throw stale();
+ const x=parsed.data;if(x.tenantId!==a.tenantId||x.actorId!==a.userId||x.membershipId!==mid||x.serviceId!==serviceId||x.requestId!==requestId)throw missing();
+ const {actorId:_,membershipId:__,...view}=x;return view;
+}
+function registerChurchFollowupBatch(app:FastifyInstance,hasManagerAccess:(r:unknown)=>boolean){
+ const opts={onRequest:async(_:unknown,r:FastifyReply)=>{r.header('Cache-Control','private, no-store');},preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:16384};
+ const path=base+'/manager/:id/batch';
+ function manager(r:unknown){const c=(r as {tenantContext?:{viaPlatformRole?:boolean;membershipRole?:string}}).tenantContext;
+  if(!c||c.viaPlatformRole||!['owner','admin','member'].includes(c.membershipRole??'')||!hasManagerAccess(r))throw missing();return auth(r);}
+ app.post(path+'/review',opts,async(r,reply)=>{try{const a=manager(r),{id:serviceId}=keys.parse(r.params),d=batchDraft.parse(r.body);
+  return await db.transaction(async tx=>{await lock(tx,a.tenantId);await batchMembership(tx,a);const v=await batchBasis(tx,a,serviceId,d);
+    return {tenantId:a.tenantId,serviceId,archiveId:v.archive.id,digest:v.digest,rows:v.view};});
+ }catch(e){return fail(reply,e);}});
+ app.post(path+'/confirm',opts,async(r,reply)=>{try{const a=manager(r),{id:serviceId}=keys.parse(r.params),c=batchCommand.parse(r.body);
+  const out=await db.transaction(async tx=>{await lock(tx,a.tenantId);const mid=await batchMembership(tx,a),prior=await batchSaved(tx,a,serviceId,c.requestId,mid),commandHash=hashBatch(c);
+   if(prior){if(prior.commandHash!==commandHash)throw stale();return prior;}
+   const v=await batchBasis(tx,a,serviceId,c);if(v.digest!==c.digest)throw stale();const rows:z.infer<typeof batchRow>[]=[];
+   for(const x of v.rows){
+    await enforceChurchFollowupCreate({tx,tenantId:a.tenantId,slug,kind:'church_service_followup',next:{status:'assigned',data:x.data},badState:m=>new Refusal(409,m),notFound:missing});
+    const [row]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:church_service_followup',title:x.title,status:'assigned',data:x.data,createdByUserId:a.userId}).returning({id:items.id,version:items.version});
+    if(!row||row.version!==1)throw stale();rows.push({id:row.id,title:x.title,team:x.team,due:x.due,ownerId:x.ownerId,ownerName:x.ownerName,version:1});
+    await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:slug+'_industry_created',entityType:'industry_v1:church_service_followup',entityId:row.id,metadata:{moduleSlug:slug,status:'assigned',requestId:c.requestId}});
+   }
+   const fact=batchReceipt.parse({tenantId:a.tenantId,serviceId,archiveId:c.archiveId,requestId:c.requestId,actorId:a.userId,membershipId:mid,digest:c.digest,commandHash,rows});
+   await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:'+batchKind,title:'Native after-action batch receipt',status:'recorded',createdByUserId:a.userId,
+    data:{serviceId,requestId:c.requestId,payload:JSON.stringify(fact),sha256:hashBatch(fact)}});
+   const saved=await batchSaved(tx,a,serviceId,c.requestId,mid);if(!saved)throw stale();return saved;
+  });return out;
+ }catch(e){return fail(reply,e);}});
+ app.get(path+'/receipt/:requestId',opts,async(r,reply)=>{try{const a=manager(r),p=keys.extend({requestId:id}).parse(r.params);
+  return await db.transaction(async tx=>{await lock(tx,a.tenantId);const mid=await batchMembership(tx,a);const v=await batchSaved(tx,a,p.id,p.requestId,mid);if(!v)throw missing();return v;});
+ }catch(e){return fail(reply,e);}});
 }

@@ -21,7 +21,7 @@ test('manager publishes meal combo, assigned cashier chooses courses and reopens
   `},bundle:true,write:false,outfile:'food-combo.js',format:'iife',platform:'browser',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
     alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
-  const server=spawn(process.execPath,['--import','tsx','test/fixtures/serve-food-register-browser.ts','--cash-readback'],{cwd:resolve(web,'../api'),env:process.env,stdio:['ignore','pipe','pipe']});
+  const server=spawn(process.execPath,['--import','tsx','test/fixtures/serve-food-register-browser.ts','--cash-readback','--modifier-recipe'],{cwd:resolve(web,'../api'),env:process.env,stdio:['ignore','pipe','pipe']});
   const contexts:BrowserContext[]=[];
   try{
     const fixture=await new Promise<Fixture>((ready,reject)=>{
@@ -153,6 +153,28 @@ test('manager publishes meal combo, assigned cashier chooses courses and reopens
     expect(new Set([originalGroup.id,teaGroup.id,lunchGroup.id]).size).toBe(3);
     expect(new Set([originalGroup.options[0].id,teaGroup.options[0].id,lunchGroup.options[0].id]).size).toBe(3);
     expect([teaGroup.options[0].cents,lunchGroup.options[0].cents]).toEqual([25,25]);
+    // Running out of one side across three products is one explicit reviewed menu edition.
+    await editor.getByText('Withdraw unavailable modifier choices',{exact:true}).click();
+    const withdrawal=editor.getByRole('region',{name:'Withdraw unavailable modifier choices'});
+    for(const itemName of ['Taco combo','Synthetic tea','Lunch special'])await withdrawal.getByRole('checkbox',{name:'Withdraw Beans from '+itemName+' / Choose a side · $0.25',exact:true}).check();
+    await withdrawal.getByRole('checkbox',{name:'Withdraw Rice from Taco combo / Choose a side · $0.25',exact:true}).check();
+    await expect(withdrawal.getByRole('alert')).toContainText('required choice minimum');
+    await expect(withdrawal.getByRole('button',{name:'Apply reviewed choice withdrawal to draft'})).toBeDisabled();
+    await withdrawal.getByRole('checkbox',{name:'Withdraw Rice from Taco combo / Choose a side · $0.25',exact:true}).uncheck();
+    await withdrawal.getByRole('checkbox',{name:/I reviewed these exact unavailable choices/}).check();
+    await withdrawal.getByRole('button',{name:'Apply reviewed choice withdrawal to draft'}).click();
+    await editor.getByRole('button',{name:'Publish menu',exact:true}).click();
+    await expect(editor.getByRole('region',{name:'Review exact modifier changes'})).toContainText('Taco combo');
+    await editor.getByRole('button',{name:'Publish reviewed menu'}).click();
+    await expect(editor.getByText('Active menu published. Existing tickets keep their original price.')).toBeVisible();
+    const revised=await manager.evaluate(async({tenant,station})=>(await fetch('/api/modules/food-truck-ops/register/stations/'+station+'/menus/active',{headers:{'X-Tenant-Id':tenant}})).json(),{tenant:fixture.tenant,station:fixture.station}) as Menu;
+    for(const [itemName,prior] of [['Taco combo',originalGroup],['Synthetic tea',teaGroup],['Lunch special',lunchGroup]] as const){
+      const group=revised.definition.items.find(i=>i.name===itemName)!.modifierGroups.find(g=>g.name==='Choose a side')!;
+      expect(group).toMatchObject({id:prior.id,minimum:1,maximum:1,options:[prior.options.find(o=>o.name==='Rice')]});
+    }
+    const withdrawnOrder=await cashier.evaluate(async({tenant,url,menu})=>{const payload={expectedMenuId:menu,channel:'walk-up',note:'',tipCents:0,lines:[{itemId:'taco',variantId:'regular',quantity:1,modifierIds:['beans']}]};const result=await fetch(url.replace(/[^/]+$/,crypto.randomUUID()),{method:'PUT',headers:{'X-Tenant-Id':tenant,'Content-Type':'application/json'},body:JSON.stringify(payload)});return result.status;},{tenant:fixture.tenant,url:new URL(response.url()).pathname,menu:revised.id});
+    expect(withdrawnOrder).toBe(400);
+
     await expect(cashier.getByRole('heading',{name:'Balance due $16.47'})).toBeVisible();
     expect(await cashier.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   }finally{

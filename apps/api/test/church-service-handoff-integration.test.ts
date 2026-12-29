@@ -123,6 +123,25 @@ test('Archived service handoff stays unaltered and only the exact owner acknowle
     const ownAck=check(await api(owner,'/'+ownTask.id+'/action',{action:'acknowledge',expectedVersion:ownTask.version}),200).task;
     const ownDone=check(await api(owner,'/'+ownTask.id+'/action',{action:'complete',expectedVersion:ownAck.version}),200).task;
     check(await api(owner,'/manager/task/'+ownTask.id+'/operational-review',{...verify,expectedVersion:ownDone.version,expectedCompletedAt:ownDone.completedAt,ownerId:owner.id,requestId:randomUUID()}),409);
+    const batchPath='/manager/'+service.id+'/batch';
+    const batch={archiveId:reference.id,lines:[
+      {title:'Synthetic follow-up A',team:'Audio',due:'2027-12-08',task:'Review exact sound timing.',ownerEmail:assignee.email},
+      {title:'Synthetic follow-up B',team:'Hospitality',due:'2027-12-09',task:'Review operational handoff.',ownerEmail:other.email}
+    ]};
+    assert([403,404].includes((await api(assignee,batchPath+'/review',batch)).statusCode));
+    check(await api(owner,batchPath+'/review',{...batch,lines:[batch.lines[0],batch.lines[0]]}),409);
+    const reviewedBatch=check(await api(owner,batchPath+'/review',batch),200);
+    assert.deepEqual(reviewedBatch.rows.map((r:any)=>r.ownerId),[assignee.id,other.id]);
+    const cmd={...batch,requestId:randomUUID(),digest:reviewedBatch.digest,confirmed:true};
+    check(await api(owner,batchPath+'/confirm',{...cmd,digest:'0'.repeat(64)}),409);
+    const createdBatch=check(await api(owner,batchPath+'/confirm',cmd),200);
+    assert.equal(createdBatch.rows.length,2);
+    assert.deepEqual(check(await api(owner,batchPath+'/confirm',cmd),200),createdBatch);
+    assert.deepEqual(check(await api(owner,batchPath+'/receipt/'+cmd.requestId),200),createdBatch);
+    assert(check(await api(assignee),200).tasks.some((r:any)=>r.id===createdBatch.rows[0].id&&r.status==='assigned'));
+    assert(check(await api(other),200).tasks.some((r:any)=>r.id===createdBatch.rows[1].id&&r.status==='assigned'));
+    assert.equal(JSON.stringify(createdBatch).includes(assignee.email),false);
+
 
   } finally {
     await app.close();

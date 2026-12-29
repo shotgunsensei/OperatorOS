@@ -995,10 +995,29 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
 
   app.post(`${base}/flows/:id/publish`, { preHandler: admins }, async (request, reply) => {
     try {
-      const flowId = id(request); const result = await db.execute(sql`UPDATE callcommand_flows SET status='active',active_version=version,updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${flowId} AND deleted_at IS NULL AND status<>'archived' RETURNING *`);
-      if (!result.rows[0]) throw new CallCommandPhase35Error('Flow was not found', 'CALLCOMMAND_FLOW_NOT_FOUND', 404);
-      await activity(request, 'callcommand.flow.published', 'call_flow', flowId, `Published call flow version ${(result.rows[0] as Row).active_version}`);
-      return { flow: camel(result.rows[0] as Row) };
+      const flowId = id(request),tenantId=tenant(request);
+      const result=await withCallCommandRoutingLock(tenantId,async tx=>{
+        // Use the same capacity lock as real inbound admission and creation,
+        // then bind the actual draft revision and affected live calls.
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-capacity:'+tenantId},0))`);
+        const current=(await tx.execute(sql`SELECT * FROM callcommand_flows WHERE tenant_id=${tenantId} AND id=${flowId} AND deleted_at IS NULL AND status<>'archived' FOR UPDATE`)).rows[0] as Row|undefined;
+        if(!current)throw new CallCommandPhase35Error('Flow was not found','CALLCOMMAND_FLOW_NOT_FOUND',404);
+        if(current.product_mode==='general'&&(current.status!=='active'||current.active_version!==current.version)){
+          const open=await tx.execute(sql`SELECT 1 FROM callcommand_calls c
+             LEFT JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
+             WHERE c.tenant_id=${tenantId} AND c.provider='twilio'
+             AND (c.flow_id=${flowId} OR ch.active_flow_id=${flowId})
+             AND (c.status IN ('queued','ringing','in_progress','answered','connected') OR EXISTS(
+               SELECT 1 FROM callcommand_lane_leases l WHERE l.tenant_id=c.tenant_id AND l.call_id=c.id AND l.status='active'
+             )) LIMIT 1`);
+          if(open.rows.length)throw new CallCommandPhase35Error('This workflow still has an unfinished phone call or active admission. Wait for its recorded carrier outcome or resolve the existing admission before publishing a new revision.','CALLCOMMAND_ROUTE_OPEN_CALL',409);
+        }
+        const saved=await tx.execute(sql`UPDATE callcommand_flows SET status='active',active_version=version,updated_at=NOW() WHERE tenant_id=${tenantId} AND id=${flowId} AND deleted_at IS NULL AND status<>'archived' RETURNING *`);
+        if(!saved.rows[0])throw new CallCommandPhase35Error('Flow was not found','CALLCOMMAND_FLOW_NOT_FOUND',404);
+        return saved.rows[0] as Row;
+      });
+      await activity(request, 'callcommand.flow.published', 'call_flow', flowId, `Published call flow version ${result.active_version}`);
+      return { flow: camel(result) };
     } catch (error) { return fail(reply, error); }
   });
 
@@ -1485,6 +1504,9 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
         ? realtimeRecordingEnabled(channel)
         : legacyRecordingPermitted(channel);
       const created = await db.transaction(async tx => {
+        // Linearize creation of the persisted real inbound call with general
+        // workflow publication before that call is admitted to live intake.
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-capacity:'+String(channel.tenant_id)},0))`);
         const inserted = await tx.execute(sql`
           INSERT INTO callcommand_calls(
             tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,

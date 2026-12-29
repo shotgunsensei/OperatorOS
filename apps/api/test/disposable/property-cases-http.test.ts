@@ -80,7 +80,7 @@ test('private HOA case supports exact reviewer return and manager handoff withou
     await upsertSharedSearchDocument({tenantId:tenant,moduleId:otherModule.id,objectType:'test',objectId:'consignment',title:'Synthetic scope marker consignment',deepLink:'/consignment'});
     const search=()=>api.inject({method:'GET',url:shared+'search?q=scope%20marker',headers:savedResidentHeaders});
     const legacy=()=>api.inject({method:'GET',url:shared+'legacy-reference?moduleSlug='+slug,headers:savedResidentHeaders});
-    const call=(method:'GET'|'PUT'|'PATCH',path:string,user?:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
+    const call=(method:'GET'|'PUT'|'PATCH'|'POST',path:string,user?:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
       api.inject({method,url:base+path,payload,headers:user?signed(user,tenantId):{}});
     const description='Synthetic private concern for only the named reviewer.';
     const id=randomUUID();
@@ -541,6 +541,34 @@ test('private HOA case supports exact reviewer return and manager handoff withou
     assert.equal((await call('GET','/'+id,resident)).statusCode,200);
     assert.equal((await readGeneric(vendor,'industry-operations')).json().code,'HOA_PORTAL_ONLY');
     assert.equal((await call('PUT',ledgerPath+'/revoke',manager,revoke)).statusCode,409);
+    const operationalReviewer=await createTestUser();users.push(operationalReviewer);
+    await db.insert(tenantUsers).values({tenantId:tenant,userId:operationalReviewer.id,role:'member'});
+    await db.insert(tenantUserModuleAccess).values({tenantId:tenant,userId:operationalReviewer.id,moduleId:module.id,accessLevel:'manager'});
+    const operationalCaseId=randomUUID(),operationalCasePath='/'+operationalCaseId,privateConcern='Synthetic confidential resident report for separately authored work.';
+    assert.equal((await call('PUT',operationalCasePath,resident,{unitId:unit.id,description:privateConcern})).statusCode,201);
+    assert.equal((await call('PUT',operationalCasePath+'/reviewer',manager,{expectedVersion:1,reviewerId:operationalReviewer.id})).statusCode,200);
+    assert.equal((await call('PATCH',operationalCasePath+'/review',operationalReviewer,{expectedVersion:2,status:'under_review',residentUpdate:'Review is in progress.',internalNote:'Separate private operational review note.'})).statusCode,200);
+    const operationalSource=(await call('GET',operationalCasePath+'/review',operationalReviewer)).json();assert.equal(operationalSource.canCreateMaintenance,true);
+    const operationalCommand={expectedVersion:3,title:'Inspect exterior latch',description:'Inspect the latch hardware and record the observed defect.',category:'exterior',priority:'standard',dueDate:'2027-01-15',operationalOnlyConfirmed:true};
+    const operationalCreate=operationalCasePath+'/create-maintenance';
+    assert.equal((await call('PUT',operationalCreate,resident,operationalCommand)).statusCode,403);
+    assert.equal((await call('PUT',operationalCreate,manager,operationalCommand)).statusCode,404);
+    assert.equal((await call('POST',operationalCreate+'/recover',operationalReviewer,operationalCommand)).statusCode,409);
+    assert.equal((await call('PUT',operationalCreate,operationalReviewer,{...operationalCommand,expectedVersion:2})).statusCode,409);
+    assert.equal((await call('PUT',operationalCreate,operationalReviewer,{...operationalCommand,description:privateConcern})).statusCode,409);
+    const operationalCreated=await Promise.all([call('PUT',operationalCreate,operationalReviewer,operationalCommand),call('PUT',operationalCreate,operationalReviewer,operationalCommand)]);
+    assert.deepEqual(operationalCreated.map(r=>r.statusCode).sort(),[200,201],operationalCreated.map(r=>r.body).join('\n'));
+    const operationalReceipt=operationalCreated[0].json();assert.equal(operationalReceipt.caseId,operationalCaseId);assert.equal(operationalReceipt.sourceVersion,3);assert.equal(operationalReceipt.workStatus,'reported');
+    assert.deepEqual(operationalCreated[1].json(),operationalReceipt);
+    const operationalNative=(await readGeneric(manager,'industry-operations')).json().records.find((r:{id:string})=>r.id===operationalReceipt.workId);
+    assert.ok(operationalNative);assert.equal(operationalNative.status,'reported');assert.equal(operationalNative.data.unitId,unit.id);assert.equal(operationalNative.data.description,operationalCommand.description);assert.equal(operationalNative.data.assignee,null);
+    assert.ok(!JSON.stringify(operationalNative).includes(privateConcern));assert.ok(!JSON.stringify(operationalNative).includes(operationalCaseId));
+    const operationalCurrent=(await call('GET',operationalCasePath+'/review',operationalReviewer)).json();assert.equal(operationalCurrent.version,3);assert.equal(operationalCurrent.internalNote,operationalSource.internalNote);assert.deepEqual(operationalCurrent.maintenanceLink,{workId:operationalReceipt.workId,workStatus:'reported'});
+    assert.equal((await call('GET',operationalCasePath,resident)).json().update,'Review is in progress.');
+    assert.deepEqual((await call('POST',operationalCreate+'/recover',operationalReviewer,operationalCommand)).json(),operationalReceipt);
+    assert.equal((await call('PUT',operationalCreate,operationalReviewer,{...operationalCommand,title:'Different scope'})).statusCode,409);
+    assert.equal((await call('PUT',operationalCasePath+'/reviewer',manager,{expectedVersion:3,reviewerId:null})).statusCode,200);
+    assert.equal((await call('POST',operationalCreate+'/recover',operationalReviewer,operationalCommand)).statusCode,404);
     const currentClosed=(await call('GET','/'+id,resident)).json();assert.equal(currentClosed.status,'closed');assert.equal(currentClosed.version,7);
     const removed=await call('PUT','/'+id+'/reviewer',manager,{expectedVersion:currentClosed.version,reviewerId:null});
     assert.equal(removed.statusCode,200,removed.body);

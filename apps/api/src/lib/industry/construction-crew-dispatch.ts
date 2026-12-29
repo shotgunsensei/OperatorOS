@@ -99,7 +99,7 @@ async function scheduleCrewLocked(tx:Tx,s:Scope,c:Appointment,replacing?:Replace
       (replacing.expectedMilestoneVersion===undefined?!active(old.status):
         old.status!=='field_blocked'||m.version!==replacing.expectedMilestoneVersion||old.data.fieldBlockedBy===s.actorId)))
       throw blocked('This appointment changed. Reload before replacing it.');
-    if(old)await requireReleasedResources(tx,s,old.id);
+    if(old){await requireReleasedResources(tx,s,old.id);if(old.status==='field_blocked'){const corrective=await blockerTaskState(tx,s,old);if(corrective&&!corrective.ready)throw blocked('Complete the recorded corrective milestone with actual proof before replacing this blocked visit.');}}
     if(replacing?.expectedMilestoneVersion!==undefined&&Date.parse(c.startsAt)<Date.now())
       throw blocked('Choose a future successor visit.');
     if(replacing?.reviewSha256){
@@ -428,13 +428,14 @@ async function reviewCrewWindowLocked(tx:Tx,s:Scope,c:Preflight){
     const predecessor=await configuredReadiness(tx,s,source.id,await dependencyGraph(tx,s));
     const {start,due}=source.data;
     const planning=calendar(start)&&calendar(due)&&start<=due?{start,due}:null;
-    const recoveryReady=!!recovery&&!!replacing&&!occupied&&['scheduled','in_progress'].includes(source.status)&&!!planning&&
+    const corrective=recovery&&replacing?await blockerTaskState(tx,s,replacing):null;
+    const recoveryReady=(!corrective||corrective.ready)&&!!recovery&&!!replacing&&!occupied&&['scheduled','in_progress'].includes(source.status)&&!!planning&&
       Date.parse(c.startsAt)>Date.now()&&uncertain===0&&overlaps.length===0&&predecessor.ready;
     const recoverySha256=recovery&&replacing?proofDigest({tenantId:s.tenantId,projectId:s.projectId,actorId:s.actorId,
       appointmentId:replacing.id,appointmentVersion:replacing.version,blockerCode:replacing.data.fieldBlockCode,blockerReason:replacing.data.fieldBlockReason,
       fieldBlockedAt:replacing.data.fieldBlockedAt,sourceId:source.id,sourceVersion:source.version,sourceState:source.status,planning,
-      assigneeId:c.assigneeId,startsAt:c.startsAt,endsAt:c.endsAt,predecessor,overlaps,uncertain,occupied:!!occupied}):null;
-    return {checkedAt:new Date().toISOString(),startsAt:c.startsAt,endsAt:c.endsAt,assigneeId:c.assigneeId,...(recovery?{recoveryReady,recoverySha256}:{}),
+      assigneeId:c.assigneeId,startsAt:c.startsAt,endsAt:c.endsAt,predecessor,overlaps,uncertain,occupied:!!occupied,...(corrective?{corrective}: {})}):null;
+    return {checkedAt:new Date().toISOString(),startsAt:c.startsAt,endsAt:c.endsAt,assigneeId:c.assigneeId,...(recovery?{recoveryReady,recoverySha256,...(corrective?{correctiveReady:corrective.ready}:{})}:{}),
       windowStatus:overlaps.length?'recorded_overlap':uncertain?'unknown':'no_recorded_overlap',
       overlaps,unverifiedSources:uncertain,limited,predecessorReady:predecessor.ready,
       milestone:{id:source.id,title:source.title,version:source.version,planning,
@@ -1151,6 +1152,41 @@ export async function writeCrewVisitObservation(s:Scope,id:string,c:ObservationC
  return observationView(await visitObservationContext(tx,s,id),s);
 });}
 
+
+const blockerTaskType='construction_field_blocker_corrective_task_v1';
+export const fieldBlockerTaskCommand=z.object({requestId:observationId,expectedAppointmentVersion:z.number().int().positive(),expectedMilestoneVersion:z.number().int().positive(),title:z.string().trim().min(2).max(150),crew:z.string().trim().min(2).max(120),workArea:z.string().trim().min(2).max(180),start:z.string().refine(calendar),due:z.string().refine(calendar),instruction:z.string().trim().min(6).max(400),confirmedInternalCorrectiveWork:z.literal(true)}).strict();
+type BlockerTaskCommand=z.infer<typeof fieldBlockerTaskCommand>;
+function taskReceipt(r:Row,s:Scope){const raw=r.data.payload;if(typeof raw!=='string'||createHash('sha256').update(raw).digest('hex')!==r.data.sha256||r.version!==1)throw blocked('Stored corrective task could not be verified.');const f=JSON.parse(raw);
+ if(f.projectId!==s.projectId||f.actorId!==r.createdByUserId||f.appointmentId!==r.data.appointmentId||f.requestId!==r.data.requestId||f.blockedAt!==r.data.blockedAt||typeof f.correctiveMilestoneId!=='string')throw blocked('Stored corrective task could not be verified.');
+ return {id:r.id,...f,requestId:f.actorId===s.actorId?f.requestId:null,command:{...f.command,requestId:f.actorId===s.actorId?f.requestId:null}};
+}
+async function blockerTaskState(tx:Tx,s:Scope,row:Row){
+ if(!row.data.fieldBlockedAt)return null;
+ const rows=await tx.select().from(items).where(and(matchTenant(s),eq(items.itemType,blockerTaskType),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'appointmentId'=${row.id}`,sql`${items.data}->>'blockedAt'=${String(row.data.fieldBlockedAt)}`)).limit(2);if(!rows.length)return null;
+ if(rows.length!==1)throw blocked('Current corrective task is inconsistent.');const f=taskReceipt(rows[0],s);
+ if(f.blockerCode!==row.data.fieldBlockCode||f.originalMilestoneId!==row.data.milestoneId||f.workerId!==row.data.fieldBlockedBy)throw blocked('Current corrective task source changed.');
+ const m=await nativeMilestone(tx,s,f.correctiveMilestoneId);if(!m)throw blocked('The linked corrective milestone is unavailable.');
+ const ready=m.status==='complete'&&calendar(m.data.completed)&&calendar(m.data.start)&&m.data.completed>=m.data.start&&m.data.completed<=new Date().toISOString().slice(0,10)&&typeof m.data.completionNote==='string'&&!!m.data.completionNote.trim()&&typeof m.data.proofRef==='string'&&!!m.data.proofRef.trim();
+ return {id:rows[0].id,correctiveMilestoneId:m.id,title:m.title,version:m.version,status:m.status,instruction:String(f.command.instruction),ready,completionSha256:ready?proofDigest({id:m.id,version:m.version,completed:m.data.completed,completionNote:m.data.completionNote,proofRef:m.data.proofRef}):null};
+}
+export function readBlockerTask(s:Scope,id:string){return db.transaction(async tx=>{await lock(tx,s);if(!s.manager)throw missing();await currentObservationParticipant(tx,s);await checkProject(tx,s);const row=await getAppointment(tx,s,id),m=await nativeMilestone(tx,s,String(row.data.milestoneId));if(!m)throw missing();const current=await blockerTaskState(tx,s,row);return {projectId:s.projectId,appointmentId:id,appointmentVersion:row.version,milestoneVersion:m.version,canCreate:row.status==='field_blocked'&&row.data.fieldBlockedBy!==s.actorId&&m.status!=='complete'&&!current,current};});}
+export function createBlockerTask(s:Scope,id:string,c:BlockerTaskCommand){return db.transaction(async tx=>{
+ await lock(tx,s);if(!s.manager)throw missing();await currentObservationParticipant(tx,s);await checkProject(tx,s);const row=await getAppointment(tx,s,id),m=await nativeMilestone(tx,s,String(row.data.milestoneId));if(!m)throw missing();
+ const prior=await tx.select().from(items).where(and(matchTenant(s),eq(items.itemType,blockerTaskType),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(2),binding=proofDigest(c);
+ if(prior.length){if(prior.length!==1||prior[0].createdByUserId!==s.actorId||prior[0].data.projectId!==s.projectId||prior[0].data.appointmentId!==id||prior[0].data.binding!==binding)throw blocked('Original corrective task request changed.');return {receipt:taskReceipt(prior[0],s),replayed:true};}
+ if(row.status!=='field_blocked'||row.version!==c.expectedAppointmentVersion||m.version!==c.expectedMilestoneVersion||m.status==='complete'||row.data.fieldBlockedBy!==row.data.assigneeId||row.data.fieldBlockedBy===s.actorId||!actualInstant(row.data.fieldBlockedAt)||!crewFieldBlockReasons.includes(row.data.fieldBlockCode as typeof crewFieldBlockReasons[number]))throw blocked('Review the exact current field blocker.');
+ if(await blockerTaskState(tx,s,row))throw blocked('This current field blocker already has a corrective milestone.');
+ const today=new Date().toISOString().slice(0,10);if(c.start<today||c.due<c.start)throw blocked('Choose an actual current internal corrective work interval.');
+ const [project]=await tx.select().from(items).where(and(matchTenant(s),eq(items.itemType,'industry_v1:project'),eq(items.id,s.projectId))).limit(1);if(!project||project.status!=='active'||c.due>String(project.data.targetDate))throw blocked('Corrective work must be within the active project target.');
+ const contract=constructionContract.crew_milestone;let data:ReturnType<typeof contract.parse>;try{data=contract.parse({projectId:s.projectId,crew:c.crew,workArea:c.workArea,start:c.start,due:c.due,blocker:'',completed:'',completionNote:'',proofRef:''});contract.validateState({status:'scheduled',data},undefined);}catch{throw blocked('Check the actual corrective milestone.');}
+ const [made]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:'industry_v1:crew_milestone',status:'scheduled',title:c.title,createdByUserId:s.actorId,data}).returning();
+ const f={projectId:s.projectId,appointmentId:id,actorId:s.actorId,requestId:c.requestId,originalMilestoneId:m.id,workerId:row.data.assigneeId,blockedAt:row.data.fieldBlockedAt,blockerCode:row.data.fieldBlockCode,correctiveMilestoneId:made.id,command:c},payload=JSON.stringify(f);
+ const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:blockerTaskType,title:'Native corrective work for actual field blocker',status:'recorded',createdByUserId:s.actorId,data:{projectId:s.projectId,appointmentId:id,requestId:c.requestId,blockedAt:String(row.data.fieldBlockedAt),binding,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();
+ await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:made.itemType,entityId:made.id,action:'permit-warranty_industry_created',metadata:{moduleSlug:slug,status:'scheduled'}});await audit(tx,s,saved,'corrective_task_created');
+ return {receipt:taskReceipt(saved,s),replayed:false};
+});}
+export function readBlockerTaskReceipt(s:Scope,id:string,requestId:string){return db.transaction(async tx=>{await lock(tx,s);if(!s.manager)throw missing();await currentObservationParticipant(tx,s);await checkProject(tx,s);const rows=await tx.select().from(items).where(and(matchTenant(s),eq(items.itemType,blockerTaskType),eq(items.createdByUserId,s.actorId),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'appointmentId'=${id}`,sql`${items.data}->>'requestId'=${requestId}`)).limit(2);if(rows.length!==1)throw missing();return {receipt:taskReceipt(rows[0],s)};});}
+
 const laborObservationType='construction_crew_labor_observation_v1';
 const laborBase=z.object({requestId:observationId,previousId:observationId.nullable(),sourceSha256:z.string().regex(/^[a-f0-9]{64}$/),expectedAppointmentVersion:z.number().int().positive(),expectedMilestoneVersion:z.number().int().positive()});
 export const crewLaborCommand=z.discriminatedUnion('action',[
@@ -1207,6 +1243,7 @@ async function sameSlotResumeFacts(tx:Tx,s:Scope,id:string,c:SameSlotBasis){
  const workerId=String(row.data.assigneeId);await exactResumeParticipant(tx,s,workerId,false);
  const [project]=await tx.select({id:items.id,version:items.version,status:items.status}).from(items).where(and(matchTenant(s),eq(items.itemType,'industry_v1:project'),eq(items.id,s.projectId))).limit(1);
  if(!project||project.status!=='active'||row.status!=='field_blocked'||row.version!==c.expectedVersion||m.version!==c.expectedMilestoneVersion||row.data.fieldBlockedBy!==workerId||workerId===s.actorId||!actualInstant(row.data.startsAt)||!actualInstant(row.data.endsAt)||!actualInstant(row.data.fieldBlockedAt)||!['access_unavailable','materials_required','prior_work_incomplete'].includes(String(row.data.fieldBlockCode)))throw blocked('Only a current independent administrative blocker on an active unchanged appointment may use this same-slot recovery. Use the separate follow-up for other cases.');
+ const corrective=await blockerTaskState(tx,s,row);if(corrective&&!corrective.ready)throw blocked('Complete the recorded corrective milestone with actual proof before same-slot recovery.');
  const startsAt=row.data.startsAt,endsAt=row.data.endsAt;timeBounds(startsAt,endsAt);
  if(Date.now()>=Date.parse(endsAt))throw blocked('The original visit window has ended. Assign a reviewed follow-up visit instead.');
  const pre=await reviewCrewWindowLocked(tx,s,{milestoneId:m.id,assigneeId:workerId,startsAt,endsAt,replacing:{id,expectedVersion:row.version,expectedMilestoneVersion:m.version}});

@@ -22,8 +22,8 @@ const tagKey=(s:string)=>s.trim().toUpperCase();
 const healthy=['new','excellent','good','fair'];
 type Line={id:string;version:number;sku:string;askingCents:number};
 type Command={requestId:string;batchVersion:number;handoffId:string;handoffVersion:number;reviewed:true;selection:Line[]};
-function parse(raw:unknown):Command|null{
- if(!object(raw,['requestId','batchVersion','handoffId','handoffVersion','reviewed','selection'])||!uuid(raw.requestId)||!uuid(raw.handoffId)||!int(raw.batchVersion,2147483646)||!int(raw.handoffVersion,2147483646)||raw.reviewed!==true||!Array.isArray(raw.selection)||raw.selection.length<2||raw.selection.length>8)return null;
+function parse(raw:unknown,allowSingle=false):Command|null{
+ if(!object(raw,['requestId','batchVersion','handoffId','handoffVersion','reviewed','selection'])||!uuid(raw.requestId)||!uuid(raw.handoffId)||!int(raw.batchVersion,2147483646)||!int(raw.handoffVersion,2147483646)||raw.reviewed!==true||!Array.isArray(raw.selection)||raw.selection.length<(allowSingle?1:2)||raw.selection.length>8)return null;
  const selection:Line[]=[];
  for(const line of raw.selection){if(!object(line,['id','version','sku','askingCents'])||!uuid(line.id)||!int(line.version,2147483646)||typeof line.sku!=='string'||!/^[A-Z0-9][A-Z0-9_. /-]{0,47}$/.test(line.sku)||!int(line.askingCents,99999999))return null;
   selection.push({id:line.id,version:line.version,sku:line.sku,askingCents:line.askingCents});}
@@ -72,23 +72,26 @@ function actor(request:unknown){const r=request as {tenantContext:{tenantId:stri
 const placementPath='/v1/modules/consignment/industry-operations/intake-floor-placement/:batchId',placementKind='consignment_intake_floor_placement';
 type PlacementLine=Line&{from:string|null};
 type Placement={command:Command;destination:string;reason:string;selection:PlacementLine[]};
-function parsePlacement(raw:unknown):Placement|null{
+function parsePlacement(raw:unknown,relaxed=false):Placement|null{
  try{if(!object(raw,['requestId','batchVersion','handoffId','handoffVersion','reviewed','destination','reason','selection'])||typeof raw.reason!=='string'||raw.reason.trim()!==raw.reason||raw.reason.length<8||raw.reason.length>120||/[\x00-\x1f\x7f]/.test(raw.reason)||!Array.isArray(raw.selection))return null;
  const destination=normalizeConsignmentBin(raw.destination),selection:PlacementLine[]=[];
- for(const r of raw.selection){if(!object(r,['id','version','sku','askingCents','from'])||!int(r.version,2147483645))return null;const from=r.from===null?null:normalizeConsignmentBin(r.from);if(from===destination)return null;selection.push({id:String(r.id),version:Number(r.version),sku:String(r.sku),askingCents:Number(r.askingCents),from});}
- const command=parse({requestId:raw.requestId,batchVersion:raw.batchVersion,handoffId:raw.handoffId,handoffVersion:raw.handoffVersion,reviewed:raw.reviewed,selection:raw.selection.map(({from,...line})=>line)});
+ for(const r of raw.selection){if(!object(r,['id','version','sku','askingCents','from'])||!int(r.version,2147483645))return null;const from=r.from===null?null:normalizeConsignmentBin(r.from);if(from===destination&&!relaxed)return null;selection.push({id:String(r.id),version:Number(r.version),sku:String(r.sku),askingCents:Number(r.askingCents),from});}
+ const command=parse({requestId:raw.requestId,batchVersion:raw.batchVersion,handoffId:raw.handoffId,handoffVersion:raw.handoffVersion,reviewed:raw.reviewed,selection:raw.selection.map(({from,...line})=>line)},relaxed);
  if(!command)return null;return {command,destination,reason:raw.reason,selection};
  }catch{return null;}
 }
 const placementDigest=(t:string,u:string,b:string,p:Placement)=>createHash('sha256').update(JSON.stringify([t,u,b,p])).digest('hex');
 const placementRows=(tx:Tx,t:string,requestId:string)=>tx.select().from(activityFeed).where(and(eq(activityFeed.tenantId,t),eq(activityFeed.entityType,placementKind),eq(activityFeed.entityId,requestId),eq(activityFeed.action,'consignment_intake_floor_placed'))).limit(2);
 async function placementReceipt(tx:Tx,t:string,u:string,batchId:string,row:typeof activityFeed.$inferSelect){
- try{const p=parsePlacement(JSON.parse(String(row.metadata?.command))),ids=row.metadata?.movementIds;
- if(!p||row.userId!==u||row.entityId!==p.command.requestId||row.metadata?.batchId!==batchId||row.metadata?.digest!==placementDigest(t,u,batchId,p)||!Array.isArray(ids)||ids.length!==p.selection.length||!ids.every(uuid)||new Set(ids).size!==ids.length)return null;
- const movements=await tx.select().from(items).where(and(...scope(t,slug),eq(items.itemType,'industry_v1:bin_transfer'),inArray(items.id,ids),eq(items.status,'recorded')));if(movements.length!==ids.length)return null;
- const lines=[];for(let i=0;i<p.selection.length;i++){const l=p.selection[i],m=movements.find(r=>r.id===ids[i]);
-  if(!m||m.version!==1||m.createdByUserId!==u||m.data.stockId!==l.id||m.data.sku!==l.sku||m.data.expectedVersion!==l.version||m.data.newVersion!==l.version+1||m.data.expectedFrom!==l.from||m.data.destination!==p.destination||m.data.stageAtMove!=='received'||m.data.reference!=='FLOOR-PLACE-'+p.command.requestId.toUpperCase()+'-'+(i+1)||m.data.reason!==p.reason)return null;
-  lines.push({...l,movementId:m.id,resultingVersion:l.version+2});
+ try{const p=parsePlacement(JSON.parse(String(row.metadata?.command)),true),ids=row.metadata?.movementIds,retained=row.metadata?.retainedMovementIds;
+ if(!p||row.userId!==u||row.entityId!==p.command.requestId||row.metadata?.batchId!==batchId||row.metadata?.digest!==placementDigest(t,u,batchId,p)||!Array.isArray(ids)||ids.length!==p.selection.length||retained!==undefined&&(!Array.isArray(retained)||retained.length!==ids.length))return null;
+ const previous=Array.isArray(retained)?retained:ids.map(()=>null),all=ids.map((id,i)=>p.selection[i].from===p.destination?previous[i]:id);
+ if(!all.every(uuid)||new Set(all).size!==all.length||!p.selection.every((l,i)=>l.from===p.destination?ids[i]===null&&uuid(previous[i]):uuid(ids[i])&&previous[i]===null))return null;
+ const movements=await tx.select().from(items).where(and(...scope(t,slug),eq(items.itemType,'industry_v1:bin_transfer'),inArray(items.id,all),eq(items.status,'recorded')));if(movements.length!==all.length)return null;
+ const lines=[];for(let i=0;i<p.selection.length;i++){const l=p.selection[i],m=movements.find(r=>r.id===all[i]);
+  if(!m||m.version!==1||m.data.stockId!==l.id||m.data.sku!==l.sku||m.data.destination!==p.destination||m.data.stageAtMove!=='received')return null;
+  if(l.from===p.destination){if(m.data.newVersion!==l.version||m.data.expectedVersion!==l.version-1)return null;lines.push({...l,movementId:null,priorMovementId:m.id,resultingVersion:l.version+1});}
+  else{if(m.createdByUserId!==u||m.data.expectedVersion!==l.version||m.data.newVersion!==l.version+1||m.data.expectedFrom!==l.from||m.data.reference!=='FLOOR-PLACE-'+p.command.requestId.toUpperCase()+'-'+(i+1)||m.data.reason!==p.reason)return null;lines.push({...l,movementId:m.id,resultingVersion:l.version+2});}
  }
  return {receiptId:row.id,batchId,requestId:p.command.requestId,batchVersion:p.command.batchVersion,handoffId:p.command.handoffId,handoffVersion:p.command.handoffVersion,destination:p.destination,lines};
  }catch{return null;}
@@ -96,21 +99,29 @@ async function placementReceipt(tx:Tx,t:string,u:string,batchId:string,row:typeo
 function registerPlacement(app:FastifyInstance,isManager:(r:unknown)=>boolean,lock:(tx:Tx,t:string)=>Promise<void>){
  const guards=[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],changed=()=>Error('FLOOR_PLACEMENT_CHANGED');
  app.get(placementPath,{preHandler:guards},async(r,reply)=>{reply.header('Cache-Control','private, no-store');if(!isManager(r))return reply.code(403).send({error:'Floor placement requires a manager.'});const {tenant,actorId,batchId}=actor(r),q=r.query as {requestId?:unknown};if(!uuid(batchId)||!q||Object.keys(q).length!==1||!uuid(q.requestId))return reply.code(400).send({error:'Choose exact original floor placement.'});const requestId=q.requestId,result=await db.transaction(async tx=>{const prior=await placementRows(tx,tenant,requestId);return prior.length===1?placementReceipt(tx,tenant,actorId,batchId,prior[0]):null;},{isolationLevel:'repeatable read',accessMode:'read only'});return result??reply.code(404).send({error:'Original floor placement not confirmed.'});});
- app.post(placementPath,{preHandler:guards,bodyLimit:8000},async(r,reply)=>{reply.header('Cache-Control','private, no-store');if(!isManager(r))return reply.code(403).send({error:'Floor placement requires a manager.'});const {tenant,actorId,batchId}=actor(r),p=parsePlacement(r.body);if(!uuid(batchId)||!p)return reply.code(400).send({error:'Review two to eight exact healthy received tags and actual named floor bin.'});
+ for(const relaxed of [false,true])app.post(relaxed?placementPath.replace('floor-placement','floor-ready'):placementPath,{preHandler:guards,bodyLimit:8000},async(r,reply)=>{reply.header('Cache-Control','private, no-store');if(!isManager(r))return reply.code(403).send({error:'Floor placement requires a manager.'});const {tenant,actorId,batchId}=actor(r),p=parsePlacement(r.body,relaxed);if(!uuid(batchId)||!p)return reply.code(400).send({error:relaxed?'Review one to eight exact healthy received tags and their actual named floor bin.':'Review two to eight exact healthy received tags and actual named floor bin.'});
   const command=p.command;
   try{const result=await db.transaction(async tx=>{await lock(tx,tenant);const old=await placementRows(tx,tenant,command.requestId);if(old.length){const saved=old.length===1&&old[0].metadata?.digest===placementDigest(tenant,actorId,batchId,p)?await placementReceipt(tx,tenant,actorId,batchId,old[0]):null;if(!saved)throw changed();return {status:200,saved};}
    const basis=await sources(tx,tenant,batchId,command);if(basis.status!==200)throw changed();
-   const native=scope(tenant,slug),movementIds=[];
+   const native=scope(tenant,slug),movementIds:Array<string|null>=[],retainedMovementIds:Array<string|null>=[];
    for(const [i,l] of p.selection.entries()){
     const stock=basis.selected.find(x=>x.id===l.id);if(!stock||(stock.data.binCode??null)!==l.from)throw changed();
     const tags=await tx.select({id:items.id}).from(items).where(and(...native,inArray(items.itemType,['industry_v1:stock_item','industry_v1:owned_stock_item']),sql`upper(btrim(${items.data}->>'sku'))=${l.sku.toUpperCase()}`)).limit(2);if(tags.length!==1||tags[0].id!==stock.id)throw changed();
+    if(l.from===p.destination){
+     if(!relaxed||!uuid(stock.data.binTransferId))throw changed();
+     const [previous]=await tx.select().from(items).where(and(...native,eq(items.itemType,'industry_v1:bin_transfer'),eq(items.id,stock.data.binTransferId),eq(items.status,'recorded'))).limit(1);
+     if(!previous||previous.version!==1||previous.data.stockId!==l.id||previous.data.sku!==l.sku||previous.data.destination!==p.destination||previous.data.stageAtMove!=='received'||previous.data.newVersion!==l.version||previous.data.expectedVersion!==l.version-1)throw changed();
+     consignmentContract.stock_item.validateState({status:'on_floor',data:stock.data},stock);
+     const [released]=await tx.update(items).set({status:'on_floor',version:stock.version+1,updatedAt:new Date()}).where(and(...native,eq(items.itemType,'industry_v1:stock_item'),eq(items.id,l.id),eq(items.status,'received'),eq(items.version,l.version))).returning({id:items.id});if(!released)throw changed();
+     movementIds.push(null);retainedMovementIds.push(previous.id);await tx.insert(activityFeed).values({tenantId:tenant,userId:actorId,action:'consignment_industry_updated',entityType:'industry_v1:stock_item',entityId:l.id,metadata:{moduleSlug:slug,placementRequestId:command.requestId,status:'on_floor',version:l.version+1}});continue;
+    }
     const transfer=await recordConsignmentBinTransfer(tx,{tenantId:tenant,actorId},parseConsignmentBinTransfer({stockId:l.id,expectedVersion:l.version,expectedFrom:l.from,destination:p.destination,sku:l.sku,reference:'FLOOR-PLACE-'+command.requestId+'-'+(i+1),reason:p.reason,reviewed:true}),changed,changed);if(transfer.replay)throw changed();
     const [moved]=await tx.select().from(items).where(and(...native,eq(items.itemType,'industry_v1:stock_item'),eq(items.id,l.id),eq(items.status,'received'),eq(items.version,l.version+1))).limit(1);if(!moved||moved.data.binTransferId!==transfer.record.id||moved.data.binCode!==p.destination)throw changed();
     consignmentContract.stock_item.validateState({status:'on_floor',data:moved.data},moved);
     const [updated]=await tx.update(items).set({status:'on_floor',version:moved.version+1,updatedAt:new Date()}).where(and(...native,eq(items.itemType,'industry_v1:stock_item'),eq(items.id,l.id),eq(items.status,'received'),eq(items.version,moved.version))).returning({id:items.id});if(!updated)throw changed();
-    movementIds.push(transfer.record.id);await tx.insert(activityFeed).values({tenantId:tenant,userId:actorId,action:'consignment_industry_updated',entityType:'industry_v1:stock_item',entityId:l.id,metadata:{moduleSlug:slug,placementRequestId:command.requestId,status:'on_floor',version:l.version+2}});
+    movementIds.push(transfer.record.id);retainedMovementIds.push(null);await tx.insert(activityFeed).values({tenantId:tenant,userId:actorId,action:'consignment_industry_updated',entityType:'industry_v1:stock_item',entityId:l.id,metadata:{moduleSlug:slug,placementRequestId:command.requestId,status:'on_floor',version:l.version+2}});
    }
-   const wire={...command,destination:p.destination,reason:p.reason,selection:p.selection},[saved]=await tx.insert(activityFeed).values({tenantId:tenant,userId:actorId,entityType:placementKind,entityId:command.requestId,action:'consignment_intake_floor_placed',metadata:{moduleSlug:slug,batchId,command:JSON.stringify(wire),digest:placementDigest(tenant,actorId,batchId,p),movementIds}}).returning();const body=await placementReceipt(tx,tenant,actorId,batchId,saved);if(!body)throw changed();return {status:201,saved:body};
+   const wire={...command,destination:p.destination,reason:p.reason,selection:p.selection},[saved]=await tx.insert(activityFeed).values({tenantId:tenant,userId:actorId,entityType:placementKind,entityId:command.requestId,action:'consignment_intake_floor_placed',metadata:{moduleSlug:slug,batchId,command:JSON.stringify(wire),digest:placementDigest(tenant,actorId,batchId,p),movementIds,...(relaxed?{retainedMovementIds}:{})}}).returning();const body=await placementReceipt(tx,tenant,actorId,batchId,saved);if(!body)throw changed();return {status:201,saved:body};
   });return reply.code(result.status).send(result.saved);}catch{return reply.code(409).send({error:'Exact original receiving handoff, stock, source bin or tag changed. No floor placement was recorded.'});}
  });
 }

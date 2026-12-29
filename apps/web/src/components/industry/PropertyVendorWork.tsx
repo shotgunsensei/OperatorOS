@@ -46,6 +46,12 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
   const [retry,setRetry]=useState(false);
+  const [groupUnits,setGroupUnits]=useState<string[]>([]);
+  const [groupVendor,setGroupVendor]=useState('');
+  const [groupInstructions,setGroupInstructions]=useState('');
+  const [groupConfirmed,setGroupConfirmed]=useState(false);
+  const [pendingDispatchGroup,setPendingDispatchGroup]=useState<{requestId:string;body:{vendorId:string;instructions:string;units:{unitId:string;jobId:string}[];eachUnitReviewed:true}}|null>(null);
+
   const [proofNeedsRefresh,setProofNeedsRefresh]=useState<ReadonlySet<string>>(()=>new Set());
   const [pendingRevocations,setPendingRevocations]=useState<ReadonlyMap<string,Work>>(()=>new Map());
   const [withdrawSelection,setWithdrawSelection]=useState<ReadonlyMap<string,Work>>(()=>new Map());
@@ -67,7 +73,7 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
     const controller=new AbortController();active.current=controller;setBusy(true);setError('');setNotice('');
     try{await fn(controller.signal);}catch(cause){
       if(!controller.signal.aborted){
-        if(cause instanceof WorkError&&[401,403,404].includes(cause.status)){setRows([]);setDirectory(null);setWithdrawSelection(new Map());setPendingWithdrawal(null);setPendingAcceptance(new Map());setPendingRevocations(new Map());setPendingCorrection(null);setPendingScope(null);setCorrectionChoices(new Map());setPendingCorrectionCohort(null);setCohortSelection(new Map());setPendingCohort(null);}
+        if(cause instanceof WorkError&&[401,403,404].includes(cause.status)){setRows([]);setDirectory(null);setGroupUnits([]);setGroupVendor('');setGroupInstructions('');setGroupConfirmed(false);setPendingDispatchGroup(null);setWithdrawSelection(new Map());setPendingWithdrawal(null);setPendingAcceptance(new Map());setPendingRevocations(new Map());setPendingCorrection(null);setPendingScope(null);setCorrectionChoices(new Map());setPendingCorrectionCohort(null);setCohortSelection(new Map());setPendingCohort(null);}
         setError(cause instanceof WorkError||cause instanceof ProofUnconfirmedError?cause.message:responseMessage);
       }
     }finally{
@@ -78,7 +84,7 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
     void run(async signal=>{
       const overview=await request<{work:Work[]}>(tenantId,mode==='manager'?'/routing':'/mine',signal);
       const choices=mode==='manager'?await request<Directory>(tenantId,'/routing-options',signal):null;
-      if(!signal.aborted){setRows(overview.work);setDirectory(choices);setProofNeedsRefresh(new Set());setWithdrawSelection(new Map());setCohortSelection(new Map());setCorrectionChoices(new Map());}
+      if(!signal.aborted){setRows(overview.work);setDirectory(choices);setGroupConfirmed(false);setGroupUnits(old=>old.filter(id=>!!choices?.units.some(unit=>unit.id===id)));setProofNeedsRefresh(new Set());setWithdrawSelection(new Map());setCohortSelection(new Map());setCorrectionChoices(new Map());}
     });
   },[mode,run,tenantId]);
   useEffect(()=>{refresh();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
@@ -128,6 +134,25 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
         }
         throw cause;
       }
+    });
+  }
+  function dispatchGroup(recover=false){
+    if(mode!=='manager'||active.current||!directory)return;
+    const command=pendingDispatchGroup??(!recover&&groupConfirmed&&groupUnits.length>=2&&groupUnits.length<=8&&
+      groupUnits.every(id=>directory.units.some(unit=>unit.id===id))&&directory.vendors.some(v=>v.id===groupVendor)&&
+      !directory.pausedVendorIds?.includes(groupVendor)&&groupInstructions.trim().length>=10&&groupInstructions.trim().length<=1500
+      ?{requestId:crypto.randomUUID(),body:{vendorId:groupVendor,instructions:groupInstructions.trim(),units:groupUnits.map(unitId=>({unitId,jobId:crypto.randomUUID()})),eachUnitReviewed:true as const}}:null);
+    if(!command)return;setPendingDispatchGroup(command);
+    void run(async signal=>{
+      let result:{work:Work[]};
+      try{result=await request<{work:Work[]}>(tenantId,'/dispatch-cohorts/'+command.requestId+(recover?'/recover':''),signal,command.body,recover?'POST':'PUT');}
+      catch(cause){if(!signal.aborted&&!pendingDispatchGroup&&!recover&&cause instanceof WorkError&&[400,404,409].includes(cause.status)){setPendingDispatchGroup(null);setGroupConfirmed(false);}throw cause;}
+      if(signal.aborted)return;
+      if(!Array.isArray(result?.work)||result.work.length!==command.body.units.length||
+        !command.body.units.every(entry=>result.work.filter(row=>exactDispatch(row,{id:entry.jobId,body:{unitId:entry.unitId,vendorId:command.body.vendorId,instructions:command.body.instructions}})).length===1))
+        throw new ProofUnconfirmedError('Could not verify the exact private group.');
+      result.work.forEach(update);setPendingDispatchGroup(null);setGroupUnits([]);setGroupVendor('');setGroupInstructions('');setGroupConfirmed(false);
+      setNotice(recover?'Confirmed the original private dispatch group. Current states are shown; no new assignment was made.':'Confirmed the exact private dispatch group. Current states are shown.');
     });
   }
   function submitProof(row:Work,proof:string){
@@ -397,6 +422,24 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
       </div>:
         <button disabled={busy||!directory.vendors.length||!directory.units.length} style={buttonStyles.primary}>Dispatch privately</button>}
     </form>}
+    {mode==='manager'&&directory&&<details style={card}><summary>Dispatch the same operational task to several units</summary>
+      <p>Choose 2–8 verified units and one already authorized vendor. This privately creates separate assignments together, not notices, bookings or entry permission.</p>
+      <label style={field}>Group vendor<select value={groupVendor} disabled={busy||!!pendingDispatchGroup} onChange={e=>{setGroupVendor(e.currentTarget.value);setGroupConfirmed(false);}}>
+        <option value="">Select vendor</option>{directory.vendors.map(v=><option key={v.id} value={v.id} disabled={directory.pausedVendorIds?.includes(v.id)}>{v.name}</option>)}
+      </select></label>
+      <fieldset disabled={busy||!!pendingDispatchGroup} style={{...field,minWidth:0,maxHeight:280,overflowY:'auto'}}><legend>Verified property units ({groupUnits.length}/8)</legend>
+        {directory.units.map(unit=><label key={unit.id}><input type="checkbox" checked={groupUnits.includes(unit.id)} disabled={!groupUnits.includes(unit.id)&&groupUnits.length>=8}
+          onChange={e=>{const checked=e.currentTarget.checked;setGroupUnits(old=>checked?[...old,unit.id]:old.filter(id=>id!==unit.id));setGroupConfirmed(false);}}/> {unit.name}</label>)}
+      </fieldset>
+      <label style={field}>Same operational instructions for each selected unit<textarea value={groupInstructions} rows={3} maxLength={1500} disabled={busy||!!pendingDispatchGroup}
+        onChange={e=>{setGroupInstructions(e.currentTarget.value);setGroupConfirmed(false);}}/></label>
+      <small>Do not include resident information, access codes or private case notes.</small>
+      <label><input type="checkbox" checked={groupConfirmed} disabled={busy||!!pendingDispatchGroup} onChange={e=>setGroupConfirmed(e.currentTarget.checked)}/> I reviewed every selected unit and confirmed the same work instructions apply.</label>
+      {pendingDispatchGroup?<div style={field}><p>Confirmation is pending. Check the exact original group before retrying.</p>
+        <button type="button" disabled={busy} onClick={()=>dispatchGroup(true)} style={buttonStyles.primary}>Check original group</button>
+        <button type="button" disabled={busy} onClick={()=>dispatchGroup()} style={buttonStyles.secondary}>Retry exact group</button>
+      </div>:<button type="button" disabled={busy||!groupConfirmed||groupUnits.length<2||!groupVendor||groupInstructions.trim().length<10} onClick={()=>dispatchGroup()} style={buttonStyles.primary}>Dispatch reviewed group privately</button>}
+    </details>}
     {mode==='manager'&&rows.length>0&&<div style={field}>
       <label style={field}>Work queue
         <select value={workQueue} onChange={event=>setWorkQueue(event.currentTarget.value as VendorWorkQueue)} style={{minHeight:44,minWidth:0}}>

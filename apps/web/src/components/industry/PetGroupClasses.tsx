@@ -10,6 +10,7 @@ import {PetWaitlistRequeue} from './PetWaitlistRequeue';
 import {PetOfferRotation} from './PetOfferRotation';
 import {PetWaitlistTransfer,PetWaitlistBatchTransfer} from './PetWaitlistTransfer';
 import {PetClassTransfer} from './PetClassTransfer';
+import {PetClassCohortTransfer} from './PetClassCohortTransfer';
 import {PetClassStaffing} from './PetClassStaffing';
 import {PetClassReadinessRelease} from './PetClassReadinessRelease';
 import {PetClassReadiness} from './PetClassReadiness';
@@ -276,6 +277,7 @@ export const PetGroupClasses=forwardRef<PetGroupClassesHandle,{store:Store;pets:
               requestAnimationFrame(()=>document.getElementById(rosterId(id))?.focus());
             }}/>}
 
+          {store.canManage&&tenantId&&session.status==='open'&&<PetClassCohortTransfer tenantId={tenantId} session={session} sessions={sessions} roster={roster} pets={pets} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
           {!roster.length&&<p style={css.help}>No reservations recorded.</p>}
           {closeout&&roster.length>0&&<section aria-label="Attendance closeout" style={css.panel}>
             <strong>Attendance closeout</strong>

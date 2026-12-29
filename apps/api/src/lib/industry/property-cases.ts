@@ -1,4 +1,6 @@
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
+import {propertyContract} from './property.js';
+import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
 import type { Pool, PoolClient } from 'pg';
 import { isPropertyPortalOnly, propertyModuleSlug } from './property-case-fence.js';
 
@@ -158,6 +160,8 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
     const witness=(await client.query<{actor_id:string;event:string}>(`SELECT actor_id,event FROM hoa_case_audit WHERE tenant_id=$1 AND case_id=$2 AND event IN ('review_updated','reviewer_assigned','reviewer_removed') ORDER BY case_version DESC LIMIT 1`,[actor.tenantId,row.case_id])).rows[0];
     return witness?.event==='review_updated'&&witness.actor_id===row.reviewer_id;
   }
+  const caseMaintenanceKind='private_hoa_case_maintenance_origin_v1';
+  const caseMaintenanceKey=(tenant:string,id:string)=>{const key=createHash('sha256').update(JSON.stringify([caseMaintenanceKind,tenant,id])).digest('hex');return key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);};
   async function activeUnit(client:PoolClient,tenant:string,unitId:string|null,lock=false){
     if(!unitId)return false;
     const result=await client.query(`
@@ -865,12 +869,55 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
         return {reports};
       });
     },
+    createOperationalMaintenance(actor:PropertyActor,id:string,input:{expectedVersion:number;title:string;description:string;category:string;priority:string;dueDate:string},recover=false){
+      if(!actor.manager)throw new PropertyCaseError('HOA_MANAGER_REQUIRED');
+      return transaction(actor,async client=>{
+        await assertRouting(client,actor);
+        const role=await member(client,actor.tenantId,actor.userId),access=await resolveTenantModuleAccess(actor.userId,actor.tenantId,propertyModuleSlug,{requireTenantGrants:true});
+        if(role==='viewer'||!access.hasAccess||access.viaPlatformRole||!(access.accessLevel==='manager'||access.accessLevel==='user'&&['owner','admin'].includes(role)))throw new PropertyCaseError('HOA_MANAGER_REQUIRED');
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['industry-v1:'+actor.tenantId+':'+propertyModuleSlug]);
+        const row=await find(client,actor.tenantId,id,true);
+        if(!await canReview(client,actor,row)||!row.unit_id||!await activeUnit(client,actor.tenantId,row.unit_id,true))throw absent();
+        const kind=caseMaintenanceKind,marker=caseMaintenanceKey(actor.tenantId,id);
+        const digest=createHash('sha256').update(JSON.stringify([kind,actor.tenantId,id,actor.userId,input.expectedVersion,input.title,input.description,input.category,input.priority,input.dueDate])).digest('hex');
+        const prior=(await client.query<{data:{digest?:string;workId?:string;unitId?:string};created_by_user_id:string|null;status:string;version:number;deleted_at:Date|null}>(
+          'SELECT data,created_by_user_id,status,version,deleted_at FROM module_workflow_items WHERE id=$1 AND tenant_id=$2 AND module_slug=$3 AND item_type=$4 FOR SHARE',[marker,actor.tenantId,propertyModuleSlug,kind])).rows[0];
+        if(prior){
+          if(prior.created_by_user_id!==actor.userId||prior.status!=='recorded'||prior.version!==1||prior.deleted_at||prior.data.digest!==digest||prior.data.unitId!==row.unit_id||!prior.data.workId)throw conflict();
+          const work=(await client.query<{id:string;status:string}>(`SELECT id,status FROM module_workflow_items WHERE id=$1 AND tenant_id=$2 AND module_slug=$3 AND item_type='industry_v1:maintenance' AND deleted_at IS NULL AND data->>'unitId'=$4 FOR SHARE`,[prior.data.workId,actor.tenantId,propertyModuleSlug,row.unit_id])).rows[0];
+          if(!work)throw conflict();
+          return {created:false,receipt:{caseId:id,sourceVersion:input.expectedVersion,workId:work.id,workStatus:work.status}};
+        }
+        if(recover||row.status!=='under_review'||row.version!==input.expectedVersion)throw conflict();
+        // Only a separately authored operational scope may enter the wider ordinary work desk.
+        if([row.description,row.internal_note,row.public_note].some(value=>!!value&&(input.title===value||input.description===value)))throw conflict();
+        let data;try{data=propertyContract.maintenance.parse({unitId:row.unit_id,category:input.category,priority:input.priority,description:input.description,dueDate:input.dueDate,assignee:null,scheduledDate:null,resolution:null,reviewNote:null});propertyContract.maintenance.validateState({status:'reported',data});}catch{throw conflict();}
+        const duplicate=await client.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type='industry_v1:maintenance' AND deleted_at IS NULL AND status<>'accepted' AND data->>'unitId'=$3 AND data->>'dueDate'=$4 AND data->>'category'=$5 AND data->>'description'=$6 LIMIT 1`,[actor.tenantId,propertyModuleSlug,row.unit_id,input.dueDate,input.category,input.description]);
+        if(duplicate.rows.length)throw conflict();
+        const workId=randomUUID();
+        await client.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,$3,$4,'industry_v1:maintenance',$5,'reported',$6::jsonb)`,[workId,actor.tenantId,actor.userId,propertyModuleSlug,input.title,JSON.stringify(data)]);
+        await client.query(`INSERT INTO activity_feed(tenant_id,user_id,action,entity_type,entity_id,metadata) VALUES($1,$2,$3,'industry_v1:maintenance',$4,$5::jsonb)`,[actor.tenantId,actor.userId,propertyModuleSlug+'_industry_created',workId,JSON.stringify({moduleSlug:propertyModuleSlug,status:'reported'})]);
+        await client.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,$3,$4,$5,'Private repair report maintenance origin','recorded',$6::jsonb)`,[marker,actor.tenantId,actor.userId,propertyModuleSlug,kind,JSON.stringify({digest,workId,unitId:row.unit_id,sourceVersion:row.version})]);
+        return {created:true,receipt:{caseId:id,sourceVersion:input.expectedVersion,workId,workStatus:'reported'}};
+      });
+    },
     async readReview(actor: PropertyActor, id: string) {
       return transaction(actor,async client=>{
         const row = await find(client,actor.tenantId,id);
         if (!(await canReview(client,actor,row))) throw absent();
+        const ordinaryManager=actor.manager&&!await isPropertyPortalOnly(client,actor.tenantId,actor.userId)&&await activeUnit(client,actor.tenantId,row.unit_id);
+        let maintenanceLink:{workId:string|null;workStatus:string}|undefined;
+        if(ordinaryManager){
+          const origin=(await client.query<{work_id:string|null;work_status:string|null}>(`SELECT w.id AS work_id,w.status AS work_status FROM module_workflow_items m
+            LEFT JOIN module_workflow_items w ON w.id::text=m.data->>'workId' AND w.tenant_id=m.tenant_id AND w.module_slug=m.module_slug
+              AND w.item_type='industry_v1:maintenance' AND w.deleted_at IS NULL AND w.created_by_user_id=m.created_by_user_id AND w.data->>'unitId'=$5
+              AND m.status='recorded' AND m.version=1 AND m.deleted_at IS NULL AND m.data->>'unitId'=$5
+            WHERE m.id=$1 AND m.tenant_id=$2 AND m.module_slug=$3 AND m.item_type=$4`,[caseMaintenanceKey(actor.tenantId,id),actor.tenantId,propertyModuleSlug,caseMaintenanceKind,row.unit_id])).rows[0];
+          if(origin)maintenanceLink={workId:origin.work_id,workStatus:origin.work_status??'unavailable'};
+        }
         return { ...receipt(row), description:row.description, internalNote:row.internal_note,
-          ...(row.status!=='closed'&&await activeUnit(client,actor.tenantId,row.unit_id)?{canReturnToRouting:true as const}:{}) };
+          ...(row.status!=='closed'&&await activeUnit(client,actor.tenantId,row.unit_id)?{canReturnToRouting:true as const}:{}),
+          ...(maintenanceLink?{maintenanceLink}:ordinaryManager&&row.status==='under_review'?{canCreateMaintenance:true as const}:{}) };
       });
     },
 
