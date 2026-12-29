@@ -2,6 +2,7 @@
 import {useCallback,useEffect,useId,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import PropertyBoardProgress from './PropertyBoardProgress';
+import PropertyBoardCompletionCohort from './PropertyBoardCompletionCohort';
 import {officerFilterOptions,officerFilterMatches} from './hoa-board-officer-filter';
 import {signedAssignmentDefaults,fillSignedAssignmentBlanks,eligibleAssignmentOfficers,type AssignmentFields} from './hoa-signed-assignment-defaults';
 import {boardOpenChecklist,sameBoardChecklist,printBoardChecklist} from './hoa-board-open-checklist';
@@ -348,6 +349,7 @@ function Desk({tenantId}:{tenantId:string}){
       <small>Internal working copy of all loaded open actions, irrespective of the filters below. Excludes completion evidence, signed action wording and superseded records. Reloads the exact current list before download.</small>
       {checklist?.partial&&<p role="status">Only part of the current action queue is loaded.</p>}
     </div>}
+    {view==='actions'&&queue&&<PropertyBoardCompletionCohort tenantId={tenantId} actions={queue.current} disabled={locked} onChanged={()=>void run(signal=>load('actions',signal))}/>}
     {view==='actions'&&queue&&<OfficerAcknowledgments queue={queue} locked={locked} onSave={draft=>{if(!pending.current)save(draft);}}/>}
     {view==='actions'&&queue&&<SignedHandoff queue={queue} locked={locked} onSave={draft=>{if(!pending.current)save(draft);}}/>}
     {view==='assigned-reviews'&&queue&&<SelectedEvidenceReviews queue={queue} locked={locked} onSave={draft=>{if(!pending.current)save(draft);}}/>}

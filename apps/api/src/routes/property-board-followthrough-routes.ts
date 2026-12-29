@@ -69,6 +69,16 @@ export function registerPropertyBoardFollowthroughRoutes(app:FastifyInstance,ser
     try{empty.parse(request.query);return await service.recoverSignedHandoff(actor(request),handoff.parse(request.body));}
     catch(error){return sendError(reply,request,error);}
   });
+  const submitCohort=z.object({items:z.array(boardCompletionInput.omit({supersedesReturnDigest:true}).extend({followId:uuid}).strict()).min(2).max(8)
+    .refine(items=>new Set(items.map(item=>item.followId)).size===items.length)}).strict();
+  app.put(base+'/completion-cohort',{...write,bodyLimit:16384},async(request,reply)=>{
+    try{empty.parse(request.query);const result=await service.submitCompletionCohort(actor(request),submitCohort.parse(request.body).items);return reply.code(result.created?201:200).send(result);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/completion-cohort/recover',{...read,bodyLimit:16384},async(request,reply)=>{
+    try{empty.parse(request.query);return await service.submitCompletionCohort(actor(request),submitCohort.parse(request.body).items,true);}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/review-cohort',write,async(request,reply)=>{
     try{empty.parse(request.query);const result=await service.reviewCompletionCohort(actor(request),reviewCohort.parse(request.body).items.map(({followId,sourceDigest,evidenceDigest})=>({followId,sourceDigest,evidenceDigest})));
       return reply.code(result.created?201:200).send(result);}

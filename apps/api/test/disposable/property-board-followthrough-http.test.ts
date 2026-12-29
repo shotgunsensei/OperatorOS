@@ -322,17 +322,35 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
     const recordedAcks=await call('PUT','/acknowledge-cohort',manager,managerAcks);
     assert.equal(recordedAcks.statusCode,200,recordedAcks.body);
     assert.deepEqual((await call('POST','/acknowledge-cohort/recover',manager,managerAcks)).json(),recordedAcks.json());
-    const reviewPins=[];
+    const completionInputs=[];
     for(const item of handoffItems){
       const action=assignedHandoff.find((row:{itemId:string})=>row.itemId===item.id);
       const performer=item.action.ownerId===manager.id?manager:reviewer,followId=action.followthrough.id;
       assert.equal((await call('PUT','/'+followId+'/acknowledge',performer,{sourceDigest:action.sourceDigest,notes:'Acknowledged actual internal assignment.'})).statusCode,200);
       const owned=(await call('GET','',performer)).json().current.find((row:{itemId:string})=>row.itemId===item.id);
-      const evidenceReceipt=await call('PUT','/'+followId+'/completion',performer,{sourceDigest:action.sourceDigest,
-        acknowledgmentDigest:owned.completion.acknowledgmentDigest,reviewerId:observer.id,evidenceReference:'BOARD-REF-'+item.id.slice(0,8),
-        completionSummary:'Performed the assigned internal action and retained evidence.',workPerformedConfirmed:true});
-      assert.equal(evidenceReceipt.statusCode,201,evidenceReceipt.body);
-      reviewPins.push({followId,sourceDigest:action.sourceDigest,evidenceDigest:evidenceReceipt.json().evidenceDigest,evidenceReviewedConfirmed:true});
+      completionInputs.push({performer,input:{followId,sourceDigest:action.sourceDigest,acknowledgmentDigest:owned.completion.acknowledgmentDigest,reviewerId:observer.id,evidenceReference:'BOARD-REF-'+item.id.slice(0,8),completionSummary:'Performed the assigned internal action and retained evidence.',workPerformedConfirmed:true}});
+    }
+    const managerCompletion={items:completionInputs.filter(p=>p.performer.id===manager.id).map(p=>p.input)};
+    assert.equal((await call('PUT','/completion-cohort',reviewer,managerCompletion)).statusCode,404);
+    assert.equal((await call('PUT','/completion-cohort',vendor,managerCompletion)).statusCode,403);
+    assert.equal((await call('PUT','/completion-cohort',outsider,managerCompletion,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await call('POST','/completion-cohort/recover',manager,managerCompletion)).statusCode,409);
+    assert.equal((await call('PUT','/completion-cohort',manager,{items:[managerCompletion.items[0],{...managerCompletion.items[1],reviewerId:manager.id}]})).statusCode,409);
+    assert.equal((await call('PUT','/completion-cohort',manager,{items:[managerCompletion.items[0],{...managerCompletion.items[1],acknowledgmentDigest:'0'.repeat(64)}]})).statusCode,409);
+    assert.equal((await call('GET',assignedPath,observer)).json().current.length,0);
+    const submissionPair=await Promise.all([call('PUT','/completion-cohort',manager,managerCompletion),call('PUT','/completion-cohort',manager,managerCompletion)]);
+    assert.deepEqual(submissionPair.map(r=>r.statusCode).sort(),[200,201],submissionPair.map(r=>r.body).join('\n'));
+    const submittedGroup=submissionPair.find(r=>r.statusCode===201)!.json();
+    assert.deepEqual((await call('POST','/completion-cohort/recover',manager,managerCompletion)).json(),{...submittedGroup,created:false});
+    assert.ok(!JSON.stringify(submittedGroup).includes('BOARD-REF-'));
+    assert.equal((await call('PUT','/completion-cohort',manager,{items:[managerCompletion.items[0],{...managerCompletion.items[1],completionSummary:'A changed completion claim should conflict.'}]})).statusCode,409);
+    const reviewPins=[];
+    for(const {performer,input} of completionInputs){
+      const {followId,...body}=input;
+      let digest:string;
+      if(performer.id===manager.id)digest=submittedGroup.receipts.find((r:{followId:string})=>r.followId===followId).evidenceDigest;
+      else{const evidenceReceipt=await call('PUT','/'+followId+'/completion',performer,body);assert.equal(evidenceReceipt.statusCode,201,evidenceReceipt.body);digest=evidenceReceipt.json().evidenceDigest;}
+      reviewPins.push({followId,sourceDigest:body.sourceDigest,evidenceDigest:digest,evidenceReviewedConfirmed:true});
     }
     const reviewGroup={items:reviewPins};
     const assignedReviews=async()=> (await call('GET',assignedPath,observer)).json().current;
