@@ -99,6 +99,16 @@ test('signed manager registers and retires a verified shared-area asset after ac
     const record=await call('POST','',manager,exact);
     assert.equal(record.statusCode,201,record.body);let order=record.json();
     assert.equal(order.data.assetVersion,updated.version);
+    const ordinary=(await call('POST','',manager,{kind:'maintenance',title:'Review unstarted repair priority',data:{unitId:unit.id,category:'other',priority:'standard',description:'Original internal repair report.',dueDate:'2026-12-30',assignee:null,scheduledDate:null,resolution:null,reviewNote:null}})).json();
+    const triage={expectedVersion:ordinary.version,status:'reported',data:{category:'electrical',priority:'urgent',dueDate:'2026-12-29'},propertyTriageReason:'Manager verified the operational urgency.'};
+    assert.equal((await call('PATCH','/'+ordinary.id,staff,triage)).statusCode,403);
+    assert.equal((await call('PATCH','/'+order.id,manager,{...triage,expectedVersion:order.version})).statusCode,409);
+    assert.equal((await call('PATCH','/'+ordinary.id,manager,{...triage,data:{...triage.data,description:'Do not rewrite source.'}})).statusCode,409);
+    const adjusted=await call('PATCH','/'+ordinary.id,manager,triage);assert.equal(adjusted.statusCode,200,adjusted.body);assert.equal(adjusted.json().status,'reported');assert.equal(adjusted.json().data.description,'Original internal repair report.');assert.equal(adjusted.json().data.priority,'urgent');
+    assert.equal((await call('PATCH','/'+ordinary.id,manager,triage)).statusCode,409);
+    const triageEvidence=await databasePool.query<{data:Record<string,string>}>(`SELECT data FROM module_workflow_items WHERE tenant_id=$1 AND item_type='private_hoa_ordinary_maintenance_triage_v1' AND data->>'workId'=$2`,[tenant,ordinary.id]);
+    assert.equal(triageEvidence.rows.length,1);assert.equal(JSON.parse(triageEvidence.rows[0].data.before).priority,'standard');assert.equal(JSON.parse(triageEvidence.rows[0].data.after).priority,'urgent');
+
     assert.equal((await call('POST','',manager,exact)).statusCode,409);
     const retirement={expectedVersion:updated.version,status:'retired',data:{retiredReason:'Replaced with verified new pump'}};
     assert.equal((await call('PATCH','/'+asset.id,manager,retirement)).statusCode,409);
