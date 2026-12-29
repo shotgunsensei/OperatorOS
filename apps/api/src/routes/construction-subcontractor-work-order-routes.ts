@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {readWorkOrderBlocker,writeWorkOrderBlocker,readWorkOrderCompletion,writeWorkOrderCompletion,acknowledgeSubcontractorOrder,listMySubcontractorWork,listSubcontractorCompletionReviews,reviewWorkOrderCompletionBatch,applyWorkOrderCompletionBatch,readWorkOrderCompletionBatch,respondToWorkOrderBatch,answerSubcontractorClarification,issueSubcontractorOrder,listSubcontractorOrders,withdrawSubcontractorOrder,WorkOrderError,workOrderWithdrawalReasons} from '../lib/industry/construction-subcontractor-work-orders.js';
+import {listWorkOrderTemplates,saveWorkOrderTemplate,readWorkOrderBlocker,writeWorkOrderBlocker,readWorkOrderCompletion,writeWorkOrderCompletion,acknowledgeSubcontractorOrder,listMySubcontractorWork,listSubcontractorCompletionReviews,reviewWorkOrderCompletionBatch,applyWorkOrderCompletionBatch,readWorkOrderCompletionBatch,respondToWorkOrderBatch,answerSubcontractorClarification,issueSubcontractorOrder,listSubcontractorOrders,withdrawSubcontractorOrder,WorkOrderError,workOrderWithdrawalReasons} from '../lib/industry/construction-subcontractor-work-orders.js';
 
 const slug='permit-warranty';
 const path='/v1/modules/'+slug+'/projects/:projectId/subcontractor-work-orders';
@@ -14,7 +14,7 @@ const day=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value=>{
 });
 const version=z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const issue=z.object({requestId:uuid,dispatchId:uuid,title:z.string().trim().min(2).max(160),trade:z.string().trim().min(1).max(120),
-  workRole:z.string().trim().min(1).max(120),scope:z.string().trim().min(1).max(1800),due:day}).strict();
+  workRole:z.string().trim().min(1).max(120),scope:z.string().trim().min(1).max(1800),due:day,templateId:uuid.optional(),templateSha256:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
 const replace=issue.extend({expectedVersion:version,reason:z.string().trim().min(1).max(750)});
 const response=z.object({requestId:uuid,expectedVersion:version,decision:z.enum(['acknowledged','clarification_requested','unable_to_accept']),
   note:z.string().trim().max(750)}).strict();
@@ -61,6 +61,9 @@ export function registerConstructionWorkOrderRoutes(app:FastifyInstance,manager:
    if(!b.success||!empty.safeParse(r.query).success)return invalid(reply);
    try{const result=await respondToWorkOrderBatch(actor.tenantContext.tenantId,actor.user.id,b.data);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
   });
+  const template=z.object({requestId:uuid,title:z.string().trim().min(2).max(160),trade:z.string().trim().min(1).max(120),workRole:z.string().trim().min(1).max(120),scope:z.string().trim().min(1).max(1800),confirmedReusable:z.literal(true)}).strict();
+  app.get(path+'/templates',{onRequest:noStore,preHandler:read},async(r,reply)=>{if(!managerOnly(r))return reply.code(404).send({error:'Reusable work-order directions unavailable.'});const p=project.safeParse(r.params);if(!p.success||!empty.safeParse(r.query).success)return invalid(reply);try{return await listWorkOrderTemplates(scope(r,p.data.projectId));}catch(e){return failure(reply,e);}});
+  app.post(path+'/templates',{onRequest:noStore,preHandler:write,bodyLimit:8192},async(r,reply)=>{if(!managerOnly(r))return reply.code(404).send({error:'Reusable work-order directions unavailable.'});const p=project.safeParse(r.params),c=template.safeParse(r.body);if(!p.success||!c.success||!empty.safeParse(r.query).success)return invalid(reply);try{return await saveWorkOrderTemplate(scope(r,p.data.projectId),c.data);}catch(e){return failure(reply,e);}});
   app.get(path,{onRequest:noStore,preHandler:read},async(r,reply)=>{
     const p=project.safeParse(r.params);if(!p.success||!empty.safeParse(r.query).success)return invalid(reply);
     try{return reply.send(await listSubcontractorOrders(scope(r,p.data.projectId)));}catch(e){return failure(reply,e);}
