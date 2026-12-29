@@ -760,7 +760,7 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
     const analytics = await db.execute(sql`
       SELECT count(*)::int total_calls,count(*) FILTER (WHERE created_at::date=${today}::date)::int calls_today,
         count(*) FILTER (WHERE status='completed')::int completed_calls,count(*) FILTER (WHERE priority IN ('high','urgent'))::int high_priority_calls,
-        COALESCE(avg(duration_seconds),0)::int average_duration_seconds FROM callcommand_calls WHERE tenant_id=${tenantId} ${callScope}
+        COALESCE(avg(duration_seconds),0)::int average_duration_seconds FROM callcommand_calls c WHERE c.tenant_id=${tenantId} ${liveHistory?sql`AND ${generalHistoryScope}`:sql``}
     `);
     return {
       source: { commit: 'd49434e1d641d62cc141591c7208539a7afbf11e', contract: 'phase-35-complete-telephony-v1' },

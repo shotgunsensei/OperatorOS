@@ -19,7 +19,7 @@ import { reconcileOfflineCash,readOfflineCashRecovery,findClosedOfflineRecoveryD
 import {readStationCloseDay,stationCloseDay} from '../lib/industry/food-register-station-day.js';
 import {CashRefundSplitError,cashRefundSplitInput,readCashRefundSplit,recordCashRefundSplit,verifyFoodCashRefundSplit} from '../lib/industry/food-cash-refund-split.js';
 import {readCashRefundAcknowledgment} from '../lib/industry/food-refund-acknowledgment.js';
-import {readCashRefundRequest,createCashRefundRequest,decideCashRefundRequest,cashRefundRequestInput,cashRefundDecisionInput} from '../lib/industry/food-refund-request.js';
+import {readCashRefundRequest,createCashRefundRequest,decideCashRefundRequest,listStationCashRefundRequests,cashRefundRequestInput,cashRefundDecisionInput} from '../lib/industry/food-refund-request.js';
 import { listRegisterCashRefunds, readOwnRegisterCashRefund, recordRegisterCashRefund, registerCashRefundInput, RegisterRefundError } from '../lib/industry/food-register-refunds.js';
 import {
   requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess,
@@ -109,6 +109,7 @@ const closeRefusals = {
   REGISTER_DRAWER_CLOSE_CONFLICT: [409,'This drawer already has a closing count.'],
   REGISTER_DRAWER_ORDERS_PENDING: [409,'Resolve the unfinished tickets before closing the drawer.'],
   REGISTER_DRAWER_PICKUPS_PENDING:[409,'Complete or record reviewed noncollection for active paid pickup codes before closing this drawer.'],
+  REGISTER_DRAWER_REFUND_REQUESTS_PENDING:[409,'Have a different authorized manager resolve the pending cash refund requests before closing this drawer.'],
 } as const satisfies Record<RegisterCloseError['code'],readonly [number,string]>;
 
 function closeFailure(request: FastifyRequest, reply: FastifyReply, error: unknown) {
@@ -391,6 +392,10 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
       return refundSplitEnabled&&s.manager?{...list,splitEvidenceAvailable:true}:list;
     }
     catch(error){return refundFailure(request,reply,error);}
+  });
+  app.get(station+'/cash-refund-requests',read,async(request,reply)=>{
+    const p=stationSchema.safeParse(request.params);if(!p.success||!querySchema.safeParse(request.query).success)return invalidRefund(reply);
+    try{return await listStationCashRefundRequests(registerReadScope(request,''),p.data.stationId);}catch(e){return refundFailure(request,reply,e);}
   });
   const refundRequestPath=refundPath.replace(/cash-refunds$/,'cash-refund-request');
   app.get(refundRequestPath,read,async(request,reply)=>{

@@ -2900,7 +2900,17 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT',requestWrite,manager,requestInput),404);
     check(await call('GET',requestRoute,outsider,undefined,outsider.currentTenantId),404);
     check(await call('PUT',requestWrite,cashier,{...requestInput,amountCents:initialRequest.totalCents+1}),409);
+    const closePath='/drawers/'+refundRequestDrawer+'/close',queuePath=refundRequestStation+'/cash-refund-requests';
+    const initialClose=check(await call('GET',closePath+'/review',cashier),200);assert.equal(initialClose.ready,true);
     const asked=check(await call('PUT',requestWrite,cashier,requestInput),201);
+    const blockedClose=check(await call('GET',closePath+'/review',cashier),200);assert.equal(blockedClose.pendingRefundRequests,1);assert.equal(blockedClose.ready,false);assert.notEqual(blockedClose.basis,initialClose.basis);
+    assert.equal(check(await call('PUT',closePath,cashier,{countedCents:1000+initialRequest.totalCents}),409).code,'REGISTER_DRAWER_REFUND_REQUESTS_PENDING');
+    assert.equal(check(await call('PUT',closePath,cashier,{countedCents:1000+initialRequest.totalCents,reviewBasis:initialClose.basis}),409).code,'REGISTER_DRAWER_REFUND_REQUESTS_PENDING');
+    check(await call('GET',queuePath,cashier),403);
+    check(await call('GET',queuePath,outsider,undefined,outsider.currentTenantId),404);
+    const managerQueue=check(await call('GET',queuePath,manager),200);
+    assert.equal(managerQueue.stationId,refundRequestStation.split('/').at(-1));assert.equal(managerQueue.requests.length,1);assert.equal(managerQueue.requests[0].id,requestId);assert.equal(managerQueue.requests[0].canRecord,true);assert.equal(managerQueue.requests[0].sourceState,'current');
+
     assert.equal(asked.status,'pending');assert.deepEqual(check(await call('PUT',requestWrite,cashier,requestInput),200),asked);
     assert.equal(check(await call('GET',requestLedger,cashier),200).totalRefundedCents,0);
     check(await call('PUT',requestLedger+'/'+randomUUID(),manager,{amountCents:50,reason:'Alternate direct refund'}),409);
@@ -2908,6 +2918,9 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT',requestWrite+'/decision',cashier,decline),403);
     const declined=check(await call('PUT',requestWrite+'/decision',manager,decline),201);
     assert.equal(declined.status,'declined');assert.equal(check(await call('GET',requestLedger,cashier),200).totalRefundedCents,0);
+    assert.equal(check(await call('GET',queuePath,manager),200).requests.length,0);
+    const afterDecline=check(await call('GET',closePath+'/review',cashier),200);assert.equal(afterDecline.ready,true);assert.notEqual(afterDecline.basis,initialClose.basis);
+
     const secondRequestWrite=requestRoute+'/'+randomUUID();
     check(await call('PUT',secondRequestWrite,cashier,requestInput),201);
     const returned={basis:requestInput.basis,outcome:'record-returned-cash',reason:'Witnessed exact returned cash',physicallyReturned:true};
@@ -2918,6 +2931,13 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.deepEqual(check(await call('PUT',secondRequestWrite+'/decision',manager,returned),200),recordedRequest);
     check(await call('PUT',secondRequestWrite+'/decision',manager,{...returned,reason:'Different claim'}),409);
     assert.equal(check(await call('GET',requestLedger,cashier),200).refunds.length,1);
+    const afterRecord=check(await call('GET',closePath+'/review',cashier),200);assert.equal(afterRecord.ready,true);
+    assert.equal(check(await call('GET',queuePath,manager),200).requests.length,0);
+    const counted=1000+initialRequest.totalCents-50;
+    check(await call('PUT',closePath,cashier,{countedCents:counted,reviewBasis:afterDecline.basis}),409);
+    const sealed=check(await call('PUT',closePath,cashier,{countedCents:counted,reviewBasis:afterRecord.basis}),201);
+    assert.equal(sealed.refundedCashCents,50);assert.equal(sealed.varianceCents,0);
+
     }
 
     {

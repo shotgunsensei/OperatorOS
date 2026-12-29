@@ -3485,6 +3485,7 @@ export interface FoodRegisterRefund extends FoodRegisterRefundInput {
 export type FoodCashRefundRequestInput={amountCents:number;reason:string;basis:string};
 export type FoodCashRefundDecisionInput={basis:string;outcome:'record-returned-cash'|'decline';reason:string;physicallyReturned:boolean};
 export type FoodCashRefundRequest=FoodCashRefundRequestInput&{id:string;requesterId:string;requestedAt:string;status:'pending'|'recorded'|'declined';canRecord:boolean;canDecline:boolean;stationId:string;drawerId:string;receiptId:string;totalCents:number;refundedCents:number;managerId?:string;decisionReason?:string;decidedAt?:string;refund?:{id:string;amountCents:number;reason:string;receiptId:string;recordedBy:string;recordedAt:string}};
+export type FoodStationRefundQueue={stationId:string;requests:(FoodCashRefundRequest&{sourceState:'current'|'changed'|'drawer-closed-or-held'|'unavailable'})[];truncated:boolean};
 export type FoodCashRefundRequestDesk={totalCents:number;refundedCents:number;basis:string;open:boolean;canRequest:boolean;request:FoodCashRefundRequest|null};
 export interface FoodRegisterRefundPage {
   splitEvidenceAvailable?:true;
@@ -4067,6 +4068,7 @@ export const foodRegisterApi = {
       tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(id)),
   receiptRefunds:(tenant:string,drawer:string,receipt:string,after?:string)=>
     foodRegisterFetch<FoodRegisterRefundPage>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refunds'+registerParams(after)),
+  stationRefundRequests:(tenant:string,station:string)=>foodRegisterFetch<FoodStationRefundQueue>(tenant,'/stations/'+encodeURIComponent(station)+'/cash-refund-requests'),
   readCashRefundRequest:(tenant:string,drawer:string,receipt:string)=>
     foodRegisterFetch<FoodCashRefundRequestDesk>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refund-request'),
   createCashRefundRequest:(tenant:string,drawer:string,receipt:string,id:string,input:FoodCashRefundRequestInput)=>
@@ -4140,7 +4142,7 @@ export const foodRegisterApi = {
   closedShiftMovements:(tenant:string,station:string,drawer:string,after?:string)=>
     foodRegisterFetch<{movements:FoodRegisterMovementAudit[];nextCursor:string|null}>(tenant,
       '/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/movements'+registerParams(after)),
-  reviewBlindClose:(tenant:string,drawer:string)=>foodRegisterFetch<{drawerId:string;basis:string;heldTickets:number;offlinePending:boolean;ready:boolean;pendingPickupCodes?:string[]}>(tenant,registerDrawer(drawer)+'/close/review'),
+  reviewBlindClose:(tenant:string,drawer:string)=>foodRegisterFetch<{drawerId:string;basis:string;heldTickets:number;offlinePending:boolean;ready:boolean;pendingPickupCodes?:string[];pendingRefundRequests?:number}>(tenant,registerDrawer(drawer)+'/close/review'),
   close: (tenant: string, drawer: string, countedCents:number,reviewBasis?:string) =>
     foodRegisterFetch<FoodRegisterCloseReceipt>(tenant,registerDrawer(drawer)+'/close','PUT',{countedCents,...(reviewBasis?{reviewBasis}:{})}),
   savedClose: (tenant:string,drawer:string)=>foodRegisterFetch<FoodRegisterCloseReceipt>(tenant,registerDrawer(drawer)+'/close'),

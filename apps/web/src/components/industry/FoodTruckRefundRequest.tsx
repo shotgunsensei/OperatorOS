@@ -8,7 +8,7 @@ const field={minHeight:44,width:'100%',boxSizing:'border-box',background:semanti
 const btn={...buttonStyles.secondary,minHeight:44,whiteSpace:'normal'} satisfies CSSProperties;
 const money=(v:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(v/100);
 const amount=(s:string)=>{if(!/^\d{1,7}(?:\.\d{1,2})?$/.test(s))return 0;const [w,f='']=s.split('.');return Number(w)*100+Number(f.padEnd(2,'0'));};
-export default function FoodTruckRefundRequest({tenant,station,drawer,receipt,disabled,onState,onRecorded}:{tenant:string;station:string;drawer:string;receipt:string;disabled:boolean;onState:(blocked:boolean)=>void;onRecorded:()=>void}){
+export default function FoodTruckRefundRequest({tenant,station,drawer,receipt,disabled,onState,onRecorded,onResolved}:{tenant:string;station:string;drawer:string;receipt:string;disabled:boolean;onState:(blocked:boolean)=>void;onRecorded:()=>void;onResolved?:()=>void}){
  const [desk,setDesk]=useState<FoodCashRefundRequestDesk|null>(null),[pending,setPending]=useState<Marker|null>(null),[blocked,setBlocked]=useState(false),[busy,setBusy]=useState(false);
  const [value,setValue]=useState(''),[reason,setReason]=useState(''),[decision,setDecision]=useState(''),[witness,setWitness]=useState(false),[message,setMessage]=useState('');
  const lock=useRef(false),key='food-cash-refund-request:'+tenant+':'+drawer+':'+receipt;
@@ -24,6 +24,7 @@ export default function FoodTruckRefundRequest({tenant,station,drawer,receipt,di
    sessionStorage.removeItem(key);setPending(null);setValue('');setReason('');setDecision('');setWitness(false);
    if(result.status==='recorded')onRecorded();
    await refresh();setMessage(result.status==='recorded'?'Exact returned cash recorded once. No money was sent.':result.status==='declined'?'Request declined. No cash changed.':'Request saved. No cash changed.');
+   if(result.status!=='pending')onResolved?.();
  }
  function send(m:Marker){if(disabled||busy||pending||blocked)return;try{sessionStorage.setItem(key,JSON.stringify(m));setPending(m);}catch{setBlocked(true);return;}void run(()=>persist(m));}
  const r=desk?.request;

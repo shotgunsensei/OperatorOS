@@ -162,20 +162,27 @@ test('cashier requests, separate manager declines then approves exact discount, 
     await expect(cashier.getByRole('heading',{name:'Balance due $2.16'})).toHaveCount(0);
     const voided=await cashier.evaluate(async({url,tenant})=>fetch(url,{headers:{'x-tenant-id':tenant}}).then(r=>r.json()),{url:voidPath,tenant:fixture.tenant});
     expect(voided).toMatchObject({version:2,remainingCents:216});expect(voided.voidedAt).toBeTruthy();
-    // Open the exact paid comp receipt under both roles; cashier requests, separate manager logs actual cash returned.
-    for(const actor of [cashier,mgr]){
-      await open(actor);await actor.getByText('Shift history and receipt lookup',{exact:true}).click();
-      await actor.getByLabel('Receipt or order ID').fill(compPaid.receiptId);
-      await actor.getByRole('button',{name:'Find original receipt'}).click();
-      await actor.getByText('Cashier refund request and manager decision',{exact:true}).click();
-    }
+    // The cashier opens the paid receipt. The separate manager discovers
+    // the actual request from the current truck queue without a receipt ID.
+    await open(cashier);await cashier.getByText('Shift history and receipt lookup',{exact:true}).click();
+    await cashier.getByLabel('Receipt or order ID').fill(compPaid.receiptId);
+    await cashier.getByRole('button',{name:'Find original receipt'}).click();
+    await cashier.getByText('Cashier refund request and manager decision',{exact:true}).click();
+    await open(mgr);
     const requester=cashier.getByRole('region',{name:'Cashier refund request and manager decision'});
     await requester.getByRole('button',{name:'Review cash refund request'}).click();
     await requester.getByLabel('Requested refund amount ($)',{exact:true}).fill('0.50');
     await requester.getByLabel('Cashier refund request reason').fill('Verified returned drink');
     await requester.getByRole('button',{name:'Send manager cash refund request'}).click();
     await expect(requester).toContainText('Request saved. No cash changed.');
-    const reviewer=mgr.getByRole('region',{name:'Cashier refund request and manager decision'});
+    await mgr.getByText('Pending cashier refund requests',{exact:true}).click();
+    const managerQueue=mgr.getByRole('region',{name:'Manager refund request queue'});
+    await managerQueue.getByRole('button',{name:'Load pending refund requests'}).click();
+    const queued=managerQueue.getByRole('article').filter({hasText:'Verified returned drink'});
+    await expect(queued).toContainText('$0.50 requested');await expect(queued).toContainText('Current open drawer and exact receipt');
+    await queued.getByRole('button',{name:/Review refund decision/}).click();
+    await managerQueue.getByText('Cashier refund request and manager decision',{exact:true}).click();
+    const reviewer=managerQueue.getByRole('region',{name:'Cashier refund request and manager decision'});
     await reviewer.getByRole('button',{name:'Review cash refund request'}).click();
     await expect(reviewer).toContainText('status pending');
     await reviewer.getByLabel('Manager cash refund decision reason').fill('Personally witnessed fifty cents returned');
@@ -190,7 +197,7 @@ test('cashier requests, separate manager declines then approves exact discount, 
     const refundReplay=mgr.waitForResponse(r=>r.request().method()==='PUT'&&r.url().endsWith('/decision'));
     await reviewer.getByRole('button',{name:'Retry original refund request or decision'}).click();
     const replayed=await refundReplay;expect(replayed.status()).toBe(200);expect(await replayed.json()).toEqual(requestReceipt);
-    await expect(reviewer).toContainText('Exact returned cash recorded once');
+    await expect(managerQueue).toContainText('No pending refund requests for this truck.');
     await requester.getByRole('button',{name:'Review cash refund request'}).click();
     await expect(requester).toContainText('Native refund recorded $0.50');
     expect(await cashier.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);

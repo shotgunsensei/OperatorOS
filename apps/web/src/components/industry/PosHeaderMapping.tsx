@@ -2,7 +2,7 @@
 import {useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {MAX_BYTES} from './pos-reconciliation';
-import {buildMappedPosCommitment,eligiblePosHeader,inspectMappedPos,normalizeMappedPos,suggestPosHeaderMap,type PosHeaderMap} from './pos-header-mapping';
+import {applyPosMappingTemplate,createPosMappingTemplate,readPosMappingTemplate,buildMappedPosCommitment,eligiblePosHeader,inspectMappedPos,normalizeMappedPos,suggestPosHeaderMap,type PosHeaderMap} from './pos-header-mapping';
 const pane={...cardStyle,display:'grid',gap:space.sm,padding:space.sm,minWidth:0};
 export type MappedPosShape=Awaited<ReturnType<typeof buildMappedPosCommitment>>&{profile:PosHeaderMap['profile'];sourceSha256:string};
 type Source=ReturnType<typeof inspectMappedPos>;
@@ -18,13 +18,13 @@ export default function PosHeaderMapping({disabled,onReset,onPreview,initialProf
   onPreview:(normalized:Uint8Array,proof:MappedPosShape,rowRefusals:Array<string|null>)=>void}){
   const [profile,setProfile]=useState<PosHeaderMap['profile']>(initialProfile),[source,setSource]=useState<Source|null>(null),
     [mapping,setMapping]=useState<PosHeaderMap|null>(null),[hash,setHash]=useState(''),[verified,setVerified]=useState(false),
-    [error,setError]=useState(''),[busy,setBusy]=useState(false);
+    [error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
   const revision=useRef(0);
   function change(patch:Partial<PosHeaderMap>){
-    setMapping(m=>m?{...m,...patch}:m);setVerified(false);setError('');onReset();
+    setMapping(m=>m?{...m,...patch}:m);setVerified(false);setError('');setNotice('');onReset();
   }
   async function open(file?:File){
-    const active=++revision.current;setSource(null);setMapping(null);setHash('');setVerified(false);setError('');onReset();
+    const active=++revision.current;setSource(null);setMapping(null);setHash('');setVerified(false);setError('');setNotice('');onReset();
     if(!file){setBusy(false);return;}
     setBusy(true);
     try{
@@ -33,6 +33,26 @@ export default function PosHeaderMapping({disabled,onReset,onPreview,initialProf
       if(active===revision.current){setSource(parsed);setHash(proof);setMapping(suggestPosHeaderMap(parsed,profile));}
     }catch(err){if(active===revision.current)setError(err instanceof Error?err.message:'This source file could not be read.');}
     finally{if(active===revision.current)setBusy(false);}
+  }
+  function exportMapping(){
+    if(disabled||busy||!source||!mapping||!verified)return;
+    setError('');setNotice('');
+    try{
+      const template=createPosMappingTemplate(source,mapping),blob=new Blob([JSON.stringify(template,null,2)],{type:'application/json;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');
+      a.href=url;a.download='consignment-register-mapping.json';document.body.append(a);try{a.click();}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+      setNotice('Reusable selected-column mapping downloaded. No register rows or source IDs were included.');
+    }catch(err){setError(err instanceof Error?err.message:'Could not prepare mapping template.');}
+  }
+  async function importMapping(file?:File){
+    if(!file||disabled||busy||!source)return;
+    const active=++revision.current;setVerified(false);setError('');setNotice('');onReset();setBusy(true);
+    try{
+      if(file.size<1||file.size>16384)throw Error('Choose a mapping JSON up to 16 KB.');
+      const template=readPosMappingTemplate(new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer())),next=applyPosMappingTemplate(source,template);
+      if(revision.current!==active)return;
+      setProfile(next.profile);setMapping(next);setNotice('Exact selected headers matched this CSV. Confirm the new export’s actual units, event values, dates and amounts before preview.');
+    }catch(err){if(revision.current===active)setError(err instanceof Error?err.message:'Mapping template does not match this export.');}
+    finally{if(revision.current===active)setBusy(false);}
   }
   async function preview(e:FormEvent<HTMLFormElement>){
     e.preventDefault();if(!source||!mapping||!hash||!verified||busy||disabled)return;
@@ -48,12 +68,13 @@ export default function PosHeaderMapping({disabled,onReset,onPreview,initialProf
     <summary>Map headers from another register</summary>
     <p>Read a one-item-per-row sales export on this device. Nothing posts. Multi-unit rows, signed amounts, unsupported time zones and conflicting source lines stay out of review totals. Refunds require a distinct event and exact original transaction and line references.</p>
     <label>Sales export profile <select disabled={busy||disabled} value={profile} onChange={e=>{
-      const next=e.target.value as PosHeaderMap['profile'];setProfile(next);if(source){setMapping(suggestPosHeaderMap(source,next));setVerified(false);onReset();}
+      const next=e.target.value as PosHeaderMap['profile'];setProfile(next);setNotice('');setError('');if(source){setMapping(suggestPosHeaderMap(source,next));setVerified(false);onReset();}
     }}>
       <option value="item_detail">Item detail, transaction + SKU only (Square-style)</option>
       <option value="item_lines">Item detail with a unique source line reference</option>
     </select></label>
     <label>Mapped register CSV <input type="file" accept=".csv,text/csv" disabled={busy||disabled} onChange={e=>void open(e.target.files?.[0])}/></label>
+    {source&&mapping&&<div style={pane}><strong>Repeat register exports</strong><small>Reuse a selected-column mapping from a prior export, including reordered columns. This does not trust the new file or copy any previous rows. A missing or renamed selected column requires manual review.</small><label>Apply saved mapping JSON<input type="file" accept="application/json,.json" disabled={busy||disabled} onChange={e=>{const file=e.target.files?.[0];e.target.value='';void importMapping(file);}}/></label><button type="button" style={buttonStyles.secondary} disabled={busy||disabled||!verified} onClick={exportMapping}>Download reviewed column mapping</button></div>}
     {source&&mapping&&<form style={pane} aria-label="Confirm register column mapping" onSubmit={preview}>
       {fields.filter(([field])=>field!=='line'||profile==='item_lines').map(([field,label])=><label key={field}>{label}
         <select style={{maxWidth:'100%'}} value={mapping[field]??''} disabled={busy||disabled} required
@@ -82,6 +103,6 @@ export default function PosHeaderMapping({disabled,onReset,onPreview,initialProf
         I checked the actual source columns, USD basis, one-piece quantity and UTC date convention.</label>
       <button type="submit" disabled={busy||disabled||!verified} style={buttonStyles.primary}>Preview mapped register rows</button>
     </form>}
-    {busy&&<p role="status">Reading source evidence locally.</p>}{error&&<p role="alert">{error}</p>}
+    {busy&&<p role="status">Reading source evidence locally.</p>}{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
   </details>;
 }

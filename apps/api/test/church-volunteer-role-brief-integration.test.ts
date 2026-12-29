@@ -151,7 +151,25 @@ test('Church role brief denies foreign readers and exact revoke or relink makes 
     const ready={...prep,previousId:helped.id,state:'ready',requestId:randomUUID()};
     const readyRace=await Promise.all([request('POST',staff,prepPath,ready),request('POST',staff,prepPath,{...ready,requestId:randomUUID()})]);
     assert.deepEqual(readyRace.map(r=>r.statusCode).sort(),[200,409]);
-    assert.equal(check(await request('GET',owner,prepAdmin+materialQuery),200).steps[0].current.state,'ready');
+    const prepCurrent=check(await request('GET',owner,prepAdmin+materialQuery),200);
+    assert.equal(prepCurrent.steps[0].current.state,'ready');
+    // Independently choose two current instructions in one transaction; no
+    // inferred readiness, manager impersonation or partial stale write.
+    const selected={coverageVersion:a.version+1,serviceVersion:service.version,briefId:published.briefId,batchId:randomUUID(),confirmed:true,
+      steps:[{step:'check-in',previousId:prepCurrent.steps[0].current.id,requestId:randomUUID(),state:'not-ready'},
+        {step:'reset-station',previousId:null,requestId:randomUUID(),state:'ready'}]};
+    check(await request('POST',second,prepPath,selected),404);
+    check(await request('POST',owner,prepAdmin,selected),404);
+    check(await request('POST',staff,prepPath,{...selected,steps:[selected.steps[0],{...selected.steps[1],previousId:randomUUID()}]}),409);
+    assert.deepEqual(check(await request('GET',staff,prepPath+materialQuery),200).steps,prepCurrent.steps);
+    const group=check(await request('POST',staff,prepPath,selected),200);
+    assert.equal(group.batchId,selected.batchId);assert.deepEqual(group.progresses.map((row:any)=>[row.step,row.state]),[['check-in','not-ready'],['reset-station','ready']]);
+    assert.deepEqual(check(await request('POST',staff,prepPath,selected),200),group);
+    check(await request('POST',staff,prepPath,{...selected,steps:[selected.steps[0],{...selected.steps[1],state:'not-ready'}]}),409);
+    check(await request('POST',staff,prepPath,{coverageVersion:selected.coverageVersion,serviceVersion:selected.serviceVersion,briefId:selected.briefId,confirmed:true,...selected.steps[0]}),409);
+    const currentGroup=check(await request('GET',staff,prepPath+materialQuery),200);
+    assert.equal(currentGroup.steps[0].current.id,group.progresses[0].id);assert.equal(currentGroup.steps[1].current.id,group.progresses[1].id);
+    check(await request('POST',staff,prepPath,{...prep,previousId:group.progresses[0].id,state:'ready',requestId:randomUUID()}),200);
 
     const withdrawal={action:'withdraw',coverageId:a.id,coverageVersion:a.version+1,
       serviceVersion:service.version,briefId:published.briefId};

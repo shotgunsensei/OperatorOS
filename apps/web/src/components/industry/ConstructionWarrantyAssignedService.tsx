@@ -3,6 +3,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {reviewWarrantyServiceWindow} from './construction-warranty-service-window';
 import {ConstructionWarrantyAcceptClose} from './ConstructionWarrantyAcceptClose';
+import {ConstructionWarrantyServiceHistory} from './ConstructionWarrantyServiceHistory';
 import {confirmsWarrantyAcceptance,confirmsWarrantyDecline} from './permit-warranty-acceptance-receipt';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
@@ -357,6 +358,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     {unverifiedProof&&<section aria-label="Original repair proof awaiting confirmation" style={{...card,border:'1px solid currentColor'}}><strong>Original repair proof awaiting confirmation</strong><p>The submitted repair reference and summary are retained while the native receipt is checked. Do not submit a second repair report.</p><p>{String(unverifiedProof.attempt.proofReference)}: {String(unverifiedProof.attempt.repairSummary)}</p><button type="button" style={buttonStyles.secondary} disabled={working} onClick={()=>void recheckProof()}>Check original repair proof</button></section>}
     {unverifiedAcceptance&&<button type="button" style={buttonStyles.secondary} disabled={working}
       onClick={()=>void recheckAcceptance()} >{unverifiedAcceptance.attempt.action==='decline'?'Check original declined response':'Check original acceptance'}</button>}
+    {canManage&&claimVersion!==undefined&&<ConstructionWarrantyServiceHistory key={tenantId+':'+projectId+':'+claimId+':'+claimVersion} tenantId={tenantId} projectId={projectId} claimId={claimId} claimVersion={claimVersion} disabled={working||!!unverifiedArrival||!!unverifiedProof||!!unverifiedAcceptance}/> }
     {visits?.length===0&&<p>{canManage?'No assigned service visits for this claim yet.':'No service visits assigned to you on this claim.'}</p>}
     {canWrite&&canManage&&team.length>0&&visits?.length===0&&<details><summary>Dispatch a service visit</summary>{dispatch()}</details>}
     {canManage&&visits?.[0]?.status==='handed_back'&&<p><strong>Manager review needed:</strong> The most recent visit was handed back. Review the reason before assigning a follow-up.</p>}
