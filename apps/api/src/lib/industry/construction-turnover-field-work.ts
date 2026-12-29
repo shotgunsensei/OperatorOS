@@ -88,9 +88,9 @@ export async function listMyTurnoverFieldWork(s:Omit<Scope,'projectId'|'itemId'|
   const key=fact.projectId+':'+fact.itemId;if(seen.has(key))continue;seen.add(key);
   try{
    const b=await context(tx,{...root,projectId:fact.projectId,itemId:fact.itemId}),a=b.assignment,c=b.tail?.f.command;
-   if(!a||a.f.workerId!==s.actorId||!c||c.action==='withdraw'||b.accepted)continue;
+   if(!a||a.f.workerId!==s.actorId||a.f.command.action!=='assign'||!c||c.action==='withdraw'||b.accepted)continue;
    const stage=b.canSubmit?(c.action==='review'?'returned':'ready'):c.action==='submit'&&a.f.command.sourceSha256===b.sourceSha256&&b.job.status==='active'&&b.item.status==='open'?'awaiting_review':'needs_manager';
-   work.push({projectId:b.job.id,projectTitle:b.job.title,itemId:b.item.id,title:b.item.title,due:String(b.item.data.due??''),sourceSha256:b.sourceSha256,tailId:b.tail!.id,stage,canSubmit:b.canSubmit});
+   work.push({projectId:b.job.id,projectTitle:b.job.title,itemId:b.item.id,title:b.item.title,due:String(b.item.data.due??''),sourceSha256:b.sourceSha256,tailId:b.tail!.id,instructions:a.f.command.instructions,stage,canSubmit:b.canSubmit});
   }catch(e){if(!(e instanceof ConstructionCloseoutError))throw e;withheld++;}
  }
  work.sort((a,b)=>a.due.localeCompare(b.due)||a.title.localeCompare(b.title)||a.itemId.localeCompare(b.itemId));
@@ -165,4 +165,34 @@ export async function applyTurnoverAssignmentGroup(s:Scope,c:Group){return db.tr
  }
  const fact={projectId:s.projectId,actorId:s.actorId,command:c,assignments:assigned},[row]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:groupKind,title:'Actual turnover preparation assignment group',status:'recorded',createdByUserId:s.actorId,data:{projectId:s.projectId,requestId:c.requestId,commandSha256:hash(c),payload:JSON.stringify(fact),sha256:hash(fact)}}).returning();
  return {receipt:groupReceipt(s,row,c),replayed:false};
+});}
+
+const submitGroupKind='construction_turnover_field_submit_group_v1';
+export const turnoverSubmitGroupCommand=z.object({requestId:id,confirmedActualPreparations:z.literal(true),submissions:z.array(common.extend({itemId:id,reference:z.string().trim().min(3).max(120),observation:z.string().trim().min(3).max(220)}).strict()).min(2).max(10)}).strict();
+type SubmitGroup=z.infer<typeof turnoverSubmitGroupCommand>;
+const submitGroupFact=z.object({projectId:id,actorId:id,command:turnoverSubmitGroupCommand,submissions:z.array(z.object({itemId:id,title:z.string(),submissionId:id,sourceSha256:sha,requestId:id,reference:z.string(),observation:z.string()}).strict()).min(2).max(10)}).strict();
+function submitGroupReceipt(s:Scope,row:typeof items.$inferSelect,c:SubmitGroup){
+ let raw;try{raw=JSON.parse(String(row.data.payload));}catch{throw conflict('Original preparation group receipt invalid.');}
+ const fact=submitGroupFact.safeParse(raw);if(!fact.success||row.createdByUserId!==s.actorId||row.version!==1||row.status!=='recorded'||hash(raw)!==row.data.sha256||fact.data.projectId!==s.projectId||fact.data.actorId!==s.actorId||row.data.commandSha256!==hash(c)||hash(fact.data.command)!==hash(c)||fact.data.submissions.length!==c.submissions.length||new Set(fact.data.submissions.map(a=>a.submissionId)).size!==c.submissions.length||c.submissions.some((a,i)=>{const r=fact.data.submissions[i];return r.itemId!==a.itemId||r.requestId!==a.requestId||r.sourceSha256!==a.sourceSha256||r.reference!==a.reference||r.observation!==a.observation;}))throw conflict('Original preparation group receipt invalid.');
+ return {id:row.id,projectId:s.projectId,requestId:c.requestId,submissions:fact.data.submissions};
+}
+export async function applyTurnoverSubmitGroup(s:Scope,c:SubmitGroup){return db.transaction(async tx=>{
+ // A group is always the actor's own worker action, even if that actor can manage other work.
+ const root={...s,manager:false};await lock(tx,root);if(!await member(tx,root,s.actorId))throw missing();
+ if(new Set(c.submissions.map(a=>a.itemId)).size!==c.submissions.length||new Set(c.submissions.map(a=>a.requestId)).size!==c.submissions.length||c.submissions.some(a=>a.requestId===c.requestId))throw conflict('Choose distinct assigned open requirements and original requests.');
+ const prior=await tx.select().from(items).where(and(base(root,submitGroupKind),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'requestId'=${c.requestId}`)).limit(2);
+ if(prior.length){
+  if(prior.length!==1)throw conflict('Original preparation group receipt invalid.');
+  const receipt=submitGroupReceipt(root,prior[0],c);
+  // Keep the existing worker history boundary: an old assignment or reassignment
+  // does not become newly readable merely because it was part of a group.
+  for(const a of receipt.submissions){const b=await context(tx,{...root,itemId:a.itemId});if(b.assignment?.f.workerId!==s.actorId||!b.chain.slice(b.chain.findIndex(e=>e.id===b.assignment?.id)).some(e=>e.id===a.submissionId&&e.f.actorId===s.actorId))throw missing();}
+  return {receipt,replayed:true};
+ }
+ const submitted=[];for(const a of c.submissions){const cmd=turnoverFieldCommand.parse({action:'submit',requestId:a.requestId,previousId:a.previousId,sourceSha256:a.sourceSha256,reference:a.reference,observation:a.observation,confirmedActualPreparation:true});
+  const v=await saveTurnoverFieldWorkLocked(tx,{...root,itemId:a.itemId},cmd,true),r=v.entries.find(e=>e.own&&e.command.requestId===a.requestId&&e.command.action==='submit');
+  if(!r||v.itemId!==a.itemId||v.sourceSha256!==a.sourceSha256||v.accepted)throw conflict('Exact actual preparation could not be verified.');submitted.push({itemId:a.itemId,title:v.title,submissionId:r.id,sourceSha256:a.sourceSha256,requestId:a.requestId,reference:a.reference,observation:a.observation});
+ }
+ const fact={projectId:s.projectId,actorId:s.actorId,command:c,submissions:submitted},[row]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:submitGroupKind,title:'Actual assigned turnover preparation submission group',status:'recorded',createdByUserId:s.actorId,data:{projectId:s.projectId,requestId:c.requestId,commandSha256:hash(c),payload:JSON.stringify(fact),sha256:hash(fact)}}).returning();
+ return {receipt:submitGroupReceipt(root,row,c),replayed:false};
 });}
