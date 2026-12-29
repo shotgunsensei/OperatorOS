@@ -586,6 +586,7 @@ try {
       'e2e/food-stock-count-run.spec.ts',
       'e2e/food-modifier-recipe.spec.ts',
       'e2e/food-prep-ingredient-plan.spec.ts',
+      'e2e/food-catering-prep-batch.spec.ts',
       'e2e/food-stock-exceptions.spec.ts',
       'e2e/food-reorder-exact-receipt.spec.ts',
       'e2e/food-reorder-physical-delivery.spec.ts',
@@ -697,6 +698,7 @@ try {
         'mobile worker finishes observed activity then opens actual completion without submitting or discarding report',
         'mobile manager handles current dispatch directly from workday then opens exact reassigned appointment',
         'mobile manager repeats exact completed service without copying private notes, resources or old package',
+        'mobile manager starts intake from exact selected pet and adds household sibling without copying contact',
         'phone register removes a held item only after the exact release receipt (wrong item)',
         'phone register removes a held item only after the exact release receipt (matching)',
       ];
