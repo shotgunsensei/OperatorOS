@@ -1,4 +1,5 @@
 'use client';
+import CashDenominationCounter from './CashDenominationCounter';
 import {useEffect,useRef,useState,type CSSProperties} from 'react';
 import {foodRegisterApi as api,getActiveTenantId} from '@/lib/auth';
 import type {FoodShiftHandoff,FoodShiftHandoffBatchInput,FoodShiftHandoffBatchReceipt} from '@/lib/food-shift-journal';
@@ -46,6 +47,8 @@ export default function FoodTruckDrawerHandoffBatch({tenant,station,report}:{ten
    <button type="button" style={btn} disabled={busy||blocked||chosen.length<2} onClick={()=>void run(load)}>Review selected sealed drawers</button></>}
    {!report&&!pending&&<p>Compare the station daily close first.</p>}
    {review&&<>{review.map(r=>{const id=r.snapshot.drawerId,d=draft[id];return <article key={id} style={panel}><h4>Drawer {id.slice(-8)}</h4><p>Cashier counted {money(r.snapshot.countedCents)}; original close variance {money(r.snapshot.varianceCents)}.</p>
+     <CashDenominationCounter key={r.basis} touchCount purpose="custody" maximumCents={999999999} disabled={busy||!!pending}
+       onUse={value=>update(id,{amount:value,checked:false})}/>
      <label>Actual received for {id.slice(-8)} ($)<input style={field} inputMode="decimal" value={d.amount} disabled={busy||!!pending} onChange={e=>update(id,{amount:e.target.value,checked:false})}/></label>
      <label>Bag reference for {id.slice(-8)}<input style={field} maxLength={40} value={d.reference} disabled={busy||!!pending} onChange={e=>update(id,{reference:e.target.value,checked:false})}/></label>
      <label>Difference note for {id.slice(-8)}<textarea style={field} maxLength={240} value={d.note} disabled={busy||!!pending} onChange={e=>update(id,{note:e.target.value,checked:false})}/></label>

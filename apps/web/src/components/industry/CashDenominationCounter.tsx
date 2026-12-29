@@ -4,8 +4,8 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {countedDenominations,denoms} from './cash-denominations';
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
 const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
-export default function CashDenominationCounter({disabled,onUse,maximumCents=Number.MAX_SAFE_INTEGER,touchCount=false}:{
- disabled:boolean;onUse:(amount:string)=>void;maximumCents?:number;touchCount?:boolean
+export default function CashDenominationCounter({disabled,onUse,maximumCents=Number.MAX_SAFE_INTEGER,touchCount=false,purpose='close'}:{
+ disabled:boolean;onUse:(amount:string)=>void;maximumCents?:number;touchCount?:boolean;purpose?:'close'|'custody'
 }){
  const [counts,setCounts]=useState<Partial<Record<typeof denoms[number][0],string>>>({});
  const result=countedDenominations(counts);
@@ -30,6 +30,6 @@ export default function CashDenominationCounter({disabled,onUse,maximumCents=Num
    <button type="button" style={buttonStyles.secondary} disabled={disabled||!result.entered||result.total===null||overLimit}
      onClick={()=>{if(!disabled&&!overLimit&&result.total!==null&&result.entered){onUse((result.total/100).toFixed(2));setUsed(true);}}}>Use physically counted total</button>
    <button type="button" style={buttonStyles.secondary} disabled={disabled||!result.entered} onClick={()=>{setCounts({});setUsed(false);}}>Clear bill and coin counts</button>
-   {touchCount&&used&&<p role="status">Physical total copied to Counted cash. No drawer close has been submitted.</p>}
+   {touchCount&&used&&<p role="status">{purpose==='custody'?'Physical total copied to actual received amount. No custody receipt has been submitted.':'Physical total copied to Counted cash. No drawer close has been submitted.'}</p>}
  </details>;
 }

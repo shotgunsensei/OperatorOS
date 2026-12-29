@@ -74,9 +74,22 @@ test('independent manager seals exact native shift journal, preserves pending ev
     expect((await call('PUT',handoff+'/'+randomUUID(),{...input,note:''},f.managerSession)).status).toBe(409);
     await page.getByText('Sealed drawer custody handoff',{exact:true}).click();const custody=page.getByRole('region',{name:'Sealed drawer custody handoff'});
     await custody.getByRole('button',{name:'Review counted drawer'}).click();await expect(custody).toContainText('cashier counted $53.00');
-    await custody.getByLabel('Actual cash physically received ($)').fill('52.90');
+    await custody.getByText('Count bills and coins',{exact:true}).click();
+    await custody.getByRole('button',{name:'Add 1 $50 bills',exact:true}).click();
+    await custody.getByRole('button',{name:'Add 1 $2 bills',exact:true}).click();
+    await custody.getByRole('button',{name:'Add 1 50¢ coins',exact:true}).click();
+    await custody.getByRole('button',{name:'Add 1 25¢ coins',exact:true}).click();
+    await custody.getByRole('button',{name:'Add 1 10¢ coins',exact:true}).click();
+    await custody.getByRole('button',{name:'Add 1 5¢ coins',exact:true}).click();
+    await custody.getByRole('button',{name:'Use physically counted total'}).click();
+    await expect(custody.getByLabel('Actual cash physically received ($)')).toHaveValue('52.90');
     await custody.getByLabel('Sealed bag / internal reference').fill(input.reference);
     await custody.getByLabel('Custody note (required for a difference)').fill(input.note);
+    await custody.getByLabel(/I independently verified the actual remaining cash/).check();
+    await custody.getByLabel('Actual cash physically received ($)').fill('52.91');
+    await expect(custody.getByLabel(/I independently verified the actual remaining cash/)).not.toBeChecked();
+    await custody.getByRole('button',{name:'Use physically counted total'}).click();
+    await expect(custody.getByLabel('Actual cash physically received ($)')).toHaveValue('52.90');
     await custody.getByLabel(/I independently verified the actual remaining cash/).check();
     let lostReceipt:unknown;
     await page.route('**/drawer-handoff/*',async route=>{
