@@ -1434,6 +1434,53 @@ async function exactSupplyCancellation(request:FastifyRequest,reply:FastifyReply
  });
  return out?reply.send(out):notFound(reply,'supply cancellation');
 }
+const supplyDeliveryAction='exact_supply_delivery';
+const supplyDeliveryCommand=z.object({commandId:z.string().uuid(),expectedVersion:z.number().int().positive(),priorReceived:z.number().int().min(0).max(100000),units:z.number().int().positive().max(100000),confirmedObserved:z.literal(true)}).strict();
+const supplyDeliveryReceipt=supplyDeliveryCommand.extend({savedVersion:z.number().int().positive(),totalRequested:z.number().int().positive().max(100000),totalReceived:z.number().int().positive().max(100000)}).strict();
+async function exactSupplyDelivery(request:FastifyRequest,reply:FastifyReply,write=false){
+ reply.header('Cache-Control','private, no-store');
+ const {id}=request.params as {id:string},t=tenant(request),actor=user(request);
+ const input=write?supplyDeliveryCommand.safeParse(request.body):z.object({commandId:z.string().uuid().optional()}).strict().safeParse(request.query);
+ if(!z.string().uuid().safeParse(id).success||!input.success||write&&Object.keys(request.query as object).length)return reply.code(400).send({error:'Confirm the exact observed delivery quantity.'});
+ const conflict=()=>new PulseDeskServiceDeskError('Supply delivery history or quantity changed','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+ const out=await db.transaction(async tx=>{
+  const [row]=await tx.select().from(pulsedeskSupplyRequests).where(and(eq(pulsedeskSupplyRequests.tenantId,t),eq(pulsedeskSupplyRequests.id,id),isNull(pulsedeskSupplyRequests.archivedAt))).limit(1).for('update');
+  if(!row)return null;
+  const where=and(eq(activityFeed.tenantId,t),eq(activityFeed.entityType,'pulsedesk_supply_request'),eq(activityFeed.entityId,id),eq(activityFeed.action,supplyDeliveryAction));
+  const events=await tx.select().from(activityFeed).where(where).limit(201);
+  if(events.length>200)throw conflict();
+  const history=events.map(event=>{const d=supplyDeliveryReceipt.safeParse(event.metadata);if(!d.success||!event.userId)throw conflict();return {event,d:d.data};}).sort((a,b)=>a.d.savedVersion-b.d.savedVersion);
+  let received=0,last:number|null=null;const seen=new Set<string>();
+  for(const {d} of history){
+   if(seen.has(d.commandId)||d.totalRequested!==row.quantity||d.savedVersion!==d.expectedVersion+1||last!==null&&d.expectedVersion!==last||
+    d.priorReceived!==received||d.totalReceived!==received+d.units||d.totalReceived>row.quantity)throw conflict();
+   received=d.totalReceived;last=d.savedVersion;seen.add(d.commandId);
+  }
+  if(history.length&&(row.version!==last||row.status!==(received===row.quantity?'received':'ordered')))throw conflict();
+  const summary=(current:typeof row,total:number,receipt:object|null)=>{
+   const countVerified=current.status!=='received'||history.length>0||receipt!==null;
+   return {tenantId:t,request:current,received:countVerified?total:null,remaining:countVerified?current.quantity-total:null,countVerified,receipt};
+  };
+  const render=(event:typeof activityFeed.$inferSelect,d:z.infer<typeof supplyDeliveryReceipt>)=>({id:event.id,...d,recordedAt:event.createdAt});
+  const existing=history.find(h=>h.d.commandId===input.data.commandId);
+  if(existing){
+   if(existing.event.userId!==actor)return null;
+   if(write){const p=supplyDeliveryCommand.parse(input.data);if(existing.d.expectedVersion!==p.expectedVersion||existing.d.units!==p.units||existing.d.priorReceived!==p.priorReceived)throw conflict();}
+   return summary(row,received,render(existing.event,existing.d));
+  }
+  if(!write)return input.data.commandId?null:summary(row,received,null);
+  const p=supplyDeliveryCommand.parse(input.data);
+  if(history.length>=200||row.status!=='ordered'||row.version!==p.expectedVersion||received!==p.priorReceived||received+p.units>row.quantity)throw conflict();
+  const total=received+p.units,status=total===row.quantity?'received':'ordered';
+  const [saved]=await tx.update(pulsedeskSupplyRequests).set({status,version:row.version+1,updatedByUserId:actor,updatedAt:new Date()}).where(and(eq(pulsedeskSupplyRequests.tenantId,t),eq(pulsedeskSupplyRequests.id,id),eq(pulsedeskSupplyRequests.version,row.version),isNull(pulsedeskSupplyRequests.archivedAt))).returning();
+  if(!saved)throw conflict();
+  const data=supplyDeliveryReceipt.parse({...p,savedVersion:saved.version,totalRequested:row.quantity,totalReceived:total});
+  const [event]=await tx.insert(activityFeed).values({tenantId:t,userId:actor,action:supplyDeliveryAction,entityType:'pulsedesk_supply_request',entityId:id,metadata:data}).returning();
+  return summary(saved,total,render(event,data));
+ });
+ return out?reply.send(out):notFound(reply,'supply delivery');
+}
+
 async function updateSupplyRequest(request: FastifyRequest, reply: FastifyReply) {
   try {
     const body = pulseDeskObject(request.body); const { id } = request.params as { id: string };
@@ -1447,7 +1494,7 @@ async function updateSupplyRequest(request: FastifyRequest, reply: FastifyReply)
       ...(body.quantity !== undefined ? { quantity: pulseDeskInteger(body.quantity, 'quantity', 1, 100000) } : {}),
       ...(body.urgency !== undefined ? { urgency: pulseDeskEnum(body.urgency, 'urgency', PULSEDESK_TICKET_PRIORITIES) } : {}),
       updatedByUserId: user(request), updatedAt: new Date(), version: sql`${pulsedeskSupplyRequests.version} + 1`,
-    }).where(and(eq(pulsedeskSupplyRequests.tenantId, tenant(request)), eq(pulsedeskSupplyRequests.id, id), eq(pulsedeskSupplyRequests.version, versionValue(body.expectedVersion)), sql`${pulsedeskSupplyRequests.status} not in ('received','cancelled')`, inArray(pulsedeskSupplyRequests.status,allowed), ...(body.quantity!==undefined?[eq(pulsedeskSupplyRequests.status,'requested')]:[]), isNull(pulsedeskSupplyRequests.archivedAt))).returning();
+    }).where(and(eq(pulsedeskSupplyRequests.tenantId, tenant(request)), eq(pulsedeskSupplyRequests.id, id), eq(pulsedeskSupplyRequests.version, versionValue(body.expectedVersion)), sql`${pulsedeskSupplyRequests.status} not in ('received','cancelled')`, inArray(pulsedeskSupplyRequests.status,allowed), sql`not exists (select 1 from activity_feed e where e.tenant_id=${tenant(request)} and e.entity_type='pulsedesk_supply_request' and e.entity_id=${id} and e.action=${supplyDeliveryAction})`, ...(body.quantity!==undefined?[eq(pulsedeskSupplyRequests.status,'requested')]:[]), isNull(pulsedeskSupplyRequests.archivedAt))).returning();
     if (!row) throw new PulseDeskServiceDeskError('Supply request changed or was not found', 'PULSEDESK_VERSION_CONFLICT', 'expectedVersion', 409);
     await audit(db, { tenantId: tenant(request), userId: user(request), action: 'updated', entityType: 'supply_request', entityId: id, metadata: { status: row.status, version: row.version } });
     return row;
@@ -1967,6 +2014,8 @@ export async function registerPulseDeskServiceDeskRoutes(app: FastifyInstance) {
   app.get('/v1/modules/pulsedesk/supply-requests', { preHandler: readGuards }, listSupplyRequests);
   app.post('/v1/modules/pulsedesk/supply-requests', { preHandler: writeGuards }, createSupplyRequest);
   app.patch('/v1/modules/pulsedesk/supply-requests/:id', { preHandler: internalGuards }, updateSupplyRequest);
+  app.get('/v1/modules/pulsedesk/supply-requests/:id/delivery',{preHandler:internalGuards},async(req,reply)=>{try{return await exactSupplyDelivery(req,reply);}catch(e){if(handleError(reply,e))return;throw e;}});
+  app.post('/v1/modules/pulsedesk/supply-requests/:id/delivery',{preHandler:internalGuards,bodyLimit:1024},async(req,reply)=>{try{return await exactSupplyDelivery(req,reply,true);}catch(e){if(handleError(reply,e))return;throw e;}});
   app.get('/v1/modules/pulsedesk/supply-requests/:id/cancellation',{preHandler:internalGuards},async(req,reply)=>{try{return await exactSupplyCancellation(req,reply);}catch(e){if(handleError(reply,e))return;throw e;}});
   app.post('/v1/modules/pulsedesk/supply-requests/:id/cancellation',{preHandler:internalGuards,bodyLimit:1024},async(req,reply)=>{try{return await exactSupplyCancellation(req,reply,true);}catch(e){if(handleError(reply,e))return;throw e;}});
   app.get('/v1/modules/pulsedesk/facility-requests', { preHandler: readGuards }, listFacilityRequests);
