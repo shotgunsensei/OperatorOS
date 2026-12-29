@@ -1,12 +1,13 @@
 'use client';
 
 import CoreSuiteSection from './CoreSuiteSection';
+import StudyForgeLearningDesk from './StudyForgeLearningDesk';
 
 import React, { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive, BookMarked, Brain, CalendarClock, Check, ChevronLeft, ChevronRight,
   ClipboardList, Copy, Download, FileText, FolderPlus, Gauge, GraduationCap,
-  Layers3, Play, RefreshCw, RotateCcw, Sparkles, Trash2, Trophy,
+  Layers3, RefreshCw, RotateCcw, Sparkles, Trash2, Trophy,
 } from 'lucide-react';
 import { moduleShellApi } from '@/lib/auth';
 import { useAuth } from '../AuthProvider';
@@ -163,7 +164,7 @@ function StudyForgeCompleteWorkspaceContent({ routePath = '', view = 'overview',
     {!canWrite && <div role="status" data-testid="studyforge-complete-read-only" style={{ ...shellCard, borderColor: 'rgba(196,181,253,.55)', color: '#ddd6fe', marginBottom: 16 }}>Saved study sets, review sheets, flashcards, quiz questions, progress history, and allowed downloads remain available. Read-only access cannot save answers, study sessions, preferences, folders, countdowns, or changes to a set.</div>}
     {!workspace ? error ? <ErrorState title="Study workspace unavailable" description={error} action={<button type="button" style={quiet} disabled={loading} onClick={() => void load()}>Try again</button>} /> : <LoadingState label="Loading complete StudyForge learning records." /> : <>
       {view === 'settings' && !workspace.preferences.onboardingComplete && <Onboarding busy={busy || opening} act={act} canWrite={canWrite} />}
-      {view === 'overview' && <CompleteDashboard workspace={workspace} hrefFor={hrefFor} />}
+      {view === 'overview' && <CompleteDashboard workspace={workspace} hrefFor={hrefFor} canWrite={canWrite} />}
       {view === 'sets' && <Organizer workspace={workspace} busy={busy || opening} act={act} open={open} canWrite={canWrite} />}
       {view === 'sets' && <SetCreator workspace={workspace} busy={busy || opening} act={act} canWrite={canWrite} />}
       {view === 'sets' && selected && <SetWorkspace key={selected.id} set={selected} plan={workspace.plan} busy={busy || opening} act={act} close={closeSelected} canWrite={canWrite} />}
@@ -189,9 +190,8 @@ function Onboarding({ busy, act, canWrite }: { busy: boolean; act: (action: () =
   </Panel>;
 }
 
-function CompleteDashboard({ workspace, hrefFor }: { workspace: CompleteWorkspace; hrefFor: (path: string) => string }) {
+function CompleteDashboard({ workspace, hrefFor, canWrite }: { workspace: CompleteWorkspace; hrefFor: (path: string) => string;canWrite:boolean }) {
   const brief = buildStudyForgeWorkflowFocus(workspace);
-  const nextSet = workspace.sets.find(set => set.status === 'active') ?? workspace.sets[0] ?? null;
   const metrics = [
     ['Active sets', workspace.metrics.activeSets, Layers3],
     ['Study minutes', workspace.metrics.totalStudyMinutes, Gauge],
@@ -205,29 +205,7 @@ function CompleteDashboard({ workspace, hrefFor }: { workspace: CompleteWorkspac
       <CoreSuiteWorkdayBrief moduleId="studyforge-ai" eyebrow="Next best learning actions" brief={brief} hrefFor={hrefFor} />
     </div>
     <CoreSuiteSection title="Study plan and deliverables" description="Review the material and practice options for your next session.">
-<article data-testid="studyforge-next-completed-outcome" style={{ ...shellCard, marginBottom: 16, borderColor: 'rgba(167,139,250,.55)' }}>
-      <div style={{ color: '#c4b5fd', textTransform: 'uppercase', letterSpacing: '.13em', fontSize: 11, fontWeight: 850 }}>
-        {nextSet ? 'Continue a saved set' : 'Your first finished outcome'}
-      </div>
-      <h3 style={{ margin: '7px 0 5px' }}>
-        {nextSet ? `Continue “${nextSet.title}”` : 'Turn one set of notes into a complete study system'}
-      </h3>
-      <p style={{ color: semantic.textMuted, margin: '0 0 12px', lineHeight: 1.55 }}>
-        {nextSet
-          ? 'Reopen this recently saved active set and complete its next flashcard or quiz session. Your answers, study minutes, and streak progress are saved. The account-wide quiz average below is not used to label this particular set weak.'
-          : 'Paste your real notes once. StudyForge creates and saves a summary, key terms, flashcards, two quiz formats, a review sheet, and a day-by-day study plan.'}
-      </p>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7, marginBottom: 12 }}>
-        {['Summary + key terms', 'Flashcards', 'Multiple choice + written quiz', 'Review sheet', 'Study plan'].map(deliverable => (
-          <span key={deliverable} style={{ border: '1px solid rgba(167,139,250,.28)', borderRadius: 999, padding: '5px 9px', color: '#ddd6fe', fontSize: 12 }}>
-            {deliverable}
-          </span>
-        ))}
-      </div>
-      <a href={hrefFor(nextSet ? `/sets/${nextSet.id}` : '/sets')} style={{ ...primary, textDecoration: 'none' }}>
-        <Play size={16} /> {nextSet ? 'Continue this set' : 'Create my complete study set'}
-      </a>
-    </article>
+      <StudyForgeLearningDesk sets={workspace.sets} countdowns={workspace.countdowns} canWrite={canWrite} hrefFor={hrefFor}/>
 </CoreSuiteSection>
     <div className={quality.metrics}>{metrics.map(([label, value, Icon]) => <article key={label} style={{ ...shellCard, position: 'relative', overflow: 'hidden' }}>
       <Icon size={18} color="#a78bfa" /><div style={{ color: semantic.textMuted, fontSize: 13, marginTop: 12 }}>{label}</div><strong style={{ fontSize: 26, display: 'block', marginTop: 4 }}>{value}</strong>
