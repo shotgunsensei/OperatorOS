@@ -121,16 +121,16 @@ function ownedMovementCommand(raw:unknown,tenantId:string,actorId:string){
   const exact=(raw:unknown,keys:string[])=>{if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).length!==keys.length||keys.some(k=>!Object.hasOwn(raw,k)))return bad();return raw as Record<string,unknown>;};
    const body=exact(raw,['reference','action','destination','reason','selection','verified']);
    const reference=typeof body.reference==='string'?body.reference.trim().toUpperCase():'';
-   if(!/^[A-Z0-9][A-Z0-9_.:/-]{2,64}$/.test(reference)||!['move','quarantine','release'].includes(String(body.action))||body.verified!==true||typeof body.reason!=='string'||body.reason.trim().length>100||!Array.isArray(body.selection)||body.selection.length<2||body.selection.length>8)return bad();
-   const release=body.action==='release';
-   const selected=body.selection.map(raw=>exact(raw,['stockId','intakeId','expectedVersion','expectedStatus','expectedBin','expectedCondition',...(release?['sku','condition','finding']:[])]));
+   if(!/^[A-Z0-9][A-Z0-9_.:/-]{2,64}$/.test(reference)||!['move','quarantine','release','retire'].includes(String(body.action))||body.verified!==true||typeof body.reason!=='string'||body.reason.trim().length>100||!Array.isArray(body.selection)||body.selection.length<2||body.selection.length>8)return bad();
+   const release=body.action==='release',retire=body.action==='retire',witnessed=release||retire;if(retire&&body.destination!==null)return bad();
+   const selected=body.selection.map(raw=>exact(raw,['stockId','intakeId','expectedVersion','expectedStatus','expectedBin','expectedCondition',...(release?['sku','condition','finding']:retire?['sku','finding']:[])]));
    if(new Set(selected.map(r=>r.stockId)).size!==selected.length)return bad();
-   if(release&&(new Set(selected.map(r=>r.sku)).size!==selected.length||selected.some(r=>typeof r.sku!=='string'||!/^[A-Z0-9][A-Z0-9_. /-]{0,47}$/.test(r.sku)||typeof r.finding!=='string'||r.finding.trim().length<8||r.finding.trim().length>70||/[\x00-\x1f\x7f]/.test(r.finding))))return bad();
-   const commands=selected.map((r,i)=>parseOwnedMovement({stockId:r.stockId,intakeId:r.intakeId,expectedVersion:r.expectedVersion,expectedStatus:r.expectedStatus,expectedBin:r.expectedBin,expectedCondition:r.expectedCondition,action:body.action,destination:body.destination,condition:release?r.condition:body.action==='quarantine'?'needs_review':r.expectedCondition,reference:reference+'/TAG-'+(i+1),reason:release?String(body.reason).trim()+'; '+String(r.finding).trim():body.reason,verified:true}));
+   if(witnessed&&(new Set(selected.map(r=>r.sku)).size!==selected.length||selected.some(r=>typeof r.sku!=='string'||!/^[A-Z0-9][A-Z0-9_. /-]{0,47}$/.test(r.sku)||typeof r.finding!=='string'||r.finding.trim().length<8||r.finding.trim().length>70||/[\x00-\x1f\x7f]/.test(r.finding))))return bad();
+   const commands=selected.map((r,i)=>parseOwnedMovement({stockId:r.stockId,intakeId:r.intakeId,expectedVersion:r.expectedVersion,expectedStatus:r.expectedStatus,expectedBin:r.expectedBin,expectedCondition:r.expectedCondition,action:body.action,destination:retire?r.expectedBin:body.destination,condition:release?r.condition:body.action==='quarantine'?'needs_review':r.expectedCondition,reference:reference+'/TAG-'+(i+1),reason:witnessed?String(body.reason).trim()+'; '+String(r.finding).trim():body.reason,verified:true}));
    // Pin the complete ordered cohort in each existing immutable child receipt; a subset cannot replay the batch.
-   const digest=createHash('sha256').update(JSON.stringify({tenantId,actorId,reference,commands,...(release?{skus:selected.map(r=>r.sku)}:{})})).digest('hex');
+   const digest=createHash('sha256').update(JSON.stringify({tenantId,actorId,reference,commands,...(witnessed?{skus:selected.map(r=>r.sku)}:{})})).digest('hex');
    const pinned:Data[]=commands.map(command=>({...command,reason:String(command.reason)+' [batch:'+digest+']'}));
- return {reference,release,selected,pinned};
+ return {reference,release,retire,selected,pinned};
 }
 const movementProjection=(r:RowForMovement)=>({id:r.id,stockId:r.data.stockId,reference:r.data.reference,expectedVersion:r.data.expectedVersion,newVersion:r.data.newVersion,newStatus:r.data.newStatus,destination:r.data.destination,condition:r.data.condition});
 type RowForMovement={id:string;data:Data};
@@ -145,7 +145,7 @@ export function registerOwnedMovementBatch(app:FastifyInstance,manager:(r:unknow
    const result=await db.transaction(async tx=>{
     const rows=await tx.select().from(items).where(and(...lane(tenantId),eq(items.itemType,event),inArray(sql<string>`${items.data}->>'reference'`,pinned.map(c=>String(c.reference))))).limit(pinned.length+1);
     if(rows.length!==pinned.length)return null;
-    const ordered=pinned.map(c=>rows.find(r=>r.data.reference===c.reference&&r.createdByUserId===actorId&&r.status==='recorded'&&r.version===1&&Object.entries(c).every(([k,v])=>r.data[k]===v)&&r.data.newVersion===Number(c.expectedVersion)+1&&r.data.newStatus===(c.action==='quarantine'?'quarantined':c.action==='release'?'received':c.expectedStatus)));
+    const ordered=pinned.map(c=>rows.find(r=>r.data.reference===c.reference&&r.createdByUserId===actorId&&r.status==='recorded'&&r.version===1&&Object.entries(c).every(([k,v])=>r.data[k]===v)&&r.data.newVersion===Number(c.expectedVersion)+1&&r.data.newStatus===(c.action==='quarantine'?'quarantined':c.action==='release'?'received':c.action==='retire'?'retired':c.expectedStatus)));
     if(ordered.some(r=>!r)||new Set(ordered.map(r=>r?.id)).size!==pinned.length)return null;
     return {reference,replay:true,records:ordered.map(r=>movementProjection(r!))};
    },{isolationLevel:'repeatable read',accessMode:'read only'});
@@ -156,12 +156,12 @@ export function registerOwnedMovementBatch(app:FastifyInstance,manager:(r:unknow
   reply.header('Cache-Control','private, no-store');if(!manager(request))return reply.code(403).send({error:'Manager access required.'});
   const context=request as unknown as {tenantContext:{tenantId:string};user:{id:string}};const tenantId=context.tenantContext.tenantId,actorId=context.user.id;
   try{
-   const {reference,release,selected,pinned}=ownedMovementCommand(request.body,tenantId,actorId);
+   const {reference,release,retire,selected,pinned}=ownedMovementCommand(request.body,tenantId,actorId);
    const result=await db.transaction(async tx=>{
     await lock(tx,tenantId);const records=[];
     for(let i=0;i<pinned.length;i++){
      const command=pinned[i];
-     if(release){
+     if(release||retire){
       const sku=String(selected[i].sku),matches=await tx.select().from(items).where(and(...lane(tenantId),inArray(items.itemType,[stock,'industry_v1:stock_item']),sql`upper(btrim(${items.data}->>'sku'))=${sku}`)).limit(2);
       if(matches.length!==1||matches[0].id!==command.stockId||matches[0].itemType!==stock||matches[0].data.sku!==sku)throw Error('OWNED_BATCH_CONFLICT');
      }

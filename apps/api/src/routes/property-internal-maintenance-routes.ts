@@ -616,6 +616,55 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
    return {created:true,body:conditionReceipt(event,a)};
   }).then(result=>reply.code(result.created?201:200).send(result.body));}catch(e){return fail(reply,e);}
  });
+ const unitIntakeKind='private_hoa_unit_directory_intake_v1';
+ const unitIntake=z.object({propertyName:z.string().trim().min(2).max(110),unitCodes:z.array(z.string().trim().min(1).max(45)).min(2).max(50)}).strict();
+ const unitApply=unitIntake.extend({requestId:id,expectedDigest:z.string().regex(/^[a-f0-9]{64}$/),verifiedLocationCodes:z.literal(true)}).strict();
+ async function unitIntakeBasis(tx:Tx,a:Actor&{membershipId:string},p:z.infer<typeof unitIntake>){
+  const codes=p.unitCodes;
+  if(new Set(codes.map(c=>c.toLowerCase())).size!==codes.length)throw stale();
+  const [existing]=await tx.select({id:items.id}).from(items).where(and(...scope(a.tenantId,'industry_v1:unit'),sql`lower(btrim(${items.data}->>'propertyName'))=lower(${p.propertyName})`,
+   inArray(sql<string>`lower(btrim(${items.data}->>'unitCode'))`,codes.map(c=>c.toLowerCase())))).limit(1);
+  if(existing)throw stale();
+  const rows=codes.map(unitCode=>({propertyName:p.propertyName,unitCode,title:p.propertyName+' / '+unitCode}));
+  return {tenantId:a.tenantId,rows,digest:batchHash(rows)};
+ }
+ function unitIntakeReceipt(row:Row,a:Actor&{membershipId:string}){
+  if(row.createdByUserId!==a.userId||row.data.actorMembershipId!==a.membershipId)throw missing();
+  const units=JSON.parse(String(row.data.units));
+  if(!Array.isArray(units)||batchHash(units)!==row.data.receiptDigest)throw stale();
+  return {id:row.id,requestId:String(row.data.requestId),units};
+ }
+ app.post(base+'/unit-directory-intake-review',{...opts,bodyLimit:16384},async(request,reply)=>{
+  try{const p=unitIntake.parse(request.body);return await db.transaction(async tx=>{
+   const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);
+   return unitIntakeBasis(tx,a,p);
+  });}catch(e){return fail(reply,e);}
+ });
+ app.post(base+'/unit-directory-intake',{...opts,bodyLimit:16384},async(request,reply)=>{
+  try{const p=unitApply.parse(request.body);const result=await db.transaction(async tx=>{
+   const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);
+   const commandDigest=batchHash(p);
+   const [prior]=await tx.select().from(items).where(and(...scope(a.tenantId,unitIntakeKind),eq(items.createdByUserId,a.userId),sql`${items.data}->>'requestId'=${p.requestId}`)).limit(1);
+   if(prior){if(prior.data.commandDigest!==commandDigest)throw stale();return {created:false,receipt:unitIntakeReceipt(prior,a)};}
+   const basis=await unitIntakeBasis(tx,a,{propertyName:p.propertyName,unitCodes:p.unitCodes});if(basis.digest!==p.expectedDigest)throw stale();
+   const units=[];
+   for(const row of basis.rows){
+    const data=propertyContract.unit.parse({propertyName:row.propertyName,unitCode:row.unitCode});
+    const [unit]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:unit',title:row.title,status:'active',data,createdByUserId:a.userId}).returning();
+    await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:slug+'_industry_created',entityType:unit.itemType,entityId:unit.id,metadata:{moduleSlug:slug,status:'active'}});
+    units.push({...row,unitId:unit.id,unitVersion:unit.version});
+   }
+   const [event]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:unitIntakeKind,title:'Reviewed property location intake',status:'recorded',createdByUserId:a.userId,data:{requestId:p.requestId,actorMembershipId:a.membershipId,commandDigest,units:JSON.stringify(units),receiptDigest:batchHash(units)}}).returning();
+   return {created:true,receipt:unitIntakeReceipt(event,a)};
+  });return reply.code(result.created?201:200).send({receipt:result.receipt});}catch(e){return fail(reply,e);}
+ });
+ app.get(base+'/unit-directory-intake-receipts/:requestId',opts,async(request,reply)=>{
+  try{const p=z.object({requestId:id}).parse(request.params);return await db.transaction(async tx=>{
+   const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();
+   const [record]=await tx.select().from(items).where(and(...scope(a.tenantId,unitIntakeKind),eq(items.createdByUserId,a.userId),sql`${items.data}->>'requestId'=${p.requestId}`)).limit(1);
+   if(!record)throw missing();return {receipt:unitIntakeReceipt(record,a)};
+  });}catch(e){return fail(reply,e);}
+ });
  app.post(base+'/owner-lookup',opts,async(request,reply)=>{
   try{const {email}=z.object({email:z.string().trim().email().max(254).transform(v=>v.toLowerCase())}).strict().parse(request.body);
    return await db.transaction(async tx=>{const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();return participant(tx,a.tenantId,{email});});

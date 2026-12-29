@@ -50,6 +50,47 @@ export function registerPropertyAssetIntake(app:FastifyInstance,base:string,guar
    return reply.code(result.created?201:200).send({requestId:p.requestId,unitId:p.unitId,assets:result.assets});
   }catch(error){if(error instanceof Rejected)return reply.code(error.status).send({error:error.message});if(error instanceof z.ZodError||error instanceof Error&&error.message.startsWith('PROPERTY_'))return reply.code(400).send({error:'Check the asset intake fields.'});return reply.code(503).send({error:'The exact asset batch could not be confirmed.'});}
  });
+ const multiKind='private_hoa_asset_multi_location_intake_v1';
+ const multiInput=z.object({requestId:id,sourceConfirmed:z.literal(true),rows:z.array(input.shape.rows.element.extend({unitId:id,unitVersion:z.number().int().positive(),locationKind:z.enum(['unit','common_area'])}).strict()).min(2).max(20)}).strict();
+ const multiReceipts=z.array(z.object({id,assetTag:text(64),version:z.literal(1),unitId:id,unitVersion:z.number().int().positive(),locationKind:z.enum(['unit','common_area'])}).strict()).min(2).max(20);
+ for(const recover of [false,true])app.post(base+'/multi-location'+(recover?'/recover':''),{preHandler:guards,bodyLimit:65536},async(request,reply)=>{
+  reply.header('Cache-Control','no-store');
+  try{
+   const r=request as unknown as {tenantContext?:{tenantId:string;viaPlatformRole:boolean;status:string};user?:{id:string};hoaPortalOnly?:boolean};
+   if(!r.tenantContext||!r.user||r.tenantContext.viaPlatformRole||r.tenantContext.status!=='active'||r.hoaPortalOnly||!canManage(request))throw new Rejected(403,'Current manager access is required.');
+   const tenant=r.tenantContext.tenantId,actor=r.user.id,p=multiInput.parse(request.body);
+   const rows=(()=>{try{return p.rows.map(row=>{const {title,unitVersion,...asset}=row;const data=propertyContract.property_asset.parse({...asset,installedOn:null,conditionNote:null,retiredReason:null,sourceConfirmed:true});propertyContract.property_asset.validateState({status:'active',data});return {title,unitVersion,data};});}catch{throw new Rejected(400,'Check the asset intake fields.');}})();
+   if(new Set(rows.map(row=>row.data.assetTag)).size!==rows.length)throw new Rejected(409,'Duplicate asset tags in the reviewed batch.');
+   const commandDigest=hash(rows);
+   const result=await db.transaction(async tx=>{
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+tenant+':'+slug},0))`);
+    const [membership]=await tx.select({id:tenantUsers.id,role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(eq(tenantUsers.tenantId,tenant),eq(users.id,actor),inArray(tenantUsers.role,['owner','admin','member']),eq(users.status,'active'),isNull(users.deletedAt))).limit(1).for('share');
+    if(!membership)throw new Rejected(403,'Current manager access is required.');
+    const limited=await tx.execute(sql`select 1 from hoa_case_portal_principals where tenant_id=${tenant} and user_id=${actor} limit 1`),access=await resolveTenantModuleAccess(actor,tenant,slug,{requireTenantGrants:true});
+    if(limited.rows.length||!access.hasAccess||access.viaPlatformRole||!(access.accessLevel==='manager'||access.accessLevel==='user'&&['owner','admin'].includes(membership.role)))throw new Rejected(403,'Current manager access is required.');
+    const h=hash([multiKind,tenant,actor,membership.id,p.requestId]),receiptId=h.slice(0,8)+'-'+h.slice(8,12)+'-5'+h.slice(13,16)+'-a'+h.slice(17,20)+'-'+h.slice(20,32);
+    const [prior]=await tx.select().from(items).where(and(...scope(tenant,multiKind),eq(items.id,receiptId))).limit(1);
+    if(prior){const saved=multiReceipts.safeParse(typeof prior.data.assets==='string'?JSON.parse(prior.data.assets):null);if(prior.createdByUserId!==actor||prior.status!=='recorded'||prior.data.commandDigest!==commandDigest||!saved.success||hash(saved.data)!==prior.data.receiptDigest)throw new Rejected(409,'This batch does not match the original intake.');return {created:false,assets:saved.data};}
+    if(recover)throw new Rejected(404,'Original intake not found.');
+    for(const row of rows){
+     const [unit]=await tx.select().from(items).where(and(...scope(tenant,'industry_v1:unit'),eq(items.id,String(row.data.unitId)),eq(items.version,row.unitVersion),eq(items.status,'active'))).limit(1);
+     if(!unit)throw new Rejected(409,'A reviewed property location changed. No assets registered.');
+     const [existing]=await tx.select({id:items.id}).from(items).where(and(...scope(tenant,assetKind),sql`lower(${items.data}->>'assetTag')=lower(${String(row.data.assetTag)})`)).limit(1);
+     if(existing)throw new Rejected(409,'An asset tag already exists. No assets registered.');
+    }
+    const registered=[];
+    for(const row of rows){
+     const [saved]=await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:slug,itemType:assetKind,title:row.title,status:'active',data:row.data}).returning();
+     await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:slug+'_industry_created',entityType:assetKind,entityId:saved.id,metadata:{moduleSlug:slug,status:saved.status}});
+     registered.push({id:saved.id,assetTag:String(saved.data.assetTag),version:saved.version,unitId:String(saved.data.unitId),unitVersion:row.unitVersion,locationKind:String(saved.data.locationKind)});
+    }
+    const assets=multiReceipts.parse(registered);
+    await tx.insert(items).values({id:receiptId,tenantId:tenant,createdByUserId:actor,moduleSlug:slug,itemType:multiKind,title:'Reviewed multi-location physical asset intake',status:'recorded',data:{commandDigest,receiptDigest:hash(assets),assets:JSON.stringify(assets)}});
+    return {created:true,assets};
+   });
+   return reply.code(result.created?201:200).send({requestId:p.requestId,assets:result.assets});
+  }catch(error){if(error instanceof Rejected)return reply.code(error.status).send({error:error.message});if(error instanceof z.ZodError||error instanceof Error&&error.message.startsWith('PROPERTY_'))return reply.code(400).send({error:'Check the reviewed asset fields.'});return reply.code(503).send({error:'Exact multi-location asset intake could not be confirmed.'});}
+ });
  const inspectionInput=z.object({requestId:id,unitId:id,unitVersion:z.number().int().positive(),observationsConfirmed:z.literal(true),rows:z.array(z.object({assetId:id,assetVersion:z.number().int().positive(),condition:z.enum(['good','attention','out_of_service','unknown']),note:text(1000),work:z.object({title:text(160),description:text(2000),priority:z.enum(['urgent','standard','planned']),dueDate:z.string().regex(/^\d{4}-\d{2}-\d{2}$/)}).strict().nullable()}).strict()).min(2).max(20)}).strict();
  const observation=z.object({assetId:id,assetTag:text(64),beforeVersion:z.number().int().positive(),afterVersion:z.number().int().positive(),beforeCondition:text(24),beforeNote:z.string().nullable(),condition:text(24),note:text(1000),workId:id.nullable()}).strict();
  const observations=z.array(observation).min(2).max(20),inspectionKind='private_hoa_asset_inspection_batch_v1';

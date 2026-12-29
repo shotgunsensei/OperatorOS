@@ -76,6 +76,15 @@ test('signed manager registers and retires a verified shared-area asset after ac
     const imported=batchRace[0].json().assets;assert.deepEqual(imported.map((r:any)=>r.assetTag),['BATCH-01','BATCH-02']);
     const actual=(await call('GET','',manager)).json().records;assert.ok(imported.every((r:any)=>actual.some((saved:any)=>saved.id===r.id&&saved.kind==='property_asset'&&saved.data.unitId===area.id&&saved.version===1)));
     assert.equal((await call('POST','/asset-intake',manager,{...batch,rows:[batchRow,{...batchRow,assetTag:'BATCH-03'}]})).statusCode,409);
+    const multiLocationInventory={requestId:randomUUID(),sourceConfirmed:true,rows:[{...batchRow,assetTag:'MULTI-01',unitId:unit.id,unitVersion:unit.version,locationKind:'unit'},{...batchRow,assetTag:'MULTI-02',unitId:area.id,unitVersion:area.version,locationKind:'common_area'}]};
+    assert.equal((await call('POST','/asset-intake/multi-location',staff,multiLocationInventory)).statusCode,403);
+    assert.equal((await call('POST','/asset-intake/multi-location',manager,{...multiLocationInventory,rows:[multiLocationInventory.rows[0],{...multiLocationInventory.rows[1],unitVersion:99}]})).statusCode,409);
+    assert.ok(!(await call('GET','',manager)).json().records.some((r:any)=>r.data.assetTag==='MULTI-01'));
+    const multiLocationProof=await call('POST','/asset-intake/multi-location',manager,multiLocationInventory);assert.equal(multiLocationProof.statusCode,201,multiLocationProof.body);
+    assert.deepEqual((await call('POST','/asset-intake/multi-location/recover',manager,multiLocationInventory)).json(),multiLocationProof.json());
+    assert.equal((await call('POST','/asset-intake/multi-location',manager,{...multiLocationInventory,requestId:randomUUID()})).statusCode,409);
+    const multiLocationRecords=(await call('GET','',manager)).json().records;
+    for(const e of multiLocationInventory.rows){const r=multiLocationProof.json().assets.find((x:any)=>x.assetTag===e.assetTag);assert.equal(r.unitId,e.unitId);assert.equal(r.locationKind,e.locationKind);assert.equal(multiLocationRecords.find((x:any)=>x.id===r.id).data.unitId,e.unitId);}
     const correctedAsset=(await call('POST','',manager,{...payload,title:'Separate verified asset',data:{...payload.data,assetTag:'CORRECTION-01',serialNumber:null}})).json();
     const correction={expectedVersion:correctedAsset.version,data:{manufacturer:'Verified Maker',model:'Corrected model',serialNumber:'SYNTHETIC-NEW',installedOn:'2026-12-01'},propertyAssetCorrectionReason:'Verified original equipment label and installation record.'};
     assert.equal((await call('PATCH','/'+correctedAsset.id,staff,correction)).statusCode,404);

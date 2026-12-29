@@ -1081,7 +1081,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                   </div>
                 </section>}
               {canWrite&&['arrived','completed'].includes(row.status)&&row.data.workerQualificationId&&row.data.actualArrivedAt&&<PetActiveCareSupport key={tenantId+':care-support:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version} status={row.status} ready={ready&&!store.refreshRequired&&!store.error}/>}
-              {canWrite&&['arrived','completed'].includes(row.status)&&row.data.workerQualificationId&&row.data.actualArrivedAt&&<PetActiveCareTimeline key={tenantId+':care-timeline:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version} status={row.status} ready={ready&&!store.refreshRequired&&!store.error} allowCompletion={canOpenCareCompletion(row)} onOpenCompletion={()=>openCareCompletion(row)}/>}
+              {canWrite&&['arrived','completed'].includes(row.status)&&row.data.workerQualificationId&&row.data.actualArrivedAt&&<PetActiveCareTimeline key={tenantId+':care-timeline:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version} status={row.status} trainingVisit={row.data.serviceType==='training'} ready={ready&&!store.refreshRequired&&!store.error} allowCompletion={canOpenCareCompletion(row)} onOpenCompletion={()=>openCareCompletion(row)}/>}
               {canWrite&&row.status==='arrived'&&row.data.workerQualificationId&&row.data.actualArrivedAt&&
                 <PetVisitContactReveal key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version}
                   ready={ready&&!store.refreshRequired}/>}

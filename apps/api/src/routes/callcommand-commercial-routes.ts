@@ -3096,9 +3096,17 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
   });
 
   app.patch(`${base}/commercial/runtime-settings`, { preHandler: admins }, async (request, reply) => {
+    reply.header('Cache-Control','private, no-store');
     try {
       const value = body(request);
       const activationOnly = value.activationOnly === true;
+      const reviewedExistingLineActivation=value.reviewedExistingLineActivation===true;
+      const preserveRuntimePolicy=activationOnly||reviewedExistingLineActivation;
+      if(reviewedExistingLineActivation&&(activationOnly||value.realtimeEnabled!==true||value.confirmed!==true||
+         ![value.expectedChannelVersion,value.expectedProfileVersion,value.expectedFlowVersion].every(v=>Number.isSafeInteger(v)&&Number(v)>0)||
+         ['overflowPolicy','overflowForwardTargetId','defaultLeaseSeconds','maximumLeaseSeconds','activationSetupOrderId'].some(key=>Object.hasOwn(value,key)))){
+        throw new CallCommandCommercialError('Review the exact selected number and saved receptionist/workflow versions without altering organization-wide runtime policy.','CALLCOMMAND_EXISTING_ACTIVATION_REVIEW_INVALID',409);
+      }
       const activationSetupOrderId = activationOnly ? optionalId(value.activationSetupOrderId, 'activationSetupOrderId') : null;
       if (activationOnly && (value.realtimeEnabled !== true || !activationSetupOrderId ||
         ['overflowPolicy','overflowForwardTargetId','defaultLeaseSeconds','maximumLeaseSeconds'].some(key => Object.hasOwn(value,key)))) {
@@ -3161,10 +3169,15 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
         }
       }
       const saved = await db.transaction(async tx => {
+        if(reviewedExistingLineActivation){
+          const routeLock=await tx.execute(sql`SELECT pg_try_advisory_xact_lock(hashtextextended(${'callcommand-number-purchase:'+tenant(request)},0)) AS acquired`);
+          if(routeLock.rows[0]?.acquired!==true)throw new CallCommandCommercialError('Another phone number or routing change is in progress. Refresh and review before activating.','CALLCOMMAND_ROUTING_BUSY',409);
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-security-confirmation:'+tenant(request)},0))`);
+        }
         await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`callcommand-activation:${tenant(request)}`},0))`);
         if (realtimeEnabled && activationChannelId) {
           const ready = await tx.execute(sql`
-            SELECT c.id
+            SELECT c.id,c.version AS channel_version,p.version AS profile_version,f.active_version AS flow_version,f.id AS flow_id
             FROM callcommand_channels c
             JOIN callcommand_profiles p
               ON p.tenant_id=c.tenant_id AND p.id=c.profile_id AND p.product_mode='general'
@@ -3192,6 +3205,20 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
               409,
             );
           }
+          if(reviewedExistingLineActivation){
+            const current=ready.rows[0];
+            if(Number(current.channel_version)!==Number(value.expectedChannelVersion)||Number(current.profile_version)!==Number(value.expectedProfileVersion)||Number(current.flow_version)!==Number(value.expectedFlowVersion)||
+              !(await tx.execute(sql`SELECT 1 FROM callcommand_flow_versions WHERE tenant_id=${tenant(request)} AND flow_id=${current.flow_id} AND version=${current.flow_version} LIMIT 1`)).rows.length)
+              throw new CallCommandCommercialError('The selected number or its assigned receptionist/workflow changed. Review current settings.','CALLCOMMAND_ACTIVATION_REVIEW_CHANGED',409);
+            const policy=await tx.execute(sql`SELECT status,data FROM module_workflow_items WHERE tenant_id=${tenant(request)} AND module_slug='callcommand-security-confirmation-private'
+              AND item_type='security_confirmation_config_v1' AND deleted_at IS NULL AND data->>'channelId'=${activationChannelId} LIMIT 2 FOR SHARE`);
+            const data=policy.rows[0]?.data as Row|undefined;
+            if(policy.rows.length>1||policy.rows.length===1&&(policy.rows[0].status!=='recorded'||typeof data?.enabled!=='boolean'||
+                data.enabled===true&&(data.flowId!==current.flow_id||Number(data.flowVersion)!==Number(current.flow_version))))
+              throw new CallCommandCommercialError('Review the exact caller Security Confirmation policy before enabling this number.','CALLCOMMAND_ACTIVATION_CALLER_POLICY_REVIEW_REQUIRED',409);
+            if(data?.enabled===true&&!(await tx.execute(sql`SELECT id FROM module_workflow_items WHERE tenant_id=${tenant(request)} AND module_slug='callcommand-security-confirmation-private' AND item_type='security_confirmation_association_v1' AND status='active' AND deleted_at IS NULL LIMIT 1`)).rows.length)
+              throw new CallCommandCommercialError('There are no active caller identity associations for the enabled policy. Review Security Confirmation first.','CALLCOMMAND_ACTIVATION_CALLER_POLICY_REVIEW_REQUIRED',409);
+          }
           if (activationOnly) {
             const setup = await tx.execute(sql`
               SELECT o.id
@@ -3215,10 +3242,10 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
             ${maximumLeaseSeconds},${realtimeEnabled}
           )
           ON CONFLICT (tenant_id) DO UPDATE SET
-            overflow_policy=CASE WHEN ${activationOnly} THEN callcommand_tenant_runtime_settings.overflow_policy ELSE EXCLUDED.overflow_policy END,
-            overflow_forward_target_id=CASE WHEN ${activationOnly} THEN callcommand_tenant_runtime_settings.overflow_forward_target_id ELSE EXCLUDED.overflow_forward_target_id END,
-            default_lease_seconds=CASE WHEN ${activationOnly} THEN callcommand_tenant_runtime_settings.default_lease_seconds ELSE EXCLUDED.default_lease_seconds END,
-            maximum_lease_seconds=CASE WHEN ${activationOnly} THEN callcommand_tenant_runtime_settings.maximum_lease_seconds ELSE EXCLUDED.maximum_lease_seconds END,
+            overflow_policy=CASE WHEN ${preserveRuntimePolicy} THEN callcommand_tenant_runtime_settings.overflow_policy ELSE EXCLUDED.overflow_policy END,
+            overflow_forward_target_id=CASE WHEN ${preserveRuntimePolicy} THEN callcommand_tenant_runtime_settings.overflow_forward_target_id ELSE EXCLUDED.overflow_forward_target_id END,
+            default_lease_seconds=CASE WHEN ${preserveRuntimePolicy} THEN callcommand_tenant_runtime_settings.default_lease_seconds ELSE EXCLUDED.default_lease_seconds END,
+            maximum_lease_seconds=CASE WHEN ${preserveRuntimePolicy} THEN callcommand_tenant_runtime_settings.maximum_lease_seconds ELSE EXCLUDED.maximum_lease_seconds END,
             realtime_enabled=EXCLUDED.realtime_enabled,
             version=callcommand_tenant_runtime_settings.version+1,
             updated_at=NOW()

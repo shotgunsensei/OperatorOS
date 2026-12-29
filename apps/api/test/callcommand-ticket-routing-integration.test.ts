@@ -740,12 +740,17 @@ test('signed preferred published workflow route and reviewed external ticket que
     SELECT tenant_id,id,profile_id,${'c'.repeat(64)},'***0081','+15550000081','inbound','support','twilio',${manualSid},'completed',${'manual-review:'+manualSid},NOW(),'completed' FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${emptyLine} RETURNING id`)).rows[0].id);
   const manualPath='/failure-followup/'+manualCall+'/manual-native-intake';
   assert.equal((await call('GET',manualPath,200)).eligible,false);
+  assert.ok(!(await call('GET','/failure-followup/manual-intake-workday',200)).items.some((x:any)=>x.callId===manualCall));
   await db.execute(sql`INSERT INTO callcommand_ingestion_events(tenant_id,source,provider_event_id,payload_sha256,call_id,status,processed_at) VALUES(${tenant},'twilio',${manualSid+':incoming'},${'d'.repeat(64)},${manualCall},'processed',NOW())`);
   const manualReview=await call('GET',manualPath,200);assert.equal(manualReview.eligible,true);assert.equal(manualReview.destination,'techdeck');
+  const intakeQueue=await call('GET','/failure-followup/manual-intake-workday',200);
+  const queuedIntake=intakeQueue.items.find((x:any)=>x.callId===manualCall);assert.equal(queuedIntake.destination,'techdeck');assert.deepEqual(Object.keys(queuedIntake).sort(),['callId','createdAt','destination','lineName']);
+  assert.ok(!(await call('GET','/failure-followup/manual-intake-workday',200,undefined,foreign,foreign.currentTenantId)).items.some((x:any)=>x.callId===manualCall));
   const manualInput={sourceVersion:manualReview.sourceVersion,destination:'techdeck',routeDigest:manualReview.routeDigest,note:'Operator observed a service access issue requiring review.',priority:'high',confirmed:true,operationsOnlyApproved:false};
   await call('POST',manualPath,409,{...manualInput,routeDigest:'0'.repeat(64)});
   await call('POST',manualPath,404,manualInput,foreign,foreign.currentTenantId);
   const externalBeforeManual=await count();const manualSaved=await call('POST',manualPath,200,manualInput);
+  assert.ok(!(await call('GET','/failure-followup/manual-intake-workday',200)).items.some((x:any)=>x.callId===manualCall));
   assert.equal(manualSaved.receipt.destination,'techdeck');assert.equal(manualSaved.receipt.operatorReviewedOnly,true);assert.equal(manualSaved.receipt.externalDelivery,false);
   assert.deepEqual(await call('POST',manualPath,200,manualInput),manualSaved);await call('POST',manualPath,409,{...manualInput,note:'Changed note'});
   const manualNative=(await db.execute(sql`SELECT title,description,status FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${manualSaved.receipt.recordId}`)).rows[0];assert.equal(manualNative.title,'Operator-reviewed inbound call');assert.match(String(manualNative.description),/Operator-authored review/);assert.match(String(manualNative.description),/service access issue/);assert.equal(manualNative.status,'open');

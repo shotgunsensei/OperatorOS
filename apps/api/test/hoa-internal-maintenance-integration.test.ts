@@ -81,6 +81,19 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
   assert.deepEqual(check(await call(manager,'POST',internal+'/asset-condition-followup',conditionFollowupCommand),200).receipt,conditionFollowupProof);
   assert.deepEqual(check(await call(manager,'GET',internal+'/asset-condition-followup-receipts/'+conditionFollowupCommand.requestId),200).receipt,conditionFollowupProof);
   const [unchangedCondition]=await db.select().from(items).where(eq(items.id,conditionAsset.id));assert.equal(unchangedCondition.version,conditionAsset.version);
+  const unitImportInput={propertyName:'Synthetic association',unitCodes:['INTAKE-101','INTAKE-102','COMMON-ROOM']};
+  check(await call(staff,'POST',internal+'/unit-directory-intake-review',unitImportInput),404);
+  check(await call(portal,'POST',internal+'/unit-directory-intake-review',unitImportInput),403);
+  check(await call(manager,'POST',internal+'/unit-directory-intake-review',{...unitImportInput,unitCodes:['UNIT-01','INTAKE-101']}),409);
+  check(await call(manager,'POST',internal+'/unit-directory-intake-review',{...unitImportInput,unitCodes:['DUPLICATE','duplicate']}),409);
+  const unitImportReview=check(await call(manager,'POST',internal+'/unit-directory-intake-review',unitImportInput),200);
+  const unitImportCommand={...unitImportInput,requestId:randomUUID(),expectedDigest:unitImportReview.digest,verifiedLocationCodes:true};
+  check(await call(manager,'POST',internal+'/unit-directory-intake',{...unitImportCommand,expectedDigest:'0'.repeat(64)}),409);
+  const unitImportProof=check(await call(manager,'POST',internal+'/unit-directory-intake',unitImportCommand),201).receipt;
+  assert.equal(unitImportProof.units.length,3);assert.deepEqual(check(await call(manager,'POST',internal+'/unit-directory-intake',unitImportCommand),200).receipt,unitImportProof);
+  assert.deepEqual(check(await call(manager,'GET',internal+'/unit-directory-intake-receipts/'+unitImportCommand.requestId),200).receipt,unitImportProof);
+  check(await call(manager,'POST',internal+'/unit-directory-intake',{...unitImportCommand,requestId:randomUUID()}),409);
+  for(const u of unitImportProof.units){const [row]=await db.select().from(items).where(eq(items.id,u.unitId));assert.equal(row.itemType,'industry_v1:unit');assert.equal(row.status,'active');assert.deepEqual(row.data,{propertyName:unitImportInput.propertyName,unitCode:u.unitCode});}
   const planId=randomUUID();
   check(await call(manager,'PUT',root+'/preventive-maintenance/'+planId,{unitId:unit.id,assetLabel:'Synthetic latch',checkScope:'Observe and test fictional latch',firstDue:due,intervalDays:14}),201);
   const occurrence=root+'/preventive-work-orders/'+planId+'/occurrences/'+due;
