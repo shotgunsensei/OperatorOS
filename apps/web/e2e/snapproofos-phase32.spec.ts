@@ -179,6 +179,17 @@ test.describe('Phase 32 SnapProofOS field product contract',()=>{
     await expect(preview).toContainText(issue);
     await expect(preview.getByText(result.report.contentHash,{exact:true})).toBeVisible();
     await expect(preview.getByRole('button',{name:'Record exact report review decision'})).toHaveCount(0);
+    const handoff=preview.getByRole('region',{name:'Private delivery draft'});
+    await handoff.getByRole('button',{name:'Prepare internal handoff note'}).click();
+    await expect(handoff.getByLabel('Internal handoff draft')).toHaveValue(new RegExp(result.report.contentHash));
+    await expect(handoff.getByRole('button',{name:'Prepare customer cover note'})).toHaveCount(0);
+    const saveDraft=handoff.getByRole('button',{name:'Download private text draft'});
+    await expect(saveDraft).toBeDisabled();
+    await handoff.getByLabel('I checked this draft and will verify any recipient and accompanying file separately.').check();
+    const [draftDownload]=await Promise.all([page.waitForEvent('download'),saveDraft.click()]);
+    expect(draftDownload.suggestedFilename()).toBe('snapproof-'+result.report.id+'-r'+result.report.version+'-internal-draft.txt');
+    await expect(preview.getByRole('status')).toContainText('No message, attachment or report was sent.');
+
     const [submitted]=await Promise.all([page.waitForResponse(res=>res.request().method()==='POST'&&new URL(res.url()).pathname.endsWith('/reports/'+result.report.id+'/submit')),current.getByRole('button',{name:'Submit for review',exact:true}).click()]);
     expect(submitted.status()).toBe(200);
     await expect(current.getByText('Report submitted for review', {exact:false})).toBeVisible();
