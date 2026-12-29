@@ -729,9 +729,19 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
     reply.header('Cache-Control','private, no-store');
     const parsed=z.object({line:z.string().uuid().optional(),direction:z.enum(['inbound','outbound']).optional(),
       outcome:z.enum(['failed','completed','unfinished']).optional(),search:z.string().trim().max(100).optional(),after:z.string().uuid().optional(),
-      from:z.string().datetime({precision:3}).optional(),before:z.string().datetime({precision:3}).optional()}).strict().safeParse(request.query);
-    if(!parsed.success||parsed.data.from&&parsed.data.before&&Date.parse(parsed.data.before)<=Date.parse(parsed.data.from))return reply.code(400).send({error:'Invalid call history filters or time range.'});
+      from:z.string().datetime({precision:3}).optional(),before:z.string().datetime({precision:3}).optional(),association:z.string().uuid().optional(),associationRevision:z.coerce.number().int().min(1).max(2147483646).optional()}).strict().safeParse(request.query);
+    if(!parsed.success||Boolean(parsed.data.association)!==Boolean(parsed.data.associationRevision)||parsed.data.association&&parsed.data.direction==='outbound'||parsed.data.from&&parsed.data.before&&Date.parse(parsed.data.before)<=Date.parse(parsed.data.from))return reply.code(400).send({error:'Invalid call history filters or time range.'});
     const q=parsed.data,tenantId=tenant(request);
+    if(q.association){
+      // A directory link is a special current-association read, not a free
+      // text caller identity search or authority to retrieve historical PII.
+      const authority=request as unknown as {tenantContext:{role:string;viaPlatformRole?:boolean};authTokenFingerprint?:string};
+      if(authority.tenantContext.viaPlatformRole||!authority.authTokenFingerprint||!['owner','admin'].includes(authority.tenantContext.role))return reply.code(403).send({error:'An organization administrator must review the current caller association.'});
+      const current=await db.execute(sql`SELECT id FROM module_workflow_items WHERE tenant_id=${tenantId} AND id=${q.association}
+        AND module_slug='callcommand-security-confirmation-private' AND item_type='security_confirmation_association_v1' AND version=${q.associationRevision}
+        AND status='active' AND deleted_at IS NULL LIMIT 1`);
+      if(!current.rows.length)return reply.code(404).send({error:'Current caller association unavailable. Review the active caller directory again.'});
+    }
     // Restrict the source to actual general-mode provider records before search and pagination.
     // The client receives just list fields; transcript, raw phone, provider SID and credentials are never selected.
     const result=await db.execute(sql`WITH facts AS (
@@ -744,6 +754,17 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
       AND (${q.direction??null}::text IS NULL OR c.direction=${q.direction??null})
       AND (${q.from??null}::timestamptz IS NULL OR c.created_at >= (${q.from??null}::timestamptz AT TIME ZONE 'UTC'))
       AND (${q.before??null}::timestamptz IS NULL OR c.created_at < (${q.before??null}::timestamptz AT TIME ZONE 'UTC'))
+      ${q.association?sql`AND c.direction='inbound' AND EXISTS(
+        SELECT 1 FROM module_workflow_items s JOIN module_workflow_items a ON a.tenant_id=s.tenant_id AND a.id=s.data->>'associationId'
+          AND a.module_slug='callcommand-security-confirmation-private' AND a.item_type='security_confirmation_association_v1' AND a.status='active' AND a.deleted_at IS NULL
+          AND a.version::text=s.data->>'associationVersion'
+        WHERE s.tenant_id=c.tenant_id AND s.module_slug='callcommand-security-confirmation-private' AND s.item_type='security_confirmation_session_v1'
+          AND s.status='recorded' AND s.deleted_at IS NULL AND s.data->>'callId'=c.id AND s.data->>'channelId'=c.channel_id AND s.data->>'providerSid'=c.provider_call_sid
+          AND s.data->>'outcome'='code_matched' AND a.id=${q.association} AND a.version=${q.associationRevision}
+          AND EXISTS(SELECT 1 FROM callcommand_ingestion_events e WHERE e.tenant_id=c.tenant_id AND e.call_id=c.id AND e.source='twilio' AND e.provider_event_id=c.provider_call_sid||':incoming' AND e.status='processed')
+          AND (SELECT count(*) FROM module_workflow_items other WHERE other.tenant_id=s.tenant_id AND other.module_slug='callcommand-security-confirmation-private'
+            AND other.item_type='security_confirmation_session_v1' AND other.deleted_at IS NULL AND other.data->>'callId'=c.id)=1
+      )`:sql``}
     ), eligible AS (
       SELECT * FROM facts WHERE
       (${q.outcome??null}::text IS NULL OR CASE ${q.outcome??null}::text WHEN 'failed' THEN status IN ('failed','blocked','canceled') OR realtime_status='failed'
@@ -756,7 +777,7 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
       ORDER BY created_at DESC,id DESC LIMIT 51)
     SELECT * FROM page ORDER BY created_at DESC,id DESC`);
     const page=result.rows.slice(0,50).map(row=>camel(row as Row));
-    return {calls:page,nextCursor:result.rows.length>50?page.at(-1)?.id??null:null};
+    return {calls:page,nextCursor:result.rows.length>50?page.at(-1)?.id??null:null,...(q.association?{associationScope:{id:q.association,revision:q.associationRevision}}:{})};
   });
   app.get(`${base}/workspace`, { preHandler: reads }, async request => {
     const tenantId = tenant(request); const modId = await moduleId();

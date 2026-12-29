@@ -787,12 +787,21 @@ test('signed preferred published workflow route and reviewed external ticket que
   const matchedPath='/failure-followup/'+matchedCall+'/manual-native-intake',matchedView=await call('GET',matchedPath,200);
   assert.equal(matchedView.matchedIdentity.name,'Synthetic verified person');assert.equal(matchedView.matchedIdentity.email,'verified@example.invalid');assert.match(matchedView.matchedIdentity.digest,/^[a-f0-9]{64}$/);
   assert.deepEqual(Object.keys(matchedView.matchedIdentity).sort(),['company','digest','email','name']);
+  const matchedHistoryPath='/call-history?association='+matchedAssociation.id+'&associationRevision='+matchedAssociation.version+'&line='+emptyLine;
+  const matchedHistory=await call('GET',matchedHistoryPath,200);
+  assert.deepEqual(matchedHistory.associationScope,{id:matchedAssociation.id,revision:matchedAssociation.version});
+  assert.deepEqual(matchedHistory.calls.map((x:any)=>x.id),[matchedCall]);
+  assert.doesNotMatch(JSON.stringify(matchedHistory),/codeDigest|providerSid|associationVersion|phoneE164/);
+  await call('GET',matchedHistoryPath,403,undefined,staff);await call('GET',matchedHistoryPath,404,undefined,foreign,foreign.currentTenantId);
+
   const matchedInput={sourceVersion:matchedView.sourceVersion,destination:matchedView.destination,routeDigest:matchedView.routeDigest,note:'Reviewed synthetic support request',priority:'high',confirmed:true,operationsOnlyApproved:false,matchedIdentityDigest:matchedView.matchedIdentity.digest};
   await call('POST',matchedPath,409,{...matchedInput,matchedIdentityDigest:'0'.repeat(64)});
   const matchedSaved=await call('POST',matchedPath,200,matchedInput);assert.equal(matchedSaved.receipt.matchedIdentityIncluded,true);assert.equal(matchedSaved.matchedIdentity,null);
   const matchedDescription=(await db.execute(sql`SELECT description FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${matchedSaved.receipt.recordId}`)).rows[0].description;
   assert.match(String(matchedDescription),/code matched for support routing \(not account authentication\)/);assert.match(String(matchedDescription),/Synthetic verified company/);assert.match(String(matchedDescription),/verified@example\.invalid/);
   await db.update(moduleWorkflowItems).set({version:matchedAssociation.version+1}).where(eq(moduleWorkflowItems.id,matchedAssociation.id));
+  await call('GET',matchedHistoryPath,404);
+  assert.ok((await call('GET','/call-history?line='+emptyLine,200)).calls.some((x:any)=>x.id===matchedCall));
   assert.deepEqual(await call('POST',matchedPath,200,matchedInput),matchedSaved);
   assert.equal(await count(),externalBeforeManual);
   // Original human-created native work enters the existing resolution workday.
