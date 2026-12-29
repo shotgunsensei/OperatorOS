@@ -11,6 +11,17 @@ type Command={action:'acknowledge';expectedVersion:number}|{action:'report_block
 const base='/api/modules/permit-warranty';
 const field={minHeight:44,width:'100%',boxSizing:'border-box' as const};
 const blockLabels:Record<string,string>={access_unavailable:'Access unavailable',materials_required:'Materials required',unsafe_to_continue:'Unsafe to continue',prior_work_incomplete:'Prior work incomplete'};
+const blockerQuestions:Record<string,string>={access_unavailable:'Which entrance or area cannot be accessed, and what access issue did you actually observe? Do not enter access codes.',materials_required:'Which item and actual quantity are missing, damaged or unsuitable?',unsafe_to_continue:'What did you actually observe, and where did work stop? Do not re-enter an unsafe area to collect evidence.',prior_work_incomplete:'Which prerequisite task or area is still incomplete, and what did you actually observe?'};
+function FieldBlockerEntry({disabled,onSubmit}:{disabled:boolean;onSubmit:(e:FormEvent<HTMLFormElement>)=>void}){
+ const [code,setCode]=useState(''),[reason,setReason]=useState('');
+ return <form onSubmit={onSubmit} style={{display:'grid',gap:space.xs,minWidth:0}}>
+  <strong>Choose the actual obstruction</strong><div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,135px),1fr))',gap:space.xs}}>{Object.entries(blockLabels).map(([value,label])=><button key={value} type="button" aria-pressed={code===value} style={{...(code===value?buttonStyles.primary:buttonStyles.secondary),minHeight:52,whiteSpace:'normal'}} disabled={disabled} onClick={()=>setCode(value)}>{label}</button>)}</div>
+  <label>Field blocker reason<select name="code" required style={field} value={code} onChange={e=>setCode(e.target.value)} disabled={disabled}><option value="">Choose actual reason</option>{Object.entries(blockLabels).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
+  {code&&<p role="note">{blockerQuestions[code]}</p>}
+  <label>Actual field observation<textarea name="reason" minLength={6} maxLength={300} required style={field} value={reason} disabled={disabled} onChange={e=>setReason(e.target.value)}/></label><small>{reason.length}/300 characters. This records the actual obstruction for manager follow-up; it does not resolve it or assign a replacement worker.</small>
+  <button type="submit" style={buttonStyles.primary} disabled={disabled||!code||reason.trim().length<6}>Save actual field blocker</button>
+ </form>;
+}
 const show=(date:string|null)=>date?new Date(date).toLocaleString(undefined,{dateStyle:'short',timeStyle:'short'}):'Time not verified';
 type Focus={id:string;projectId:string;milestoneId:string;version:number;milestoneVersion:number};
 export function ConstructionPersonalCrewWork({tenantId,canWrite,openJob,focus,onWorkPending}:{tenantId:string;canWrite:boolean;openJob:(project:string,milestone:string)=>void;focus?:Focus;onWorkPending?:(pending:boolean)=>void}){
@@ -25,7 +36,7 @@ export function ConstructionPersonalCrewWork({tenantId,canWrite,openJob,focus,on
   if(signal.aborted||getActiveTenantId()!==tenantId||body&&!write.current)throw Error('Organization or write access changed. Reopen the crew desk.');
   const response=await fetch(base+url,{signal,method:body?'PATCH':'GET',cache:'no-store',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Tenant-Id':tenantId},...(body?{body:JSON.stringify(body)}:{})});
   const result=await response.json();if(signal.aborted||getActiveTenantId()!==tenantId)throw Error('Organization changed. Reopen the crew desk.');
-  if(!response.ok)throw Error(result.error??'The exact crew action was refused.');if(focus&&!response.headers.get('cache-control')?.includes('no-store'))throw Error('Exact private crew response could not be verified.');return result as T;
+  if(!response.ok)throw Error(result.error??'The exact crew action was refused.');if(!response.headers.get('cache-control')?.includes('no-store'))throw Error('Exact private crew response could not be verified.');return result as T;
  }
  async function load(signal:AbortSignal,version=focusVersion.current,milestoneVersion=focusMilestoneVersion.current){const r=await request<{assignments:Work[];truncated:boolean}>(signal,'/my-crew-work');if(!Array.isArray(r.assignments)||r.assignments.length>200||typeof r.truncated!=='boolean'||r.assignments.some(w=>!w.id||!w.projectId||!w.milestoneId||!Number.isInteger(w.version)||!Number.isInteger(w.milestoneVersion)))throw Error('The current assigned field work could not be verified.');
   const rows=focus?r.assignments.filter(w=>w.id===focus.id&&w.projectId===focus.projectId&&w.milestoneId===focus.milestoneId&&w.version===version&&w.milestoneVersion===milestoneVersion):r.assignments;
@@ -45,7 +56,8 @@ export function ConstructionPersonalCrewWork({tenantId,canWrite,openJob,focus,on
  }
  function act(r:Work,command:Command){void run(async signal=>{
   if(!write.current||pending||(command.action==='acknowledge'?!r.canAcknowledge:!r.canReportBlocker))return;
-  if(focus){const [fresh]=await load(signal,r.version,r.milestoneVersion);if(!write.current||(command.action==='acknowledge'?!fresh.canAcknowledge:!fresh.canReportBlocker))throw Error('The current exact crew action is no longer available.');setPending({row:r,command});}
+  const current=await load(signal,r.version,r.milestoneVersion),fresh=current.find(w=>w.id===r.id&&w.projectId===r.projectId&&w.milestoneId===r.milestoneId&&w.version===r.version&&w.milestoneVersion===r.milestoneVersion);
+  if(!fresh||!write.current||(command.action==='acknowledge'?!fresh.canAcknowledge:!fresh.canReportBlocker))throw Error('The current exact crew action is no longer available. Refresh the assignment before entering new work.');setPending({row:r,command});
   let failure:unknown;try{await request(signal,path(r),command);}catch(e){failure=e;}
   await verify(signal,r,command,failure);
  });}
@@ -68,8 +80,7 @@ export function ConstructionPersonalCrewWork({tenantId,canWrite,openJob,focus,on
     {r.fieldBlockReason&&<p>Field blocker: {blockLabels[r.fieldBlockCode??'']??'Recorded blocker'} - {r.fieldBlockReason}</p>}
     <button type="button" style={buttonStyles.secondary} disabled={busy||!!pending||handoffPending||visitPending||logisticsPending||!!focus&&!!selected} onClick={()=>openJob(r.projectId,r.milestoneId)}>Open native crew milestone</button>
     {canWrite&&r.canAcknowledge&&<button type="button" style={buttonStyles.primary} disabled={busy||!!pending||handoffPending||visitPending||logisticsPending} onClick={()=>act(r,{action:'acknowledge',expectedVersion:r.version})}>Acknowledge this exact visit</button>}
-    {canWrite&&r.canReportBlocker&&<><button type="button" style={buttonStyles.secondary} disabled={busy||!!pending||handoffPending||visitPending||logisticsPending} onClick={()=>setSelected(v=>v===r.id?undefined:r.id)}>Report an actual field blocker</button>{selected===r.id&&!pending&&<form onSubmit={e=>block(e,r)} style={{display:'grid',gap:space.xs}}>
-      <label>Field blocker reason<select name="code" required style={field}><option value="">Choose actual reason</option>{Object.entries(blockLabels).map(([code,label])=><option key={code} value={code}>{label}</option>)}</select></label><label>Actual field observation<textarea name="reason" minLength={6} maxLength={300} required style={field}/></label><button type="submit" style={buttonStyles.primary} disabled={busy||!!pending||handoffPending||visitPending||logisticsPending}>Save actual field blocker</button></form>}</>}
+    {canWrite&&r.canReportBlocker&&<><button type="button" style={buttonStyles.secondary} disabled={busy||!!pending||handoffPending||visitPending||logisticsPending} onClick={()=>setSelected(v=>v===r.id?undefined:r.id)}>Report an actual field blocker</button>{selected===r.id&&!pending&&<FieldBlockerEntry disabled={busy||!!pending||handoffPending||visitPending||logisticsPending} onSubmit={e=>block(e,r)}/>}</>}
     {['scheduled','acknowledged','field_blocked'].includes(r.status)&&<ConstructionSiteLogistics tenantId={tenantId} projectId={r.projectId} appointmentId={r.id} milestoneId={r.milestoneId} appointmentVersion={r.version} milestoneVersion={r.milestoneVersion} canWrite={canWrite} disabled={busy||!!pending||!!selected||handoffPending||visitPending} onWorkPending={focus?setLogisticsPending:undefined}/>}
     {['acknowledged','field_blocked'].includes(r.status)&&<ConstructionCrewVisitObservation tenantId={tenantId} projectId={r.projectId} appointmentId={r.id} milestoneId={r.milestoneId} appointmentVersion={r.version} milestoneVersion={r.milestoneVersion} canWrite={canWrite} disabled={busy||!!pending||!!selected||handoffPending||logisticsPending} onWorkPending={focus?setVisitPending:undefined}/>}
     {r.canOpenHandoff&&<ConstructionCrewCompletionHandoff tenantId={tenantId} path={base+path(r)+'/completion-handoff'} appointmentId={r.id} appointmentVersion={r.version} milestoneVersion={r.milestoneVersion} milestoneId={r.milestoneId} disabled={busy||!canWrite||!!pending||!!selected||visitPending||logisticsPending} onWorkPending={focus?setHandoffPending:undefined}/>}
