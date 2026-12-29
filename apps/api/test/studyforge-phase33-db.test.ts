@@ -210,6 +210,15 @@ test('quiz, flashcard, and plan sessions persist review/history exactly once', a
   const quizReplay = await app.inject({ method: 'POST', url: `/v1/modules/studyforge-ai/study-sets/${setId}/quiz-attempts`, headers: headers(ownerA, ownerA.currentTenantId), payload: quizPayload });
   assert.equal(quizReplay.statusCode, 200, quizReplay.body);
   assert.equal(quizReplay.json().replayed, true);
+  const receiptUrl=`/v1/modules/studyforge-ai/study-sets/${setId}/quiz-attempts/receipt?idempotencyKey=${quizPayload.idempotencyKey}`;
+  const quizReceipt=await app.inject({method:'GET',url:receiptUrl,headers:headers(ownerA,ownerA.currentTenantId)});
+  assert.equal(quizReceipt.statusCode,200,quizReceipt.body);assert.equal(quizReceipt.headers['cache-control'],'no-store');
+  assert.equal(quizReceipt.json().studySetId,setId);assert.equal(quizReceipt.json().attempt.id,quiz.json().attempt.id);
+  assert.deepEqual(quizReceipt.json().attempt.reviewJson,quiz.json().attempt.reviewJson);
+  assert.equal((await app.inject({method:'GET',url:receiptUrl.replace(quizPayload.idempotencyKey,'phase33-quiz-receipt-absent'),headers:headers(ownerA,ownerA.currentTenantId)})).statusCode,404);
+  assert.equal((await app.inject({method:'GET',url:receiptUrl,headers:headers(viewer,ownerA.currentTenantId)})).statusCode,404);
+  assert.equal((await app.inject({method:'GET',url:receiptUrl,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
+
 
   const started = await app.inject({ method: 'POST', url: `/v1/modules/studyforge-ai/study-sets/${setId}/flashcard-sessions`, headers: headers(ownerA, ownerA.currentTenantId), payload: { idempotencyKey: 'phase33-flash-session-0001' } });
   assert.equal(started.statusCode, 201, started.body);
