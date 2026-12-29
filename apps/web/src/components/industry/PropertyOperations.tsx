@@ -183,7 +183,7 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder,in
         }}>Review due and overdue work</button>}
     </header>
     <nav aria-label="Property work areas" style={cluster}>{modes.filter(x=>!['Successor handoff','Assets'].includes(x)||ops.canManage).map(x=><button type="button" key={x} aria-pressed={mode===x} style={mode===x?buttonStyles.primary:buttonStyles.secondary} onClick={()=>{setDueTarget(null);setMode(x);setFormError('')}}>{x}</button>)}<button type="button" style={buttonStyles.secondary} disabled={ops.loading||ops.working} onClick={()=>void ops.reload()}>Refresh records</button></nav>
-    {!ops.loading&&!ops.error&&ops.canManage&&mode==='Successor handoff'&&<PropertyHandoff key={tenantId} ops={ops} canEdit={canEdit} today={today} onReview={openOrder}/>}
+    {!ops.loading&&!ops.error&&ops.canManage&&mode==='Successor handoff'&&<PropertyHandoff key={'property-handoff:'+tenantId} ops={ops} canEdit={canEdit} today={today} onReview={openOrder}/>}
     {ops.loading&&<p role="status">Loading property records.</p>}
     {handoffError&&<p role="alert">The exact linked work order is no longer available in this workspace.</p>}
     {ops.error&&<p role="alert">{ops.error}</p>}
@@ -351,7 +351,7 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder,in
         <button disabled={!canEdit} style={buttonStyles.primary}>Save unit</button>
       </form>}
     </div>}
-    {!ops.loading&&!ops.error&&ops.canManage&&mode==='Assets'&&<PropertyAssetRegister key={tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit} onOpenOrder={openAssetOrder}/>}
+    {!ops.loading&&!ops.error&&ops.canManage&&mode==='Assets'&&<PropertyAssetRegister key={'property-asset-register:'+tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit} onOpenOrder={openAssetOrder}/>}
     {!ops.loading&&!ops.error&&mode==='Accepted history'&&<section style={panel} aria-label="Accepted maintenance history"><h2 style={{margin:0}}>Accepted work</h2>
       {!history.length&&<p>No work orders have been accepted.</p>}
       {history.map(r=><article key={r.id} id={'property-accepted-work-'+r.id} tabIndex={-1} style={panel}><strong>{r.title}</strong><span>{unitLabel(r.data.unitId)} · {String(r.data.assignee)} · scheduled {String(r.data.scheduledDate)}</span>{assetReference(r)}<span>Resolution: {String(r.data.resolution)}</span><span>Acceptance note: {String(r.data.reviewNote)}</span>{preventiveOrigin(r)}{canWrite&&activeUnits.filter(unit=>unit.id===r.data.unitId).map(unit=><PropertyInternalMaintenance key={r.id+':'+r.version+':'+unit.version} unit={unit} work={r} canManage={ops.canManage} disabled={!canEdit} onChanged={()=>ops.reload()}/>)}{canWrite&&ops.canManage&&activeUnits.filter(unit=>unit.id===r.data.unitId).map(unit=><PropertyNativeVendorCloseout key={'vendor:'+r.id+':'+r.version+':'+unit.version} unit={unit} work={r} disabled={!canEdit} onChanged={()=>ops.reload()}/>)}</article>)}

@@ -355,10 +355,10 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
           {showTemplates ? 'Hide saved templates' : 'Saved templates'}
         </button>
       </div>
-      {canWrite&&canManage&&<ChurchCampusSchedule key={tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error}
+      {canWrite&&canManage&&<ChurchCampusSchedule key={'campus-schedule:'+tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error}
         create={create} update={update} run={handle} onClosure={reload} onCreated={id=>{setServiceLocation('');setServiceId(id);setMode('all');reload();}}/>}
       {canWrite&&canManage&&<ChurchFutureRoleRelease key={'release:'+tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error} reload={reload}/>}
-      {canWrite&&canManage&&<ChurchCoverageReconciliation key={tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error} reload={reload} onOpen={id=>{setServiceLocation('');setServiceId(id);setMode('all');}}/>}
+      {canWrite&&canManage&&<ChurchCoverageReconciliation key={'coverage-reconciliation:'+tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error} reload={reload} onOpen={id=>{setServiceLocation('');setServiceId(id);setMode('all');}}/>}
       {showTemplates && <section aria-label="Saved service templates" style={{ ...pane, overflowWrap:'anywhere' }}>
         <h3>Saved service templates</h3>
         <p>Reuse a service name, local start and location. Each plan gets its own date, handoff, volunteers and cues.</p>
@@ -454,7 +454,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
           setServiceLocation('');setMode('upcoming');setServiceId(target.serviceId);setReplacementJump(null);setBlockerJump(null);
           setRoleWorklist({tenantId,serviceId:target.serviceId,mode:'all'});
         }}/>}
-      {canWrite&&canManage&&<ChurchServiceFollowupQueue key={tenantId} tenantId={tenantId} disabled={disabled||!!error}/>}
+      {canWrite&&canManage&&<ChurchServiceFollowupQueue key={'service-followup-queue:'+tenantId} tenantId={tenantId} disabled={disabled||!!error}/>}
       <div style={tiles}>
         <section style={pane} aria-label="Service schedule">
           <h3>Service schedule</h3>
