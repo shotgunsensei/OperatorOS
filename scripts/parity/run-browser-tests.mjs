@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BUILD_ROOT, REPOSITORY_ROOT } from './lib/compiler.mjs';
 import {
@@ -70,6 +70,7 @@ const browserEnv = {
   OUTCALL_URL: 'https://outcall.operatoros.net',
 };
 assertLocalBrowserTestEnvironment(browserEnv, { requireExactHosts: true });
+delete browserEnv.OPERATOROS_BROWSER_AUDIT_LANE;
 // Ignore caller-supplied quick-pick proof and tenant switches. Only the
 // fresh selected tenant created in the guarded suite below can write badges.
 delete browserEnv.OPERATOROS_FOOD_QUICK_PICK_WRITES_TENANT_ID;
@@ -170,6 +171,9 @@ const runtimeEnv = {
 let runtime;
 let proxy;
 let exitCode = 0;
+const focusedOutCallPattern = process.env.PARITY_BROWSER_GREP?.trim();
+const outcallCaseTitle = 'e2e/phase50-outcall-routes.spec.ts Phase 50 OutCall route application owner routes, verified-self test-adapter journey, history, and accessibility pass';
+const runOutCallTestAdapter = ['all','e2e'].includes(suite) && (!focusedOutCallPattern || new RegExp(focusedOutCallPattern).test(outcallCaseTitle));
 try {
   runtime = spawnLogged(process.execPath, ['scripts/start-unified-runtime.mjs'], {
     cwd: REPOSITORY_ROOT,
@@ -279,7 +283,8 @@ try {
       'e2e/tradeflow-revenue-records.spec.ts',
       'e2e/faultline-mission-desk-component.spec.ts',
       'e2e/studyforge-learning-desk-component.spec.ts',
-      'e2e/phase50-outcall-routes.spec.ts',
+      // This test requires the isolated test-only provider adapter; it runs
+      // once after the production-artifact runtime shuts down below.
       'e2e/pet-migration-review-component.spec.ts',
       'e2e/pet-invoice-evidence-sources.spec.ts',
       'e2e/pet-class-readiness-lifetime.spec.ts',
@@ -694,6 +699,11 @@ try {
       env: { ...runtimeEnv, OPERATOROS_FULL_BROWSER_GATE: requireFullBrowserAudit ? '1' : '0' },
     });
     exitCode = browserResult.status;
+    if (focusedPattern && runOutCallTestAdapter && exitCode !== 0 &&
+      /No tests found/u.test(browserResult.stdout + browserResult.stderr) && !/\d+ failed/u.test(browserResult.stdout + browserResult.stderr)) {
+      // The requested test belongs exclusively to the isolated adapter lane.
+      exitCode = 0;
+    }
     if (requireFullBrowserAudit && exitCode === 0) {
       const audit = JSON.parse(readFileSync(auditPath, 'utf8'));
       const selected = audit.primary?.selected;
@@ -793,6 +803,40 @@ try {
   if (failed.length > 0) {
     for (const result of failed) console.error(result.reason instanceof Error ? result.reason.message : String(result.reason));
     if (exitCode === 0) exitCode = 1;
+  }
+}
+// OutCall's self-verification fixture deliberately refuses the synthetic
+// adapter under production APP_ENV or NODE_ENV. Keep that guard intact and
+// run the mandatory unchanged exact-host case once in the separate disposable
+// test API runtime. Never enable it in the production-artifact process.
+if (runOutCallTestAdapter && exitCode === 0) {
+  const outcallAuditPath = join(BUILD_ROOT, 'playwright-outcall-test-adapter-audit.json');
+  rmSync(outcallAuditPath, { force: true });
+  const result = await runCaptured(process.execPath, ['scripts/phase50-business-operations-browser.mjs'], {
+    cwd: REPOSITORY_ROOT,
+    env: { ...browserEnv, PHASE50_BROWSER_SPEC: 'outcall', PHASE50_SKIP_BUILD: '1',
+      OPERATOROS_BROWSER_AUDIT_LANE: 'outcall-test-adapter', OPERATOROS_FULL_BROWSER_GATE: '1' },
+  });
+  exitCode = result.status;
+  if (exitCode === 0) {
+    const outcallAudit = JSON.parse(readFileSync(outcallAuditPath, 'utf8'));
+    if (outcallAudit.schemaVersion !== 1 || !Array.isArray(outcallAudit.skipped) || outcallAudit.skipped.length !== 0 ||
+        outcallAudit.primary?.selected !== 1 || outcallAudit.primary?.firstPass !== 1) {
+      throw new Error('Required isolated OutCall browser case did not pass exactly once');
+    }
+    if (suite === 'all' && !focusedOutCallPattern) {
+      const auditPath = join(BUILD_ROOT, 'playwright-skip-audit.json');
+      const production = JSON.parse(readFileSync(auditPath, 'utf8'));
+      if (production.schemaVersion !== 1 || !Array.isArray(production.skipped) || production.skipped.length !== 0 ||
+          !Number.isSafeInteger(production.primary?.selected) || production.primary.selected < 1 ||
+          production.primary.selected !== production.primary.firstPass) throw new Error('Production browser inventory is incomplete');
+      writeFileSync(join(BUILD_ROOT, 'playwright-production-skip-audit.json'), JSON.stringify(production, null, 2)+'\n');
+      // Preserve the exact primary total while explicitly identifying the
+      // different runtime boundaries and separate original audit records.
+      writeFileSync(auditPath, JSON.stringify({...production, primary:{
+        selected:production.primary.selected+1, firstPass:production.primary.firstPass+1},
+        partitions:{production:production.primary,outcallTestAdapter:outcallAudit.primary}}, null, 2)+'\n');
+    }
   }
 }
 // Restart the exact runtime after the ordinary suite, but also use a fresh
