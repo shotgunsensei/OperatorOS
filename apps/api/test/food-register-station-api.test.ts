@@ -2990,7 +2990,9 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       const saved=check(await call('PUT',path,manager,input),201);
       const view=check(await call('GET',base,manager),200);assert.deepEqual(view.quote,frozen);assert.deepEqual(view.withdrawal,saved);assert.equal(view.prepBrief,null);
       assert.equal(view.witnessedAcceptanceAvailable,undefined);assert.equal(view.costPlanAvailable,undefined);assert.equal(view.depositPlanAvailable,undefined);
-      for(const route of ['prep-readiness','deposit-plan','estimated-costs','internal-dispatch',...(cateringRead.witnessedAcceptanceAvailable?['witnessed-acceptance']:[])])check(await call('GET',quoteBase+'/'+route,manager),404);
+      for(const route of ['prep-readiness','deposit-plan','estimated-costs','internal-dispatch'])check(await call('GET',quoteBase+'/'+route,manager),404);
+      const witnessRoute=await call('GET',quoteBase+'/witnessed-acceptance',manager);
+      if(cateringRead.witnessedAcceptanceAvailable)check(witnessRoute,404);else assert.equal(witnessRoute.statusCode,404); // optional pilot route deliberately absent
       check(await call('PUT',quoteBase+'/prep-readiness/1/'+randomUUID(),manager,{state:'ready',revision:0}),404);
       assert.deepEqual(check(await call('PUT',path,manager,input),200),saved);
       check(await call('PUT',path,manager,{...input,reason:'customer_withdrew'}),409);
