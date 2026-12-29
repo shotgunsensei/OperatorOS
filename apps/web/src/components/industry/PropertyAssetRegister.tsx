@@ -9,6 +9,7 @@ import PropertyAssetInspection from './PropertyAssetInspection';
 import PropertyAssetReplacement from './PropertyAssetReplacement';
 import PropertyAssetRelocation from './PropertyAssetRelocation';
 import PropertyAssetAcceptedObservation from './PropertyAssetAcceptedObservation';
+import PropertyAssetConditionFollowup from './PropertyAssetConditionFollowup';
 import {confirmsNewMaintenanceOrder} from './property-maintenance-exact';
 
 type Ops=ReturnType<typeof useIndustryRecords>;
@@ -156,6 +157,7 @@ export default function PropertyAssetRegister({tenantId,ops,canEdit,onOpenOrder}
           <label style={field}>Current observation<textarea name="conditionNote" rows={3} maxLength={1000} defaultValue={String(asset.data.conditionNote??'')} disabled={!allowed}/></label>
           <button style={buttonStyles.secondary} disabled={!allowed}>Save observed condition</button>
         </form>
+        {units.find(u=>u.id===asset.data.unitId)&&<PropertyAssetConditionFollowup key={asset.id+':'+asset.version} tenantId={tenantId} asset={asset} unit={units.find(u=>u.id===asset.data.unitId)!} disabled={!allowed||ops.working||ops.refreshRequired} onChanged={ops.reload}/>}
         <form aria-label="Create asset work order" style={card} onSubmit={e=>void attempt(e,form=>order(form,asset))}>
           <h4 style={{margin:0}}>Create linked maintenance work</h4>
           <label style={field}>Asset work title<input name="title" required maxLength={160} defaultValue={('Maintain '+asset.title).slice(0,160)} disabled={!allowed}/></label>

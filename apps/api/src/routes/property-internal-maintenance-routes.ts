@@ -514,6 +514,56 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
    });return reply.code(result.created?201:200).send({receipt:result.receipt});
   }catch(e){return fail(reply,e);}
  });
+ const conditionFollowupKind='private_hoa_asset_condition_followup_v1';
+ const conditionTarget=z.object({unitId:id,unitVersion:ver,assetId:id,assetVersion:ver}).strict();
+ const conditionFollowupInput=conditionTarget.extend({requestId:id,observationDigest:z.string().regex(/^[a-f0-9]{64}$/),priority:z.enum(['urgent','standard','planned']),dueDate:staffWorkday,reviewedRecordedCondition:z.literal(true)}).strict();
+ async function conditionBasis(tx:Tx,a:Actor&{membershipId:string},p:z.infer<typeof conditionTarget>){
+  const [unit]=await tx.select().from(items).where(and(...scope(a.tenantId,'industry_v1:unit'),eq(items.id,p.unitId),eq(items.version,p.unitVersion),eq(items.status,'active'))).limit(1);
+  const [asset]=await tx.select().from(items).where(and(...scope(a.tenantId,'industry_v1:property_asset'),eq(items.id,p.assetId),eq(items.version,p.assetVersion),eq(items.status,'active'),sql`${items.data}->>'unitId'=${p.unitId}`)).limit(1);
+  if(!unit||!asset)throw missing();
+  const data=propertyContract.property_asset.parse(asset.data);
+  if(!['attention','out_of_service'].includes(String(data.condition))||typeof data.conditionNote!=='string'||data.conditionNote.trim().length<8)throw stale();
+  const [prior]=await tx.select({id:items.id}).from(items).where(and(...scope(a.tenantId,conditionFollowupKind),sql`${items.data}->>'assetId'=${asset.id}`,sql`${items.data}->>'assetVersion'=${String(asset.version)}`)).limit(1);
+  const [open]=await tx.select({id:items.id}).from(items).where(and(...scope(a.tenantId,'industry_v1:maintenance'),sql`${items.data}->>'assetId'=${asset.id}`,sql`${items.status}<>'accepted'`)).limit(1);
+  if(prior||open)throw stale();
+  const facts={...p,assetTag:String(data.assetTag),assetTitle:asset.title,condition:String(data.condition),observation:data.conditionNote,category:String(data.category)};
+  return {facts,observationDigest:batchHash(facts)};
+ }
+ app.post(base+'/asset-condition-followup-review',opts,async(request,reply)=>{
+  try{const p=conditionTarget.parse(request.body);return await db.transaction(async tx=>{
+   const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);
+   return {tenantId:a.tenantId,...await conditionBasis(tx,a,p)};
+  });}catch(e){return fail(reply,e);}
+ });
+ function conditionReceipt(record:Row,a:Actor&{membershipId:string}){
+  if(record.createdByUserId!==a.userId||record.data.actorMembershipId!==a.membershipId)throw missing();
+  const {actorMembershipId:_m,commandDigest:_d,...receipt}=record.data;return {receipt:{id:record.id,...receipt}};
+ }
+ app.get(base+'/asset-condition-followup-receipts/:requestId',opts,async(request,reply)=>{
+  try{const p=z.object({requestId:id}).parse(request.params);return await db.transaction(async tx=>{
+   const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();
+   const [record]=await tx.select().from(items).where(and(...scope(a.tenantId,conditionFollowupKind),eq(items.createdByUserId,a.userId),sql`${items.data}->>'requestId'=${p.requestId}`)).limit(1);
+   if(!record)throw missing();return conditionReceipt(record,a);
+  });}catch(e){return fail(reply,e);}
+ });
+ app.post(base+'/asset-condition-followup',opts,async(request,reply)=>{
+  try{const p=conditionFollowupInput.parse(request.body);return await db.transaction(async tx=>{
+   const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);
+   const commandDigest=digest(p);
+   const [prior]=await tx.select().from(items).where(and(...scope(a.tenantId,conditionFollowupKind),eq(items.createdByUserId,a.userId),sql`${items.data}->>'requestId'=${p.requestId}`)).limit(1);
+   if(prior){if(prior.data.commandDigest!==commandDigest)throw stale();return {created:false,body:conditionReceipt(prior,a)};}
+   const basis=await conditionBasis(tx,a,conditionTarget.parse({unitId:p.unitId,unitVersion:p.unitVersion,assetId:p.assetId,assetVersion:p.assetVersion}));
+   if(basis.observationDigest!==p.observationDigest)throw stale();
+   const data=propertyContract.maintenance.parse({unitId:p.unitId,assetId:p.assetId,assetVersion:p.assetVersion,assetReviewConfirmed:true,category:basis.facts.category,priority:p.priority,
+    description:basis.facts.observation,dueDate:p.dueDate,assignee:null,scheduledDate:null,resolution:null,reviewNote:null});
+   propertyContract.maintenance.validateState({status:'reported',data});
+   const [work]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:maintenance',title:('Follow up: '+basis.facts.assetTitle).slice(0,160),status:'reported',data,createdByUserId:a.userId}).returning();
+   await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:slug+'_industry_created',entityType:work.itemType,entityId:work.id,metadata:{moduleSlug:slug,status:'reported'}});
+   const [event]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:conditionFollowupKind,title:'Recorded asset condition follow-up',status:'recorded',createdByUserId:a.userId,data:{...p,actorMembershipId:a.membershipId,commandDigest,workId:work.id,workVersion:work.version}}).returning();
+   // Return a transaction result rather than sending before commit.
+   return {created:true,body:conditionReceipt(event,a)};
+  }).then(result=>reply.code(result.created?201:200).send(result.body));}catch(e){return fail(reply,e);}
+ });
  app.post(base+'/owner-lookup',opts,async(request,reply)=>{
   try{const {email}=z.object({email:z.string().trim().email().max(254).transform(v=>v.toLowerCase())}).strict().parse(request.body);
    return await db.transaction(async tx=>{const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();return participant(tx,a.tenantId,{email});});
