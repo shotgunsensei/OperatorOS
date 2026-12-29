@@ -57,11 +57,14 @@ test('Phase 33 web surface includes complete artifacts, touch and keyboard study
     'flashcards', 'short answers', 'Attempt history', 'Last-minute cram section',
     'Countdowns that respect your time zone', 'Access and usage', 'Application Stack',
   ]) assert.match(shell, new RegExp(label, 'i'));
-  assert.match(shell, /event\.key === ' '/);
-  assert.match(shell, /event\.key === '1'/);
-  assert.match(shell, /event\.key === '2'/);
-  assert.match(shell, /Learning/);
-  assert.match(shell, /Known/);
+  const focus=read('apps/web/src/components/module-shells/StudyForgeFlashcardFocus.tsx');
+  assert.match(shell,/StudyForgeFlashcardFocus/);
+  assert.match(focus, /e\.key\s*===\s*' '/);
+  assert.match(focus, /e\.key\s*===\s*'1'/);
+  assert.match(focus, /e\.key\s*===\s*'2'/);
+  assert.match(focus, /Learning/);
+  assert.match(focus, /Known/);
+  assert.doesNotMatch(focus, /Math\.random|fake metric/iu);
   assert.match(shell, /format=csv/);
   assert.match(shell, /gridTemplateColumns: 'repeat\(auto-fit,minmax/);
   for (const route of ['/app', '/sets', '/sets/new', '/exams', '/account', '/admin', '/pricing']) {
