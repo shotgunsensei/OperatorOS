@@ -2687,8 +2687,14 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT',delayPath,cashier,{...delay,reason:'equipment_wait'}),409);
     const visibleDelay=check(await call('GET',expHot,manager),200).tickets.find((r:any)=>r.orderId===expeditedId);
     assert.equal(visibleDelay.delay.reason,'ingredient_wait');assert.equal(visibleDelay.readyAt,null);assert.equal(visibleDelay.revision,0);assert.equal('actorId' in visibleDelay.delay,false);
+    const delayReviewPath=delayPath+'-review',delayReview={commandId:randomUUID(),ticketRevision:0,delayId:delayed.commandId,nextAction:'hold_for_ingredient'};
+    check(await call('PUT',delayReviewPath,cashier,delayReview),403);check(await call('PUT',delayReviewPath,outsider,delayReview,outsider.currentTenantId),404);
+    const reviewedDelay=check(await call('PUT',delayReviewPath,manager,delayReview),201);assert.deepEqual(check(await call('PUT',delayReviewPath,manager,delayReview),200),reviewedDelay);
+    check(await call('PUT',delayReviewPath,manager,{...delayReview,nextAction:'manager_followup'}),409);
+    const reviewedLane=check(await call('GET',expHot,cashier),200).tickets.find((r:any)=>r.orderId===expeditedId);assert.deepEqual(reviewedLane.delay.review,{nextAction:'hold_for_ingredient',recordedAt:reviewedDelay.recordedAt});assert.equal(reviewedLane.readyAt,null);assert.equal(reviewedLane.revision,0);
     const clearDelay={action:'clear',reason:null,ticketRevision:0,expectedDelayId:delayed.commandId,commandId:randomUUID()};
     check(await call('PUT',delayPath,manager,clearDelay),201);
+    check(await call('PUT',delayReviewPath,manager,{...delayReview,commandId:randomUUID()}),409);
     check(await call('PUT',delayPath,cashier,{...delay,commandId:randomUUID()}),409);
     assert.equal(check(await call('GET',expHot,cashier),200).tickets.find((r:any)=>r.orderId===expeditedId).delay.action,'clear');
     check(await call('GET',expeditePath(expeditedId),cashier),403);

@@ -10,6 +10,10 @@ export const kitchenDelayInput=z.object({commandId:id,ticketRevision:z.number().
 type Input=z.infer<typeof kitchenDelayInput>;
 const record=z.object({commandId:id,actorId:id,stationId:id,drawerId:id,orderId:id,lane:z.enum(['hot','cold']),ticketRevision:z.number().int().nonnegative(),
  sequence:z.number().int().positive(),input:kitchenDelayInput,recordedAt:z.string().datetime()}).strict();
+const reviewKind='private_food_kitchen_delay_review_v1';
+export const kitchenDelayReviewInput=z.object({commandId:id,ticketRevision:z.number().int().min(0).max(2147483647),delayId:id,nextAction:z.enum(['hold_for_ingredient','manager_check_equipment','coordinate_prep_capacity','confirm_order_details','manager_followup'])}).strict();
+const reviewDoc=z.object({actorId:id,stationId:id,drawerId:id,orderId:id,lane:z.enum(['hot','cold']),input:kitchenDelayReviewInput,recordedAt:z.string().datetime()}).strict();
+export function projectKitchenDelayReview(value:unknown,delayId:string){const r=reviewDoc.safeParse(value);return r.success&&r.data.input.delayId===delayId?{nextAction:r.data.input.nextAction,recordedAt:r.data.recordedAt}:null;}
 export function projectKitchenDelay(value:unknown){const checked=record.safeParse(value);if(!checked.success)return null;const r=checked.data;
  return {id:r.commandId,action:r.input.action,reason:r.input.reason,recordedAt:r.recordedAt};}
 // The outer queue has already verified the current lane and exact ticket identity.
@@ -18,6 +22,27 @@ export const kitchenDelayJoin=sql`LEFT JOIN LATERAL (SELECT w.data FROM module_w
  AND w.data->>'stationId'=q.station_id AND w.data->>'drawerId'=q.drawer_id AND w.data->>'orderId'=q.order_id AND w.data->>'lane'=q.lane
  AND w.data->>'ticketRevision'=q.revision::text
  ORDER BY (w.data->>'sequence')::int DESC LIMIT 1) delay ON true`;
+export const kitchenDelayReviewJoin=sql`LEFT JOIN LATERAL (SELECT w.data FROM module_workflow_items w
+ WHERE w.tenant_id=q.tenant_id AND w.module_slug='food-truck-ops' AND w.item_type=${reviewKind} AND w.status='recorded' AND w.version=1 AND w.deleted_at IS NULL
+ AND w.data->>'stationId'=q.station_id AND w.data->>'drawerId'=q.drawer_id AND w.data->>'orderId'=q.order_id AND w.data->>'lane'=q.lane
+ AND w.data->'input'->>'ticketRevision'=q.revision::text AND w.data->'input'->>'delayId'=delay.data->>'commandId'
+ ORDER BY w.created_at DESC,w.id DESC LIMIT 1) delay_review ON true`;
+export async function reviewKitchenDelay(s:KitchenScope,station:string,lane:PrepLane,drawer:string,order:string,input:z.infer<typeof kitchenDelayReviewInput>){
+ return db.transaction(async tx=>{
+  if(!s.manager)throw new KitchenAccessError('KITCHEN_LANE_NOT_FOUND');const st=await tx.execute(sql`SELECT 1 FROM food_register_stations WHERE tenant_id=${s.tenantId} AND id=${station} FOR UPDATE`);if(!st.rows.length)throw new KitchenAccessError('KITCHEN_LANE_NOT_FOUND');
+  const m=(await tx.execute<{role:string}>(sql`SELECT m.role FROM tenant_users m JOIN users u ON u.id=m.user_id AND u.status='active' AND u.deleted_at IS NULL WHERE m.tenant_id=${s.tenantId} AND m.user_id=${s.actorId} AND m.role IN ('owner','admin','member') FOR SHARE OF m,u`)).rows[0];
+  if(!m||m.role==='member'&&!(await tx.execute(sql`SELECT 1 FROM tenant_user_module_access a JOIN modules mod ON mod.id=a.module_id AND mod.slug='food-truck-ops' AND mod.archived_at IS NULL WHERE a.tenant_id=${s.tenantId} AND a.user_id=${s.actorId} AND a.access_level IN ('manager','module_admin') FOR SHARE OF a`)).rows.length)throw new KitchenAccessError('KITCHEN_LANE_NOT_FOUND');
+  const t=(await tx.execute<{revision:number;eligible:boolean}>(sql`SELECT k.revision,(${activeExpediteTicket}) AS eligible FROM food_register_kitchen_tickets k WHERE k.tenant_id=${s.tenantId} AND k.station_id=${station} AND k.drawer_id=${drawer} AND k.order_id=${order} AND k.lane=${lane} FOR UPDATE OF k`)).rows[0];if(!t)throw new KitchenAccessError('KITCHEN_LANE_NOT_FOUND');
+  const base=sql`tenant_id=${s.tenantId} AND module_slug='food-truck-ops' AND deleted_at IS NULL`;
+  const previous=(await tx.execute<{data:unknown;actorId:string;status:string;version:number}>(sql`SELECT data,created_by_user_id AS "actorId",status,version FROM module_workflow_items WHERE ${base} AND item_type=${reviewKind} AND id=${input.commandId}`)).rows[0];
+  if(previous){const r=reviewDoc.safeParse(previous.data);if(!r.success||previous.actorId!==s.actorId||previous.status!=='recorded'||previous.version!==1||r.data.actorId!==s.actorId||r.data.stationId!==station||r.data.drawerId!==drawer||r.data.orderId!==order||r.data.lane!==lane||JSON.stringify(r.data.input)!==JSON.stringify(input))throw new KitchenAccessError('KITCHEN_COMMAND_CONFLICT');return {created:false,value:r.data};}
+  if(!t.eligible||t.revision!==input.ticketRevision)throw new KitchenAccessError('KITCHEN_TICKET_CHANGED');
+  const latest=(await tx.execute<{data:unknown}>(sql`SELECT data FROM module_workflow_items WHERE ${base} AND item_type=${kind} AND status='recorded' AND version=1 AND data->>'stationId'=${station} AND data->>'drawerId'=${drawer} AND data->>'orderId'=${order} AND data->>'lane'=${lane} AND data->>'ticketRevision'=${String(t.revision)} ORDER BY (data->>'sequence')::int DESC LIMIT 1`)).rows[0];
+  const delay=record.safeParse(latest?.data);if(!delay.success||delay.data.commandId!==input.delayId||delay.data.input.action!=='report')throw new KitchenAccessError('KITCHEN_TICKET_CHANGED');
+  const exists=await tx.execute(sql`SELECT 1 FROM module_workflow_items WHERE ${base} AND item_type=${reviewKind} AND status='recorded' AND version=1 AND data->'input'->>'delayId'=${input.delayId}`);if(exists.rows.length)throw new KitchenAccessError('KITCHEN_COMMAND_CONFLICT');
+  const data=reviewDoc.parse({actorId:s.actorId,stationId:station,drawerId:drawer,orderId:order,lane,input,recordedAt:new Date().toISOString()});const saved=await tx.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version) VALUES(${input.commandId},${s.tenantId},${s.actorId},'food-truck-ops',${reviewKind},'Manager reviewed kitchen delay','recorded',${JSON.stringify(data)}::jsonb,1) ON CONFLICT DO NOTHING RETURNING id`);if(saved.rows.length!==1)throw new KitchenAccessError('KITCHEN_COMMAND_CONFLICT');return {created:true,value:data};
+ });
+}
 export async function changeKitchenDelay(s:KitchenScope,station:string,lane:PrepLane,drawer:string,order:string,input:Input){
  return db.transaction(async tx=>{
   const st=await tx.execute(sql`SELECT 1 FROM food_register_stations WHERE tenant_id=${s.tenantId} AND id=${station} FOR UPDATE`);
