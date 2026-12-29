@@ -607,7 +607,7 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
     !CALLCOMMAND_LIVE_BEHAVIORS.includes(line.live_behavior as typeof CALLCOMMAND_LIVE_BEHAVIORS[number])||
     !CALLCOMMAND_AFTER_HOURS.includes(line.after_hours_behavior as typeof CALLCOMMAND_AFTER_HOURS[number])||
     !await flow(tx,tenant,String(line.active_flow_id),Number(line.flow_version)))return null;
-  const targets=await tx.execute(sql`SELECT id,label,verified_at,updated_at FROM callcommand_transfer_targets WHERE tenant_id=${tenant} AND kind='external'
+  const targets=await tx.execute(sql`SELECT id,label,verified_at,updated_at,business_hours FROM callcommand_transfer_targets WHERE tenant_id=${tenant} AND kind='external'
     AND status='active' AND verified_at IS NOT NULL AND phone_e164 IS NOT NULL AND deleted_at IS NULL ORDER BY created_at,id LIMIT 20 ${write?sql`FOR SHARE`:sql``}`);
   const hours=line.business_hours as Record<string,unknown>|null;
   const basis={lineId,lineVersion:Number(line.version),profileId:String(line.profile_id),profileVersion:Number(line.profile_version),
@@ -616,7 +616,11 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
     recordingEnabled:line.recording_enabled===true,recordingConsentRequired:line.require_recording_consent===true,
     verifiedTargets:targets.rows.map(t=>({id:String(t.id),label:String(t.label),verifiedAt:new Date(String(t.verified_at)).toISOString(),updatedAt:new Date(String(t.updated_at)).toISOString()}))};
   const {businessHours:_ordinaryHours,...visible}=basis;
-  return {...visible,digest:digest(basis),alwaysOpen:hours?.always===true,businessHoursOpen:isWithinBusinessHours(hours,new Date(),basis.timezone),schedule:savedSchedule(hours,basis.timezone)};
+  const checkedAt=new Date();
+  const verifiedTargets=basis.verifiedTargets.map((target,i)=>({...target,scheduleOpen:isWithinBusinessHours(targets.rows[i].business_hours,checkedAt,basis.timezone)}));
+  // These observations are time-relative and never change the exact configuration
+  // digest or promise anyone will answer. Runtime rechecks before offering a transfer.
+  return {...visible,verifiedTargets,checkedAt:checkedAt.toISOString(),digest:digest(basis),alwaysOpen:hours?.always===true,businessHoursOpen:isWithinBusinessHours(hours,checkedAt,basis.timezone),schedule:savedSchedule(hours,basis.timezone)};
  }
  app.get(root+'/lines/:id/answering-policy',{preHandler:admin},async(req,reply)=>{
   reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req);if(!uuid(params.id))return reply.code(404).send({error:'Exact saved line policy unavailable.'});
