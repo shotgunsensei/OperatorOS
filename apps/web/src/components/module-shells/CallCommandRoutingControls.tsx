@@ -48,13 +48,27 @@ export function ArchiveRouteButton({kind,item,canAdmin,busy,bound,onArchive}:{ki
 
 type BasicDraftReview={flowId:string;name:string;version:number;eligible:boolean;taskTitle:string|null;reasons:string[];reviewDigest:string};
 export function PublishBasicDraft({item,disabled,onRefresh}:{item:Row;disabled:boolean;onRefresh:()=>Promise<unknown>}){
- const tenant=getActiveTenantId()??'',controller=useRef<AbortController|null>(null),[view,setView]=useState<BasicDraftReview|null>(null),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[pending,setPending]=useState(false),[note,setNote]=useState('');
- useEffect(()=>{const clear=()=>{controller.current?.abort();controller.current=null;setView(null);setConfirmed(false);setBusy(false);setPending(false);setNote('');};const hidden=()=>{if(document.visibilityState!=='visible')clear();};
+ const tenant=getActiveTenantId()??'',controller=useRef<AbortController|null>(null),[view,setView]=useState<BasicDraftReview|null>(null),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[pending,setPending]=useState(false),[note,setNote]=useState(''),[draftName,setDraftName]=useState(''),[taskTitle,setTaskTitle]=useState('');
+ useEffect(()=>{const clear=()=>{controller.current?.abort();controller.current=null;setView(null);setConfirmed(false);setBusy(false);setPending(false);setNote('');setDraftName('');setTaskTitle('');};const hidden=()=>{if(document.visibilityState!=='visible')clear();};
   window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hidden);
   return()=>{controller.current?.abort();window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hidden);};},[tenant,item.id,item.version]);
  const path='/api/modules/callcommand-ai/product/ticket-routing/draft-workflows/'+encodeURIComponent(String(item.id))+'/publish';
+ const changed=!!view&&(draftName!==view.name||taskTitle!==view.taskTitle);
+ const validEdit=!!view?.eligible&&changed&&draftName.trim().length>0&&draftName.trim().length<=160&&taskTitle.trim().length>0&&taskTitle.trim().length<=160;
+ async function saveEdit(){
+  if(!validEdit||disabled||busy||pending||controller.current||!tenant||getActiveTenantId()!==tenant||!navigator.onLine||document.visibilityState!=='visible')return;
+  const c=new AbortController();controller.current=c;setBusy(true);setPending(true);setConfirmed(false);setNote('');
+  const name=draftName.trim(),title=taskTitle.trim();
+  try{const r=await fetch(path.replace(/\/publish$/,'/basic-details'),{method:'PATCH',cache:'no-store',credentials:'same-origin',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,'Content-Type':'application/json'},body:JSON.stringify({reviewDigest:view!.reviewDigest,confirmed:true,name,taskTitle:title})}),data=await r.json();
+   if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||data.flowId!==item.id||data.name!==name||data.taskTitle!==title||data.version!==view!.version+1||data.status!=='draft'||data.assigned!==false)throw Error('Exact draft edit unconfirmed.');
+   setView(null);setPending(false);setNote('Saved a new unpublished revision of this same draft. Review the newly saved revision before publication.');await onRefresh();
+  }catch{if(!c.signal.aborted){setView(null);setNote('Draft edit not confirmed. Refresh saved workflows before retrying.');}}
+  finally{if(controller.current===c){controller.current=null;setBusy(false);}}
+ }
+
  async function act(save=false){
-  if(disabled||controller.current||!tenant||getActiveTenantId()!==tenant||!navigator.onLine||document.visibilityState!=='visible'||save&&(!view?.eligible||!confirmed||pending))return;
+  if(disabled||controller.current||!tenant||getActiveTenantId()!==tenant||!navigator.onLine||document.visibilityState!=='visible'||save&&(!view?.eligible||!confirmed||pending||changed))return;
   const c=new AbortController();controller.current=c;setBusy(true);setConfirmed(false);setNote('');if(save)setPending(true);
   try{const r=await fetch(path,{method:save?'POST':'GET',cache:'no-store',credentials:'same-origin',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,...(save?{'Content-Type':'application/json'}:{})},...(save?{body:JSON.stringify({reviewDigest:view!.reviewDigest,confirmed:true})}:{})}),data=await r.json();
    if(c.signal.aborted||getActiveTenantId()!==tenant)return;
@@ -62,7 +76,7 @@ export function PublishBasicDraft({item,disabled,onRefresh}:{item:Row;disabled:b
    if(save){if(data.status!=='active'||data.activeVersion!==view!.version||data.assigned!==false)throw Error('Exact draft publication unconfirmed.');
     setView(null);setPending(false);setNote('Published this existing draft. No number was assigned. Choose it separately in the saved number assignment when ready.');await onRefresh();}
    else{if(typeof data.eligible!=='boolean'||!Array.isArray(data.reasons)||data.reasons.some((x:unknown)=>typeof x!=='string')||!/^[a-f0-9]{64}$/.test(data.reviewDigest)||data.eligible&&(typeof data.taskTitle!=='string'||data.reasons.length))throw Error('Draft review unavailable.');
-    setView(data);setPending(false);}
+    setView(data);setDraftName(data.name);setTaskTitle(data.taskTitle??'');setPending(false);}
   }catch(e){if(!c.signal.aborted){setView(null);setNote(save?'Publication not confirmed. Refresh saved workflows before taking any further action.':e instanceof Error?e.message:'Draft review unavailable.');}}
   finally{if(controller.current===c){controller.current=null;setBusy(false);}}
  }
@@ -72,8 +86,12 @@ export function PublishBasicDraft({item,disabled,onRefresh}:{item:Row;disabled:b
   {pending&&<button style={button} type="button" disabled={busy||disabled} onClick={()=>void (async()=>{try{await onRefresh();if(getActiveTenantId()===tenant){setPending(false);setView(null);setNote('Saved workflows refreshed. If this draft is still unpublished, review it again.');}}catch{setNote('Saved workflows could not be refreshed; publication remains unconfirmed.');}})()}>Refresh saved workflows to verify publication</button>}
   {view&&<section aria-label="Exact existing draft publication review" style={{display:'grid',gap:8}}><strong>{view.name} - draft revision {view.version}</strong>
    {view.taskTitle&&<p>Internal follow-up task: {view.taskTitle}</p>}{view.reasons.map(reason=><p key={reason} role="status">{reason}</p>)}
-   {view.eligible&&<><label><input type="checkbox" checked={confirmed} disabled={disabled||busy} onChange={e=>setConfirmed(e.target.checked)}/> Publish this reviewed revision only. Assigning it to a business number is a separate action.</label>
-    <button type="button" style={button} disabled={disabled||busy||!confirmed||pending} onClick={()=>void act(true)}>Publish reviewed existing draft</button></>}
+   {view.eligible&&<><label>Draft workflow name<input style={field} maxLength={160} value={draftName} disabled={disabled||busy||pending} onChange={e=>{setDraftName(e.target.value);setConfirmed(false);}}/></label>
+    <label>Internal task title<input style={field} maxLength={160} value={taskTitle} disabled={disabled||busy||pending} onChange={e=>{setTaskTitle(e.target.value);setConfirmed(false);}}/></label>
+    <button type="button" style={button} disabled={disabled||busy||pending||!validEdit} onClick={()=>void saveEdit()}>Save reviewed draft changes</button>
+    {changed&&<small>Save the edited draft, then review its new revision before publishing.</small>}
+    <label><input type="checkbox" checked={confirmed} disabled={disabled||busy||changed} onChange={e=>setConfirmed(e.target.checked)}/> Publish this reviewed revision only. Assigning it to a business number is a separate action.</label>
+    <button type="button" style={button} disabled={disabled||busy||!confirmed||pending||changed} onClick={()=>void act(true)}>Publish reviewed existing draft</button></>}
   </section>}{note&&<p role="status">{note}</p>}
  </details>;
 }
