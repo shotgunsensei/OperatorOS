@@ -109,6 +109,31 @@ test('signed preferred published workflow route and reviewed external ticket que
 
   const failedState=await call('GET',wc+'/delivery-state',200);assert.equal(failedState.transportStatus,'dead_letter');assert.equal(failedState.transportAcceptedAt,null);assert.equal(failedState.remoteTicketConfirmed,false);
   const oldRouteState=await call('GET',c+'/delivery-state',200);assert.equal(oldRouteState.destination,'email');assert.equal(oldRouteState.transportStatus,'pending');assert.equal(oldRouteState.receiptId,saved.receiptId);
+  // A manual confirmation is a distinct retained report, never a retry or an
+  // API-verified remote ticket. Synthetic recorded and pending deliveries
+  // cannot be marked as confirmed by this workflow.
+  assert.equal(pendingState.reviewDigest,null);assert.equal(recordedState.reviewDigest,null);
+  assert.equal(failedState.operatorReportedTicket,null);assert.match(failedState.reviewDigest,/^[a-f0-9]{64}$/);
+  const manualConfirmation={reviewDigest:failedState.reviewDigest,remoteReference:'TKT-SYNTH-42',confirmed:true};
+  await call('POST',stable+'/delivery-state/operator-confirmation',409,manualConfirmation);
+  await call('POST',c+'/delivery-state/operator-confirmation',409,manualConfirmation);
+  await call('POST',wc+'/delivery-state/operator-confirmation',403,manualConfirmation,staff);
+  await call('POST',wc+'/delivery-state/operator-confirmation',409,manualConfirmation,foreign,foreign.currentTenantId);
+  await call('POST',wc+'/delivery-state/operator-confirmation',400,{...manualConfirmation,remoteReference:'https://example.invalid/private'});
+  await call('POST',wc+'/delivery-state/operator-confirmation',400,{...manualConfirmation,confirmed:false});
+  await db.execute(sql`UPDATE shared_webhook_deliveries SET updated_at=updated_at+interval '1 second' WHERE tenant_id=${tenant} AND id=${wr.deliveryId}`);
+  await call('POST',wc+'/delivery-state/operator-confirmation',409,manualConfirmation);
+  const reviewCurrent=await call('GET',wc+'/delivery-state',200);
+  const confirmBody={...manualConfirmation,reviewDigest:reviewCurrent.reviewDigest};
+  const gotReport=await call('POST',wc+'/delivery-state/operator-confirmation',200,confirmBody);
+  assert.equal(gotReport.operatorReportedTicket.reference,manualConfirmation.remoteReference);assert.equal(gotReport.operatorReportedTicket.assurance,'operator-reported-only');
+  assert.equal(gotReport.remoteTicketConfirmed,false);assert.equal(gotReport.transportStatus,'dead_letter');assert.equal(gotReport.reviewDigest,null);
+  assert.deepEqual(await call('GET',wc+'/delivery-state',200),gotReport);
+  assert.deepEqual(await call('POST',wc+'/delivery-state/operator-confirmation',200,confirmBody),gotReport);
+  await call('POST',wc+'/delivery-state/operator-confirmation',409,{...confirmBody,remoteReference:'TKT-DIFFERENT'});
+  const deadAfterReport=(await db.execute(sql`SELECT status,attempt_count FROM shared_webhook_deliveries WHERE tenant_id=${tenant} AND id=${wr.deliveryId}`)).rows[0];
+  assert.equal(deadAfterReport.status,'dead_letter');assert.equal(deadAfterReport.attempt_count,failedState.attempts);assert.equal(await count(),before+1);
+  assert.equal(Number((await db.execute(sql`SELECT count(*)::int n FROM shared_webhook_deliveries WHERE tenant_id=${tenant}`)).rows[0].n),2);
   // Archive only unbound general records; the exact previous call's route and delivery receipt remain intact.
   await call('PATCH','/channels/'+channel,200,{activeFlowId:flowId});
   const lineEvidence=route+'/lines/'+channel+'/evidence';
