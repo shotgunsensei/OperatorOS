@@ -13,6 +13,7 @@ import {PetClassTransfer} from './PetClassTransfer';
 import {PetClassCohortTransfer} from './PetClassCohortTransfer';
 import {PetClassRosterMove} from './PetClassRosterMove';
 import {PetClassStaffing} from './PetClassStaffing';
+import {PetClassDayReplacement} from './PetClassDayReplacement';
 import {PetClassReadinessRelease} from './PetClassReadinessRelease';
 import {PetClassReadiness} from './PetClassReadiness';
 import {PetOwnerClassDesk,PetAttendanceReleaseDesk} from './PetOwnerClass';
@@ -191,6 +192,7 @@ export const PetGroupClasses=forwardRef<PetGroupClassesHandle,{store:Store;pets:
       </div>
       <div><button style={buttonStyles.primary} disabled={!ready}>Open class roster</button></div>
     </form>}
+    {store.canManage&&canWrite&&tenantId&&<PetClassDayReplacement tenantId={tenantId} qualifications={store.records.filter(row=>row.kind==='worker_qualification'&&row.tenantId===tenantId)} sessions={sessions} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
     {!sessions.length&&<p style={css.help}>No group classes scheduled.</p>}
     {sessions.map(session=>{
       const roster=seats.filter(row=>row.data.classId===session.id);

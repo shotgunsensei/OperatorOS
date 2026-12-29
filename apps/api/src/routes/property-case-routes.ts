@@ -249,6 +249,9 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
       return reply.code(result.created?201:200).send(result.receipt);
     }catch(error){return respond(reply,request,error);}
   });
+  const acceptedNativeReview=z.object({workId:uuid,workVersion:version,workDigest:z.string().regex(/^[a-f0-9]{64}$/),sourceVersion:version,reviewDigest:z.string().regex(/^[a-f0-9]{64}$/),residentStatusOnlyConfirmed:z.literal(true)}).strict();
+  app.get(base+'/:caseId/accepted-native-review',read,async(request,reply)=>{try{empty.parse(request.query);return await service.reviewAcceptedOperationalMaintenance(actor(request),casePath.parse(request.params).caseId);}catch(error){return respond(reply,request,error);}});
+  app.put(base+'/:caseId/accepted-native-review',write,async(request,reply)=>{try{empty.parse(request.query);const {residentStatusOnlyConfirmed,...input}=acceptedNativeReview.parse(request.body),result=await service.recordAcceptedOperationalMaintenance(actor(request),casePath.parse(request.params).caseId,input);return reply.code(result.created?201:200).send(result.receipt);}catch(error){return respond(reply,request,error);}});
   const operationalWork=z.object({expectedVersion:version,title:z.string().trim().min(4).max(160),description:z.string().trim().min(10).max(2000),category:z.enum(['plumbing','electrical','exterior','grounds','common_area','other']),priority:z.enum(['urgent','standard','planned']),dueDate:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),operationalOnlyConfirmed:z.literal(true)}).strict();
   app.put(base+'/:caseId/create-maintenance',write,async(request,reply)=>{
     try{empty.parse(request.query);const result=await service.createOperationalMaintenance(actor(request),casePath.parse(request.params).caseId,operationalWork.parse(request.body));return reply.code(result.created?201:200).send(result.receipt);}catch(error){return respond(reply,request,error);}

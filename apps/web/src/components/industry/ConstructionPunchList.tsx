@@ -4,6 +4,7 @@ import {useEffect,useId,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {exactPunchChange} from './permit-punch-mutation-receipt';
+import {ConstructionPunchDiscoveryGroup} from './ConstructionPunchDiscoveryGroup';
 import {ConstructionPunchDiscovery} from './ConstructionPunchDiscovery';
 import {ConstructionPunchSchedule} from './ConstructionPunchSchedule';
 import {ConstructionPunchWalkthrough} from './ConstructionPunchWalkthrough';
@@ -41,7 +42,7 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
   const [error,setError]=useState('');
   const [working,setWorking]=useState(false);
   const [batchWorking,setBatchWorking]=useState(false);
-  const [walkWorking,setWalkWorking]=useState(false),[discoveryWorking,setDiscoveryWorking]=useState(false);
+  const [walkWorking,setWalkWorking]=useState(false),[discoveryWorking,setDiscoveryWorking]=useState(false),[discoveryGroupWorking,setDiscoveryGroupWorking]=useState(false);
   const request=useRef<AbortController>();
   const inFlight=useRef(false);
   const intake=useRef<{payload:Intake;keep:boolean;reference:string;observed:string}>();
@@ -118,7 +119,7 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
   }
   async function save(e:FormEvent<HTMLFormElement>,before:Punch,data:(f:FormData)=>Record<string,string|number>,ok:string){
     e.preventDefault();
-    if(!canWrite||batchWorking||walkWorking||discoveryWorking||inFlight.current||intake.current||pendingChange.current||!request.current||getActiveTenantId()!==tenantId)return;
+    if(!canWrite||batchWorking||walkWorking||discoveryWorking||discoveryGroupWorking||inFlight.current||intake.current||pendingChange.current||!request.current||getActiveTenantId()!==tenantId)return;
     const {signal}=request.current,target=e.currentTarget,fields=new FormData(target);
     const current=records?.find(row=>row.id===before.id);
     if(!current||current.version!==before.version||current.status!==before.status||current.data.projectId!==projectId)return;
@@ -141,7 +142,7 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
   }
   async function assign(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
-    if(!canManage||!canWrite||batchWorking||walkWorking||discoveryWorking||inFlight.current||pendingChange.current||!request.current||getActiveTenantId()!==tenantId)return;
+    if(!canManage||!canWrite||batchWorking||walkWorking||discoveryWorking||discoveryGroupWorking||inFlight.current||pendingChange.current||!request.current||getActiveTenantId()!==tenantId)return;
     const target=e.currentTarget,{signal}=request.current;
     const isRetry=!!intake.current;
     if(!intake.current){
@@ -250,9 +251,10 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
       <small aria-live="polite">{matchIds.size} of {records.length} loaded items match.{pinned?' The linked item also stays visible.':''}</small>
       {!matchIds.size&&<p>{terms.length?'No loaded punch items match this search and stage.':'No loaded punch items match this filter.'}</p>}
     </div>}
-    {canManage&&canWrite&&team.length>0&&inspections.length>0&&<ConstructionPunchDiscovery key={'discovery:'+tenantId+':'+projectId} tenantId={tenantId} projectId={projectId} inspections={inspections} team={team} disabled={working||intakePending||changePending||batchWorking||walkWorking} onBusy={setDiscoveryWorking} onRefresh={async()=>{if(!request.current)throw Error('Job changed.');setRecords(await readCurrent(request.current.signal));}}/>}
-    {canManage&&canWrite&&records&&<ConstructionPunchBatch key={'batch:'+tenantId+':'+projectId} tenantId={tenantId} projectId={projectId} records={records.filter(r=>matchIds.has(r.id))} team={team} disabled={working||intakePending||changePending||walkWorking||discoveryWorking} onBusy={setBatchWorking} onRefresh={async()=>{if(!request.current)throw Error('Job changed.');const latest=await readCurrent(request.current.signal);setRecords(latest);}}/>}
-    {canManage&&canWrite&&team.length>0&&sources.length>=2&&<ConstructionPunchWalkthrough key={'walk:'+tenantId+':'+projectId} tenantId={tenantId} projectId={projectId} team={team} evidence={sources} disabled={working||intakePending||changePending||batchWorking||discoveryWorking} onBusy={setWalkWorking} onRefresh={async()=>{if(!request.current)throw Error('Job changed.');setRecords(await readCurrent(request.current.signal));}}/>}
+    {canManage&&canWrite&&team.length>0&&inspections.length>0&&<ConstructionPunchDiscovery key={'discovery:'+tenantId+':'+projectId} tenantId={tenantId} projectId={projectId} inspections={inspections} team={team} disabled={working||intakePending||changePending||batchWorking||walkWorking||discoveryGroupWorking} onBusy={setDiscoveryWorking} onRefresh={async()=>{if(!request.current)throw Error('Job changed.');setRecords(await readCurrent(request.current.signal));}}/>}
+    {canManage&&canWrite&&team.length>0&&inspections.length>0&&<ConstructionPunchDiscoveryGroup key={'discovery-group:'+tenantId+':'+projectId} tenantId={tenantId} projectId={projectId} inspections={inspections} team={team} disabled={working||intakePending||changePending||batchWorking||walkWorking||discoveryWorking} onBusy={setDiscoveryGroupWorking} onRefresh={async()=>{if(!request.current)throw Error('Job changed.');setRecords(await readCurrent(request.current.signal));}}/>}
+    {canManage&&canWrite&&records&&<ConstructionPunchBatch key={'batch:'+tenantId+':'+projectId} tenantId={tenantId} projectId={projectId} records={records.filter(r=>matchIds.has(r.id))} team={team} disabled={working||intakePending||changePending||walkWorking||discoveryWorking||discoveryGroupWorking} onBusy={setBatchWorking} onRefresh={async()=>{if(!request.current)throw Error('Job changed.');const latest=await readCurrent(request.current.signal);setRecords(latest);}}/>}
+    {canManage&&canWrite&&team.length>0&&sources.length>=2&&<ConstructionPunchWalkthrough key={'walk:'+tenantId+':'+projectId} tenantId={tenantId} projectId={projectId} team={team} evidence={sources} disabled={working||intakePending||changePending||batchWorking||discoveryWorking||discoveryGroupWorking} onBusy={setWalkWorking} onRefresh={async()=>{if(!request.current)throw Error('Job changed.');setRecords(await readCurrent(request.current.signal));}}/>}
     {canManage&&canWrite&&team.length>0&&(sources.length?<details>
       <summary>Add a punch item</summary>
       <form style={form} onSubmit={e=>void assign(e)}>
@@ -289,7 +291,7 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
         <p>{String(row.data.location)} · {String(row.data.trade)}{m?' · Assigned to '+workerLabel(m):''}</p>
         <p>{String(row.data.instructions)}</p>
         {row.data.workDueOn&&<p><strong>Internal due {String(row.data.workDueOn)} · {String(row.data.workPriority)}</strong>{row.data.workPlanResponse==='needs_coordination'?' · Worker needs coordination':row.data.workPlanResponse==='can_meet'?' · Worker can meet date':''}</p>}
-        {['open','rework'].includes(row.status)&&<ConstructionPunchSchedule tenantId={tenantId} projectId={projectId} punchId={row.id} canWrite={canWrite} disabled={working||intakePending||changePending||batchWorking||walkWorking||discoveryWorking} onSaved={()=>{const ctrl=request.current;if(ctrl)void readCurrent(ctrl.signal).then(next=>{if(request.current===ctrl&&!ctrl.signal.aborted&&getActiveTenantId()===tenantId)setRecords(next);}).catch(()=>{if(request.current===ctrl&&!ctrl.signal.aborted)setError('Schedule saved; refresh the punch list before another change.');});}}/>}
+        {['open','rework'].includes(row.status)&&<ConstructionPunchSchedule tenantId={tenantId} projectId={projectId} punchId={row.id} canWrite={canWrite} disabled={working||intakePending||changePending||batchWorking||walkWorking||discoveryWorking||discoveryGroupWorking} onSaved={()=>{const ctrl=request.current;if(ctrl)void readCurrent(ctrl.signal).then(next=>{if(request.current===ctrl&&!ctrl.signal.aborted&&getActiveTenantId()===tenantId)setRecords(next);}).catch(()=>{if(request.current===ctrl&&!ctrl.signal.aborted)setError('Schedule saved; refresh the punch list before another change.');});}}/>}
         <small>Before-work reference: {String(row.data.beforeReference)} · {String(row.data.beforeObserved)}</small>
         {row.data.afterReference&&<small>After-work reference: {String(row.data.afterReference)} · {String(row.data.afterObserved)}</small>}
         {row.status==='rework'&&<p>Rework requested: {String(row.data.reviewNote)}</p>}

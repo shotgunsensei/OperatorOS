@@ -567,7 +567,38 @@ test('private HOA case supports exact reviewer return and manager handoff withou
     assert.equal((await call('GET',operationalCasePath,resident)).json().update,'Review is in progress.');
     assert.deepEqual((await call('POST',operationalCreate+'/recover',operationalReviewer,operationalCommand)).json(),operationalReceipt);
     assert.equal((await call('PUT',operationalCreate,operationalReviewer,{...operationalCommand,title:'Different scope'})).statusCode,409);
-    assert.equal((await call('PUT',operationalCasePath+'/reviewer',manager,{expectedVersion:3,reviewerId:null})).statusCode,200);
+    const operationalAcceptPath=operationalCasePath+'/accepted-native-review';
+    assert.equal((await call('GET',operationalAcceptPath,operationalReviewer)).statusCode,409);
+    const nativeRepairStaff=await createTestUser();users.push(nativeRepairStaff);
+    await db.insert(tenantUsers).values({tenantId:tenant,userId:nativeRepairStaff.id,role:'member'});
+    await db.insert(tenantUserModuleAccess).values({tenantId:tenant,userId:nativeRepairStaff.id,moduleId:module.id,accessLevel:'user'});
+    const nativeRepairPath='/v1/modules/'+slug+'/industry-operations/'+operationalReceipt.workId;
+    let nativeRepairVersion=operationalNative.version;
+    for(const step of [{status:'assigned',data:{assignee:'Synthetic internal worker'},user:manager},{status:'scheduled',data:{scheduledDate:'2027-01-05'},user:manager},{status:'awaiting_acceptance',data:{resolution:'Actual fictional hardware inspected and repaired.'},user:nativeRepairStaff},{status:'accepted',data:{reviewNote:'Independent manager verified the exact fictional work evidence.'},user:manager}]){
+      const response=await api.inject({method:'PATCH',url:nativeRepairPath,headers:signed(step.user),payload:{expectedVersion:nativeRepairVersion,status:step.status,data:step.data}});
+      assert.equal(response.statusCode,200,response.body);nativeRepairVersion=response.json().version;
+    }
+    assert.equal((await call('GET',operationalAcceptPath,manager)).statusCode,404);
+    assert.equal((await call('GET',operationalAcceptPath,resident)).statusCode,403);
+    const acceptedNativePreview=await call('GET',operationalAcceptPath,operationalReviewer);assert.equal(acceptedNativePreview.statusCode,200,acceptedNativePreview.body);
+    const acceptedNativePin=acceptedNativePreview.json();
+    assert.equal(acceptedNativePin.workId,operationalReceipt.workId);assert.equal(acceptedNativePin.workVersion,nativeRepairVersion);assert.equal(acceptedNativePin.sourceVersion,3);
+    assert.ok(acceptedNativePin.preview.includes('Management reviewed the completed internal maintenance work.'));assert.ok(!JSON.stringify(acceptedNativePin).includes('Actual fictional hardware'));
+    assert.equal((await call('GET',operationalCasePath,resident)).json().update,'Review is in progress.');
+    const acceptedNativeCommand={workId:acceptedNativePin.workId,workVersion:acceptedNativePin.workVersion,workDigest:acceptedNativePin.workDigest,sourceVersion:acceptedNativePin.sourceVersion,reviewDigest:acceptedNativePin.reviewDigest,residentStatusOnlyConfirmed:true};
+    assert.equal((await call('PUT',operationalAcceptPath,operationalReviewer,{...acceptedNativeCommand,workDigest:'0'.repeat(64)})).statusCode,409);
+    const verifiedNativeStatus=await Promise.all([call('PUT',operationalAcceptPath,operationalReviewer,acceptedNativeCommand),call('PUT',operationalAcceptPath,operationalReviewer,acceptedNativeCommand)]);
+    assert.deepEqual(verifiedNativeStatus.map(r=>r.statusCode).sort(),[200,201],verifiedNativeStatus.map(r=>r.body).join('\n'));assert.deepEqual(verifiedNativeStatus[0].json(),verifiedNativeStatus[1].json());
+    const acceptedNativeReceipt=verifiedNativeStatus[0].json();assert.equal(acceptedNativeReceipt.publishedVersion,4);
+    assert.deepEqual((await call('GET',operationalAcceptPath,operationalReviewer)).json(),acceptedNativeReceipt);
+    const residentNativeReview=(await call('GET',operationalCasePath,resident)).json();assert.equal(residentNativeReview.status,'under_review');assert.equal(residentNativeReview.update,acceptedNativePin.preview);assert.equal(residentNativeReview.version,4);
+    const privateNativeReview=(await call('GET',operationalCasePath+'/review',operationalReviewer)).json();assert.equal(privateNativeReview.internalNote,operationalSource.internalNote);
+    assert.equal((await call('PATCH',operationalCasePath+'/review',operationalReviewer,{expectedVersion:4,status:'under_review',residentUpdate:'Separate later reviewed update.',internalNote:operationalSource.internalNote})).statusCode,200);
+    assert.equal((await call('GET',operationalAcceptPath,operationalReviewer)).json().current,false);
+    assert.equal((await call('PUT',operationalAcceptPath,operationalReviewer,acceptedNativeCommand)).json().current,false);
+    assert.equal((await call('GET',operationalCasePath,resident)).json().update,'Separate later reviewed update.');
+
+    assert.equal((await call('PUT',operationalCasePath+'/reviewer',manager,{expectedVersion:5,reviewerId:null})).statusCode,200);
     assert.equal((await call('POST',operationalCreate+'/recover',operationalReviewer,operationalCommand)).statusCode,404);
     const currentClosed=(await call('GET','/'+id,resident)).json();assert.equal(currentClosed.status,'closed');assert.equal(currentClosed.version,7);
     const removed=await call('PUT','/'+id+'/reviewer',manager,{expectedVersion:currentClosed.version,reviewerId:null});

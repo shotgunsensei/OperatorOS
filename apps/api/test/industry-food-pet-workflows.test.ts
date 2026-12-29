@@ -134,6 +134,22 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     check(await post(food,{kind:'crew_ack',title:'Crew acknowledgement',data:{briefId:liveBrief.id}},staff),201);
     const preppedBatchStop=check(await patch(food,batchStop,{status:'prepping'}),200);
     check(await patch(food,preppedBatchStop,{status:'serving'}),409);
+    const thirdPrep=check(await post(food,{kind:'prep_item',title:'Water jugs',data:{eventId:batchStop.id,quantity:3,unit:'jugs',assignedTo:'Lee',handoff:'Keep sealed'}}),201);
+    const ice=batchRecords.find((r:{title:string})=>r.title==='Ice');
+    const markReady=(payload:Record<string,unknown>,u=owner)=>app.inject({method:'POST',url:batchPath+'/ready',headers:headers(u),payload});
+    const readyCommand={requestId:randomUUID(),serviceVersion:preppedBatchStop.version,expectedActorId:owner.id,confirmedPhysicalReady:true,tasks:[{id:ice.id,version:ice.version},{id:thirdPrep.id,version:thirdPrep.version}]};
+    check(await markReady(readyCommand,staff),404);check(await markReady(readyCommand,other),404);
+    check(await markReady({...readyCommand,tasks:[readyCommand.tasks[0],{...readyCommand.tasks[1],version:thirdPrep.version+1}]}),409);
+    const afterStale=check(await list(food),200).records;assert.equal(afterStale.find((r:{id:string})=>r.id===ice.id).status,'pending');
+    const readyBatch=check(await markReady(readyCommand),201);
+    assert.deepEqual(readyBatch.tasks.map((r:{title:string;quantity:number;status:string;version:number})=>[r.title,r.quantity,r.status,r.version]),[['Ice',2,'ready',ice.version+1],['Water jugs',3,'ready',thirdPrep.version+1]]);
+    assert.deepEqual(check(await markReady(readyCommand),200),readyBatch);
+    assert.deepEqual(check(await readBatch('/ready/receipts/'+readyCommand.requestId),200),readyBatch);
+    check(await readBatch('/ready/receipts/'+readyCommand.requestId,staff),404);
+    check(await readBatch('/ready/receipts/'+readyCommand.requestId,other),404);
+    const afterPacked=check(await list(food),200).records;
+    assert.equal(afterPacked.find((r:{id:string})=>r.id===thirdPrep.id).data.handoff,'Keep sealed');
+    check(await patch(food,preppedBatchStop,{status:'serving'}),200);
 
     const house = check(await post(pet, { kind: 'household', title: 'Fictional Willow Household', data: { handoff: '' } }), 201);
     const profile = check(await post(pet, { kind: 'pet_profile', title: 'Moss', data: { householdId: house.id, species: 'Dog', handling: 'Use the quiet entrance.' } }), 201);
