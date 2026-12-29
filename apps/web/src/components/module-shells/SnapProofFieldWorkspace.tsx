@@ -1115,7 +1115,9 @@ function Capture({
         ...(currentPin?{guideStep:currentPin}:{}),
         privacyMetadata: { capture: 'field', exifPolicy: 'strip-app1-before-storage' },
       };
-      if(currentGuide.current!==guideScope||!binding.current())throw Error('The job or attached guide changed. Keep the original file and review the current job before capturing.');
+      // A changed identity must not discard an already-read original. The captured local owner and job are immutable.
+      // A still-current owner with a changed job/guide must explicitly review it again; never reassign or upload.
+      if(binding.current()&&currentGuide.current!==guideScope)throw Error('The job or attached guide changed. Keep the original file and review the current job before capturing.');
       // Save immutable bytes with the identity captured before FileReader awaits.
       // A later login must neither adopt this capture nor upload it as itself.
       await queueSnapProofCapture({
