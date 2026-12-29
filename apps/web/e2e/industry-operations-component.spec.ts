@@ -169,13 +169,20 @@ test('food truck crew sees today first and can find stops with blocked prep', as
   const event = (id:string,title:string,date:string,status:string) => ({
     ...base,id,title,status,kind:'service_event',data:{date,startTime:'11:00',location:'Fictional venue',lead:'Example'},
   });
+  let crewTask={...base,id:'prep-today',title:'Pack today foil trays',kind:'prep_item',status:'pending',data:{eventId:'late-prep',quantity:12,unit:'trays',assignedTo:'Example',handoff:'Clean station'}};
+  const prepWrites:unknown[]=[];
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
     if (url.hostname !== 'industry.invalid') return route.abort();
     if (url.pathname === '/app/apps/'+slug) return route.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>'});
+    if(url.pathname==='/api/modules/'+slug+'/industry-operations/prep-today'&&route.request().method()==='PATCH'){
+      const body=route.request().postDataJSON();prepWrites.push(body);expect(body.expectedVersion).toBe(crewTask.version);
+      crewTask={...crewTask,status:body.status,data:body.data,version:crewTask.version+1};return route.fulfill({json:crewTask});
+    }
     if (url.pathname === '/api/modules/'+slug+'/industry-operations') return route.fulfill({json:{nextCursor:null,capabilities:{manager:true},records:[
       event('old','Yesterday unclosed','2026-12-05','serving'),
       event('today','Serving at the park','2026-12-06','serving'),
+      event('late-prep','Today later venue','2026-12-06','prepping'),crewTask,
       event('next','Tomorrow at market','2026-12-07','prepping'),
       event('closed','Closed fair','2026-12-04','closed'),
       event('partial','Partial receipts','2026-12-03','closed'),
@@ -191,6 +198,16 @@ test('food truck crew sees today first and can find stops with blocked prep', as
   const schedule = page.getByRole('region',{name:'Stop schedule'});
   await expect(schedule.getByRole('button',{name:/Serving at the park/})).toHaveAttribute('aria-pressed','true');
   await expect(schedule.getByRole('button',{name:/Tomorrow at market/})).toContainText('1 blocked prep');
+  await page.getByText("Today's crew prep work",{exact:true}).click();
+  const crew=page.getByRole('region',{name:"Today's crew prep work"});
+  await expect(crew).toContainText('Pack today foil trays');await expect(crew).not.toContainText('Pack drink cups');
+  await crew.getByRole('button',{name:'Review Pack today foil trays for Today later venue'}).click();
+  const outcome=crew.getByRole('region',{name:'Exact crew prep task outcome'});
+  await expect(outcome.getByRole('button',{name:'Record exact prep task outcome'})).toBeDisabled();
+  await outcome.getByRole('checkbox').check();await outcome.getByRole('button',{name:'Record exact prep task outcome'}).click();
+  await expect(crew).toContainText('Pack today foil trays — original task updated: physically ready.');
+  expect(prepWrites).toEqual([{status:'ready',data:{eventId:'late-prep',quantity:12,unit:'trays',assignedTo:'Example',handoff:'Clean station'},expectedVersion:1}]);
+
   await page.getByLabel('Show stops').selectOption('blocked');
   await expect(schedule.getByRole('button')).toHaveCount(1);
   await expect(page.getByRole('heading',{name:'Tomorrow at market'})).toBeVisible();

@@ -12,6 +12,7 @@ import FoodTruckPickupCapacity from './FoodTruckPickupCapacity';
 import FoodTruckStopPrepBatch from './FoodTruckStopPrepBatch';
 import FoodTruckStopSeries from './FoodTruckStopSeries';
 import FoodTruckMultiStopPrep from './FoodTruckMultiStopPrep';
+import FoodTruckCrewWorkToday from './FoodTruckCrewWorkToday';
 import FoodTruckStopPrepReadyBatch from './FoodTruckStopPrepReadyBatch';
 import FoodTruckUpcomingStopMenus from './FoodTruckUpcomingStopMenus';
 import FoodTruckStopComparison from './FoodTruckStopComparison';
@@ -269,6 +270,7 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
     {loading && <p role="status">Loading the run sheet…</p>}
     {canWrite&&store.canManage&&<FoodTruckStopSeries tenant={tenantId} stop={selected} disabled={!ready||store.refreshRequired} onSaved={reload}/>}
     {canWrite&&store.canManage&&<FoodTruckMultiStopPrep tenant={tenantId} stops={stops} disabled={!ready||store.refreshRequired} onSaved={reload}/>}
+    {canWrite&&<FoodTruckCrewWorkToday tenant={tenantId} today={today} records={records} store={store} disabled={!ready||store.refreshRequired}/>}
     {canWrite&&store.canManage&&<FoodTruckUpcomingStopMenus key={tenantId+':next-service-menus'} tenant={tenantId}/>}
     {canWrite&&store.canManage&&<FoodTruckStopComparison key={tenantId+':close-comparison'} tenant={tenantId}/>}
 
