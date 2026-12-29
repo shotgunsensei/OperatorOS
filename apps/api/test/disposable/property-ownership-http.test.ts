@@ -238,6 +238,34 @@ test('manager-only effective ownership history remains non-overlapping under con
     const afterOther=await call('GET','/'+otherUnit.id+'?asOf=2026-11-01',manager);
     assert.equal(afterOther.json().timeline.length,2);
     assert.equal(afterOther.json().primary.id,rows[1].transferId);
+    const historyBefore=(await call('GET',occupancy+'?asOf=2026-12-01',manager)).json(),historyPrior=historyBefore.latest.find((e:{accountId:string})=>e.accountId===reviewer.id);
+    assert.equal(historyPrior.kind,'start');
+    const chronologicalInput={accountId:reviewer.id,expectedPriorId:historyPrior.id,events:[{id:randomUUID(),kind:'end',effectiveOn:'2026-08-01'},{id:randomUUID(),kind:'start',effectiveOn:'2026-09-01'},{id:randomUUID(),kind:'end',effectiveOn:'2026-10-01'}]};
+    const historyPreviewPath=occupancy+'/history-import/preview',historyImportPath=occupancy+'/history-import/'+randomUUID();
+    assert.equal((await call('POST',historyPreviewPath,vendor,chronologicalInput)).statusCode,403);
+    assert.equal((await call('POST',historyPreviewPath,manager,{...chronologicalInput,events:[chronologicalInput.events[0],{...chronologicalInput.events[1],effectiveOn:'2026-07-15'}]})).statusCode,409);
+    const chronoPreview=await call('POST',historyPreviewPath,manager,chronologicalInput);assert.equal(chronoPreview.statusCode,200,chronoPreview.body);
+    assert.equal(chronoPreview.json().entries[1].priorId,chronologicalInput.events[0].id);
+    assert.deepEqual((await call('GET',occupancy+'?asOf=2026-12-01',manager)).json().events,historyBefore.events);
+    const competingEnd=randomUUID();assert.equal((await call('PUT',occupancy+'/'+competingEnd,manager,{accountId:reviewer.id,kind:'end',effectiveOn:'2026-08-01',priorId:historyPrior.id,sourceConfirmed:true})).statusCode,201);
+    const staleChrono={...chronologicalInput,previewDigest:chronoPreview.json().previewDigest,sourceConfirmed:true};
+    assert.equal((await call('PUT',historyImportPath,manager,staleChrono)).statusCode,409);
+    assert.ok(!(await call('GET',occupancy+'?asOf=2026-09-15',manager)).json().active.some((e:{accountId:string})=>e.accountId===reviewer.id));
+    const freshChrono={...chronologicalInput,expectedPriorId:competingEnd,events:chronologicalInput.events.slice(1)};
+    const approvedChrono=await call('POST',historyPreviewPath,manager,freshChrono);assert.equal(approvedChrono.statusCode,200,approvedChrono.body);
+    const chronoCommand={...freshChrono,previewDigest:approvedChrono.json().previewDigest,sourceConfirmed:true};
+    assert.equal((await call('POST',historyImportPath+'/recover',manager,chronoCommand)).statusCode,409);
+    const historyRace=await Promise.all([call('PUT',historyImportPath,manager,chronoCommand),call('PUT',historyImportPath,manager,chronoCommand)]);
+    assert.deepEqual(historyRace.map(r=>r.statusCode).sort(),[200,201],historyRace.map(r=>r.body).join('\n'));assert.deepEqual(historyRace[0].json(),historyRace[1].json());
+    assert.equal(historyRace[0].json().events.length,2);assert.equal(historyRace[0].json().events[0].priorId,competingEnd);assert.equal(historyRace[0].json().events[1].priorId,freshChrono.events[0].id);
+    assert.ok((await call('GET',occupancy+'?asOf=2026-09-15',manager)).json().active.some((e:{accountId:string})=>e.accountId===reviewer.id));
+    assert.ok(!(await call('GET',occupancy+'?asOf=2026-10-01',manager)).json().active.some((e:{accountId:string})=>e.accountId===reviewer.id));
+    assert.equal((await call('PUT',occupancy+'/'+randomUUID(),manager,{accountId:reviewer.id,kind:'start',effectiveOn:'2026-11-01',priorId:freshChrono.events[1].id,sourceConfirmed:true})).statusCode,201);
+    assert.deepEqual((await call('POST',historyImportPath+'/recover',manager,chronoCommand)).json(),historyRace[0].json());
+    assert.equal((await call('POST',historyImportPath+'/recover',reviewer,chronoCommand)).statusCode,409);
+    assert.deepEqual((await databasePool.query('SELECT * FROM hoa_case_residents WHERE tenant_id=$1',[tenant])).rows,portalBefore.rows);
+    const unchangedTitle=(await call('GET',path+'?asOf=2026-11-01',manager)).json();assert.deepEqual(unchangedTitle.primary,afterImport.json().primary);
+
   } finally {
     await app?.close();
     if(tenants.length){
