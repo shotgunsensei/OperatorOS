@@ -6,6 +6,7 @@ import type {useIndustryRecords,IndustryRecord,IndustryData} from './useIndustry
 import PropertyAssetIntake from './PropertyAssetIntake';
 import PropertyAssetInspection from './PropertyAssetInspection';
 import PropertyAssetReplacement from './PropertyAssetReplacement';
+import PropertyAssetRelocation from './PropertyAssetRelocation';
 import PropertyAssetAcceptedObservation from './PropertyAssetAcceptedObservation';
 import {confirmsNewMaintenanceOrder} from './property-maintenance-exact';
 
@@ -137,6 +138,7 @@ export default function PropertyAssetRegister({tenantId,ops,canEdit,onOpenOrder}
       </form>
     </div>
     <PropertyAssetReplacement tenantId={tenantId} asset={asset} unit={units.find(row=>row.id===asset?.data.unitId)} openWork={openLinked.length>0} allowed={allowed&&!ops.working&&!ops.refreshRequired} onChanged={ops.reload} onOpen={setSelected}/>
+    {asset&&<PropertyAssetRelocation key={asset.id} tenantId={tenantId} asset={asset} units={units} openWork={openLinked.length>0} allowed={allowed&&!ops.working&&!ops.refreshRequired} onChanged={ops.reload}/>}
     {asset&&<PropertyAssetAcceptedObservation key={asset.id} tenantId={tenantId} asset={asset} unit={units.find(row=>row.id===asset.data.unitId)} work={linked} allowed={allowed&&!ops.working&&!ops.refreshRequired} onChanged={ops.reload}/>}
     {asset&&<section aria-label="Registered asset details" key={asset.id+':'+asset.version} style={card}>
       <h3 style={wrap}>{asset.title} · {String(asset.data.assetTag)}</h3>
@@ -187,7 +189,7 @@ export default function PropertyAssetRegister({tenantId,ops,canEdit,onOpenOrder}
       <section aria-label="Asset linked work history" style={card}>
         <h4 style={{margin:0}}>Linked maintenance history</h4>
         {!linked.length&&<p>No linked work recorded.</p>}
-        {linked.map(row=><article key={row.id} style={card}><strong style={wrap}>{row.title}</strong><span>{row.status} · Due {String(row.data.dueDate)} · Original asset version {String(row.data.assetVersion)}</span>
+        {linked.map(row=><article key={row.id} style={card}><strong style={wrap}>{row.title}</strong><span>{row.status} · Recorded work location {location(row.data.unitId)} · Due {String(row.data.dueDate)} · Original asset version {String(row.data.assetVersion)}</span>
           <button type="button" style={buttonStyles.secondary} onClick={()=>onOpenOrder(row.id)}>Open linked work<span className="sr-only">: {row.title}</span></button></article>)}
       </section>
     </section>}
