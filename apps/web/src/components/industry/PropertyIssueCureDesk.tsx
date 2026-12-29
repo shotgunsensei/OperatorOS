@@ -17,9 +17,12 @@ type AppealDisposition={issueId:string;unitId:string;revision:number;appealEvide
   resolutionHash:string;outcome:'cure_recorded'|'insufficient_evidence'};
 type AppealCommand={revision:number;digest:string;appealEvidenceId:string;outcome:AppealDisposition['outcome'];reason:string;internalOnlyConfirmed:true};
 type InvestigatorReplacement={issueId:string;unitId:string;oldInvestigatorId:string;newInvestigatorId:string;reviewerId:string;fromRevision:number;revision:number;reason:string;sourceDigest?:string};
-type Detail={current:Row;canRoute:boolean;canAdd:boolean;canResolve:boolean;canRecuse?:true;canReplaceInvestigator?:true;investigatorReplacements?:InvestigatorReplacement[];recusals?:{reviewerId:string;reason:string;returnedRevision:number}[];appealDisposition?:AppealDisposition;
+type Detail={current:Row;canFieldRound?:true;canRoute:boolean;canAdd:boolean;canResolve:boolean;canRecuse?:true;canReplaceInvestigator?:true;investigatorReplacements?:InvestigatorReplacement[];recusals?:{reviewerId:string;reason:string;returnedRevision:number}[];appealDisposition?:AppealDisposition;
   reinspection?:{canOpen:boolean;earliestDue:string;successor:{id:string;dueOn:string}|null};
   predecessor?:{id:string;resolutionHash:string}};
+type FieldEntry={issueId:string;unitId:string;revision:number;digest:string;evidenceId:string;kind:'observation'|'cure_check';sourceRef:string;notes:string};
+type FieldRound={entries:FieldEntry[];eachObservedConfirmed:true};
+type FieldReceipt={issueId:string;unitId:string;revision:number;evidenceId:string;order:number;kind:string;sourceRef:string;notes:string};
 type Pending={id:string;path:string;body:unknown;kind:'open'|'route'|'evidence'|'resolve'|'reinspection'|'appeal'|'recuse'|'replace-investigator';investigatorReplacement?:InvestigatorReplacement;expectedUnitId?:string;recusalRevision?:number;appealCommand?:AppealCommand;
   reinspectionRouting?:{investigatorId:string;reviewerId:string};evidenceReceipt?:Pick<Evidence,'id'|'kind'|'sourceRef'|'notes'>&{basisRevision:number}};
 type IssueWriteResult=Row|{issue:Row;evidence?:Evidence;appealDisposition?:AppealDisposition;investigatorReplacement?:InvestigatorReplacement};
@@ -34,9 +37,9 @@ const labels={unrouted:'Awaiting internal assignment',routed:'Assigned for revie
 const errors:Record<number,string>={400:'Check the required issue fields.',401:'Sign in again.',403:'Current HOA manager access is required.',
   404:'The issue or unit is no longer available.',409:'The evidence or designation changed, or the actor is ineligible. Reload the issue before reviewing.'};
 class IssueError extends Error{constructor(readonly status:number,message?:string){super(message??errors[status]??'Could not confirm the operation.');}}
-async function request<T>(tenantId:string,path:string,signal:AbortSignal,body?:unknown):Promise<T>{
+async function request<T>(tenantId:string,path:string,signal:AbortSignal,body?:unknown,method:'PUT'|'POST'='PUT'):Promise<T>{
   if(getActiveTenantId()!==tenantId)throw new IssueError(403);
-  const response=await fetch(root+path,{method:body===undefined?'GET':'PUT',cache:'no-store',credentials:'same-origin',redirect:'error',signal,
+  const response=await fetch(root+path,{method:body===undefined?'GET':method,cache:'no-store',credentials:'same-origin',redirect:'error',signal,
     headers:{'X-Tenant-Id':tenantId,...(body===undefined?{}:{'Content-Type':'application/json'})},
     ...(body===undefined?{}:{body:JSON.stringify(body)})});
   if(getActiveTenantId()!==tenantId)throw new IssueError(403);
@@ -55,6 +58,8 @@ function Desk({tenantId}:{tenantId:string}){
   const [issueUnit,setIssueUnit]=useState('');
   const [issueStage,setIssueStage]=useState<''|Row['status']>('');
   const [details,setDetails]=useState<Detail|null>(null);
+  const [fieldSelection,setFieldSelection]=useState<Row[]>([]);
+  const [pendingRound,setPendingRound]=useState<FieldRound|null>(null);
   const [creating,setCreating]=useState(false);
   const [unitId,setUnitId]=useState('');
   const [asOf,setAsOf]=useState('');
@@ -74,7 +79,7 @@ function Desk({tenantId}:{tenantId:string}){
     catch(cause){
       if(!controller.signal.aborted){
         if(cause instanceof IssueError&&[401,403].includes(cause.status)){
-          setChoices(null);setList([]);setDetails(null);setCreating(false);setPin(null);setRetry(null);setReloadEvidenceIssueId(null);pending.current=null;
+          setChoices(null);setList([]);setDetails(null);setCreating(false);setPin(null);setRetry(null);setFieldSelection([]);setPendingRound(null);setReloadEvidenceIssueId(null);pending.current=null;
         }
         setError(cause instanceof IssueError?cause.message:'Could not confirm the operation. Retry the same request.');
       }
@@ -83,7 +88,7 @@ function Desk({tenantId}:{tenantId:string}){
   const refresh=useCallback(()=>void run(async signal=>{
     const [opts,index]=await Promise.all([request<{units:Choice[];officers:Choice[]}>(tenantId,'/routing-options',signal),
       request<{issues:Row[]}>(tenantId,'',signal)]);
-    if(!signal.aborted){setChoices(opts);setList(index.issues);}
+    if(!signal.aborted){setChoices(opts);setList(index.issues);setFieldSelection(prev=>prev.filter(r=>index.issues.some(i=>i.id===r.id&&i.revision===r.revision&&i.unitId===r.unitId&&i.status==='routed')));}
   }),[run,tenantId]);
   useEffect(()=>{refresh();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
   async function read(id:string,signal:AbortSignal,basis?:TimelineBasis){
@@ -97,6 +102,17 @@ function Desk({tenantId}:{tenantId:string}){
     const basis=linked??list.find(row=>row.id===id)??(details?.current.id===id?details.current:undefined);
     setDetails(null);setCreating(false);setReloadEvidenceIssueId(null);
     if(id)void run(signal=>read(id,signal,basis));
+  }
+  function submitRound(command:FieldRound,recover=false){
+    if(active.current||pending.current)return;if(!recover)setPendingRound(command);
+    void run(async signal=>{try{
+      const result=await request<{receipts:FieldReceipt[]}>(tenantId,'/field-observation-round'+(recover?'/recover':''),signal,command,recover?'POST':'PUT');
+      if(signal.aborted)return;
+      if(!Array.isArray(result?.receipts)||result.receipts.length!==command.entries.length||command.entries.some((e,i)=>{const r=result.receipts[i];return !r||
+        r.issueId!==e.issueId||r.unitId!==e.unitId||r.revision!==e.revision+1||r.evidenceId!==e.evidenceId||r.kind!==e.kind||
+        r.sourceRef!==e.sourceRef||r.notes!==e.notes||!Number.isSafeInteger(r.order)||r.order<1;}))throw Error('Unconfirmed original field round');
+      setPendingRound(null);setFieldSelection([]);setDetails(null);const index=await request<{issues:Row[]}>(tenantId,'',signal);if(!signal.aborted){setList(index.issues);setNote('Separate field observations recorded for independent review. No case outcome or notice was created.');}
+    }catch(e){if(e instanceof IssueError&&[401,403,404].includes(e.status)||!recover&&e instanceof IssueError&&[400,409].includes(e.status)){setPendingRound(null);setFieldSelection([]);setDetails(null);}throw e;}});
   }
   function loadPin(){
     if(!unitId||!asOf)return;
@@ -195,7 +211,7 @@ function Desk({tenantId}:{tenantId:string}){
       setNote('Immutable evidence reference recorded.');
     });
   }
-  const locked=busy||Boolean(retry);
+  const locked=busy||Boolean(retry)||Boolean(pendingRound);
   const current=details?.current;
   const query=issueQuery.trim().toLowerCase();
   const unitLabels=new Map(choices?.units.map(unit=>[unit.id,unit.name]));
@@ -302,6 +318,19 @@ function Desk({tenantId}:{tenantId:string}){
       {outside&&<option value={outside.id}>{issueLabel(outside)} (currently open)</option>}
       {matching.map(row=><option key={row.id} value={row.id}>{issueLabel(row)}</option>)}
     </select></label>
+    {pendingRound&&<section aria-label="Unconfirmed field observation round" style={card}><p>Check the original field observations without adding evidence again.</p><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>submitRound(pendingRound,true)}>Check saved field observation round</button><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>submitRound(pendingRound)}>Retry exact field observation round</button></section>}
+    {!pendingRound&&fieldSelection.length>0&&<form aria-label="Separate assigned field observations" style={card} onSubmit={event=>{event.preventDefault();const data=new FormData(event.currentTarget);if(fieldSelection.length<2||data.get('allObserved')!=='on'||fieldSelection.some(r=>data.get('verified-'+r.id)!=='on'))return;
+      submitRound({eachObservedConfirmed:true,entries:fieldSelection.map(r=>({issueId:r.id,unitId:r.unitId!,revision:r.revision,digest:r.digest!,evidenceId:crypto.randomUUID(),kind:String(data.get('kind-'+r.id)) as FieldEntry['kind'],sourceRef:String(data.get('ref-'+r.id)??'').trim(),notes:String(data.get('notes-'+r.id)??'').trim()}))});}}>
+      <h3>Record your actual field round ({fieldSelection.length})</h3><p>Each observation belongs to its own assigned current issue and independent reviewer. A cure check is not an outcome.</p>
+      {fieldSelection.map(r=><fieldset key={r.id} style={{...field,gridTemplateColumns:'minmax(0,1fr)',margin:0,padding:8,border:'1px solid #64748b',overflowWrap:'anywhere'}}><legend>{r.title}</legend><p style={wrap}>{r.summary}</p><small>Exact version {r.revision}; {choices?.units.find(u=>u.id===r.unitId)?.name??r.unitId}</small>
+        <label style={field}>Observed evidence type<select name={'kind-'+r.id} disabled={locked}><option value="observation">Observation</option><option value="cure_check">Cure check</option></select></label>
+        <label style={field}>Separate physical evidence reference<input name={'ref-'+r.id} minLength={4} maxLength={100} required disabled={locked} style={{maxWidth:'100%',boxSizing:'border-box',minWidth:0}}/></label>
+        <label style={field}>Separate observed findings<textarea name={'notes-'+r.id} minLength={5} maxLength={600} required disabled={locked} style={{maxWidth:'100%',boxSizing:'border-box',minWidth:0}}/></label>
+        <label><input name={'verified-'+r.id} type="checkbox" required disabled={locked}/> I personally observed this exact issue and reference.</label>
+        <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>setFieldSelection(prev=>prev.filter(i=>i.id!==r.id))}>Remove issue from field round</button>
+      </fieldset>)}
+      <label><input name="allObserved" type="checkbox" required disabled={locked}/> Each separate observation is confirmed.</label><button style={buttonStyles.primary} disabled={locked||fieldSelection.length<2}>Record separate field observations</button>
+    </form>}
     {creating&&<form style={card} onSubmit={open}>
       <label style={field}>Exact property unit<select required value={unitId} disabled={locked} style={{width:'100%',minWidth:0}}
         onChange={e=>{setUnitId(e.target.value);setPin(null);}}>
@@ -347,6 +376,7 @@ function Desk({tenantId}:{tenantId:string}){
         <label><input type="checkbox" name="confirmRecusal" required disabled={locked}/> I relinquish this exact reviewer assignment without deciding the issue.</label>
         <button style={buttonStyles.secondary} disabled={locked}>Recuse from this review</button>
       </form>}
+      {details.canFieldRound&&current.unitId&&current.digest&&<button type="button" style={buttonStyles.secondary} disabled={locked||(!fieldSelection.some(r=>r.id===current.id)&&fieldSelection.length>=8)} onClick={()=>setFieldSelection(prev=>prev.some(r=>r.id===current.id)?prev.filter(r=>r.id!==current.id):[...prev,current])}>{fieldSelection.some(r=>r.id===current.id)?'Remove exact issue from field round':'Add exact issue to field round'}</button>}
       {!!current.evidence?.length&&<ol style={{paddingInlineStart:20}}>{current.evidence.map(entry=><li key={entry.id} style={wrap}>
         <strong>{labels[entry.kind]}</strong> · {entry.sourceRef}<p>{entry.notes}</p>
       </li>)}</ol>}

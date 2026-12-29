@@ -102,6 +102,16 @@ export function registerPropertyIssueCureRoutes(app:FastifyInstance,service=prop
       return await service.route(actor(request),issueId,r.revision,r.investigatorId,r.reviewerId);
     }catch(error){return sendError(reply,request,error);}
   });
+  const fieldRound=z.object({entries:z.array(z.object({issueId:uuid,unitId:uuid,revision,digest:z.string().regex(/^[a-f0-9]{64}$/),evidenceId:uuid,
+    kind:z.enum(['observation','cure_check']),sourceRef:z.string().trim().min(4).max(100).regex(/^[A-Za-z0-9_. -]+$/),notes:z.string().trim().min(5).max(600)}).strict()).min(2).max(8),eachObservedConfirmed:z.literal(true)}).strict();
+  app.put(base+'/field-observation-round',{...write,bodyLimit:32768},async(request,reply)=>{
+    try{empty.parse(request.query);const p=fieldRound.parse(request.body);const result=await service.fieldRound(actor(request),p.entries);return reply.code(result.created?201:200).send({receipts:result.receipts});}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/field-observation-round/recover',{...read,bodyLimit:32768},async(request,reply)=>{
+    try{empty.parse(request.query);const p=fieldRound.parse(request.body);return {receipts:(await service.fieldRound(actor(request),p.entries,true)).receipts};}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:issueId/evidence/:evidenceId',write,async(request,reply)=>{
     try{
       empty.parse(request.query);const {issueId,evidenceId}=evidencePath.parse(request.params);
