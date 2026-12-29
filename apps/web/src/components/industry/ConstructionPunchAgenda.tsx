@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {ConstructionPunchManagerBatch} from './ConstructionPunchManagerBatch';
 import {ConstructionPunchWorkerBatch} from './ConstructionPunchWorkerBatch';
+import {ConstructionPunchBlockerResolution} from './ConstructionPunchBlockerResolution';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Task={id:string;projectId:string;jobTitle:string;title:string;version:number;status:string;location:string;trade:string;assigneeId:string;instructions:string;beforeReference:string;afterReference:string|null;reviewNote:string|null;canSubmit:boolean;canReview:boolean;openBlockerId?:string|null;blockerReason?:string|null;canResolveBlocker?:boolean};
@@ -13,6 +14,7 @@ const root='/api/modules/permit-warranty';
 export function ConstructionPunchAgenda({tenantId,canWrite,canManage=false,openJob}:{tenantId:string;canWrite:boolean;canManage?:boolean;openJob:(job:string,id:string)=>void}){
   const [rows,setRows]=useState<Task[]>([]),[truncated,setTruncated]=useState(false),[active,setActive]=useState<Task>(),[proofs,setProofs]=useState<Proof[]>([]),[proofId,setProofId]=useState(''),[note,setNote]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[filter,setFilter]=useState('actionable'),[proofCut,setProofCut]=useState(false);
   const [captureOpen,setCaptureOpen]=useState(false),[pendingCapture,setPendingCapture]=useState<Capture>();
+  const [activeBlocker,setActiveBlocker]=useState<string>(),[resolutionPending,setResolutionPending]=useState(false);
   const ctrl=useRef(new AbortController()),running=useRef(false);
   const path=(r:Task)=>'/projects/'+encodeURIComponent(r.projectId)+'/punch-list/'+encodeURIComponent(r.id);
   async function request<T>(url:string,body?:unknown,method='PATCH'):Promise<T>{
@@ -26,7 +28,7 @@ export function ConstructionPunchAgenda({tenantId,canWrite,canManage=false,openJ
   }
   async function refresh(){
     const data=await request<{rows:Task[];truncated:boolean}>('/punch-agenda');
-    setRows(data.rows);setTruncated(data.truncated);setActive(undefined);setProofs([]);setProofId('');setNote('');setCaptureOpen(false);setPendingCapture(undefined);
+    setRows(data.rows);setTruncated(data.truncated);setActive(undefined);setProofs([]);setProofId('');setNote('');setCaptureOpen(false);setPendingCapture(undefined);setActiveBlocker(undefined);
   }
   async function run(fn:()=>Promise<void>){
     if(running.current)return;
@@ -77,7 +79,7 @@ export function ConstructionPunchAgenda({tenantId,canWrite,canManage=false,openJ
   const visible=rows.filter(r=>filter==='all'||(filter==='actionable'?(r.canSubmit||r.canReview||r.canResolveBlocker||!!r.openBlockerId):r.status===filter));
   return <section aria-label="Daily punch desk across jobs" style={{...cardStyle,padding:space.md,display:'grid',gap:space.sm}}>
     <h3>Daily punch desk across jobs</h3>{canWrite&&<ConstructionPunchWorkerBatch tenantId={tenantId} openJob={openJob}/>} {canWrite&&canManage&&<ConstructionPunchManagerBatch tenantId={tenantId} openJob={openJob}/>}<p>Returned work first, then independent reviews and open assignments. Work from the desk without opening every job; recorded references remain in the original job.</p>
-    <div style={{display:'flex',flexWrap:'wrap',gap:space.sm}}><button type="button" style={buttonStyles.secondary} disabled={busy||!!pendingCapture} onClick={()=>void run(refresh)}>Refresh daily punch desk</button>
+    <div style={{display:'flex',flexWrap:'wrap',gap:space.sm}}><button type="button" style={buttonStyles.secondary} disabled={busy||!!pendingCapture||resolutionPending} onClick={()=>void run(refresh)}>Refresh daily punch desk</button>
       <label>Work queue<select style={field} value={filter} onChange={e=>setFilter(e.target.value)}><option value="actionable">My actionable work</option><option value="all">All visible work</option><option value="rework">Returned for correction</option><option value="ready">Awaiting independent review</option><option value="open">Open assignments</option></select></label></div>
     {truncated&&<p>Showing the first 200 prioritized items. Refresh after completing work; this is not a complete count.</p>}
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
@@ -85,9 +87,11 @@ export function ConstructionPunchAgenda({tenantId,canWrite,canManage=false,openJ
     {visible.map(r=><article key={r.id} style={{borderTop:'1px solid currentColor',paddingBlock:space.sm,display:'grid',gap:space.xs,overflowWrap:'anywhere'}}>
       <strong>{r.jobTitle} / {r.location}</strong><h4 style={{margin:0}}>{r.title} - {r.trade}</h4>
       <p>{r.status==='rework'?'Returned for correction':r.status==='ready'?'Awaiting independent review':'Open assignment'} / {r.instructions}</p>
-      {r.openBlockerId&&<p><strong>Work blocked:</strong> {r.blockerReason} {r.canResolveBlocker?"Open the exact item to record the resolution.":"Waiting for independent manager resolution."}</p>}{r.reviewNote&&<p>Prior review: {r.reviewNote}</p>}<p>Before reference: {r.beforeReference}{r.afterReference&&<> / After reference: {r.afterReference}</>}</p>
-      <div style={{display:'flex',gap:space.xs,flexWrap:'wrap'}}><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>openJob(r.projectId,r.id)}>Open native punch item</button>
-      {canWrite&&(r.canSubmit||r.canReview)&&<button type="button" style={buttonStyles.primary} disabled={busy||!!pendingCapture} onClick={()=>select(r)}>{r.canSubmit?'Submit after-work proof':'Review completed work'}</button>}</div>
+      {r.openBlockerId&&<p><strong>Work blocked:</strong> {r.blockerReason} {r.canResolveBlocker?"An independent manager can resolve it here.":"Waiting for independent manager resolution."}</p>}{r.reviewNote&&<p>Prior review: {r.reviewNote}</p>}<p>Before reference: {r.beforeReference}{r.afterReference&&<> / After reference: {r.afterReference}</>}</p>
+      <div style={{display:'flex',gap:space.xs,flexWrap:'wrap'}}><button type="button" style={buttonStyles.secondary} disabled={busy||resolutionPending} onClick={()=>openJob(r.projectId,r.id)}>Open native punch item</button>
+      {canWrite&&(r.canSubmit||r.canReview)&&<button type="button" style={buttonStyles.primary} disabled={busy||!!pendingCapture||!!activeBlocker} onClick={()=>select(r)}>{r.canSubmit?'Submit after-work proof':'Review completed work'}</button>}</div>
+      {canManage&&canWrite&&r.canResolveBlocker&&r.openBlockerId&&<><button type="button" style={buttonStyles.primary} disabled={busy||!!pendingCapture||!!active||resolutionPending||!!activeBlocker&&activeBlocker!==r.id} aria-expanded={activeBlocker===r.id} onClick={()=>setActiveBlocker(old=>old===r.id?undefined:r.id)}>{activeBlocker===r.id?'Close blocker resolution':'Resolve exact reported blocker: '+r.title}</button>
+      {activeBlocker===r.id&&<ConstructionPunchBlockerResolution key={r.id+':'+r.version} tenantId={tenantId} focus={r} canWrite={canWrite} onPending={setResolutionPending} onOriginal={()=>openJob(r.projectId,r.id)}/>}</>}
       {active?.id===r.id&&<form aria-label={'Act on '+r.title} style={{display:'grid',gap:space.xs}} onSubmit={update}>
         {r.canSubmit?<><label>My current after-work reference<select required style={field} value={proofId} onChange={e=>setProofId(e.target.value)}><option value="">Choose a recorded reference</option>{proofs.map(p=><option key={p.id} value={p.id}>{p.title} - {p.reference} ({p.observed})</option>)}</select></label>
           {!proofs.length&&<p>No eligible later proof. Record your actual after-work reference below or open the original job.</p>}{proofCut&&<p>Showing newest 100 eligible references. Open the job if the required source is not listed.</p>}</>:

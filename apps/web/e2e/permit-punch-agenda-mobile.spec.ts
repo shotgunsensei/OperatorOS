@@ -56,3 +56,46 @@ test('390px assigned worker captures actual after-work reference and recovers ex
  await expect(page.getByRole('status')).toContainText('Actual after-work reference recorded and submitted');expect(writes).toBe(1);expect(reads).toBe(1);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });
+
+test('390px independent manager resolves exact reported blocker without repeating uncertain response',async({page})=>{
+ const tenant='synthetic-tenant',origin='https://punch-blocker.invalid',base='/api/modules/permit-warranty';
+ const before={id:'one',projectId:'job-a',jobTitle:'First site',title:'Replace cover',version:2,status:'open',location:'East stairs',trade:'Electrical',assigneeId:'worker',instructions:'Secure cover',beforeReference:'BEFORE-A',canSubmit:false,canReview:false,canResolveBlocker:true,openBlockerId:'blocker-a',blockerReason:'Actual door access unavailable'};
+ const other={...before,id:'two',title:'Other worker task',canResolveBlocker:false};
+ let row={...before,openBlockerId:'blocker-a' as string|null};
+ let record:Record<string,unknown>={id:'one',version:2,status:'open',canResolveBlocker:true,data:{projectId:'job-a',assigneeId:'worker',openBlockerId:'blocker-a',blockerReason:before.blockerReason}};
+ let writes=0;
+ const built=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:`
+ import {createRoot} from 'react-dom/client';import {ConstructionPunchAgenda} from './src/components/industry/ConstructionPunchAgenda';localStorage.setItem('activeTenantId','${tenant}');
+ createRoot(document.getElementById('root')!).render(<ConstructionPunchAgenda tenantId="${tenant}" canWrite canManage openJob={()=>{}}/>);
+ `},write:false,bundle:true,outfile:'agenda-blocker.js',format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+ await page.route('**/*',async route=>{
+  const r=route.request(),u=new URL(r.url());if(u.origin!==origin)return route.abort();
+  if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+  expect(r.headers()['x-tenant-id']).toBe(tenant);const headers={'cache-control':'private, no-store'};
+  if(u.pathname===base+'/punch-agenda')return route.fulfill({headers,json:{rows:[row,other],truncated:false}});
+  if(u.pathname===base+'/projects/job-a/punch-list')return route.fulfill({headers,json:{records:[record]}});
+  if(u.pathname===base+'/projects/job-a/punch-list/one'&&r.method()==='PATCH'){
+   writes++;expect(r.postDataJSON()).toEqual({action:'resolve_blocker',expectedVersion:2,expectedBlockerId:'blocker-a',reason:'Actual access opened by site manager'});
+   row={...row,version:3,canResolveBlocker:false,openBlockerId:null};
+   record={id:'one',version:3,status:'open',canResolveBlocker:false,data:{projectId:'job-a',assigneeId:'worker',lastBlockerResolutionId:'resolution-a',blockerResolution:'Actual access opened by site manager'}};
+   return route.abort('connectionreset');
+  }
+  return route.abort();
+ });
+ await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:built.outputFiles[0].text});
+ await page.getByRole('button',{name:'Resolve exact reported blocker: Replace cover'}).click();
+ expect(await page.getByRole('button',{name:'Resolve exact reported blocker: Other worker task'}).count()).toBe(0);
+ const resolution=page.getByRole('region',{name:'Independent punch blocker resolution'});
+ await resolution.getByRole('button',{name:'Load exact original blocker'}).click();
+ await expect(resolution).toContainText('Original recorded blocker: Actual door access unavailable');
+ await resolution.getByLabel('Actual blocker resolution').fill('Actual access opened by site manager');
+ await expect(page.getByRole('button',{name:'Close blocker resolution'})).toBeDisabled();
+ await resolution.getByLabel('I independently reviewed the actual blocker and recorded its resolution.').check();
+ await resolution.getByRole('button',{name:'Record exact blocker resolution'}).click();
+ await expect(resolution.getByRole('status')).toContainText('Current saved blocker resolution confirmed');
+ await expect(resolution).toContainText('Recorded resolution reference: resolution-a. Completion is not accepted.');
+ expect(writes).toBe(1);
+ await page.getByRole('button',{name:'Refresh daily punch desk'}).click();
+ await expect(page.getByRole('button',{name:'Resolve exact reported blocker: Replace cover'})).toHaveCount(0);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
