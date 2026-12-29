@@ -117,6 +117,13 @@ for (const paid of [false, true]) {
     await expect(page.getByTestId('independent-tool-officeexit')).toContainText('No per-user, device or site limits');
     await expect(catalog).toContainText('Future major-version coverage has not been decided');
     await expect(catalog.getByRole('button',{name:'Check OfficeExit delivery readiness'})).toHaveCount(1);
+    const guide=page.getByRole('region',{name:'VendorTrust365 assessment scope and release status'});
+    await expect(guide).toContainText('Current catalog confirms: release acceptance pending. Sales and downloads remain closed.');
+    await expect(guide).toContainText('Not a hosted monitoring console');
+    await guide.getByText('Review authorized assessment scope',{exact:true}).click();
+    await expect(guide).toContainText('OperatorOS organization membership and payment do not grant Microsoft Graph consent or audit access.');
+    await expect(guide).toContainText('No current assessment, vendor finding, risk score or due review is recorded here.');
+
     await expect(catalog.getByRole('button',{name:/purchase|checkout|download|activate/i})).toHaveCount(0);
     await expect(catalog.getByRole('link')).toHaveCount(0);
     await expect(page.getByTestId('lunch-break-entry')).toBeVisible();
@@ -137,6 +144,7 @@ test('member sees product scope and owner requirement without a subscription ups
 test('foreign catalog context is rejected and retry is a read only request', async ({ page }) => {
   const h = await fixture(page, { wrongTenant: true });
   await expect(page.getByTestId('independent-tool-eligibility')).toContainText('could not be checked');
+  await expect(page.getByRole('region',{name:'VendorTrust365 assessment scope and release status'})).toContainText('Current organization release readiness has not been verified.');
   h.correctResponse();
   await page.getByRole('button', { name: 'Check again' }).click();
   await expect(page.getByTestId('independent-tool-eligibility')).toContainText('once sales open');
