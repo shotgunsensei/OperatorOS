@@ -96,6 +96,20 @@ test('actual manager bulk class closeout records explicit outcomes, rolls back n
   const changed=new Set([session.id,waiting.id,...final.choices.map((c:any)=>c.seatId)]);
   assert.deepEqual(after.filter(r=>!changed.has(r.id)).sort((a,b)=>a.id.localeCompare(b.id)),before.filter(r=>!changed.has(r.id)).sort((a,b)=>a.id.localeCompare(b.id)));
   const all=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,tenant));assert.equal(all.filter(r=>r.itemType==='industry_v1:private_class_closeout_receipt').length,1);
+  const interruptedClass=await post('group_class','Interrupted class',{classLabel:'Interrupted class',date,startTime:'13:00',duration:45,capacity:2,timeZone:'UTC'}),interruptPin={classId:interruptedClass.id,classVersion:interruptedClass.version};
+  const iSeats=[];for(const pet of pets.slice(0,2))iSeats.push(await post('class_enrollment','Interrupted seat',{classId:interruptedClass.id,petId:pet.id}));
+  const iStamp=(offset:number)=>new Date(Date.parse(interruptedClass.data.startsAtUtc)+offset*60000).toISOString();
+  const [iClaim]=await db.insert(moduleWorkflowItems).values({tenantId:tenant,moduleSlug:'pet-service-manager',itemType:'industry_v1:private_class_staffing',title:'Internal trainer claim',status:'confirmed',createdByUserId:manager.id,data:{...interruptPin,workerId:staff.id,qualificationId:randomUUID(),qualificationVersion:1,recordedAt:iStamp(-90)}}).returning();
+  await db.insert(moduleWorkflowItems).values({tenantId:tenant,moduleSlug:'pet-service-manager',itemType:'industry_v1:private_class_staffing_response',title:'Internal trainer response',status:'recorded',createdByUserId:staff.id,data:{...interruptPin,staffingId:iClaim.id,membershipId:member.id,decision:'acknowledged',recordedAt:iStamp(-80)}});
+  const [started]=await db.insert(moduleWorkflowItems).values({tenantId:tenant,moduleSlug:'pet-service-manager',itemType:'industry_v1:private_class_activity_observation',title:'Actual start',status:'recorded',createdByUserId:staff.id,data:{...interruptPin,staffingId:iClaim.id,membershipId:member.id,commandId:randomUUID(),ordinal:1,previousId:null,activity:'started',recordedAt:iStamp(1)}}).returning();
+  await db.insert(moduleWorkflowItems).values({tenantId:tenant,moduleSlug:'pet-service-manager',itemType:'industry_v1:private_class_activity_observation',title:'Actual early stop',status:'recorded',createdByUserId:staff.id,data:{...interruptPin,staffingId:iClaim.id,membershipId:member.id,commandId:randomUUID(),ordinal:2,previousId:started.id,activity:'ended_early',reason:'operational_limit',recordedAt:iStamp(10)}});
+  check(await call('GET',path+'/preview'+query(interruptPin)),409);
+  const iReview=check(await call('GET',path+'/interrupted-preview'+query(interruptPin)),200);assert.equal(iReview.interrupted,true);assert.equal(iReview.seats.length,2);assert.ok(iReview.seats.every((s:any)=>s.interruption==='class_interrupted'));
+  const iCommand={...interruptPin,reviewDigest:iReview.reviewDigest,commandId:randomUUID(),interrupted:true,confirmed:true,choices:iReview.seats.map((s:any,i:number)=>({seatId:s.seatId,version:s.version,outcome:i===0?'attended':'cancelled'}))};
+  check(await call('POST',path,manager,{...iCommand,interrupted:undefined}),400);
+  const iReceipt=check(await call('POST',path,manager,iCommand),200).receipt;assert.equal(iReceipt.interrupted,true);assert.deepEqual(iReceipt.choices,iCommand.choices);assert.deepEqual(check(await call('POST',path,manager,iCommand),200).receipt,iReceipt);
+  const releasedSeat=iReceipt.choices.find((c:any)=>c.outcome==='cancelled');const [actualSeat]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,releasedSeat.seatId));assert.equal(actualSeat.status,'cancelled');
+
  }finally{
   await app.close();const ids=people.map(p=>p.currentTenantId);
   if(ids.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));
