@@ -106,6 +106,7 @@ export function ChurchSmallGroupCoordinator({records,disabled,create,update,run,
           </select></label>
           <button type="submit" disabled={disabled}>Assign adult member</button>
         </form>
+        <ChurchGroupRosterBatch key={group.id+':'+group.version+':roster-batch'} group={group} people={people} records={records} disabled={disabled} onChanged={()=>onScheduleChanged?.()}/>
         {records.filter(row=>row.kind==='church_small_group_member'&&row.data.groupId===group.id&&row.status==='assigned').map(row=>
           <p key={row.id}>{people.find(person=>person.id===row.data.volunteerId)?.title??'Adult roster entry'}{' '}
             <button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{status:'removed'}))}>Remove from group</button></p>)}
@@ -125,6 +126,37 @@ export function ChurchSmallGroupCoordinator({records,disabled,create,update,run,
     </article>)}
   </details>;
 }
+function ChurchGroupRosterBatch({group,people,records,disabled,onChanged}:{group:IndustryRecord;people:IndustryRecord[];records:IndustryRecord[];disabled:boolean;onChanged:()=>void}){
+ const assigned=new Set(records.filter(r=>r.kind==='church_small_group_member'&&r.status==='assigned'&&r.tenantId===group.tenantId&&r.data.groupId===group.id).map(r=>String(r.data.volunteerId)));
+ const available=people.filter(r=>r.status==='active'&&r.tenantId===group.tenantId&&!assigned.has(r.id));
+ const [chosen,setChosen]=useState<string[]>([]),[adult,setAdult]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const [review,setReview]=useState<{digest:string;facts:{groupId:string;groupVersion:number;title:string;people:{volunteerId:string;version:number;name:string}[];currentMembers:number}}|null>(null);
+ const [pending,setPending]=useState<{plan:{groupId:string;groupVersion:number;people:{volunteerId:string;version:number}[];adultRosterReviewed:true};digest:string;requestId:string;confirmed:true}|null>(null);
+ const lock=useRef(false);
+ const plan={groupId:group.id,groupVersion:group.version,people:available.filter(r=>chosen.includes(r.id)).map(r=>({volunteerId:r.id,version:r.version})),adultRosterReviewed:true as const};
+ async function run(confirm=false){if(lock.current||disabled||!confirm&&(!adult||plan.people.length<2)||confirm&&!review&&!pending)return;
+   lock.current=true;setBusy(true);setNote('');
+   try{
+    if(!confirm){const v=await api<NonNullable<typeof review>>(group.tenantId,'/coordinator/roster-batch/review',plan);
+      if(v.facts?.groupId!==group.id||v.facts.groupVersion!==group.version||!Array.isArray(v.facts.people)||v.facts.people.length!==plan.people.length||plan.people.some(p=>!v.facts.people.some(r=>r.volunteerId===p.volunteerId&&r.version===p.version))||!/^[0-9a-f]{64}$/.test(v.digest))throw Error('Exact roster review unavailable.');
+      setReview(v);return;}
+    const command=pending??{plan,digest:review!.digest,requestId:crypto.randomUUID(),confirmed:true as const};setPending(command);
+    const v=await api<{groupId:string;groupVersion:number;requestId:string;assignments:{volunteerId:string;id:string;version:number}[]}>(group.tenantId,'/coordinator/roster-batch/confirm',command);
+    if(v.groupId!==group.id||v.groupVersion!==group.version||v.requestId!==command.requestId||!Array.isArray(v.assignments)||v.assignments.length!==command.plan.people.length||command.plan.people.some(p=>!v.assignments.some(r=>r.volunteerId===p.volunteerId&&r.version===1&&r.id)))throw Error('Original batch unconfirmed. Retry only this same reviewed command.');
+    setPending(null);setReview(null);setChosen([]);setAdult(false);setNote('Assigned '+v.assignments.length+' existing adults to this roster. No invitations or messages were sent.');onChanged();
+   }catch(e){if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setPending(null);setReview(null);}setNote(e instanceof Error?e.message:'Exact group roster action unavailable.');}
+   finally{lock.current=false;setBusy(false);}
+ }
+ if(available.length<2&&!pending&&!note)return null;
+ return <details><summary>Assign several existing adult roster entries</summary><p>Select 2 to 12 verified adult records for this exact group. The assigned leader can see their roster names under existing group scope. No account or workspace access is created.</p>
+  <fieldset disabled={disabled||busy||!!pending}><legend>Existing adults not on this roster</legend>{available.map(person=><label key={person.id} style={{display:'block'}}><input type="checkbox" checked={chosen.includes(person.id)} disabled={!chosen.includes(person.id)&&chosen.length>=12} onChange={e=>{setChosen(e.target.checked?[...chosen,person.id]:chosen.filter(v=>v!==person.id));setReview(null);setAdult(false);}}/>{person.title}</label>)}
+  <label><input type="checkbox" checked={adult} onChange={e=>{setAdult(e.target.checked);setReview(null);}}/> I verified these existing adults belong on this exact group's roster.</label></fieldset>
+  <button type="button" disabled={disabled||busy||!!pending||!adult||plan.people.length<2} onClick={()=>void run()}>Review selected adult group assignments</button>
+  {review&&!pending&&<section aria-label="Review exact adult group assignments"><strong>{review.facts.title}</strong><p>{review.facts.currentMembers} current roster entries; {review.facts.people.length} new assignments.</p><ul>{review.facts.people.map(p=><li key={p.volunteerId}>{p.name}</li>)}</ul><button type="button" disabled={disabled||busy} onClick={()=>void run(true)}>Assign reviewed adults to group</button></section>}
+  {pending&&<button type="button" disabled={disabled||busy} onClick={()=>void run(true)}>Check or retry original roster batch</button>}{note&&<p role="status">{note}</p>}
+ </details>;
+}
+
 type SeriesPlan={groupId:string;groupVersion:number;title:string;startDate:string;time:string;count:number;interval:number};
 type SeriesOccurrence={date:string;time:string;issue:string|null};
 function ChurchRecurringGroupMeetings({group,disabled,onChanged}:{group:IndustryRecord;disabled:boolean;onChanged:()=>void}){
