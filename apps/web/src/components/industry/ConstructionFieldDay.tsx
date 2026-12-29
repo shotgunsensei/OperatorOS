@@ -6,10 +6,11 @@ import {ConstructionWarrantyAssignedService} from './ConstructionWarrantyAssigne
 import {ConstructionMyCorrectionWork} from './ConstructionMyCorrectionWork';
 import {ConstructionFieldPunch} from './ConstructionFieldPunch';
 import {ConstructionPersonalCrewWork} from './ConstructionPersonalCrewWork';
+import {ConstructionMyWorkOrders} from './ConstructionMyWorkOrders';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Kind='crew'|'punch'|'correction'|'scope'|'warranty';
-export type FieldDayTask={kind:Kind;id:string;projectId:string;targetId:string;job:string;title:string;status:string;action:string;when:string|null;rank:number;claimVersion?:number;claimStatus?:string;workNote?:string;version?:number;milestoneVersion?:number;editionSha256?:string;inlineCompletion?:boolean;inlineCrewVisit?:boolean};
+export type FieldDayTask={kind:Kind;id:string;projectId:string;targetId:string;job:string;title:string;status:string;action:string;when:string|null;rank:number;claimVersion?:number;claimStatus?:string;workNote?:string;version?:number;milestoneVersion?:number;editionSha256?:string;inlineCompletion?:boolean;inlineCrewVisit?:boolean;inlineScopeResponse?:boolean};
 type WorkSource={kind:Kind;label:string;path:string;key:string;limit:number};
 const sources:WorkSource[]=[
  {kind:'crew',label:'Crew appointments',path:'/my-crew-work',key:'assignments',limit:200},
@@ -63,7 +64,7 @@ function task(source:WorkSource,r:Packet):FieldDayTask|null{
   else{row.action=status==='proof_submitted'?'Check independent warranty review':'Check manager follow-up';row.rank=2;}
  }else{
   row.when=verifiedDate(str(r,'due'));
-  if(r.canRespond===true&&status==='issued'){row.action='Respond to the exact scope edition';row.rank=0;}
+  if(r.canRespond===true&&status==='issued'){row.action='Respond to the exact scope edition';row.rank=0;if(/^[a-f0-9]{64}$/.test(str(r,'editionSha256'))){row.inlineCompletion=true;row.inlineScopeResponse=true;row.version=Number(r.version);row.editionSha256=str(r,'editionSha256');}}
   else if(status==='acknowledged'){row.action='Check or report actual assigned scope completion';row.rank=1;if(/^[a-f0-9]{64}$/.test(str(r,'editionSha256'))){row.inlineCompletion=true;row.version=Number(r.version);row.editionSha256=str(r,'editionSha256');}}
   else if(status==='clarification_requested'){row.action='Check manager clarification';row.rank=2;}
   else if(status==='unable_to_accept'){row.action='Check returned direction status';row.rank=2;}
@@ -122,7 +123,8 @@ export function ConstructionFieldDay({tenantId,open,canWrite=false,onWorkPending
       <button type="button" style={buttonStyles.primary} disabled={nativePending||!!activeNative&&activeNative!==r.kind+':'+r.id} aria-expanded={activeNative===r.kind+':'+r.id} onClick={()=>{if(getActiveTenantId()===tenantId)setActiveNative(old=>old===r.kind+':'+r.id?undefined:r.kind+':'+r.id);}}>{activeNative===r.kind+':'+r.id?'Close exact completion work':r.action+': '+r.title}</button>
       {activeNative===r.kind+':'+r.id&&r.kind==='crew'&&!r.inlineCrewVisit&&r.milestoneVersion!==undefined&&<ConstructionCrewCompletionHandoff tenantId={tenantId} path={base+'/projects/'+encodeURIComponent(r.projectId)+'/crew-dispatch/'+encodeURIComponent(r.id)+'/completion-handoff'} appointmentId={r.id} appointmentVersion={r.version} milestoneVersion={r.milestoneVersion} milestoneId={r.targetId} disabled={!canWrite} onWorkPending={setNativePending}/>}
       {activeNative===r.kind+':'+r.id&&r.kind==='crew'&&r.inlineCrewVisit&&r.milestoneVersion!==undefined&&<ConstructionPersonalCrewWork key={r.id} tenantId={tenantId} canWrite={canWrite} focus={{id:r.id,projectId:r.projectId,milestoneId:r.targetId,version:r.version,milestoneVersion:r.milestoneVersion}} openJob={()=>{if(getActiveTenantId()===tenantId)open(r);}} onWorkPending={setNativePending}/>}
-      {activeNative===r.kind+':'+r.id&&r.kind==='scope'&&r.editionSha256&&<ConstructionWorkOrderCompletion tenantId={tenantId} projectId={r.projectId} orderId={r.id} orderVersion={r.version} editionSha256={r.editionSha256} canWrite={canWrite} onWorkPending={setNativePending}/>}
+      {activeNative===r.kind+':'+r.id&&r.kind==='scope'&&!r.inlineScopeResponse&&r.editionSha256&&<ConstructionWorkOrderCompletion tenantId={tenantId} projectId={r.projectId} orderId={r.id} orderVersion={r.version} editionSha256={r.editionSha256} canWrite={canWrite} onWorkPending={setNativePending}/>}
+      {activeNative===r.kind+':'+r.id&&r.kind==='scope'&&r.inlineScopeResponse&&r.editionSha256&&<ConstructionMyWorkOrders key={r.id} tenantId={tenantId} canWrite={canWrite} focus={{id:r.id,projectId:r.projectId,version:r.version,editionSha256:r.editionSha256}} openJob={()=>{if(getActiveTenantId()===tenantId)open(r);}} onWorkPending={setNativePending}/>}
       {activeNative===r.kind+':'+r.id&&r.kind==='correction'&&<ConstructionMyCorrectionWork key={r.id} tenantId={tenantId} canWrite={canWrite} focus={{id:r.id,projectId:r.projectId,version:r.version}} openJob={()=>{if(getActiveTenantId()===tenantId)open(r);}} onWorkPending={setNativePending}/>}
       {activeNative===r.kind+':'+r.id&&r.kind==='punch'&&<ConstructionFieldPunch key={r.id} tenantId={tenantId} canWrite={canWrite} focus={{id:r.id,projectId:r.projectId,version:r.version}} openOriginal={()=>{if(getActiveTenantId()===tenantId)open(r);}} onWorkPending={setNativePending}/>}
       <button type="button" style={buttonStyles.secondary} disabled={!!activeNative} onClick={()=>{if(getActiveTenantId()===tenantId)open(r);}}>Open original work: {r.title}</button>
