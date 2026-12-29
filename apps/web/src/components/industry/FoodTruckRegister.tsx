@@ -31,6 +31,7 @@ import FoodTruckShiftJournal from './FoodTruckShiftJournal';
 import FoodTruckStationRefundQueue from './FoodTruckStationRefundQueue';
 import FoodTruckStationDiscountQueue from './FoodTruckStationDiscountQueue';
 import FoodTruckShiftHandoff from './FoodTruckShiftHandoff';
+import FoodTruckCashCustodyManifest from './FoodTruckCashCustodyManifest';
 import FoodTruckShiftDiscrepancy from './FoodTruckShiftDiscrepancy';
 import FoodTruckAvailability from './FoodTruckAvailability';
 import FoodTruckFleetAvailability from './FoodTruckFleetAvailability';
@@ -445,6 +446,7 @@ export function RegisterHistory({tenant,station,canManage,offlineActor,focusHist
         {shift.varianceCents!==0&&<FoodTruckShiftDiscrepancy tenant={tenant} station={station} drawer={shift.drawerId}/>}
         <FoodTruckSafeDrops tenant={tenant} station={station} drawer={shift.drawerId} summarySealedAt={canManage?shift.closedAt:undefined}
           summaryRevision={handoffRevisions[shift.drawerId]} onReceiptAttempt={()=>invalidateHandoffs(shift.drawerId)}/>
+        {canManage&&<FoodTruckCashCustodyManifest key={tenant+station+shift.drawerId+':cash-manifest'} tenant={tenant} station={station} drawer={shift.drawerId}/>}
         <FoodTruckVoidReviews key={JSON.stringify([tenant,station,shift.drawerId])} tenant={tenant} station={station} drawer={shift.drawerId}/>
         <button style={button} disabled={busy} aria-expanded={shiftReceipts?.drawer===shift.drawerId}
           onClick={()=>shiftReceipts?.drawer===shift.drawerId?setShiftReceipts(null):loadShiftReceipts(shift.drawerId)}>
