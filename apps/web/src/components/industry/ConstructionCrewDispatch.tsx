@@ -11,7 +11,7 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Fields=Record<string,string|number|boolean|null>;
 type Milestone=DependencyMilestone;
-type Appointment={id:string;title:string;status:string;version:number;data:Fields;canAcknowledge:boolean;canChange:boolean;canReportBlocker?:boolean;canRecover?:boolean;dependencyBlocked?:boolean};
+type Appointment={id:string;title:string;status:string;version:number;data:Fields;canAcknowledge:boolean;canChange:boolean;canReportBlocker?:boolean;canRecover?:boolean;dependencyBlocked?:boolean;resourceAllocations?:{name:string;code:string;startsAt:string;endsAt:string}[];resourceAllocationUnverified?:boolean};
 type Team={id:string;name:string};
 type WindowReview={startsAt:string;endsAt:string;windowStatus:'recorded_overlap'|'unknown'|'no_recorded_overlap';unverifiedSources:number;limited:boolean;predecessorReady?:boolean;recoveryReady?:boolean;recoverySha256?:string|null;
   overlaps:{id:string;kind:'crew'|'warranty_service';workTitle:string;projectTitle:string;startsAt:string;endsAt:string;sameJob:boolean}[];
@@ -280,6 +280,8 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
         {canWrite&&m&&['scheduled','in_progress'].includes(m.status)&&r.canRecover&&team.length>0&&<details><summary>Review blocker and plan follow-up</summary>
           <p>The original blocker stays in history. The successor still requires worker acknowledgment.</p>{slot(r)}</details>}
         {r.data.assignmentNote&&<small>{String(r.data.assignmentNote)}</small>}
+        {!!r.resourceAllocations?.length&&<section aria-label="Named resources assigned to this appointment"><strong>Recorded resources for this work</strong><ul>{r.resourceAllocations.map(resource=><li key={resource.code}>{resource.code} / {resource.name} — {stamp(resource.startsAt)} to {stamp(resource.endsAt)}</li>)}</ul><small>Internal allocation only; confirm actual resource condition and handoff separately.</small></section>}
+        {r.resourceAllocationUnverified&&<p>One or more recorded resource allocations could not be verified. Check with the current manager before using them.</p>}
         {r.data.cancellationReason&&<small>Cancelled: {String(r.data.cancellationReason)}</small>}
         {r.data.replacementReason&&<small>Replaced: {String(r.data.replacementReason)}</small>}
         {canWrite&&r.canAcknowledge&&<button type="button" disabled={working} style={buttonStyles.secondary}
