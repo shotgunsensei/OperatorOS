@@ -4,7 +4,7 @@ import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteA
 import {draftFoodReorder,readFoodReorder,reviewFoodReorder,StockReorderError,readReorderDeliveries,receiveReorderDelivery,reorderDeliveryInput,readReorderDeliveryBatchDesk,receiveReorderDeliveryBatch,reorderDeliveryBatchInput,cancelReorderRemainder,reorderCancellationInput} from '../lib/industry/food-stock-reorder.js';
 import {reorderDraft,reorderReview} from '../lib/industry/food-stock-reorder-shape.js';
 import {prepPlanInput,readFoodPrepPlan} from '../lib/industry/food-prep-ingredient-plan.js';
-import {cancelPrepRun,createPrepRun,listPrepRuns,prepRunCancellation,prepRunCreate,prepRunMeasurement,recordPrepRunMeasured} from '../lib/industry/food-prep-runs.js';
+import {cancelPrepRun,createPrepRun,listPrepRuns,nextUnfinishedPrepRun,prepRunCancellation,prepRunCreate,prepRunMeasurement,recordPrepRunMeasured} from '../lib/industry/food-prep-runs.js';
 import {exceptionRecountInput,readExceptionRecount,readExceptionRecountReceipt,recordExceptionRecount} from '../lib/industry/food-stock-exception-recount.js';
 import {stockCountBatchInput,recordStockCountBatch} from '../lib/industry/food-stock-count-batch.js';
 import {stockWasteBatchInput,recordStockWasteBatch} from '../lib/industry/food-stock-waste-batch.js';
@@ -284,6 +284,11 @@ export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
     const p=station.safeParse(request.params);if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
     if(isPlatform(request))return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
     try{return await listPrepRuns(scope(request,p.data.stationId));}catch(error){return fail(request,reply,error);}
+  });
+  app.get(prepRuns+'/next-unfinished',guard,async(request,reply)=>{
+    const p=station.safeParse(request.params);if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    if(isPlatform(request))return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{return await nextUnfinishedPrepRun(scope(request,p.data.stationId));}catch(error){return fail(request,reply,error);}
   });
   app.put(prepRuns+'/:runId',{...guard,bodyLimit:65536},async(request,reply)=>{
     const p=station.extend({runId:stockId}).safeParse(request.params),body=prepRunCreate.safeParse(request.body);
