@@ -21,6 +21,7 @@ import {PetProactiveRenewal} from './PetProactiveRenewal';
 import {PetReadinessVisitRelease} from './PetReadinessVisitRelease';
 import {PetMultipetBooking} from './PetMultipetBooking';
 import {PetWorkerReassignment} from './PetWorkerReassignment';
+import {PetRoomRelocation} from './PetRoomRelocation';
 import {PetDayMove} from './PetDayMove';
 import {PetImportCorrection} from './PetImportCorrection';
 import {getActiveTenantId,industryOperationsApi} from '@/lib/auth';
@@ -1188,6 +1189,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       }}/>
       {store.canManage&&canWrite&&<PetMultipetBooking key={'household-booking:'+tenantId} tenantId={tenantId} records={store.records} ready={ready&&!store.refreshRequired} defaultDay={day} reload={store.reload}/>}
       {store.canManage&&canWrite&&<PetWorkerReassignment key={'worker-reassignment:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired} defaultDay={day} records={store.records} reload={store.reload}/>}
+      {store.canManage&&canWrite&&<PetRoomRelocation key={'room-relocation:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired} defaultDay={day} records={store.records} reload={store.reload}/>}
       {store.canManage&&canWrite&&<PetDayMove key={'day-move:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired} defaultDay={day} packages={packages} reload={store.reload}/>}
       <PetPrivateVisitSeries store={store} ready={ready} canWrite={canWrite}/>
       <PetClassSeries store={store} ready={ready} canWrite={canWrite}/>
