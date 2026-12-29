@@ -383,10 +383,11 @@ async function workCompletionState(tx:Tx,s:Scope,id:string){
  return {orderId:id,basis,basisSha256:sha,history,canReport,canReview,current:!!basis&&(!head||head.basisSha256===sha)};
 }
 export function readWorkOrderCompletion(s:Scope,id:string){return db.transaction(async tx=>{await lock(tx,s);return workCompletionState(tx,s,id);});}
-export function writeWorkOrderCompletion(s:Scope,id:string,c:CompletionCommand){return db.transaction(async tx=>{
- await lock(tx,s);const state=await workCompletionState(tx,s,id),basis=state.basis;
+export function writeWorkOrderCompletion(s:Scope,id:string,c:CompletionCommand){return db.transaction(async tx=>{await lock(tx,s);return writeWorkOrderCompletionLocked(tx,s,id,c);});}
+async function writeWorkOrderCompletionLocked(tx:Tx,s:Scope,id:string,c:CompletionCommand,groupBinding?:string){
+ const state=await workCompletionState(tx,s,id),basis=state.basis;
  if(!basis||state.basisSha256!==c.expectedBasisSha256)throw blocked('The current acknowledged work order, dispatch or in-progress milestone changed. Reload before reviewing.');
- const input=digest(c),prior=state.history.find(r=>r.requestId===c.requestId);
+ const input=groupBinding?digest({command:c,groupBinding}):digest(c),prior=state.history.find(r=>r.requestId===c.requestId);
  if(prior){if(prior.actorId!==s.actorId||prior.commandSha256!==input)throw blocked('That scope completion request already recorded different evidence.');return {receipt:prior,replayed:true};}
  const head=state.history.at(-1);if((head?.id??null)!==c.previousReceiptId||state.history.length>=30)throw blocked('The current completion receipt changed.');
  if(c.action==='report'){
@@ -402,7 +403,7 @@ export function writeWorkOrderCompletion(s:Scope,id:string,c:CompletionCommand){
   data:{projectId:s.projectId,orderId:id,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();
  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:workCompletion,entityId:saved.id,action:'permit_work_order_scope_'+c.action,metadata:{projectId:s.projectId,orderId:id}});
  return {receipt:completionView(saved),replayed:false};
-});}
+}
 
 // Existing manager scope, exact currently reviewable submitted work only.
 export async function listSubcontractorCompletionReviews(tenantId:string,actorId:string){
@@ -438,3 +439,38 @@ export async function listSubcontractorCompletionReviews(tenantId:string,actorId
   return {work,truncated:candidates.rows.length>100,withheld};
  });
 }
+
+// Exact cross-job manager review: each completed scope and individual finding remains a native receipt.
+type ReviewSelection={projectId:string;id:string;version:number;editionSha256:string;receiptId:string};
+type ScopeReviewBatch={requestId:string;selected:ReviewSelection[];decisions:{id:string;requestId:string;action:'verify'|'return';note:string}[]};
+const scopeReviewType='construction_work_order_completion_batch_v1';
+const scopeReviewRows=(s:Scope,requestId:string)=>and(scoped(s),eq(items.itemType,scopeReviewType),sql`${items.data}->>'requestId'=${requestId}`);
+async function scopeBatchFacts(tx:Tx,root:Scope,selected:ReviewSelection[]){
+ if(!root.manager||selected.length<2||selected.length>10||new Set(selected.map(x=>x.id)).size!==selected.length)throw blocked('Choose two to ten distinct current submitted scopes.');
+ const facts=[];
+ for(const q of selected){const s={...root,projectId:q.projectId};await job(tx,s);const row=await rowFor(tx,s,q.id),state=await workCompletionState(tx,s,q.id),head=state.history.at(-1);
+  if(!state.canReview||!state.basis||!state.basisSha256||head?.action!=='report'||head.id!==q.receiptId||row.version!==q.version||state.basis.editionSha256!==q.editionSha256)throw blocked('One exact acknowledged work order or submitted scope changed. Review all selected work again.');
+  facts.push({...q,title:row.title,trade:String(row.data.trade),workArea:String(row.data.workArea),assigneeName:String(row.data.assigneeName),direction:String(row.data.scope),basisSha256:state.basisSha256,workOn:head.workOn,reference:head.reference,summary:head.summary,reportedAt:head.recordedAt});
+ }
+ return {facts,sha256:digest(facts)};
+}
+export async function reviewWorkOrderCompletionBatch(root:Scope,selected:ReviewSelection[]){return db.transaction(async tx=>{await lock(tx,root);return scopeBatchFacts(tx,root,selected);});}
+function scopeBatchReceipt(row:Row,s:Scope,requestId:string,binding?:string){
+ const payload=row.data.payload;if(row.createdByUserId!==s.actorId||row.data.requestId!==requestId||(binding&&row.data.binding!==binding)||typeof payload!=='string'||createHash('sha256').update(payload).digest('hex')!==row.data.sha256)throw missing();
+ let packet;try{packet=JSON.parse(payload);}catch{throw missing();}if(packet.requestId!==requestId||packet.binding!==row.data.binding||!Array.isArray(packet.results))throw missing();return {...packet,id:row.id};
+}
+export async function readWorkOrderCompletionBatch(root:Scope,requestId:string){if(!root.manager)throw missing();return db.transaction(async tx=>{await lock(tx,root);const rows=await tx.select().from(items).where(scopeReviewRows(root,requestId)).limit(2);if(rows.length!==1)throw missing();return {receipt:scopeBatchReceipt(rows[0],root,requestId)};});}
+export async function applyWorkOrderCompletionBatch(root:Scope,input:ScopeReviewBatch,expectedSha256:string){if(!root.manager)throw missing();return db.transaction(async tx=>{
+ await lock(tx,root);const binding=digest({input,expectedSha256}),prior=await tx.select().from(items).where(scopeReviewRows(root,input.requestId)).limit(2);
+ if(prior.length){if(prior.length!==1)throw missing();return {receipt:scopeBatchReceipt(prior[0],root,input.requestId,binding),replayed:true};}
+ if(input.decisions.length!==input.selected.length||new Set(input.decisions.map(x=>x.requestId)).size!==input.decisions.length||input.decisions.some((d,i)=>d.id!==input.selected[i].id))throw blocked('Each independently reviewed scope requires its own decision.');
+ const review=await scopeBatchFacts(tx,root,input.selected);if(review.sha256!==expectedSha256)throw blocked('Exact scope or proof changed. No decisions recorded.');
+ const results=[];for(const [i,f] of review.facts.entries()){
+  const d=input.decisions[i],command:CompletionCommand={requestId:d.requestId,expectedBasisSha256:f.basisSha256,previousReceiptId:f.receiptId,action:d.action,note:d.note};
+  const saved=await writeWorkOrderCompletionLocked(tx,{...root,projectId:f.projectId},f.id,command,binding);
+  if(saved.replayed)throw blocked('Existing partial review receipt cannot be reused.');
+  results.push({projectId:f.projectId,orderId:f.id,receiptId:saved.receipt.id,previousReceiptId:f.receiptId,requestId:d.requestId,basisSha256:f.basisSha256,action:d.action,note:d.note});
+ }
+ const receipt={requestId:input.requestId,binding,expectedSha256,results},payload=JSON.stringify(receipt);
+ const [saved]=await tx.insert(items).values({tenantId:root.tenantId,moduleSlug:slug,itemType:scopeReviewType,title:'Independent native scope completion review batch',status:'recorded',createdByUserId:root.actorId,data:{requestId:input.requestId,binding,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();return {receipt:{...receipt,id:saved.id},replayed:false};
+});}

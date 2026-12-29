@@ -625,6 +625,7 @@ try {
       'e2e/food-stock-count-run.spec.ts',
       'e2e/food-modifier-recipe.spec.ts',
       'e2e/food-prep-ingredient-plan.spec.ts',
+      'e2e/food-catering-menu-draft.spec.ts',
       'e2e/food-catering-prep-batch.spec.ts',
       'e2e/food-stock-exceptions.spec.ts',
       'e2e/food-reorder-exact-receipt.spec.ts',

@@ -107,6 +107,31 @@ test('manager-only effective ownership history remains non-overlapping under con
     assert.equal((await call('GET',path+'?asOf=2026-07-01',outsider,undefined,outsider.currentTenantId)).statusCode,404);
     const vendorPortal=await api.inject({method:'GET',url:'/v1/modules/'+slug+'/private-cases/mine',headers:signed(vendor)});
     assert.deepEqual(vendorPortal.json(),{units:[],reports:[]});
+    const occupancy=path+'/occupancy',startId=randomUUID(),secondId=randomUUID(),endId=randomUUID();
+    const start={accountId:resident.id,kind:'start',effectiveOn:'2026-02-01',priorId:null,sourceConfirmed:true};
+    assert.equal((await call('PUT',occupancy+'/'+startId,vendor,start)).statusCode,403);
+    assert.equal((await call('PUT',occupancy+'/'+startId,manager,{...start,accountId:outsider.id})).statusCode,404);
+    const originalOwner=(await call('GET',path+'?asOf=2026-07-01',manager)).json();
+    const portalBefore=await databasePool.query('SELECT * FROM hoa_case_residents WHERE tenant_id=$1',[tenant]);
+    const opened=await Promise.all([0,1].map(()=>call('PUT',occupancy+'/'+startId,manager,start)));
+    assert.deepEqual(opened.map(r=>r.statusCode).sort(),[200,201],opened.map(r=>r.body).join('\n'));
+    assert.deepEqual(opened[0].json(),opened[1].json());
+    assert.deepEqual((await call('GET',occupancy+'/'+startId,manager)).json(),opened[0].json());
+    assert.equal((await call('PUT',occupancy+'/'+randomUUID(),manager,{...start,effectiveOn:'2026-03-01'})).statusCode,409);
+    assert.equal((await call('PUT',occupancy+'/'+secondId,manager,{...start,accountId:reviewer.id})).statusCode,201);
+    const end={...start,kind:'end',effectiveOn:'2026-04-01',priorId:startId};
+    assert.equal((await call('PUT',occupancy+'/'+endId,manager,{...end,priorId:secondId})).statusCode,409);
+    assert.equal((await call('PUT',occupancy+'/'+endId,manager,end)).statusCode,201);
+    const beforeEnd=await call('GET',occupancy+'?asOf=2026-03-31',manager);assert.equal(beforeEnd.statusCode,200,beforeEnd.body);
+    assert.deepEqual(new Set(beforeEnd.json().active.map((e:any)=>e.accountId)),new Set([resident.id,reviewer.id]));
+    const afterEnd=await call('GET',occupancy+'?asOf=2026-04-01',manager);assert.equal(afterEnd.statusCode,200,afterEnd.body);
+    assert.deepEqual(afterEnd.json().active.map((e:any)=>e.accountId),[reviewer.id]);assert.equal(afterEnd.json().internalRelationshipNotAccess,true);
+    assert.equal((await call('GET',occupancy+'?asOf=2026-04-01',vendor)).statusCode,403);
+    assert.equal((await call('GET',occupancy+'?asOf=2026-04-01',outsider,undefined,outsider.currentTenantId)).statusCode,404);
+    assert.deepEqual((await call('GET',path+'?asOf=2026-07-01',manager)).json(),originalOwner);
+    assert.deepEqual((await databasePool.query('SELECT * FROM hoa_case_residents WHERE tenant_id=$1',[tenant])).rows,portalBefore.rows);
+    const generic=await api.inject({method:'GET',url:'/v1/modules/'+slug+'/work-items',headers:signed(manager)});assert.doesNotMatch(generic.body,/private_hoa_occupancy_event_v1/);
+
     const results=await Promise.all([reviewer.id,resident.id].map(ownerAccountId=>call('PUT',move(randomUUID()),manager,{
       ownerAccountId,effectiveOn:'2026-09-01',expectedPriorId:second,sourceConfirmed:true,
     })));

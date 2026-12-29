@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {assessConstructionCloseout,closeoutReadinessChecklist,reviewTurnoverSetup,applyTurnoverSetup,applyTurnoverDueRevision,attestConstructionCloseout,ConstructionCloseoutError,listConstructionCloseout,readConstructionCloseout,reviewConstructionCloseout,reviewSelectedCloseoutHandoff,recordCloseoutHandoffReview,exportReviewedCloseoutPdf,exportVerifiedCloseoutZip,listCloseoutReviewWork,batchCloseoutHandoffReview} from '../lib/industry/construction-closeout-store.js';
+import {assessConstructionCloseout,closeoutReadinessChecklist,reviewTurnoverSetup,applyTurnoverSetup,listTurnoverSetupWork,applyTurnoverSetupWork,applyTurnoverDueRevision,attestConstructionCloseout,ConstructionCloseoutError,listConstructionCloseout,readConstructionCloseout,reviewConstructionCloseout,reviewSelectedCloseoutHandoff,recordCloseoutHandoffReview,exportReviewedCloseoutPdf,exportVerifiedCloseoutZip,listCloseoutReviewWork,batchCloseoutHandoffReview} from '../lib/industry/construction-closeout-store.js';
 
 import {registerConstructionProjectHold} from './construction-project-hold-routes.js';
 import {registerConstructionInspectionScheduleMoves} from './construction-inspection-schedule-routes.js';
@@ -82,6 +82,15 @@ export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManage
    if(!canSetup(r))return reply.code(404).send({error:'Current turnover planning not found.'});
    const p=projectPath.safeParse(r.params),b=setupRequest.safeParse(r.body);if(!p.success||!b.success||!noQuery.safeParse(r.query).success)return invalid(reply);
    try{const {confirmedMissingRequirements:_,...c}=b.data,result=await applyTurnoverSetup(scope(r,p.data.projectId),c);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
+  });
+  const setupWork='/v1/modules/permit-warranty/turnover-planning-work';
+  app.get(setupWork,{onRequest:noStore,preHandler:read},async(r,reply)=>{
+   if(!canSetup(r))return reply.code(404).send({error:'Current turnover planning not found.'});if(!noQuery.safeParse(r.query).success)return invalid(reply);
+   try{return await listTurnoverSetupWork(scope(r,''));}catch(e){return failure(reply,e);}
+  });
+  app.post(setupWork,{onRequest:noStore,preHandler:[...read,requireTenantModuleWriteAccess],bodyLimit:65536},async(r,reply)=>{
+   if(!canSetup(r))return reply.code(404).send({error:'Current turnover planning not found.'});const b=z.object({confirmedActualRequirements:z.literal(true),selections:z.array(projectPath.extend({command:setupRequest.omit({confirmedMissingRequirements:true})})).min(2).max(10)}).strict().safeParse(r.body);if(!b.success||!noQuery.safeParse(r.query).success)return invalid(reply);
+   try{const result=await applyTurnoverSetupWork(scope(r,''),b.data.selections);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
   });
   const dueRequest=z.object({requestId:z.string().uuid(),expectedProjectVersion:z.number().int().positive(),expectedSha256:z.string().regex(/^[a-f0-9]{64}$/),reason:z.string().trim().min(3).max(550),confirmedInternalDates:z.literal(true),changes:z.array(z.object({id:z.string().uuid(),expectedVersion:z.number().int().positive(),due:setupDay}).strict()).min(1).max(12)}).strict();
   app.post(setup+'/due-revision',{onRequest:noStore,preHandler:[...read,requireTenantModuleWriteAccess],bodyLimit:16384},async(r,reply)=>{

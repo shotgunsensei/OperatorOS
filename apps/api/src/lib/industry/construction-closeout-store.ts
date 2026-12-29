@@ -466,11 +466,13 @@ function setupReceipt(r:Snapshot,s:Scope){
  if(!facts||facts.projectId!==s.projectId||facts.requestId!==r.data.requestId||facts.actorId!==s.actorId||!Array.isArray(facts.requirements)||facts.requirements.length<1||facts.requirements.length>12)throw new ConstructionCloseoutError('BAD_PACKET','The original turnover setup could not be verified.');
  return {id:r.id,recordedAt:r.createdAt.toISOString(),...facts};
 }
-export async function applyTurnoverSetup(s:Scope,c:TurnoverSetup){return db.transaction(async tx=>{
- await lock(tx,s);await readOwnedProject(tx,s);
+export async function applyTurnoverSetup(s:Scope,c:TurnoverSetup){return db.transaction(async tx=>{await lock(tx,s);return applyTurnoverSetupLocked(tx,s,c);});}
+async function applyTurnoverSetupLocked(tx:Tx,s:Scope,c:TurnoverSetup,groupBinding?:string){
+ const commandSha256=groupBinding?setupHash({command:c,groupBinding}):setupHash(c);
+ await readOwnedProject(tx,s);
  const prior=await tx.select().from(items).where(and(turnoverSetupScope(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(2);
  if(prior.length){
-  if(prior.length!==1||prior[0].createdByUserId!==s.actorId||prior[0].data.commandSha256!==setupHash(c))throw new ConstructionCloseoutError('VERSION_CONFLICT','The original request was already used. Review current turnover requirements.');
+  if(prior.length!==1||prior[0].createdByUserId!==s.actorId||prior[0].data.commandSha256!==commandSha256)throw new ConstructionCloseoutError('VERSION_CONFLICT','The original request was already used. Review current turnover requirements.');
   return {receipt:setupReceipt(prior[0],s),replayed:true};
  }
  const view=await turnoverSetupSource(tx,s);
@@ -487,8 +489,28 @@ export async function applyTurnoverSetup(s:Scope,c:TurnoverSetup){return db.tran
  }
  const facts={projectId:s.projectId,projectVersion:view.projectVersion,actorId:s.actorId,requestId:c.requestId,sourceSha256:c.expectedSha256,requirements:created};
  const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:turnoverSetupType,status:'recorded',title:'Native open turnover requirements created',createdByUserId:s.actorId,
-  data:{projectId:s.projectId,requestId:c.requestId,commandSha256:setupHash(c),payload:JSON.stringify(facts),sha256:setupHash(facts)}}).returning();
+  data:{projectId:s.projectId,requestId:c.requestId,commandSha256,payload:JSON.stringify(facts),sha256:setupHash(facts)}}).returning();
  return {receipt:setupReceipt(saved,s),replayed:false};
+}
+
+// A let-through batch only creates explicitly requested native OPEN requirements.
+type TurnoverBatch={projectId:string;command:TurnoverSetup}[];
+export async function listTurnoverSetupWork(s:Omit<Scope,'projectId'>){return db.transaction(async tx=>{
+ const root={...s,projectId:''};await lock(tx,root);
+ const candidates=await tx.select({id:items.id}).from(items).where(and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,'industry_v1:project'),isNull(items.deletedAt),sql`${items.status} IN ('active','on_hold')`)).orderBy(items.title,items.id).limit(101);
+ const work=[];let withheld=0;for(const row of candidates.slice(0,100)){
+  try{const view=await turnoverSetupSource(tx,{...s,projectId:row.id});if(view.current.length>=200){withheld++;continue;}work.push({...view,current:view.current.map(({note:_,...r})=>r)});}
+  catch(e){if(!(e instanceof ConstructionCloseoutError))throw e;withheld++;}
+ }
+ return {work,withheld,truncated:candidates.length>100};
+});}
+export async function applyTurnoverSetupWork(s:Omit<Scope,'projectId'>,selections:TurnoverBatch){return db.transaction(async tx=>{
+ const root={...s,projectId:''};await lock(tx,root);
+ if(selections.length<2||selections.length>10||new Set(selections.map(x=>x.projectId)).size!==selections.length||new Set(selections.map(x=>x.command.requestId)).size!==selections.length||selections.reduce((n,x)=>n+x.command.requirements.length,0)>36)throw new ConstructionCloseoutError('NOT_READY','Choose two to ten distinct jobs with at most 36 actual new requirements.');
+ const results=[];let replayed=true,created=false,recovered=false;const groupBinding=setupHash(selections);
+ for(const {projectId,command} of selections){const result=await applyTurnoverSetupLocked(tx,{...s,projectId},command,groupBinding);results.push({projectId,requestId:command.requestId,receipt:result.receipt});replayed=replayed&&result.replayed;created=created||!result.replayed;recovered=recovered||result.replayed;}
+ if(created&&recovered)throw new ConstructionCloseoutError('VERSION_CONFLICT','Original group receipt set incomplete; no new requirements recorded.');
+ return {results,replayed};
 });}
 
 // Revised internal due dates preserve every existing requirement and source note.
