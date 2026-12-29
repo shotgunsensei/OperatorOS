@@ -1,4 +1,4 @@
-import {installedAssetCommand,readInstalledAsset,writeInstalledAsset,installedAssetGroupCommand,readInstalledAssetGroup,applyInstalledAssetGroup,InstalledAssetError} from '../lib/industry/construction-installed-asset.js';
+import {installedAssetCommand,readInstalledAsset,writeInstalledAsset,installedAssetGroupCommand,readInstalledAssetGroup,applyInstalledAssetGroup,installedAssetReviewGroupCommand,readInstalledAssetReviewGroup,applyInstalledAssetReviewGroup,InstalledAssetError} from '../lib/industry/construction-installed-asset.js';
 import {readEquipmentMaintenance,writeEquipmentMaintenance,equipmentMaintenanceCommand,MaintenanceError} from '../lib/industry/construction-equipment-maintenance.js';
 import {createHash} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
@@ -55,6 +55,11 @@ export function registerConstructionEquipmentWarrantyRoutes(app:FastifyInstance,
    const actor=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};if(!manager(r)||actor.tenantContext.viaPlatformRole)return missing(reply);
    const p=params.safeParse(r.params),c=method==='POST'?installedAssetGroupCommand.safeParse(r.body):undefined;if(!p.success||!empty.safeParse(r.query).success||c?.success===false)return reject(reply,400,'Check the actual installed asset observation group.');
    const s={...p.data,editionId:'',tenantId:actor.tenantContext.tenantId,actorId:actor.user.id};try{return c?.success?await applyInstalledAssetGroup(s,c.data):await readInstalledAssetGroup(s);}catch(e){if(e instanceof InstalledAssetError)return reject(reply,e.status,e.message);throw e;}
+  }});
+  for(const method of ['GET','POST'] as const)app.route({method,url:path+'/installed-review-group',onRequest:noStore,preHandler:method==='GET'?read:write,...(method==='POST'?{bodyLimit:32768}:{}),handler:async(r,reply)=>{
+   const actor=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};if(!manager(r)||actor.tenantContext.viaPlatformRole)return missing(reply);
+   const p=params.safeParse(r.params),c=method==='POST'?installedAssetReviewGroupCommand.safeParse(r.body):undefined;if(!p.success||!empty.safeParse(r.query).success||c?.success===false)return reject(reply,400,'Check the actual installed asset review group.');
+   const s={...p.data,editionId:'',tenantId:actor.tenantContext.tenantId,actorId:actor.user.id};try{return c?.success?await applyInstalledAssetReviewGroup(s,c.data):await readInstalledAssetReviewGroup(s);}catch(e){if(e instanceof InstalledAssetError)return reject(reply,e.status,e.message);throw e;}
   }});
   for(const method of ['GET','POST'] as const)app.route({method,url:path+'/:editionId/installed-details',onRequest:noStore,preHandler:method==='GET'?read:write,...(method==='POST'?{bodyLimit:4096}:{}),handler:async(r,reply)=>{
    const actor=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};if(!manager(r)||actor.tenantContext.viaPlatformRole)return missing(reply);
