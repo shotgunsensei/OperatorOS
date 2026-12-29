@@ -7,9 +7,11 @@ type State={orderId:string;basis:Basis|null;basisSha256:string|null;history:Rece
 type Command={requestId:string;expectedBasisSha256:string;previousReceiptId:string|null;action:'report'|'verify'|'return';workOn?:string;reference?:string;summary?:string;note?:string};
 const layout={display:'grid',gridTemplateColumns:'minmax(0,1fr)',gap:8,minWidth:0,overflowWrap:'anywhere' as const};
 const field={display:'block',width:'100%',maxWidth:'100%',minWidth:0,boxSizing:'border-box' as const};
-export function ConstructionWorkOrderCompletion({tenantId,projectId,orderId,orderVersion,editionSha256,canWrite,disabled=false}:{tenantId:string;projectId:string;orderId:string;orderVersion:number;editionSha256:string;canWrite:boolean;disabled?:boolean}){
+export function ConstructionWorkOrderCompletion({tenantId,projectId,orderId,orderVersion,editionSha256,canWrite,disabled=false,onWorkPending}:{tenantId:string;projectId:string;orderId:string;orderVersion:number;editionSha256:string;canWrite:boolean;disabled?:boolean;onWorkPending?:(pending:boolean)=>void}){
  const [state,setState]=useState<State>(),[working,setWorking]=useState(false),[notice,setNotice]=useState(''),[error,setError]=useState(''),[waiting,setWaiting]=useState(false);
  const controller=useRef<AbortController|null>(null),pending=useRef<Command>();
+ useEffect(()=>{onWorkPending?.(working||waiting);},[working,waiting,onWorkPending]);
+ useEffect(()=>()=>onWorkPending?.(false),[onWorkPending]);
  const path='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/subcontractor-work-orders/'+encodeURIComponent(orderId)+'/work-completion';
  useEffect(()=>()=>{controller.current?.abort();controller.current=null;},[]);
  async function read(signal:AbortSignal){

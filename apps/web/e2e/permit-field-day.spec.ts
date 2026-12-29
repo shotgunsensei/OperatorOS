@@ -5,6 +5,8 @@ const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'packa
 test('390px personal field day prioritizes current native tasks and preserves exact job handoff',async({page})=>{
  const tenant='synthetic-tenant',origin='https://field-day.invalid',base='/api/modules/permit-warranty';
  const crew={id:'visit-a',projectId:'job-a',projectTitle:'East site',milestoneId:'milestone-a',milestoneTitle:'Crew start',version:1,status:'scheduled',startsAt:'2027-01-01T09:00:00Z',canAcknowledge:true};
+ const crewHandoff={...crew,id:'visit-done',milestoneId:'milestone-done',milestoneTitle:'Crew handoff',milestoneVersion:2,status:'acknowledged',canAcknowledge:false,canOpenHandoff:true};
+ const crewHandoffPath=base+'/projects/job-a/crew-dispatch/visit-done/completion-handoff';
  const punch={id:'punch-a',projectId:'job-b',jobTitle:'West site',title:'Door seal',version:2,status:'rework',canSubmit:true};
  const otherPunch={...punch,id:'punch-other',title:'Other worker hidden',canSubmit:false,canReview:true};
  const blockedPunch={...punch,id:'punch-blocked',title:'My waiting repair',ownAssignment:true,canSubmit:false,openBlockerId:'native-blocker'};
@@ -14,13 +16,17 @@ test('390px personal field day prioritizes current native tasks and preserves ex
  const warrantyPath=base+'/projects/job-w/warranty/claim-w/service-dispatch';
  let nativeVisit={id:warranty.visitId,status:'assigned',version:1,data:{projectId:warranty.projectId,claimId:warranty.claimId,assigneeId:'worker-a',startsAt:warranty.startsAt,endsAt:warranty.endsAt,workNote:warranty.workNote},canArrive:true,canSubmit:false,canAccept:false};
  const order={id:'scope-a',projectId:'job-c',projectTitle:'South site',title:'Roof direction',version:1,status:'issued',canRespond:true,due:'2027-01-03'};
+ const completedScope={...order,id:'scope-done',title:'Installed roof scope',version:2,status:'acknowledged',canRespond:false,editionSha256:'a'.repeat(64)};
+ const scopePath=base+'/projects/job-c/subcontractor-work-orders/scope-done/work-completion';
+ const scopeBasis={orderId:completedScope.id,orderVersion:completedScope.version,editionSha256:completedScope.editionSha256,assigneeId:'worker-a',startsAt:'2027-01-01T09:00:00Z',endsAt:'2027-01-01T10:00:00Z'};
+ const scopeHash='b'.repeat(64);let scopeHistory:Record<string,unknown>[]=[];
  let failCorrection=true,writes=0;
  const built=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:`import {createRoot} from 'react-dom/client';import {ConstructionFieldDay} from './src/components/industry/ConstructionFieldDay';localStorage.setItem('activeTenantId','${tenant}');createRoot(document.getElementById('root')!).render(<ConstructionFieldDay tenantId="${tenant}" canWrite={true} open={task=>{document.getElementById('handoff')!.textContent=task.kind+':'+task.projectId+':'+task.targetId;}}/>);`},write:false,bundle:true,outfile:'field-day.js',format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
  await page.route('**/*',async route=>{
    const r=route.request(),u=new URL(r.url());if(u.origin!==origin)return route.abort();if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><div id="handoff"></div>'});
    expect(r.headers()['x-tenant-id']).toBe(tenant);if(r.method()!=='GET')writes++;
    const headers={'cache-control':'private, no-store'};
-   if(u.pathname===base+'/my-crew-work')return route.fulfill({headers,json:{assignments:[crew],truncated:false}});
+   if(u.pathname===base+'/my-crew-work')return route.fulfill({headers,json:{assignments:[crew,crewHandoff],truncated:false}});
    if(u.pathname===base+'/punch-agenda')return route.fulfill({headers,json:{rows:[punch,otherPunch,blockedPunch,foreignBlocked],truncated:false}});
    if(u.pathname===base+'/my-correction-work')return failCorrection?route.fulfill({status:503,headers,json:{error:'Unavailable'}}):route.fulfill({headers,json:{work:[{id:'repair-a',projectId:'job-d',projectTitle:'North site',findings:'Repair bracket',version:1,status:'assigned',due:'2027-01-02',proof:[]}],truncated:false,unverified:0}});
    if(u.pathname===base+'/my-warranty-service')return route.fulfill({headers,json:{work:[warranty],truncated:false,unverified:0}});
@@ -30,7 +36,12 @@ test('390px personal field day prioritizes current native tasks and preserves ex
     nativeVisit={...nativeVisit,version:2,status:'arrived',canArrive:false,canSubmit:true,data:{...nativeVisit.data,arrivedBy:'worker-a',arrivedAt:'2027-01-01T09:31:00Z'} as typeof nativeVisit.data};
     return route.fulfill({headers,json:{visit:nativeVisit}});
    }
-   if(u.pathname===base+'/my-subcontractor-work')return route.fulfill({headers,json:{work:[order],truncated:false,unverified:0}});
+   if(u.pathname===crewHandoffPath)return route.fulfill({headers,json:{appointmentId:crewHandoff.id,appointmentVersion:crewHandoff.version,milestoneVersion:crewHandoff.milestoneVersion,current:true,canOffer:true,canReview:false,offer:null,review:null,history:[]}});
+   if(u.pathname===scopePath){
+    if(r.method()==='POST'){const command=r.postDataJSON();expect(command).toMatchObject({action:'report',expectedBasisSha256:scopeHash,reference:'ROOF-PROOF',summary:'Installed the actual scoped material'});scopeHistory=[{...command,id:'saved-scope',basis:scopeBasis,basisSha256:scopeHash,recordedAt:'2027-01-01T10:00:00Z'}];return route.fulfill({headers,json:{receipt:scopeHistory[0]}});}
+    return route.fulfill({headers,json:{orderId:completedScope.id,basis:scopeBasis,basisSha256:scopeHash,current:true,canReport:scopeHistory.length===0,canReview:false,history:scopeHistory}});
+   }
+   if(u.pathname===base+'/my-subcontractor-work')return route.fulfill({headers,json:{work:[order,completedScope],truncated:false,unverified:0}});
    return route.abort();
  });
  await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:built.outputFiles[0].text});
@@ -50,6 +61,19 @@ test('390px personal field day prioritizes current native tasks and preserves ex
  await expect(page.getByText('Record service acceptance',{exact:true})).toHaveCount(0);
  expect(writes).toBe(1);
  await page.getByRole('button',{name:'Close exact warranty visit'}).click();
+ await page.getByRole('button',{name:'Report actual work or check completion handoff: Crew handoff'}).click();
+ await page.getByText('Field-work completion handoff',{exact:true}).click();await page.getByRole('button',{name:'Load this handoff'}).click();
+ await expect(page.getByRole('button',{name:'Send for internal review'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Load my field day'})).toBeDisabled();
+ await page.getByRole('button',{name:'Close exact completion work'}).click();
+ await page.getByRole('button',{name:'Check or report actual assigned scope completion: Installed roof scope'}).click();
+ await page.getByText('Assigned scope completion and independent review',{exact:true}).click();await page.getByRole('button',{name:'Load exact scope completion'}).click();
+ await page.getByLabel('Actual completed work date').fill(new Date().toISOString().slice(0,10));
+ await page.getByLabel('Opaque proof reference').fill('ROOF-PROOF');await page.getByLabel('Actual completed scope summary').fill('Installed the actual scoped material');
+ await page.getByLabel('I performed this scope and checked the exact reference.').check();await page.getByRole('button',{name:'Report actual scope completion'}).click();
+ await expect(page.getByText('Exact scope completion receipt verified.',{exact:false})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Verify internal completed scope'})).toHaveCount(0);expect(writes).toBe(2);
+ await page.getByRole('button',{name:'Close exact completion work'}).click();
  await page.getByRole('button',{name:'Open original warranty callback: Warranty fitting'}).click();
  await expect(page.locator('#handoff')).toHaveText('warranty:job-w:claim-w');
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
