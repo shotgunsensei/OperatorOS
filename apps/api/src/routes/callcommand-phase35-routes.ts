@@ -25,6 +25,7 @@ import {
   hashValue,
   isWithinBusinessHours,
   legacyConsentPromptBehavior,
+  legacyVoicemailSetupState,
   nextIntakeQuestion,
   normalizeIntakeSchema,
   parseIntakeAnswer,
@@ -368,8 +369,8 @@ export function legacyRecordingConsentRequired(configuration: Row): boolean {
   return legacyRecordingPermitted(configuration)&&(configuration.require_recording_consent!==false||configuration.recording_policy==='consent_required'||configuration.transcription_policy==='consent_required');
 }
 export function legacyVoicemailPermitted(configuration: Row,call:Row): boolean {
-  return legacyRecordingPermitted(configuration)&&['recording_only','consent_required'].includes(String(configuration.transcription_policy))&&
-    (!legacyRecordingConsentRequired(configuration)||typeof call.consent_id==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(call.consent_id));
+  const readiness=legacyVoicemailSetupState(configuration);
+  return readiness==='ready'||readiness==='explicit-consent-required'&&typeof call.consent_id==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(call.consent_id);
 }
 
 export async function buildRealtimeSipForCall(configuration: Row, call: Row, providerCallSid: string): Promise<string> {

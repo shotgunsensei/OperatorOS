@@ -321,7 +321,7 @@ type WeeklySchedule={always:boolean;timezone:string;weekly:Record<string,{open:s
 const blankSchedule=(timezone:string):WeeklySchedule=>({always:false,timezone,weekly:Object.fromEntries(scheduleDays.map(([day])=>[day,[]]))});
 type AnsweringView={lineId:string;lineVersion:number;profileId:string;profileVersion:number;flowId:string;flowVersion:number;timezone:string;
  liveBehavior:string;afterHoursBehavior:string;fallbackBehavior:string;digest:string;alwaysOpen:boolean;businessHoursOpen:boolean;
- schedule?:WeeklySchedule|null;recordingEnabled:boolean;recordingConsentRequired:boolean;checkedAt?:string;verifiedTargets:{id:string;label:string;verifiedAt:string;updatedAt:string;scheduleOpen?:boolean}[]};
+ schedule?:WeeklySchedule|null;voicemailSetupState?:'ready'|'line-recording-disabled'|'profile-permission-unavailable'|'processing-policy-unavailable'|'explicit-consent-required';recordingEnabled:boolean;recordingConsentRequired:boolean;checkedAt?:string;verifiedTargets:{id:string;label:string;verifiedAt:string;updatedAt:string;scheduleOpen?:boolean}[]};
 const liveChoices=[['ai_receptionist','AI receptionist answers'],['ai_screen_then_transfer','AI screens and can transfer to verified human help']] as const;
 const afterChoices=[['voicemail','Take voicemail'],['ai_intake','Use saved after-hours intake'],['hangup','End after the greeting']] as const;
 function LineAnsweringPolicy({tenant,line,profileId,flowId,flowVersion,disabled,onRefresh,onHumanHelp}:{
@@ -353,7 +353,11 @@ function LineAnsweringPolicy({tenant,line,profileId,flowId,flowVersion,disabled,
  }
  const updateHours=(next:WeeklySchedule)=>{setHours(next);setHoursReviewed(false);};
  const validHours=!!hours&&!!hours.timezone.trim()&&scheduleDays.every(([day])=>hours.weekly[day].every((r,i,list)=>/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(r.open)&&/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(r.close)&&r.open<r.close&&(!i||list[i-1].close<=r.open)));
- const eligible=!!view&&liveChoices.some(([id])=>id===live)&&afterChoices.some(([id])=>id===after)&&(live!=='ai_screen_then_transfer'||view.verifiedTargets.length>0);
+ const voicemailReady=view?.voicemailSetupState==='ready';
+ const voicemailChangeBlocked=!!view&&after==='voicemail'&&view.afterHoursBehavior!=='voicemail'&&!voicemailReady;
+ const voicemailReason=({ready:'Saved recording and processing settings permit this voicemail path; it is not a legal or live-provider verification.','line-recording-disabled':'Recording is disabled for this number.','profile-permission-unavailable':'The assigned receptionist does not have recognized recording permission.','processing-policy-unavailable':'The saved processing policy does not support the existing voicemail callback.','explicit-consent-required':'The saved policy requires explicit caller consent; the closed-hours voicemail path does not yet provide that consent step.'})[view?.voicemailSetupState??'profile-permission-unavailable'];
+ const displayedVoicemailReason=view?.voicemailSetupState?voicemailReason:'Current voicemail readiness is unconfirmed. Refresh the exact settings before relying on voicemail.';
+ const eligible=!!view&&liveChoices.some(([id])=>id===live)&&afterChoices.some(([id])=>id===after)&&(live!=='ai_screen_then_transfer'||view.verifiedTargets.length>0)&&!voicemailChangeBlocked;
  return <section aria-label="Selected number answering policy" style={{display:'grid',gap:8,minWidth:0}}>
   <p style={{margin:0}}>Configure what the selected number does during and outside its saved business hours. This does not activate the line or change recording, consent or any provider settings. Weekly business hours have a separate reviewed save.</p>
   <button type="button" style={button} disabled={disabled||busy} onClick={()=>void act()}>Load exact answering policy</button>
@@ -384,8 +388,12 @@ function LineAnsweringPolicy({tenant,line,profileId,flowId,flowVersion,disabled,
    </select></label>
    <label>Outside business hours<select style={field} value={after} disabled={busy||disabled} onChange={e=>{setAfter(e.target.value);setConfirmed(false);}}>
     {!afterChoices.some(([id])=>id===after)&&<option value={after}>Current saved mode: {after.replaceAll('_',' ')}</option>}
-    {afterChoices.map(([id,label])=><option key={id} value={id}>{label}</option>)}
+    {afterChoices.map(([id,label])=><option key={id} value={id} disabled={id==='voicemail'&&!voicemailReady&&view.afterHoursBehavior!=='voicemail'}>{label}{id==='voicemail'&&!voicemailReady?' (currently unavailable)':''}</option>)}
    </select></label>
+   <div style={{...cardStyle,padding:10}} aria-label="After-hours voicemail readiness"><strong>{voicemailReady?'Voicemail settings available':view.voicemailSetupState?'Voicemail is not available with the saved settings':'Voicemail readiness unconfirmed'}</strong><p>{displayedVoicemailReason}</p>
+    {!voicemailReady&&<><p>Choose a supported closed-hours path instead. If voicemail remains saved, callers receive an honest unavailable message and no recording. No recording or consent permissions are altered here.</p>
+    <div style={{display:'flex',flexWrap:'wrap',gap:6}}><button type="button" style={button} disabled={busy||disabled} onClick={()=>{setAfter('ai_intake');setConfirmed(false);}}>Use after-hours AI intake</button><button type="button" style={button} disabled={busy||disabled} onClick={()=>{setAfter('hangup');setConfirmed(false);}}>End after closed-hours greeting</button></div></>}
+   </div>
    <p>{view.verifiedTargets.length?view.verifiedTargets.length+' saved verified tenant transfer destinations. Scheduled availability is checked when an AI transfer is offered and attempted. These are not exclusive assignments to this line and do not prove live availability.':'No currently verified external human-help destination. Transfer mode cannot be saved.'}</p>
    {view.verifiedTargets.length>0&&<section aria-label="Saved verified tenant transfer destinations" style={{display:'grid',gap:6,minWidth:0}}>
     {view.checkedAt&&Number.isFinite(Date.parse(view.checkedAt))&&<p style={{margin:0}}>Hours checked {new Date(view.checkedAt).toLocaleString()} (line timezone {view.timezone}). A scheduled-open destination is not confirmation a person will answer.</p>}
