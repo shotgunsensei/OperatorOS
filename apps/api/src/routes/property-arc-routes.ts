@@ -80,6 +80,9 @@ export function registerPropertyArcRoutes(app:FastifyInstance,service=propertyAr
     try{empty.parse(request.query);return await service.routeRound(actor(request),routeRound.parse(request.body).entries,true);}
     catch(error){return sendError(reply,request,error);}
   });
+  const staffWithdrawal=z.object({requestId:uuid,revision:z.number().int().min(1).max(10000),packetDigest:z.string().regex(/^[a-f0-9]{64}$/),reason:z.string().trim().min(8).max(600),internalOnlyConfirmed:z.literal(true)}).strict();
+  app.put(base+'/:caseId/withdraw-staff-packet',write,async(request,reply)=>{try{empty.parse(request.query);const {internalOnlyConfirmed,...command}=staffWithdrawal.parse(request.body);const result=await service.withdrawStaffPacket(actor(request),meetingPath.parse(request.params).caseId,command);return reply.code(result.created?201:200).send(result.withdrawal);}catch(error){return sendError(reply,request,error);}});
+  app.post(base+'/:caseId/withdraw-staff-packet/recover',{...read,bodyLimit:8192},async(request,reply)=>{try{empty.parse(request.query);const {internalOnlyConfirmed,...command}=staffWithdrawal.parse(request.body);const result=await service.withdrawStaffPacket(actor(request),meetingPath.parse(request.params).caseId,command,true);return result.withdrawal;}catch(error){return sendError(reply,request,error);}});
   app.put(base+'/:caseId/drafts/:draftId',write,async(request,reply)=>{
     try{
       empty.parse(request.query);
