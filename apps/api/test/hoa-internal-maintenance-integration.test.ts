@@ -176,14 +176,26 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
    check(await patch(manager,order,'awaiting_acceptance',{resolution:'Bypass blocked'}),409);
   }
   // Native acceptance cohort: explicit per-order evidence and independent manager.
-  const submittedBulk=[],staffInputs=[];
+  const submittedBulk=[],staffInputs=[],staffAckInputs=[];
   for(const b of [bulkOne,bulkTwo]){
    const boundNow=batchReceipt.assigned.find((r:any)=>r.workId===b.work.id);
    const current=update(b,{nativeWorkVersion:boundNow.workVersion,nativeStatus:'scheduled'});
-   check(await call(staff,'POST',current.url,command(current,boundNow.taskId,'acknowledge',1)),201);
+   staffAckInputs.push({...current.source,workId:b.work.id,taskId:boundNow.taskId,taskVersion:1,requestId:randomUUID()});
    const resolution='Synthetic cohort completion '+b.work.id;
    staffInputs.push({current,entry:{...current.source,workId:b.work.id,taskId:boundNow.taskId,taskVersion:2,requestId:randomUUID(),resolution}});
   }
+  const myBound=check(await call(staff,'GET',internal+'/my-bound-work'),200).ready;
+  assert.ok(staffAckInputs.every(x=>myBound.some((r:any)=>r.workId===x.workId&&r.taskId===x.taskId)));
+  assert.equal(check(await call(other,'GET',internal+'/my-bound-work'),200).ready.length,0);
+  check(await call(portal,'GET',internal+'/my-bound-work'),403);
+  const staffAckPayload={entries:staffAckInputs,reviewedScheduleConfirmed:true};
+  check(await call(other,'POST',internal+'/acknowledge-staff-batch',staffAckPayload),404);
+  check(await call(staff,'POST',internal+'/acknowledge-staff-batch',{...staffAckPayload,entries:[staffAckInputs[0],{...staffAckInputs[1],taskVersion:2}]}),409);
+  for(const x of staffInputs)assert.equal(check(await view(staff,x.current),200).task.canAcknowledge,true);
+  const staffAckResults=check(await call(staff,'POST',internal+'/acknowledge-staff-batch',staffAckPayload),201).receipts;
+  for(const x of staffAckInputs){const ack=staffAckResults.find((r:any)=>r.workId===x.workId);
+   assert.equal(ack.nativeWorkVersion,x.workVersion);assert.equal(ack.taskVersion,2);
+   assert.deepEqual(check(await call(staff,'GET',internal+'/'+x.workId+'/receipt/'+x.requestId),200).receipt,ack);}
   const myReady=check(await call(staff,'GET',internal+'/my-ready-work'),200).ready;
   assert.ok(staffInputs.every(x=>myReady.some((r:any)=>r.workId===x.entry.workId&&r.taskId===x.entry.taskId)));
   assert.equal(check(await call(other,'GET',internal+'/my-ready-work'),200).ready.length,0);

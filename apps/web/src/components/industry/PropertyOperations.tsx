@@ -341,7 +341,7 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder,in
     </div>}
     {mode==='Visit agenda'&&reviewTarget&&<p role="status">Checking the current work order and managed unit…</p>}
     {mode==='Visit agenda'&&reviewUnavailable&&<p role="alert">This exact work order changed, its unit is unavailable, or it is no longer awaiting manager acceptance. Review the refreshed agenda.</p>}
-    {!ops.loading&&!ops.error&&mode==='Visit agenda'&&canWrite&&<PropertyInternalMaintenanceStaffBatch tenantId={tenantId} disabled={!canEdit} onChanged={()=>ops.reload()}/>}
+    {!ops.loading&&!ops.error&&mode==='Visit agenda'&&canWrite&&<><PropertyInternalMaintenanceStaffBatch tenantId={tenantId} disabled={!canEdit} onChanged={()=>ops.reload()} acknowledge/><PropertyInternalMaintenanceStaffBatch tenantId={tenantId} disabled={!canEdit} onChanged={()=>ops.reload()}/></>}
     {!ops.loading&&!ops.error&&mode==='Visit agenda'&&ops.canManage&&canWrite&&<PropertyReleasedStaffWork tenantId={tenantId} records={ops.records} disabled={!canEdit} onOpen={openOrder}/>}
     {!ops.loading&&!ops.error&&mode==='Visit agenda'&&ops.canManage&&canWrite&&<PropertyInternalMaintenanceBatch tenantId={tenantId} visits={open.filter(row=>['assigned','scheduled'].includes(row.status))} units={activeUnits} disabled={!canEdit} onChanged={()=>ops.reload()}/>}
     {!ops.loading&&!ops.error&&mode==='Visit agenda'&&ops.canManage&&canWrite&&<PropertyInternalMaintenanceAcceptanceBatch tenantId={tenantId} reviews={reviews} units={activeUnits} disabled={!canEdit} onChanged={()=>ops.reload()}/>}

@@ -308,19 +308,48 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
  });
  const staffEntry=source.extend({workId:id,taskId:id,taskVersion:ver,requestId:id,resolution:z.string().trim().min(8).max(1500)}).strict();
  const staffSubmit=z.object({entries:z.array(staffEntry).min(2).max(10),performedWorkConfirmed:z.literal(true)}).strict();
- app.get(base+'/my-ready-work',opts,async(request,reply)=>{
+ for(const acknowledge of [false,true])app.get(base+(acknowledge?'/my-bound-work':'/my-ready-work'),opts,async(request,reply)=>{
   try{z.object({}).strict().parse(request.query);return await db.transaction(async tx=>{
    const a=await actorOf(tx,request,canManage);await lock(tx,a.tenantId);
-   const candidates=await tx.select().from(items).where(and(...scope(a.tenantId,taskKind),eq(items.status,'acknowledged'),sql`${items.data}->>'ownerUserId'=${a.userId}`,sql`${items.data}->>'ownerMembershipId'=${a.membershipId}`)).orderBy(desc(items.updatedAt)).limit(51);
+   const candidates=await tx.select().from(items).where(and(...scope(a.tenantId,taskKind),eq(items.status,acknowledge?'bound':'acknowledged'),sql`${items.data}->>'ownerUserId'=${a.userId}`,sql`${items.data}->>'ownerMembershipId'=${a.membershipId}`)).orderBy(desc(items.updatedAt)).limit(51);
    const ready=[];
    for(const task of candidates.slice(0,50)){
     const d=taskData.parse(task.data);
     try{const actual=await readSource(tx,a.tenantId,d.workId,d),v=taskView(task,a,d,actual);
-     if(v.canSubmit)ready.push({workId:d.workId,unitId:d.unitId,unitVersion:d.unitVersion,workVersion:d.workVersion,taskId:task.id,taskVersion:task.version,title:actual.work.title,unit:String(actual.unit.data.unitCode),scheduledDate:String(actual.work.data.scheduledDate)});
+     if(acknowledge?v.canAcknowledge:v.canSubmit)ready.push({workId:d.workId,unitId:d.unitId,unitVersion:d.unitVersion,workVersion:d.workVersion,taskId:task.id,taskVersion:task.version,title:actual.work.title,unit:String(actual.unit.data.unitCode),scheduledDate:String(actual.work.data.scheduledDate)});
     }catch(e){if(!(e instanceof Refusal))throw e;}
    }
    return {tenantId:a.tenantId,ready,more:candidates.length>50};
   });}catch(e){return fail(reply,e);}
+ });
+ const staffAcknowledge=z.object({entries:z.array(staffEntry.omit({resolution:true})).min(2).max(10),reviewedScheduleConfirmed:z.literal(true)}).strict();
+ app.post(base+'/acknowledge-staff-batch',{...opts,bodyLimit:16384},async(request,reply)=>{
+  try{const p=staffAcknowledge.parse(request.body),entries=[...p.entries].sort((a,b)=>a.workId.localeCompare(b.workId));
+   if(new Set(entries.map(e=>e.workId)).size!==entries.length||new Set(entries.map(e=>e.requestId)).size!==entries.length)throw stale();
+   const result=await db.transaction(async tx=>{
+    const a=await actorOf(tx,request,canManage);await lock(tx,a.tenantId);
+    const prepared=[];
+    for(const e of entries){
+     const actual=await readSource(tx,a.tenantId,e.workId,e),task=await activeTask(tx,a.tenantId,e.workId);
+     if(!task||task.id!==e.taskId||task.version!==e.taskVersion)throw stale();
+     const d=taskData.parse(task.data),v=taskView(task,a,e,actual);
+     if(!v.canAcknowledge||d.ownerUserId!==a.userId||d.ownerMembershipId!==a.membershipId)throw stale();
+     if((await tx.select({id:items.id}).from(items).where(and(...scope(a.tenantId,eventKind),eq(items.createdByUserId,a.userId),sql`${items.data}->>'requestId'=${e.requestId}`)).limit(1)).length)throw stale();
+     prepared.push({e,task});
+    }
+    const receipts=[];
+    for(const {e,task} of prepared){
+     const [saved]=await tx.update(items).set({status:'acknowledged',version:task.version+1,updatedAt:new Date()}).where(and(...taskScope(a.tenantId,e.workId),eq(items.id,task.id),eq(items.version,task.version))).returning();
+     if(!saved)throw stale();
+     const one={action:'acknowledge',unitId:e.unitId,unitVersion:e.unitVersion,workVersion:e.workVersion,taskId:e.taskId,taskVersion:e.taskVersion,requestId:e.requestId,confirmed:true};
+     const receipt=receiptData.parse({workId:e.workId,unitId:e.unitId,unitVersion:e.unitVersion,workVersion:e.workVersion,requestId:e.requestId,taskId:saved.id,taskVersion:saved.version,
+      actorMembershipId:a.membershipId,action:'acknowledge',taskStatus:'acknowledged',nativeWorkVersion:e.workVersion,nativeStatus:'scheduled',commandDigest:digest(one),recordedAt:new Date().toISOString()});
+     const [event]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:eventKind,title:'Internal maintenance action receipt',status:'recorded',data:receipt,createdByUserId:a.userId}).returning();
+     receipts.push(projection(event,a).receipt);
+    }
+    return {receipts};
+   });return reply.code(201).send(result);
+  }catch(e){return fail(reply,e);}
  });
  app.post(base+'/submit-staff-batch',{...opts,bodyLimit:32768},async(request,reply)=>{
   try{const p=staffSubmit.parse(request.body),entries=[...p.entries].sort((a,b)=>a.workId.localeCompare(b.workId));
