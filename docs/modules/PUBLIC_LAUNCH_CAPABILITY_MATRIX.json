@@ -97343,7 +97343,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetActiveCareTimeline.tsx",
-      "line": 66,
+      "line": 67,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -97351,23 +97351,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetActiveCareTimeline.tsx",
-      "line": 70,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/PetActiveCareTimeline.tsx",
-      "line": 75,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/PetActiveCareTimeline.tsx",
-      "line": 75,
+      "line": 71,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -97391,7 +97375,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetActiveCareTimeline.tsx",
-      "line": 76,
+      "line": 77,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -97399,7 +97383,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetActiveCareTimeline.tsx",
-      "line": 82,
+      "line": 77,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -97407,7 +97391,15 @@
     },
     {
       "source": "apps/web/src/components/industry/PetActiveCareTimeline.tsx",
-      "line": 84,
+      "line": 77,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PetActiveCareTimeline.tsx",
+      "line": 83,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -97424,6 +97416,14 @@
     {
       "source": "apps/web/src/components/industry/PetActiveCareTimeline.tsx",
       "line": 86,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PetActiveCareTimeline.tsx",
+      "line": 87,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",

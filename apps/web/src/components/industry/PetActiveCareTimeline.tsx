@@ -40,7 +40,8 @@ export function PetActiveCareTimeline({tenantId,visitId,version,status,ready,all
   try{if(body)try{await call(body);}catch{/* Read exact command, never automatically repeat. */}
    const v=await call();verify(v);
    if(live()){setView(v);if(body){
-    const recorded=v.events.some(x=>x.commandId===body.commandId&&x.milestone===body.milestone&&x.stopReason===body.stopReason&&x.goal?.goalId===body.goal?.goalId&&x.goal?.goalVersion===body.goal?.goalVersion&&x.serviceTask?.task===body.serviceTask?.task&&x.serviceTask?.outcome===body.serviceTask?.outcome&&x.taskPriorId===body.taskPriorId);
+    const serviceTask='serviceTask' in body?body.serviceTask:undefined,taskPriorId='taskPriorId' in body?body.taskPriorId:undefined;
+    const recorded=v.events.some(x=>x.commandId===body.commandId&&x.milestone===body.milestone&&x.stopReason===body.stopReason&&x.goal?.goalId===body.goal?.goalId&&x.goal?.goalVersion===body.goal?.goalVersion&&x.serviceTask?.task===serviceTask?.task&&x.serviceTask?.outcome===serviceTask?.outcome&&x.taskPriorId===taskPriorId);
     setMessage(recorded?'Exact care milestone recorded. Visit completion remains separate.':'Milestone not confirmed; reopen this visit before recording another.');
     // Open the native report only after reading the exact finish receipt. No
     // automatic visit completion, owner report, or credit transition.
