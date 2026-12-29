@@ -2,6 +2,7 @@
 import {ConstructionMyPacketCollection} from './ConstructionPacketCollection';
 import {ConstructionProjectSelections} from './ConstructionProjectSelections';
 import {ConstructionSiteContacts} from './ConstructionSiteContacts';
+import {ConstructionTurnoverKit} from './ConstructionTurnoverKit';
 import {ConstructionTurnoverFieldWork} from './ConstructionTurnoverFieldWork';
 import {ConstructionTurnoverSignoffIntake} from './ConstructionTurnoverSignoffIntake';
 
@@ -724,6 +725,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             <p>Due {String(item.data.due)} · {item.status === 'signed' ? 'Signed by ' + String(item.data.signedBy) : 'Awaiting sign-off'}</p>
             {item.data.note && <p>{String(item.data.note)}</p>}
             {item.status==='open'&&<ConstructionTurnoverFieldWork key={'turnover-work:'+tenantId+':'+item.id} tenantId={tenantId} projectId={selected.id} itemId={item.id} canWrite={canWrite} onSaved={()=>void reload()}/>}
+            {canManage&&<ConstructionTurnoverKit key={'physical-kit:'+tenantId+':'+item.id} tenantId={tenantId} projectId={selected.id} itemId={item.id} canWrite={canWrite} onSaved={()=>void reload()}/>}
             {canManage&&<ConstructionTurnoverSignoffIntake tenantId={tenantId} projectId={selected.id} itemId={item.id} canWrite={canWrite} onSaved={()=>void reload()}/>}
             {canWrite && item.status === 'open' && <form style={stack} onSubmit={e => afterSubmit(e, f => update(item, { status: 'signed', data: { ...item.data, signedBy: value(f, 'signer') } }))}>
               <label>Sign-off recorded for <input name="signer" required maxLength={120} /></label>
