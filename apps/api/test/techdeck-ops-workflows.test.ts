@@ -308,10 +308,13 @@ test('native TechDeck assigned waiting follow-up creates current due work and im
   const latest=check(await call('GET','/followups',member),200).entries.filter((e:any)=>e.ticketId===initial.id);
   assert.equal(latest.length,1);assert.equal(latest[0].commandId,revised.commandId);
   assert.deepEqual(check(await call('PUT',path,member,plan),200),saved);
-  check(await call('PATCH','/tickets/'+initial.id+'/status',member,{status:'in_progress'}),200);
+  const resumeId=randomUUID(),resumePath='/tickets/'+initial.id+'/followup-resume/'+resumeId,resume={expectedVersion:revised.version,planCommandId:revised.commandId,observedResponse:'Synthetic requested device confirmation obtained',nextAction:'Verify device connectivity internally',reviewed:true};
+  check(await call('PUT',resumePath,viewer,resume),403);check(await call('PUT',resumePath,ownerB,resume),404);check(await call('PUT',resumePath,ownerA,resume),409);check(await call('PUT',resumePath,member,{...resume,planCommandId:command}),409);
+  const resumed=check(await call('PUT',resumePath,member,resume),201);assert.equal(resumed.version,revised.version+1);assert.deepEqual(check(await call('GET',resumePath,member),200),resumed);assert.deepEqual(check(await call('PUT',resumePath,member,resume),200),resumed);check(await call('PUT',resumePath,member,{...resume,nextAction:'Changed diagnostic action'}),409);check(await call('GET',resumePath,ownerA),404);
+  const resumedTicket=check(await call('GET','/tickets/'+initial.id,member),200);assert.equal(resumedTicket.status,'in_progress');assert.equal(resumedTicket.responseDeadline,initial.responseDeadline);assert.equal(resumedTicket.resolutionDeadline,initial.resolutionDeadline);
   assert.ok(!check(await call('GET','/followups',member),200).entries.some((e:any)=>e.ticketId===initial.id));
   const notes=(await db.execute(sql`SELECT count(*)::int n FROM techdeck_ticket_comments WHERE tenant_id=${tenant} AND ticket_id=${initial.id}`)).rows[0];
-  assert.equal(notes.n,2);
+  assert.equal(notes.n,3);
  }finally{
   await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${tenant} AND item_type='private_techdeck_waiting_followup_v1' AND data->>'ticketId'=${initial.id}`);
   await db.execute(sql`DELETE FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${initial.id}`);
