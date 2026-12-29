@@ -496,8 +496,15 @@ test('signed preferred published workflow route and reviewed external ticket que
   const oldRoute=route+'/flows/'+another+'/1',newRoute=route+'/flows/'+another+'/2';
   await call('PUT',oldRoute,200,config(0,'techdeck'));
   await call('GET',newRoute+'/prior-destination',404);
-  await db.execute(sql`INSERT INTO callcommand_flow_versions(tenant_id,flow_id,version,graph_json) VALUES (${tenant},${another},2,'{}'::jsonb)`);
-  await db.execute(sql`UPDATE callcommand_flows SET active_version=2 WHERE tenant_id=${tenant} AND id=${another}`);
+  const revisionDraft=await call('PUT','/flows/'+another,200,{graph:{start:'follow',nodes:[{key:'follow',type:'action',config:{actionType:'task',title:'Reviewed new revision'}}]}});
+  assert.equal(revisionDraft.flow.version,2);assert.equal(revisionDraft.flow.activeVersion,1);
+  await db.execute(sql`UPDATE callcommand_calls SET status='in_progress' WHERE tenant_id=${tenant} AND id=${live}`);
+  assert.equal((await call('POST','/flows/'+another+'/publish',409,{})).code,'CALLCOMMAND_ROUTE_OPEN_CALL');
+  assert.equal((await db.execute(sql`SELECT active_version FROM callcommand_flows WHERE tenant_id=${tenant} AND id=${another}`)).rows[0].active_version,1);
+  await db.execute(sql`UPDATE callcommand_calls SET status='completed' WHERE tenant_id=${tenant} AND id=${live}`);
+  await call('POST','/flows/'+another+'/publish',403,{},staff);
+  await call('POST','/flows/'+another+'/publish',404,{},foreign,foreign.currentTenantId);
+  assert.equal((await call('POST','/flows/'+another+'/publish',200,{})).flow.activeVersion,2);
   await call('GET',newRoute+'/prior-destination',403,undefined,staff);await call('GET',newRoute+'/prior-destination',404,undefined,foreign,foreign.currentTenantId);
   const earlier=await call('GET',newRoute+'/prior-destination',200);
   assert.equal(earlier.prior.flowVersion,1);assert.equal(earlier.prior.configuration.destination,'techdeck');assert.equal(earlier.prior.configuration.revision,0);
