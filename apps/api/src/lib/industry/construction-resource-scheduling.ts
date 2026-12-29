@@ -32,7 +32,8 @@ async function managerScope(tx:Tx,s:Scope){
 }
 async function exactRow(tx:Tx,s:Scope,kind:string,id:string){const [row]=await tx.select().from(items).where(and(scope(s,kind),eq(items.id,id))).limit(1);if(!row)throw missing();return row;}
 function resourceView(r:Row){return {id:r.id,name:r.title,code:r.data.code,category:r.data.category,status:r.status,version:r.version};}
-function slotView(r:Row){return {id:r.id,version:r.version,status:r.status,resourceId:r.data.resourceId,resourceVersion:r.data.resourceVersion,resourceCode:r.data.resourceCode??null,resourceName:r.data.resourceName??null,kind:r.data.kind,projectId:r.data.projectId??null,appointmentId:r.data.appointmentId??null,appointmentVersion:r.data.appointmentVersion??null,startsAt:r.data.startsAt,endsAt:r.data.endsAt,reason:r.data.reason??null,replacesId:r.data.replacesId??null,replacementId:r.data.replacementId??null,releaseReason:r.data.releaseReason??null};}
+function custodyState(r:Row){return r.data.custodyReturnId?'returned':r.data.custodyIssueId?'issued':'not_recorded';}
+function slotView(r:Row){return {custodyState:custodyState(r),custodyIssuedAt:r.data.custodyIssuedAt??null,custodyIssueReference:r.data.custodyIssueReference??null,custodyReturnedAt:r.data.custodyReturnedAt??null,custodyReturnReference:r.data.custodyReturnReference??null,custodyReturnCondition:r.data.custodyReturnCondition??null,id:r.id,version:r.version,status:r.status,resourceId:r.data.resourceId,resourceVersion:r.data.resourceVersion,resourceCode:r.data.resourceCode??null,resourceName:r.data.resourceName??null,kind:r.data.kind,projectId:r.data.projectId??null,appointmentId:r.data.appointmentId??null,appointmentVersion:r.data.appointmentVersion??null,startsAt:r.data.startsAt,endsAt:r.data.endsAt,reason:r.data.reason??null,replacesId:r.data.replacesId??null,replacementId:r.data.replacementId??null,releaseReason:r.data.releaseReason??null};}
 function receipt(r:Row,c:ResourceCommand,replayed:boolean){return {requestId:c.requestId,action:c.action,replayed,...(r.itemType===resourceType?{resource:resourceView(r)}:{slot:slotView(r)})};}
 async function audit(tx:Tx,s:Scope,r:Row,action:string){await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:r.itemType,entityId:r.id,action:'permit_resource_'+action,metadata:{projectId:s.projectId,version:r.version}});}
 async function resources(tx:Tx,s:Scope){
@@ -70,7 +71,7 @@ export async function writeConstructionResource(s:Scope,c:ResourceCommand){retur
   const [r]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:resourceType,title:c.name,status:'active',createdByUserId:s.actorId,data:{code:c.code,category:c.category,requestId:c.requestId,inputDigest:hash}}).returning();await audit(tx,s,r,'registered');return receipt(r,c,false);
  }
  if(c.action==='release'){
-  const old=await exactRow(tx,s,slotType,c.slotId);if(old.data.projectId!==s.projectId&&old.data.kind!=='unavailable')throw missing();if(old.status!=='held'||old.version!==c.expectedSlotVersion)throw conflict('This exact resource window changed.');
+  const old=await exactRow(tx,s,slotType,c.slotId);if(old.data.projectId!==s.projectId&&old.data.kind!=='unavailable')throw missing();if(old.status!=='held'||old.version!==c.expectedSlotVersion)throw conflict('This exact resource window changed.');if(custodyState(old)==='issued')throw conflict('Record the actual resource return before releasing this allocation.');
   const [r]=await tx.update(items).set({status:'released',version:old.version+1,updatedAt:new Date(),data:{...old.data,releaseReason:c.reason,lastRequestId:c.requestId,lastInputDigest:hash,lastActorId:s.actorId}}).where(and(scope(s,slotType),eq(items.id,old.id),eq(items.version,old.version))).returning();if(!r)throw conflict('This resource window changed.');await audit(tx,s,r,'released');return receipt(r,c,false);
  }
  const resource=await exactRow(tx,s,resourceType,c.resourceId);if(resource.version!==c.expectedResourceVersion||resource.status!=='active')throw conflict('This exact resource edition changed or is retired.');
@@ -84,13 +85,50 @@ export async function writeConstructionResource(s:Scope,c:ResourceCommand){retur
  if(c.action==='reserve'||c.action==='replace'){
   if(project.status!=='active')throw conflict('Resume the native job before allocating another resource.');a=await appointment(tx,s,c.appointmentId);
   if(a.version!==c.expectedAppointmentVersion||a.data.startsAt!==c.startsAt||a.data.endsAt!==c.endsAt)throw conflict('The exact appointment revision or UTC window changed.');
-  if(c.action==='replace'){old=await exactRow(tx,s,slotType,c.previousSlotId);if(old.status!=='held'||old.version!==c.expectedSlotVersion||old.data.projectId!==s.projectId||old.data.appointmentId!==a.id||old.data.startsAt!==c.startsAt||old.data.endsAt!==c.endsAt||old.data.resourceId===resource.id||old.data.kind!=='reservation')throw conflict('Choose a different resource for this exact current allocation.');}
+  if(c.action==='replace'){old=await exactRow(tx,s,slotType,c.previousSlotId);if(old.status!=='held'||old.version!==c.expectedSlotVersion||old.data.projectId!==s.projectId||old.data.appointmentId!==a.id||old.data.startsAt!==c.startsAt||old.data.endsAt!==c.endsAt||old.data.resourceId===resource.id||old.data.kind!=='reservation')throw conflict('Choose a different resource for this exact current allocation.');if(custodyState(old)==='issued')throw conflict('Record the actual resource return before replacing this allocation.');}
  }
  if(held.some(x=>x.id!==old?.id&&x.data.resourceId===resource.id&&overlaps(c,heldWindow(x))))throw conflict('This exclusive resource already has a reservation or unavailable window during the selected time.');
  if(held.length>=500&&!old)throw conflict('Release completed resource windows before adding another.');
  const [r]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:slotType,title:resource.title,status:'held',createdByUserId:s.actorId,data:{kind:isBlock?'unavailable':'reservation',resourceId:resource.id,resourceVersion:resource.version,resourceCode:String(resource.data.code),resourceName:resource.title,projectId:a?s.projectId:null,appointmentId:a?.id??null,appointmentVersion:a?.version??null,startsAt:c.startsAt,endsAt:c.endsAt,reason:c.action==='unavailable'||c.action==='replace'?c.reason:null,replacesId:old?.id??null,requestId:c.requestId,inputDigest:hash}}).returning();
  if(old){const [priorRow]=await tx.update(items).set({status:'replaced',version:old.version+1,updatedAt:new Date(),data:{...old.data,replacementId:r.id}}).where(and(scope(s,slotType),eq(items.id,old.id),eq(items.version,old.version))).returning();if(!priorRow)throw conflict('The original resource allocation changed.');await audit(tx,s,priorRow,'replaced');}
  await audit(tx,s,r,isBlock?'unavailable':'allocated');return receipt(r,c,false);
+});}
+
+// Actual resource issue and return are manager-recorded internal observations,
+// not physical verification, external booking, or automated release.
+const custodyType='construction_resource_custody_v1';
+export type ResourceCustodyCommand={requestId:string;action:'issue'|'return';expectedSlotVersion:number;expectedResourceVersion:number;expectedAppointmentId:string;observedAt:string;reference:string;condition:string;confirmedActualObservation:true};
+function custodyReceipt(r:Row){return {id:r.id,...r.data,recordedAt:r.createdAt.toISOString()};}
+export async function readConstructionResourceCustody(s:Scope,slotId:string,requestId:string){return db.transaction(async tx=>{
+ await lock(tx,s);await managerScope(tx,s);
+ const [r]=await tx.select().from(items).where(and(scope(s,custodyType),eq(items.createdByUserId,s.actorId),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'slotId'=${slotId}`,sql`${items.data}->>'requestId'=${requestId}`)).limit(1);
+ if(!r)throw missing();return {receipt:custodyReceipt(r),replayed:true};
+});}
+export async function recordConstructionResourceCustody(s:Scope,slotId:string,c:ResourceCustodyCommand){return db.transaction(async tx=>{
+ await lock(tx,s);await managerScope(tx,s);
+ const [prior]=await tx.select().from(items).where(and(scope(s,custodyType),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
+ if(prior){if(prior.createdByUserId!==s.actorId||prior.data.projectId!==s.projectId||prior.data.slotId!==slotId||Object.entries(c).some(([k,v])=>prior.data[k]!==v))throw conflict('This original custody command changed.');return {receipt:custodyReceipt(prior),replayed:true};}
+ const slot=await exactRow(tx,s,slotType,slotId);
+ if(slot.data.projectId!==s.projectId||slot.data.kind!=='reservation'||slot.data.appointmentId!==c.expectedAppointmentId)throw missing();
+ const resource=await exactRow(tx,s,resourceType,String(slot.data.resourceId));
+ if(!['equipment','vehicle'].includes(String(resource.data.category))||slot.status!=='held'||slot.version!==c.expectedSlotVersion||resource.status!=='active'||resource.version!==c.expectedResourceVersion||resource.version!==slot.data.resourceVersion||
+   !exactInstant(c.observedAt)||Date.parse(c.observedAt)<slot.createdAt.getTime()||Date.parse(c.observedAt)>Date.now())throw conflict('Choose the exact held equipment or vehicle allocation and an actual observation since it was created.');
+ const a=await exactRow(tx,s,'construction_crew_dispatch_v1',c.expectedAppointmentId);
+ if(a.data.projectId!==s.projectId||a.data.startsAt!==slot.data.startsAt||a.data.endsAt!==slot.data.endsAt)throw conflict('The exact underlying appointment changed.');
+ if(c.action==='issue'){
+  await appointment(tx,s,a.id);
+  if(custodyState(slot)!=='not_recorded')throw conflict('This allocation already has recorded custody.');
+  const [out]=await tx.select({id:items.id}).from(items).where(and(scope(s,slotType),sql`${items.data}->>'resourceId'=${resource.id}`,sql`${items.data}->>'custodyIssueId' IS NOT NULL`,sql`${items.data}->>'custodyReturnId' IS NULL`)).limit(1);
+  if(out)throw conflict('This resource has another recorded issue without a recorded return. Check the original allocation.');
+ }else{
+  if(custodyState(slot)!=='issued'||!exactInstant(slot.data.custodyIssuedAt)||c.observedAt<slot.data.custodyIssuedAt||c.reference===slot.data.custodyIssueReference)throw conflict('Record the actual return after the original issue, with a distinct return reference.');
+ }
+ const [r]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:custodyType,title:'Internal resource custody observation',status:'recorded',createdByUserId:s.actorId,data:{...c,slotId,projectId:s.projectId,resourceId:resource.id,appointmentId:a.id,appointmentVersion:a.version,previousVersion:slot.version,version:slot.version+1,previousIssueId:slot.data.custodyIssueId??null,custodyState:c.action==='issue'?'issued':'returned'}}).returning();
+ const data=c.action==='issue'?{...slot.data,custodyIssueId:r.id,custodyIssuedAt:c.observedAt,custodyIssueReference:c.reference,custodyIssueCondition:c.condition}:{...slot.data,custodyReturnId:r.id,custodyReturnedAt:c.observedAt,custodyReturnReference:c.reference,custodyReturnCondition:c.condition};
+ const [updated]=await tx.update(items).set({version:slot.version+1,updatedAt:new Date(),data}).where(and(scope(s,slotType),eq(items.id,slot.id),eq(items.status,'held'),eq(items.version,slot.version))).returning();
+ if(!updated)throw conflict('The exact allocation changed before recording custody.');
+ await audit(tx,s,r,c.action==='issue'?'custody_issued':'custody_returned');
+ return {receipt:custodyReceipt(r),replayed:false};
 });}
 
 /** Only labels for already-authorized native appointments; no other job or resource catalog is exposed to the worker. */

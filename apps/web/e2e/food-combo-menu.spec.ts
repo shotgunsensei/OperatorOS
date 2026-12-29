@@ -9,7 +9,7 @@ const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'packa
 const {build}=req('esbuild') as typeof import('esbuild');
 const origin='https://food-combo.invalid';
 type Fixture={url:string;tenant:string;station:string;session:string;managerSession:string;cookieName:string};
-type Menu={id:string;definition:{favoriteItemIds:string[];items:{id:string;name:string;variants:{priceCents:number}[];modifierGroups:{minimum:number;maximum:number;options:{name:string;cents:number}[]}[]}[]}};
+type Menu={id:string;definition:{favoriteItemIds:string[];items:{id:string;name:string;variants:{priceCents:number}[];prepLane?:'hot'|'cold';modifierGroups:{id:string;name:string;minimum:number;maximum:number;options:{id:string;name:string;cents:number}[]}[]}[]}};
 
 test('manager publishes meal combo, assigned cashier chooses courses and reopens original frozen ticket',async({browser})=>{
   const compiled=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
@@ -124,6 +124,36 @@ test('manager publishes meal combo, assigned cashier chooses courses and reopens
     await cashier.getByRole('button',{name:/Resume Lunch special.*16.47/}).click();
     await expect(cashier.getByRole('heading',{name:'Balance due $16.47'})).toBeVisible();
     await expect(cashier.getByLabel('Cash received')).toBeEmpty();
+    // One reviewed batch edition changes current products, never the already held original ticket.
+    await editor.getByRole('button',{name:'Edit multiple menu items'}).click();
+    const batch=editor.getByRole('region',{name:'Batch menu item editor'});
+    await batch.getByLabel('New route for selected items').selectOption('cold');
+    await batch.getByRole('checkbox',{name:/Synthetic tea/}).check();
+    await batch.getByRole('checkbox',{name:/Taco combo/}).check();
+    await expect(batch.getByRole('button',{name:'Apply reviewed batch to menu draft'})).toBeDisabled();
+    await batch.getByRole('checkbox',{name:/I reviewed the selected items/}).check();
+    await batch.getByRole('button',{name:'Apply reviewed batch to menu draft'}).click();
+    await batch.getByLabel('Batch operation').selectOption('modifier');
+    await batch.getByLabel('Source item').selectOption({label:'Taco combo'});
+    await batch.getByLabel('Source modifier group').selectOption({label:'Choose a side'});
+    await batch.getByRole('checkbox',{name:/Synthetic tea/}).check();
+    await batch.getByRole('checkbox',{name:/Lunch special/}).check();
+    await batch.getByRole('checkbox',{name:/I reviewed every destination/}).check();
+    await batch.getByRole('button',{name:'Apply reviewed batch to menu draft'}).click();
+    await editor.getByRole('button',{name:'Publish menu',exact:true}).click();
+    const review=editor.getByRole('region',{name:'Review exact modifier changes'});
+    await expect(review).toContainText('Synthetic tea');
+    await expect(review).toContainText('Lunch special');
+    await editor.getByRole('button',{name:'Publish reviewed menu'}).click();
+    await expect(editor.getByText('Active menu published. Existing tickets keep their original price.')).toBeVisible();
+    const batchMenu=await manager.evaluate(async({tenant,station})=>(await fetch('/api/modules/food-truck-ops/register/stations/'+station+'/menus/active',{headers:{'X-Tenant-Id':tenant}})).json(),{tenant:fixture.tenant,station:fixture.station}) as Menu;
+    const source=batchMenu.definition.items.find(i=>i.name==='Taco combo')!,tea=batchMenu.definition.items.find(i=>i.name==='Synthetic tea')!,lunch=batchMenu.definition.items.find(i=>i.name==='Lunch special')!;
+    expect([source.prepLane,tea.prepLane,lunch.prepLane]).toEqual(['cold','cold','hot']);
+    const originalGroup=source.modifierGroups.find(g=>g.name==='Choose a side')!,teaGroup=tea.modifierGroups.find(g=>g.name==='Choose a side')!,lunchGroup=lunch.modifierGroups.find(g=>g.name==='Choose a side')!;
+    expect(new Set([originalGroup.id,teaGroup.id,lunchGroup.id]).size).toBe(3);
+    expect(new Set([originalGroup.options[0].id,teaGroup.options[0].id,lunchGroup.options[0].id]).size).toBe(3);
+    expect([teaGroup.options[0].cents,lunchGroup.options[0].cents]).toEqual([25,25]);
+    await expect(cashier.getByRole('heading',{name:'Balance due $16.47'})).toBeVisible();
     expect(await cashier.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   }finally{
     for(const ctx of contexts)await ctx.close().catch(()=>undefined);

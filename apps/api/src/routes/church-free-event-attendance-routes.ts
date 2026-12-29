@@ -17,6 +17,9 @@ const params=z.object({eventId:id});
 const command=z.object({registrationId:id,registrationVersion:version,eventVersion:version,rosterId:id,outcome:z.enum(['attended','no-show']),
   adultVerified:z.literal(true),observedVerified:z.literal(true),requestId:id}).strict();
 const outcomes=z.enum(['attended','no-show']);
+const batchCommand=z.object({eventVersion:version,batchId:id,observations:z.array(command.omit({eventVersion:true})).min(2).max(12)}).strict()
+ .refine(v=>new Set(v.observations.map(x=>x.registrationId)).size===v.observations.length&&new Set(v.observations.map(x=>x.rosterId)).size===v.observations.length&&
+  new Set(v.observations.map(x=>x.requestId)).size===v.observations.length,'Select distinct verified adult registrations and request references.');
 const proposalInput=z.object({originalId:id,eventVersion:version,expectedEffectiveId:id,proposedOutcome:outcomes,
   reason:z.enum(['entry-error','verified-observation-update']),observedVerified:z.literal(true)}).strict();
 const reviewInput=z.object({expectedVersion:version,eventVersion:version,decision:z.enum(['approve','decline']),reviewed:z.literal(true)}).strict();
@@ -341,6 +344,68 @@ export async function registerChurchFreeEventAttendanceRoutes(app:FastifyInstanc
     }catch(e){return fail(reply,e);}
   });
 
+  // Staff can review several actual adult outcomes after the event, each
+  // independently observed, without inferring attendance from reserved seats.
+  // Preserve individual native receipts so existing correction and closeout
+  // continue to operate on the original exact record.
+  app.post(base+'/:eventId/batch',opts,async(request,reply)=>{
+    try{
+      manager(request);
+      const actor=auth(request),{eventId}=params.parse(request.params),input=batchCommand.parse(request.body);
+      const result=await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);const actorMembershipId=await countActor(tx,request,actor);
+        const batchRows=await tx.select().from(items).where(and(...scope(actor,receiptKind),
+          sql`${items.data}->>'batchId'=${input.batchId}`)).limit(13);
+        const commands=input.observations.map(row=>({...row,eventVersion:input.eventVersion}));
+        if(batchRows.length){
+          if(batchRows.length!==commands.length||batchRows.some(row=>row.createdByUserId!==actor.userId||row.data.actorMembershipId!==actorMembershipId||
+            row.data.eventId!==eventId||row.status!=='recorded'))throw conflict('This attendance batch reference already belongs to a different review.');
+          const ordered=commands.map(command=>{
+            const matches=batchRows.filter(row=>row.data.requestId===command.requestId);
+            if(matches.length!==1||Object.entries(command).some(([key,value])=>matches[0].data[key]!==value))
+              throw conflict('This attendance batch already has a different result.');
+            return project(matches[0]);
+          });
+          return {created:false,receipts:ordered};
+        }
+        const previous=await tx.select().from(items).where(and(...scope(actor,receiptKind),eq(field('eventId'),eventId))).limit(401);
+        if(previous.length+commands.length>400)throw conflict('The event reached its attendance history limit.');
+        const priorReferences=await tx.select({id:items.id}).from(items).where(and(...scope(actor,receiptKind),
+          eq(items.createdByUserId,actor.userId),inArray(field('requestId'),commands.map(row=>row.requestId)))).limit(1);
+        if(priorReferences.length)throw conflict('An individual attendance request reference was already used.');
+        const selected=await event(tx,actor,eventId),date=String(selected.data.date);
+        if(selected.status!=='closed'||selected.version!==input.eventVersion||!/^\d{4}-\d{2}-\d{2}$/.test(date)||date>new Date().toISOString().slice(0,10))
+          throw conflict('Select the exact closed, already occurred event.');
+        const seats=await tx.select().from(items).where(and(...scope(actor,'church_free_registration'),eq(field('eventId'),eventId),
+          eq(items.status,'confirmed'),inArray(items.id,commands.map(row=>row.registrationId)))).limit(13).for('share');
+        if(seats.length!==commands.length)throw missing();
+        for(const observed of commands){
+          const seat=seats.find(row=>row.id===observed.registrationId);
+          if(!seat?.createdByUserId||seat.version!==observed.registrationVersion||previous.some(row=>row.data.registrationId===observed.registrationId))
+            throw conflict('A selected registration changed or has an immutable attendance receipt.');
+          // This batch cannot infer a verified link from a name or a legacy
+          // ambiguous account. All current adult-link incarnations are exact.
+          const members=await tx.select({id:tenantUsers.id}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(
+            eq(tenantUsers.tenantId,actor.tenantId),eq(tenantUsers.userId,seat.createdByUserId),inArray(tenantUsers.role,['owner','admin','member']),
+            eq(users.status,'active'),isNull(users.deletedAt))).limit(2).for('share');
+          const links=await tx.select().from(items).where(and(...scope(actor,'volunteer_identity_link'),eq(items.status,'active'),
+            eq(field('userId'),seat.createdByUserId))).limit(2).for('share');
+          const aliases=await tx.select({id:items.id}).from(items).where(and(...scope(actor,'volunteer_identity_link'),eq(items.status,'active'),
+            eq(field('volunteerId'),observed.rosterId))).limit(2).for('share');
+          const adults=await tx.select({id:items.id}).from(items).where(and(...scope(actor,'volunteer'),eq(items.id,observed.rosterId),eq(items.status,'active'))).limit(1).for('share');
+          if(members.length!==1||links.length!==1||aliases.length!==1||aliases[0].id!==links[0].id||links[0].data.membershipId!==members[0].id||
+            links[0].data.volunteerId!==observed.rosterId||adults.length!==1||!await cohortObservationAllowed(tx,actor,seat,observed.rosterId))
+            throw conflict('A selected exact verified adult roster link is missing or changed.');
+        }
+        const saved=await tx.insert(items).values(commands.map(observed=>({tenantId:actor.tenantId,moduleSlug:slug,createdByUserId:actor.userId,
+          itemType:'industry_v1:'+receiptKind,title:'Internal adult free-event attendance receipt',status:'recorded',
+          data:{...observed,eventId,eventDate:date,batchId:input.batchId,actorMembershipId}}))).returning();
+        const ordered=commands.map(observed=>{const row=saved.find(r=>r.data.requestId===observed.requestId);if(!row)throw conflict('Exact attendance receipt unavailable.');return project(row);});
+        return {created:true,receipts:ordered};
+      });
+      return reply.code(result.created?201:200).send({batchId:input.batchId,receipts:result.receipts});
+    }catch(e){return fail(reply,e);}
+  });
   app.post(base+'/:eventId',opts,async(request,reply)=>{
     try{
       manager(request);
@@ -350,7 +415,7 @@ export async function registerChurchFreeEventAttendanceRoutes(app:FastifyInstanc
         const [prior]=await tx.select().from(items).where(and(...scope(actor,receiptKind),eq(items.createdByUserId,actor.userId),
           eq(field('requestId'),input.requestId))).limit(1);
         if(prior) {
-          if(prior.data.eventId!==eventId||Object.entries(input).some(([key,value])=>prior.data[key]!==value))
+          if(prior.data.batchId||prior.data.eventId!==eventId||Object.entries(input).some(([key,value])=>prior.data[key]!==value))
             throw conflict('This attendance request reference was already used.');
           return {created:false,receipt:project(prior)};
         }

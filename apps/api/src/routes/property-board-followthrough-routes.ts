@@ -115,6 +115,10 @@ export function registerPropertyBoardFollowthroughRoutes(app:FastifyInstance,ser
     try{empty.parse(request.query);return await service.acknowledgeCohort(actor(request),acknowledgeCohort.parse(request.body).items,true);}
     catch(error){return sendError(reply,request,error);}
   });
+  const officerTransfer=z.object({sourceDigest:digest,basis:digest,previousOfficerId:uuid.nullable(),officerId:uuid,requestId:uuid,reason:z.string().trim().min(5).max(600),confirmed:z.literal(true)}).strict();
+  app.get(base+'/:followId/officer-transfer',read,async(request,reply)=>{try{empty.parse(request.query);const {followId}=trackPath.parse(request.params);return await service.reviewOfficerTransfer(actor(request),followId);}catch(error){return sendError(reply,request,error);}});
+  app.put(base+'/:followId/officer-transfer',write,async(request,reply)=>{try{empty.parse(request.query);const {followId}=trackPath.parse(request.params);const {confirmed,...input}=officerTransfer.parse(request.body);return await service.transferUnavailableOfficer(actor(request),followId,input);}catch(error){return sendError(reply,request,error);}});
+  app.get(base+'/:followId/officer-transfer/:requestId',read,async(request,reply)=>{try{empty.parse(request.query);const {followId,requestId}=trackPath.extend({requestId:uuid}).parse(request.params);return await service.recoverOfficerTransfer(actor(request),followId,requestId);}catch(error){return sendError(reply,request,error);}});
   app.put(base+'/:followId',write,async(request,reply)=>{
     try{
       empty.parse(request.query);const {followId}=trackPath.parse(request.params);

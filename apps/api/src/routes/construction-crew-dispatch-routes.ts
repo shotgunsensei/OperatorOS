@@ -1,6 +1,6 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
-import {readConstructionResources,writeConstructionResource,ResourceScheduleError} from '../lib/industry/construction-resource-scheduling.js';
+import {readConstructionResources,writeConstructionResource,recordConstructionResourceCustody,readConstructionResourceCustody,ResourceScheduleError} from '../lib/industry/construction-resource-scheduling.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
 import {applyCrewScheduleMove,listBatchDispatchCandidates,reviewBatchDispatch,applyBatchDispatch,listCrewScheduleMoves,previewCrewScheduleMove,crewFinalizeCommand,finalizeCrewHandoff,readCrewFinalization,completeReviewedCrewMilestone,changeCrew,crewFieldBlockReasons,DispatchError,listCrewDependencies,listCrewDispatch,listPersonalCrewWork,listCrewCompletionReviewWork,recordBatchCrewReviews,previewCrewWindow,readCrewAgenda,readCrewWeek,readCrewCompletionHandoff,recordCrewDependency,scheduleCrew,writeCrewCompletionHandoff} from '../lib/industry/construction-crew-dispatch.js';
 
@@ -135,6 +135,19 @@ export function registerConstructionCrewDispatchRoutes(app:FastifyInstance,manag
       r.log.error('Unexpected error in protected cross-job crew week.');
       return reply.code(500).send({error:'The recorded crew week could not be checked.'});
     }
+  });
+  const custody=z.object({requestId:uuid,action:z.enum(['issue','return']),expectedSlotVersion:version,expectedResourceVersion:version,expectedAppointmentId:uuid,observedAt:instant,reference:z.string().trim().min(2).max(240),condition:z.string().trim().min(6).max(400),confirmedActualObservation:z.literal(true)}).strict();
+  app.post(base+'/resources/:id/custody',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    const p=path.safeParse(r.params),c=custody.safeParse(r.body),ctx=batchScope(r).tenantContext;
+    if(!manager(r)||ctx.viaPlatformRole)return reply.code(404).send({error:'Resource custody not found.'});
+    if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{const result=await recordConstructionResourceCustody(scope(r,p.data.projectId),p.data.id,c.data);return reply.code(result.replayed?200:201).send(result);}catch(e){return resourceFailure(reply,e);}
+  });
+  app.get(base+'/resources/:id/custody/:requestId',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    const p=path.extend({requestId:uuid}).strict().safeParse(r.params),ctx=batchScope(r).tenantContext;
+    if(!manager(r)||ctx.viaPlatformRole)return reply.code(404).send({error:'Resource custody not found.'});
+    if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{return await readConstructionResourceCustody(scope(r,p.data.projectId),p.data.id,p.data.requestId);}catch(e){return resourceFailure(reply,e);}
   });
   app.get(base+'/resources',{onRequest:noStore,preHandler:read},async(r,reply)=>{
    const p=project.safeParse(r.params),ctx=(r as any).tenantContext;

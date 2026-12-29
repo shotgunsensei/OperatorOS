@@ -2,6 +2,7 @@
 import {useCallback,useEffect,useId,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import PropertyBoardProgress from './PropertyBoardProgress';
+import PropertyBoardOfficerTransfer from './PropertyBoardOfficerTransfer';
 import PropertyBoardCorrectionCohort from './PropertyBoardCorrectionCohort';
 import PropertyBoardReturnCohort from './PropertyBoardReturnCohort';
 import PropertyBoardCompletionCohort from './PropertyBoardCompletionCohort';
@@ -27,7 +28,7 @@ type Completion={status:CompletionStatus;canSubmit:boolean;canVerify:boolean;ack
   returnReason?:string;returnDigest?:string;correctionCount?:number;returnLimitReached?:boolean};
 type DueTiming='overdue'|'due'|'upcoming';
 type Action={meetingId:string;meetingTitle:string;revision:number;itemId:string;topic:string;decision:string;sourceOwnerId:string;sourceDueOn:string;
-  sourceAction:string;signedAt:string;sourceDigest:string;followthrough:RecordView|null;canAcknowledge:boolean;dueTiming?:DueTiming;timing:DueTiming|'acknowledged';completion?:Completion;progressAccess?:boolean};
+  sourceAction:string;signedAt:string;sourceDigest:string;followthrough:RecordView|null;canAcknowledge:boolean;dueTiming?:DueTiming;timing:DueTiming|'acknowledged';completion?:Completion;progressAccess?:boolean;canTransferUnavailableOfficer?:boolean};
 type Queue={current:Action[];superseded:RecordView[];officers:Officer[];more?:boolean};
 type DeskView='actions'|'assigned-reviews';
 type AssignmentWitness=Pick<RecordView,'id'|'meetingId'|'revision'|'itemId'|'sourceDigest'|'officerId'|'dueOn'|'directive'>;
@@ -421,6 +422,7 @@ function Desk({tenantId}:{tenantId:string}){
         <p style={{...wrap,marginBlock:space.xs}}>Signed action digest: {action.sourceDigest}</p>
       </details>
       {action.followthrough?<>
+        {action.canTransferUnavailableOfficer&&<PropertyBoardOfficerTransfer key={action.followthrough.id+':transfer'} tenantId={tenantId} followId={action.followthrough.id} sourceDigest={action.sourceDigest} disabled={locked} onChanged={()=>refresh(view)}/>}
         {action.progressAccess&&<PropertyBoardProgress key={action.followthrough.id+':'+action.sourceDigest} tenantId={tenantId} followId={action.followthrough.id} sourceDigest={action.sourceDigest} disabled={locked}/>}
 
         {action.followthrough.acknowledgment&&<p style={wrap}>Officer acknowledgment: {action.followthrough.acknowledgment}</p>}
