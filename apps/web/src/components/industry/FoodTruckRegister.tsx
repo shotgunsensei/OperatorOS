@@ -596,9 +596,10 @@ function Station({tenant,station,menuEpoch,canManage,closeRecovery,openingRecove
     {menuState&&<div><p role="status">{menuState}</p><button style={button} onClick={()=>{
       setMenuState('Loading the current menu…');setMenuRevision(n=>n+1);
     }}>Refresh menu</button></div>}
-    {!drawer&&!marker&&!sealedHere&&<form style={{display:'grid',gap:8}} onSubmit={e=>void open(e)}>
+    {!drawer&&!marker&&!sealedHere&&<form aria-label="Start a physically counted cash drawer" style={{display:'grid',gap:8}} onSubmit={e=>void open(e)}>
       {openMarker&&<p role="status">Original opening {usd(openMarker.floatCents)} is still unconfirmed. Retry only this original request; do not move the cash again.</p>}
-      <label>Opening cash<input name="float" style={input} inputMode="decimal" required placeholder="0.00" value={openingCash} onChange={e=>setOpeningCash(e.target.value)} readOnly={!!openMarker}/></label>
+      {!openMarker&&<CashDenominationCounter touchCount purpose="opening" key={tenant+':'+station.id+':opening'} maximumCents={999_999_999} disabled={opening} onUse={setOpeningCash}/>}
+      <label>Opening cash<input name="float" style={input} inputMode="decimal" required placeholder="0.00" value={openingCash} onChange={e=>setOpeningCash(e.target.value)} readOnly={opening||!!openMarker}/></label>
       <div><button style={primary} disabled={opening}>{openMarker?'Retry original opening':'Open drawer'}</button>{openMarker&&<button type="button" style={button} disabled={opening} onClick={reloadStation}>Check saved opening</button>}</div>
       {openError&&<p role="alert">{openError}</p>}
     </form>}
@@ -824,6 +825,8 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const movementKey=movementStorage(tenant,stationId,drawer.id);
   const [movement,setMovement]=useState<MovementRecovery>(()=>loadMovement(movementKey));
   const movementPending=movement.pending;
+  const [movementAmount,setMovementAmount]=useState(''),[movementCountEpoch,setMovementCountEpoch]=useState(0);
+  const resetMovementCount=()=>{setMovementAmount('');setMovementCountEpoch(n=>n+1);};
   const movementBlocked=!!movementPending||movement.unreadable;
   const [closePending,setClosePending]=useState<number|null>(recoveredClose?.countedCents??null);
   const [blindReview,setBlindReview]=useState<Awaited<ReturnType<typeof api.reviewBlindClose>>|null>(null);
@@ -1283,7 +1286,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         typeof saved.movedAt!=='string'||!Number.isFinite(Date.parse(saved.movedAt))||await movementReasonDigest(pending.id,saved.reason)!==pending.reasonDigest)
         throw Error('Original movement could not be verified. Do not move cash again.');
       if(getActiveTenantId()!==tenant)return;
-      sessionStorage.removeItem(movementKey);setMovement({pending:null,unreadable:false});setNotice('Original cash movement confirmed. No new cash movement was recorded.');
+      sessionStorage.removeItem(movementKey);setMovement({pending:null,unreadable:false});resetMovementCount();setNotice('Original cash movement confirmed. No new cash movement was recorded.');
     });
   }
   async function move(e:FormEvent<HTMLFormElement>) {
@@ -1322,7 +1325,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         throw error;
       }
       sessionStorage.removeItem(movementKey);
-      setMovement({pending:null,unreadable:false});form.reset();setNotice('Cash movement recorded.');
+      setMovement({pending:null,unreadable:false});form.reset();resetMovementCount();setNotice('Cash movement recorded.');
     });
   }
   const closingMarker=(count:number):DrawerCloseMarker=>({tenant,station:stationId,drawerId:drawer.id,openingFloatCents:drawer.floatCents,countedCents:count,
@@ -1879,12 +1882,13 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     {!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&!movement.unreadable&&!voidBlocked&&
       <details open={movementPending?true:undefined}><summary>Cash movements</summary>
       {movementPending&&<><p role="status">Last cash movement unconfirmed. Do not move the cash again. Check the original receipt first; retry only with the exact original reason if it cannot be confirmed.</p><button type="button" style={primary} disabled={busy} onClick={()=>void checkSavedMovement()}>Check original cash movement receipt</button></>}
-      <form onSubmit={e=>void move(e)} style={{display:'grid',gap:8}}>
+      <form aria-label="Record physical cash movement" onSubmit={e=>void move(e)} style={{display:'grid',gap:8}}>
         <label>Movement type<select name="kind" style={input} key={movementPending?.id??'new'} defaultValue={movementPending?.kind} disabled={busy||!!movementPending}>
           <option value="pay-in">Pay in</option><option value="pay-out">Pay out</option><option value="drop">Safe drop</option>
         </select></label>
-        <label>Movement amount<input name="movementAmount" style={input} inputMode="decimal" required readOnly={!!movementPending}
-          key={movementPending?.id??'new'} defaultValue={movementPending?(movementPending.amountCents/100).toFixed(2):undefined}/></label>
+        {!movementPending&&<CashDenominationCounter touchCount purpose="movement" key={tenant+':'+stationId+':'+drawer.id+':movement:'+movementCountEpoch} maximumCents={999_999_999} disabled={busy} onUse={setMovementAmount}/>}
+        <label>Movement amount<input name="movementAmount" style={input} inputMode="decimal" required readOnly={busy||!!movementPending}
+          value={movementPending?(movementPending.amountCents/100).toFixed(2):movementAmount} onChange={e=>setMovementAmount(e.currentTarget.value)}/></label>
         <label>Movement reason<input name="movementReason" style={input} required maxLength={240} autoComplete="off" disabled={busy}/></label>
         <div><button style={button} disabled={busy}>{movementPending?'Retry original cash movement':'Record cash movement'}</button></div>
       </form>

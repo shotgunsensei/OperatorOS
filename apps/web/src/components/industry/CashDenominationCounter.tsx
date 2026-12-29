@@ -5,7 +5,7 @@ import {countedDenominations,denoms} from './cash-denominations';
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
 const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
 export default function CashDenominationCounter({disabled,onUse,maximumCents=Number.MAX_SAFE_INTEGER,touchCount=false,purpose='close'}:{
- disabled:boolean;onUse:(amount:string)=>void;maximumCents?:number;touchCount?:boolean;purpose?:'close'|'custody'
+ disabled:boolean;onUse:(amount:string)=>void;maximumCents?:number;touchCount?:boolean;purpose?:'close'|'custody'|'opening'|'movement'
 }){
  const [counts,setCounts]=useState<Partial<Record<typeof denoms[number][0],string>>>({});
  const result=countedDenominations(counts);
@@ -15,7 +15,7 @@ export default function CashDenominationCounter({disabled,onUse,maximumCents=Num
  const overLimit=result.total!==null&&result.total>maximumCents;
  return <details style={panel}>
    <summary>Count bills and coins</summary>
-   <p>Enter how many of each you physically counted. Blank means none. This is only a calculator; it does not show the expected drawer or seal the count.</p>
+   <p>Enter how many of each you physically counted. Blank means none. {purpose==='opening'||purpose==='movement'?'This is only a calculator; it does not record a drawer opening or cash movement.':'This is only a calculator; it does not show the expected drawer or seal the count.'}</p>
    {touchCount&&<p>Count physical stacks or loose currency using the large +1, +5 or +10 controls. Correct any entry using -1 or the quantity field. No expected balance is used.</p>}
    <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,'+(touchCount?'16rem':'7.5rem')+'),1fr))',gap:space.sm}}>
     {denoms.map(([key,label,cents])=>{const raw=counts[key]??'',valid=!raw||/^\d{1,8}$/.test(raw),quantity=valid?Number(raw):0;return <div key={key} style={touchCount?panel:{display:'grid',minWidth:0}}><label style={{display:'grid',minWidth:0}}>{label}
@@ -30,6 +30,6 @@ export default function CashDenominationCounter({disabled,onUse,maximumCents=Num
    <button type="button" style={buttonStyles.secondary} disabled={disabled||!result.entered||result.total===null||overLimit}
      onClick={()=>{if(!disabled&&!overLimit&&result.total!==null&&result.entered){onUse((result.total/100).toFixed(2));setUsed(true);}}}>Use physically counted total</button>
    <button type="button" style={buttonStyles.secondary} disabled={disabled||!result.entered} onClick={()=>{setCounts({});setUsed(false);}}>Clear bill and coin counts</button>
-   {touchCount&&used&&<p role="status">{purpose==='custody'?'Physical total copied to actual received amount. No custody receipt has been submitted.':'Physical total copied to Counted cash. No drawer close has been submitted.'}</p>}
+   {touchCount&&used&&<p role="status">{purpose==='custody'?'Physical total copied to actual received amount. No custody receipt has been submitted.':purpose==='opening'?'Physical total copied to Opening cash. No drawer opening has been submitted.':purpose==='movement'?'Physical total copied to Movement amount. No cash movement has been submitted.':'Physical total copied to Counted cash. No drawer close has been submitted.'}</p>}
  </details>;
 }

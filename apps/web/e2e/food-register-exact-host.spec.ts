@@ -1274,7 +1274,13 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(recipeDesk.getByText('Brewed tea: 250 mL',{exact:true})).toBeVisible();
   await expect(recipeDesk.getByText(/1000 mL per batch/)).toBeVisible();
   await expect(teaStock.getByText('850 mL on hand',{exact:true})).toBeVisible();
-  await page.getByLabel('Opening cash').fill('10.00');
+  const countedOpening=page.getByRole('form',{name:'Start a physically counted cash drawer'});
+  await countedOpening.getByText('Count bills and coins',{exact:true}).click();
+  await countedOpening.getByRole('button',{name:'Add 5 $1 bills',exact:true}).click();
+  await countedOpening.getByRole('button',{name:'Add 5 $1 bills',exact:true}).click();
+  await countedOpening.getByRole('button',{name:'Use physically counted total'}).click();
+  await expect(countedOpening.getByLabel('Opening cash',{exact:true})).toHaveValue('10.00');
+  await expect(countedOpening.getByText('Physical total copied to Opening cash. No drawer opening has been submitted.')).toBeVisible();
   await page.getByRole('button', { name: 'Open drawer' }).click();
   await page.getByRole('button', { name: /Iced tea.*2.50/ }).click();
   await page.getByRole('button', { name: 'Add to ticket' }).click();
@@ -1394,7 +1400,14 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     try{
       await page.getByText('Cash movements',{exact:true}).click();
       await page.getByLabel('Movement type').selectOption('drop');
-      await page.getByLabel('Movement amount').fill('1.00');
+      const physicalMovement=page.getByRole('form',{name:'Record physical cash movement'});
+      await physicalMovement.getByText('Count bills and coins',{exact:true}).click();
+      await physicalMovement.getByRole('button',{name:'Add 5 25¢ coins',exact:true}).click();
+      await physicalMovement.getByRole('button',{name:'Remove 1 25¢ coins',exact:true}).click();
+      await physicalMovement.getByRole('button',{name:'Use physically counted total'}).click();
+      await expect(physicalMovement.getByLabel('Movement amount')).toHaveValue('1.00');
+      await expect(physicalMovement.getByText('Physical total copied to Movement amount. No cash movement has been submitted.')).toBeVisible();
+      expect(writes).toHaveLength(0);
       await page.getByLabel('Movement reason').fill('Deposited in shift safe');
       await page.getByRole('button',{name:'Record cash movement'}).click();
       await expect(page.getByText('Last cash movement unconfirmed. Do not move the cash again.')).toBeVisible();
