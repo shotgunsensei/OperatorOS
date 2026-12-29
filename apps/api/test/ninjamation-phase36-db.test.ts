@@ -131,6 +131,12 @@ test('Phase 36 library, favorites, provenance, tenant isolation, approval, and e
   assert.equal(favorite.statusCode, 201, favorite.body); assert.equal(favorite.json().favorite, true);
   const detail = await app.inject({ method: 'GET', url: `/v1/modules/ninjamation/product/scripts/${catalogScriptId}`, headers: headers(ownerA) });
   assert.equal(detail.statusCode, 200, detail.body); assert.equal(detail.json().script.sourceCommit, 'c'.repeat(40)); assert.equal(detail.json().versions.length, 2);
+  const [newRevision,oldRevision]=detail.json().versions;
+  const revisionPath=`/v1/modules/ninjamation/product/scripts/${catalogScriptId}/revision-summary?previousVersion=${oldRevision.versionNumber}&currentVersion=${newRevision.versionNumber}&previousSha256=${oldRevision.contentSha256}&currentSha256=${newRevision.contentSha256}`;
+  const comparison=await app.inject({method:'GET',url:revisionPath,headers:headers(ownerA)});assert.equal(comparison.statusCode,200,comparison.body);assert.equal(comparison.headers['cache-control'],'private, no-store');assert.equal(comparison.json().currentSha256,newRevision.contentSha256);assert.equal(comparison.json().previousSha256,oldRevision.contentSha256);assert.ok(comparison.json().regions.length>0);assert.equal(comparison.json().previousContent,undefined);assert.equal(comparison.json().currentContent,undefined);
+  assert.equal((await app.inject({method:'GET',url:revisionPath,headers:headers(ownerB)})).statusCode,404);
+  assert.equal((await app.inject({method:'GET',url:revisionPath.replace(oldRevision.contentSha256,'0'.repeat(64)),headers:headers(ownerA)})).statusCode,404);
+
 
   const legacy = await app.inject({ method: 'GET', url: `/v1/modules/ninjamation/scripts/${catalogScriptId}`, headers: headers(ownerA) });
   const submitted = await app.inject({ method: 'POST', url: `/v1/modules/ninjamation/scripts/${catalogScriptId}/review`, headers: headers(ownerA), payload: { expectedVersion: legacy.json().script.version } });
