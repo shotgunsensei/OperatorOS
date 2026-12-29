@@ -314,7 +314,19 @@ test('HOA insufficient evidence leads to one exact new internal reinspection and
     const savedRound=await Promise.all([call('PUT',roundPath,alternate,round),call('PUT',roundPath,alternate,round)]);
     assert.deepEqual(savedRound.map(r=>r.statusCode).sort(),[200,201],savedRound.map(r=>r.body).join('\n'));
     assert.deepEqual(savedRound[0].json(),savedRound[1].json());assert.deepEqual((await call('POST',roundPath+'/recover',alternate,round)).json(),savedRound[0].json());
-    for(const path of roundPaths){const reviewed=(await call('GET',path,reviewer)).json();assert.equal(reviewed.canResolve,true);assert.equal(reviewed.current.outcome,null);assert.equal(reviewed.current.evidence.length,1);}
+    const reviewRows=[];
+    for(const path of roundPaths){const reviewed=(await call('GET',path,reviewer)).json();assert.equal(reviewed.canResolve,true);assert.equal(reviewed.current.outcome,null);assert.equal(reviewed.current.evidence.length,1);reviewRows.push(reviewed.current);}
+    const reviewedEntries=reviewRows.map((r,i)=>({issueId:r.id,unitId:r.unitId,revision:r.revision,digest:r.digest,outcome:i===0?'insufficient_evidence':'cure_recorded',reason:'Separate independent review '+i}));
+    const reviewRound={entries:reviewedEntries,eachIndependentlyReviewed:true},reviewPath='/independent-review-round';
+    assert.equal((await call('PUT',reviewPath,alternate,reviewRound)).statusCode,404);
+    assert.equal((await call('POST',reviewPath+'/recover',reviewer,reviewRound)).statusCode,409);
+    assert.equal((await call('PUT',reviewPath,reviewer,{...reviewRound,entries:[{...reviewedEntries[0],outcome:'cure_recorded'},reviewedEntries[1]]})).statusCode,409);
+    for(const path of roundPaths)assert.equal((await call('GET',path,reviewer)).json().current.outcome,null);
+    const settled=await Promise.all([call('PUT',reviewPath,reviewer,reviewRound),call('PUT',reviewPath,reviewer,reviewRound)]);
+    assert.deepEqual(settled.map(r=>r.statusCode).sort(),[200,201],settled.map(r=>r.body).join('\n'));assert.deepEqual(settled[0].json(),settled[1].json());
+    assert.deepEqual((await call('POST',reviewPath+'/recover',reviewer,reviewRound)).json(),settled[0].json());
+    for(const [i,path] of roundPaths.entries()){const result=(await call('GET',path,reviewer)).json();assert.equal(result.current.outcome,reviewedEntries[i].outcome);assert.equal(result.current.evidence.length,1);}
+
     await databasePool.query("UPDATE module_workflow_items SET status='archived' WHERE tenant_id=$1 AND id=$2",[tenant,unit.id]);
     assert.equal((await call('PUT',command,manager,plan)).statusCode,404);
     const inactive=(await call('GET',active,alternate)).json();
