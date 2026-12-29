@@ -26,6 +26,7 @@ function SnapshotRows({title,items,fields}:{title:string;items:Row[];fields:Reco
 }
 export function SnapProofReportReview({job,report,canReview,saving,bind,mutate}:{job:Row;report:Row;canReview:boolean;saving:boolean;bind:(jobId:string,needsWrite?:boolean)=>()=>boolean;mutate:(task:()=>Promise<unknown>)=>void}){
  const [snapshot,setSnapshot]=useState<ReviewReport>(),[working,setWorking]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState(''),[decision,setDecision]=useState<Decision>('reject'),[reason,setReason]=useState(''),[confirmed,setConfirmed]=useState(false),[uncertain,setUncertain]=useState(false);
+ const [handoff,setHandoff]=useState(''),[handoffKind,setHandoffKind]=useState<'internal'|'customer'>('internal'),[handoffReady,setHandoffReady]=useState(false);
  const active=useRef<AbortController>(),current=useRef({canReview,saving,report,job});current.current={canReview,saving,report,job};
  useEffect(()=>()=>active.current?.abort(),[]);
  async function read(signal:AbortSignal,owns:()=>boolean){
@@ -34,7 +35,7 @@ export function SnapProofReportReview({job,report,canReview,saving,bind,mutate}:
   const value=await res.json();if(signal.aborted||!owns()||getActiveTenantId()!==tenant||!res.ok||!res.headers.get('cache-control')?.includes('no-store')||!validReport(value.report,job.id,report.id))throw Error('The exact private report could not be verified.');
   return value.report;
  }
- function load(){if(active.current||saving)return;const owns=bind(String(job.id));if(!owns())return;const c=new AbortController();active.current=c;setWorking(true);setError('');setMessage('');setSnapshot(undefined);setConfirmed(false);
+ function load(){if(active.current||saving)return;const owns=bind(String(job.id));if(!owns())return;const c=new AbortController();active.current=c;setWorking(true);setError('');setMessage('');setSnapshot(undefined);setConfirmed(false);setHandoff('');setHandoffReady(false);setHandoffKind('internal');
   void (async()=>{try{
    const r=await read(c.signal,owns);if(!same(r,current.current.report)){if(uncertain){setMessage('Current saved status: '+r.status+' (revision '+r.version+'). No repeat action was sent. Refresh the report list.');return;}throw Error('The saved report changed. Refresh the job before reviewing it.');}
    if(r.content.schema!=='operatoros.snapproof.report.v2'||!object(r.content.job)||r.content.job.id!==job.id||sectionKeys.some(k=>!Array.isArray(r.content[k])||rows(r.content[k]).length!==(r.content[k] as unknown[]).length))throw Error('This saved report is not a complete supported field snapshot. Use the original review queue.');
@@ -61,6 +62,37 @@ export function SnapProofReportReview({job,report,canReview,saving,bind,mutate}:
   finally{if(active.current===c){active.current=undefined;if(!c.signal.aborted)setWorking(false);}}});
  }
  const c=snapshot?.content,j=object(c?.job)?c.job:{},brand=object(c?.branding)?c.branding:{},customer=object(c?.customer)?c.customer:{},totals=object(c?.totals)?c.totals:{};
+ function prepareHandoff(kind:'internal'|'customer'){
+  if(!snapshot||!complete||uncertain||working||saving||(kind==='customer'&&snapshot.status!=='approved'))return;
+  const ref=text(j.reference)||'the selected job';
+  setHandoffKind(kind);setHandoffReady(false);
+  setHandoff(kind==='internal'?[
+   'INTERNAL HANDOFF DRAFT - NOT SENT','Job reference: '+ref,'Saved report: '+snapshot.title,
+   'Revision: '+snapshot.version+' / '+snapshot.status.replaceAll('_',' '),'Stored fingerprint: '+snapshot.contentHash,
+   '', 'Next action: [add the actual assigned task and owner]','Evidence or file to review: [select the exact record separately]',
+   'Due date: [confirm with assignee]','Delivery status: not sent'
+  ].join('\n'):[
+   'Subject: Field report for '+ref,'','Hello,','','The approved field report "'+snapshot.title+'" is available for the referenced job.',
+   'Please review the accompanying report once it has been attached or shared through our approved channel.',
+   '', 'If you have any questions about the report, please contact our team.','','Thank you.'
+  ].join('\n'));
+ }
+ function saveHandoff(){
+  if(!snapshot||!complete||uncertain||working||saving||!handoffReady||!handoff.trim()||active.current)return;
+  const original=snapshot,body=handoff,kind=handoffKind,owns=bind(String(job.id)),controller=new AbortController();
+  if(!owns())return;active.current=controller;setWorking(true);setError('');setMessage('');
+  void(async()=>{try{
+   const fresh=await read(controller.signal,owns);
+   if(!same(fresh,original)||!same(fresh,current.current.report)||(kind==='customer'&&fresh.status!=='approved'))throw Error('The saved report changed. Reload it before preparing delivery.');
+   if(controller.signal.aborted||!owns())return;
+   const blob=new Blob([body],{type:'text/plain;charset=utf-8'}),url=URL.createObjectURL(blob),link=document.createElement('a');
+   try{link.href=url;link.download='snapproof-'+original.id+'-r'+original.version+'-'+kind+'-draft.txt';link.click();}
+   finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
+   setMessage('Local delivery draft prepared. No message, attachment or report was sent.');setHandoffReady(false);
+  }catch(e){if(!controller.signal.aborted&&owns())setError(e instanceof Error?e.message:'Unable to prepare the exact report delivery draft.');}
+  finally{if(active.current===controller){active.current=undefined;if(!controller.signal.aborted)setWorking(false);}}})();
+ }
+
  return <section aria-label="Private saved report review" style={{...cardStyle,...stack,padding:space.sm,marginTop:space.sm}}>
   <strong>Review saved field report</strong><p>Inspect the stored snapshot, not today's editable job. This is a private review aid, not an exported PDF or a customer share.</p>
   <button type="button" style={buttonStyles.secondary} disabled={working||saving} onClick={load}>{uncertain?'Recheck current saved report':'Load exact saved report preview'}</button>
@@ -78,6 +110,20 @@ export function SnapProofReportReview({job,report,canReview,saving,bind,mutate}:
     <SnapshotRows title="Labor" items={rows(c.labor)} fields={{description:'Work',hours:'Hours',workDate:'Date'}}/>
     <div style={stack}><strong>Stored customer totals (USD)</strong><span>Parts {cash(totals.partsPriceCents)} / Labor {cash(totals.laborCents)} / Total {cash(totals.totalCents)}</span><small>Recorded totals only; no new billing action.</small></div>
    </div>
+   {complete&&!uncertain&&<div style={{...stack,padding:space.md,border:'1px solid currentColor',borderRadius:8}} aria-label="Private delivery draft" role="region">
+    <strong>Prepare the handoff</strong><p>Build an editable local note tied to this exact saved revision. No recipient is selected and no mail, external link, report, or attachment is sent.</p>
+    <div style={{display:'flex',flexWrap:'wrap',gap:8}}>
+     <button type="button" style={buttonStyles.secondary} disabled={working||saving} onClick={()=>prepareHandoff('internal')}>Prepare internal handoff note</button>
+     {snapshot.status==='approved'&&<button type="button" style={buttonStyles.secondary} disabled={working||saving} onClick={()=>prepareHandoff('customer')}>Prepare customer cover note</button>}
+    </div>
+    {snapshot.status!=='approved'&&<small>Customer cover note is available only after report approval.</small>}
+    {handoff&&<>
+     <label>{handoffKind==='internal'?'Internal handoff draft':'Customer cover draft'}<textarea rows={11} maxLength={8000} value={handoff} disabled={working||saving} style={{display:'block',width:'100%',boxSizing:'border-box',color:'inherit',background:'transparent',resize:'vertical'}} onChange={e=>{setHandoff(e.target.value);setHandoffReady(false);}}/></label>
+     <label><input type="checkbox" checked={handoffReady} disabled={working||saving} onChange={e=>setHandoffReady(e.target.checked)}/> I checked this draft and will verify any recipient and accompanying file separately.</label>
+     <button type="button" style={buttonStyles.primary} disabled={!handoffReady||!handoff.trim()||working||saving} onClick={saveHandoff}>Download private text draft</button>
+     <button type="button" style={buttonStyles.secondary} disabled={working||saving} onClick={()=>{setHandoff('');setHandoffReady(false);}}>Discard local draft</button>
+    </>}
+   </div>}
    {canReview&&snapshot.status==='in_review'&&!uncertain&&<>
     <label>Internal decision<select value={decision} disabled={saving||working} onChange={e=>{setDecision(e.target.value as Decision);setConfirmed(false);}}><option value="reject">Return for changes</option><option value="approve" disabled={job.proofStatus!=='approved'}>Approve exact report</option></select></label>
     {job.proofStatus!=='approved'&&<p>Approval requires the existing approved proof case; return for changes is still available.</p>}
