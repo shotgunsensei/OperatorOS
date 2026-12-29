@@ -287,9 +287,10 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
     {showMyCorrections&&<ConstructionMyCorrectionWork key={'my-corrections:'+tenantId} tenantId={tenantId} canWrite={canWrite}
       openJob={(job,id)=>{setProjectId(job);setSelectedPermit('');setPacketPermit('');setTab('field');setShowMyCorrections(false);setJump({id});}}/>}
     {showSubcontractorReviews&&canManage&&<ConstructionSubcontractorReviewDesk key={'subcontractor-review:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={id=>{setProjectId(id);setTab('crew');setShowWorkOrders(true);setShowSubcontractorReviews(false);}}/>}
-    {showFieldDay&&<ConstructionFieldDay key={'field-day:'+tenantId} tenantId={tenantId} open={task=>{
+    {showFieldDay&&<ConstructionFieldDay key={'field-day:'+tenantId} tenantId={tenantId} canWrite={canWrite} open={task=>{
       setProjectId(task.projectId);setSelectedPermit('');setPacketPermit('');setShowFieldDay(false);
-      setTab(task.kind==='crew'||task.kind==='scope'?'crew':'field');setJump({id:task.targetId});
+      setTab(task.kind==='warranty'?'warranty':task.kind==='crew'||task.kind==='scope'?'crew':'field');setJump({id:task.targetId});
+      if(task.kind==='warranty')setActiveServiceClaim(task.targetId);
       if(task.kind==='scope')setShowWorkOrders(true);
     }}/>}
     {showMyWorkOrders&&<ConstructionMyWorkOrders key={'my-work-orders:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={id=>{setProjectId(id);setTab('crew');setShowWorkOrders(true);setShowMyWorkOrders(false);}}/>}

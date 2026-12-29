@@ -600,7 +600,7 @@ export async function listPunchAgenda(s:AgendaScope){
       AND job.tenant_id=punch.tenant_id AND job.module_slug=punch.module_slug AND job.item_type='industry_v1:project' AND job.deleted_at IS NULL
       AND punch.status IN ('open','rework','ready') AND (${s.manager} OR punch.data->>'assigneeId'=${s.actorId})
     ORDER BY CASE WHEN punch.data->>'openBlockerId' IS NOT NULL THEN 0 WHEN punch.status='rework' THEN 1 WHEN punch.status='ready' THEN 2 ELSE 3 END,punch.created_at,punch.id LIMIT 201`);
-  const rows=result.rows.slice(0,200).map(({submittedBy,blockerReportedBy,...r})=>({...r,canSubmit:r.assigneeId===s.actorId&&['open','rework'].includes(r.status)&&!r.openBlockerId,
+  const rows=result.rows.slice(0,200).map(({submittedBy,blockerReportedBy,...r})=>({...r,ownAssignment:r.assigneeId===s.actorId,canSubmit:r.assigneeId===s.actorId&&['open','rework'].includes(r.status)&&!r.openBlockerId,
     canResolveBlocker:s.manager&&!!r.openBlockerId&&r.assigneeId!==s.actorId&&blockerReportedBy!==s.actorId,
     canReview:s.manager&&r.status==='ready'&&r.assigneeId!==s.actorId&&submittedBy!==s.actorId}));
   return {rows,truncated:result.rows.length>200};

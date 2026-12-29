@@ -362,6 +362,10 @@ test('signed field punch list preserves before and after references with indepen
     expectStatus(await call(staff,'GET',blockerPath+'/agenda-proof?version='+blockerSaved.version),409);
     const blockerQueue=expectStatus(await call(owner,'GET',desk),200).rows.find((r:any)=>r.id===blockerItem.id);
     assert.equal(blockerQueue.canResolveBlocker,true);assert.equal(blockerQueue.blockerReason,blockedInput.reason);
+    assert.equal(blockerQueue.ownAssignment,false);
+    const myBlocked=expectStatus(await call(staff,'GET',desk),200).rows.find((r:any)=>r.id===blockerItem.id);
+    assert.equal(myBlocked.ownAssignment,true);assert.equal(myBlocked.canSubmit,false);
+    assert.ok(!expectStatus(await call(unassigned,'GET',desk),200).rows.some((r:any)=>r.id===blockerItem.id));
     const clearedInput={action:'resolve_blocker',expectedVersion:blockerSaved.version,expectedBlockerId:blockerSaved.data.openBlockerId,reason:'Correct fitting arrived and was inspected.'};
     expectStatus(await call(staff,'PATCH',blockerPath,clearedInput),403);
     expectStatus(await call(owner,'PATCH',blockerPath,{...clearedInput,expectedBlockerId:randomUUID()}),409);

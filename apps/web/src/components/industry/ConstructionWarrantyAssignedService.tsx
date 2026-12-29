@@ -65,8 +65,8 @@ const stamp=(v:unknown)=>new Date(String(v)).toLocaleString(undefined,{year:'num
 const reasons={access_unavailable:'Access unavailable',parts_required:'Parts needed',unsafe_to_continue:'Unsafe to continue',
   outside_assigned_scope:'Outside assigned scope',scheduled_window_missed:'Scheduled visit window missed'};
 const statuses:Record<string,string>={assigned:'Assigned',arrived:'Arrival recorded',proof_submitted:'Repair proof submitted',accepted:'Service acceptance recorded',declined:'Homeowner declined repair — internal record',handed_back:'Handed back for manager review',reopened:'Reopened for follow-up'};
-export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,canManage,canWrite,claimVersion,claimStatus,onResolved,focusVisitId}:{
-  tenantId:string;projectId:string;claimId:string;canManage:boolean;canWrite:boolean;claimVersion?:number;claimStatus?:string;onResolved?:()=>void;focusVisitId?:string;
+export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,canManage,canWrite,claimVersion,claimStatus,onResolved,focusVisitId,onWorkPending}:{
+  tenantId:string;projectId:string;claimId:string;canManage:boolean;canWrite:boolean;claimVersion?:number;claimStatus?:string;onResolved?:()=>void;focusVisitId?:string;onWorkPending?:(busy:boolean)=>void;
 }){
   const [visits,setVisits]=useState<Visit[]>();
   const [team,setTeam]=useState<Team[]>([]);
@@ -75,6 +75,8 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
   const [working,setWorking]=useState(false);
   const [unverifiedArrival,setUnverifiedArrival]=useState<Visit>();
   const [unverifiedAcceptance,setUnverifiedAcceptance]=useState<{visit:Visit;attempt:ServiceUpdate}>();
+  useEffect(()=>{onWorkPending?.(working||!!unverifiedArrival||!!unverifiedAcceptance);},[working,unverifiedArrival,unverifiedAcceptance,onWorkPending]);
+  useEffect(()=>()=>onWorkPending?.(false),[onWorkPending]);
   const ctrl=useRef<AbortController>();
   const saving=useRef(false);
   const request=useRef<{key:string;id:string}>();
@@ -350,7 +352,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
           <label>Repair proof reference <input name="reference" minLength={2} maxLength={240} required/></label>
           <button type="submit" style={buttonStyles.secondary} disabled={working}>Submit repair proof</button>
         </form>}
-        {canWrite&&visit.canAccept&&<details><summary>Record service acceptance</summary>
+        {canWrite&&canManage&&visit.canAccept&&<details><summary>Record service acceptance</summary>
           <form style={formStyle} onSubmit={e=>accept(e,visit)}>
             <label>External acknowledgment reference <input name="ack" minLength={2} maxLength={240} required/></label>
             <label>Acknowledgment date <input name="ackDate" type="date" min={String(visit.data.proofSubmittedAt).slice(0,10)}
