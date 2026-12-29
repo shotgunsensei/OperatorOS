@@ -105,3 +105,42 @@ test('private repair proof requires explicit upload and confirms the same file a
   await expect(status).toContainText('Verified file sent');
   expect(reads).toEqual(['staged-index','staged-index',url+'/'+id+'/status',url+'/'+id+'/status',url+'/'+id+'/status','staged-index',url+'/'+id+'/status',url+'/'+id+'/download',url+'/'+id+'/download']);
 });
+
+test('manager marks verified private image locally and rechecks exact authorization before derivative export',async({page})=>{
+ const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:42095',tenant='permit-private-markup-fixture',correction='10000000-0000-4000-8000-000000000001',id='20000000-0000-4000-8000-000000000002';
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQiFn2HwAD5AIigjVZHAAAAABJRU5ErkJggg==','base64'),sha256=createHash('sha256').update(png).digest('hex');
+ const base='/api/modules/permit-warranty/projects/site-a/inspection-corrections/'+correction+'/private-files/'+id;
+ const fixture=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+  import {createRoot} from 'react-dom/client';import {ConstructionPrivateCorrectionDownload} from './src/components/industry/ConstructionPrivateCorrectionProof';
+  localStorage.setItem('activeTenantId','${tenant}');
+  createRoot(document.getElementById('root')!).render(<ConstructionPrivateCorrectionDownload tenantId="${tenant}" projectId="site-a" correctionId="${correction}" version={2} file={{id:'${id}',sha256:'${sha256}',attachmentVersion:2}} disabled={false}/>);
+ `},bundle:true,write:false,outfile:'permit-private-markup.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src')}});
+ let statusReads=0,byteReads=0,denied=false;
+ await page.route('**/*',async route=>{
+  const r=route.request(),u=new URL(r.url());if(u.origin!==origin)return route.abort();
+  if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+  expect(r.method()).toBe('GET');expect(r.headers()['x-tenant-id']).toBe(tenant);expect(u.searchParams.get('revision')).toBe('2');expect(u.searchParams.get('sha256')).toBe(sha256);
+  const headers={'cache-control':'private, no-store','x-content-type-options':'nosniff'};
+  if(u.pathname===base+'/status'){statusReads++;return denied?route.fulfill({status:403,headers,json:{error:'Current access withdrawn'}}):route.fulfill({headers,json:{file:{id,sha256,correctionVersion:2,attachmentVersion:2,mimeType:'image/png',sizeBytes:png.length,scanStatus:'clean'}}});}
+  if(u.pathname===base+'/download'){byteReads++;return route.fulfill({headers,contentType:'image/png',body:png});}
+  return route.abort();
+ });
+ await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:fixture.outputFiles[0].text});
+ await page.getByRole('button',{name:'Review submitted private proof'}).click();
+ await page.getByRole('button',{name:'Mark up this reviewed image'}).click();
+ const markup=page.getByRole('region',{name:'Private local image annotation'});
+ await markup.getByLabel('Marker horizontal position (%)').fill('35');await markup.getByLabel('Marker vertical position (%)').fill('60');
+ await markup.getByLabel('Actual marker observation').fill('Synthetic observed location');
+ await markup.getByRole('button',{name:'Add numbered observation'}).click();
+ await expect(markup).toContainText('Synthetic observed location');
+ const [download]=await Promise.all([page.waitForEvent('download'),markup.getByRole('button',{name:'Download local annotated copy'}).click()]);
+ expect(download.suggestedFilename()).toBe('inspection-proof-local-annotated-copy.png');
+ const stream=await download.createReadStream();expect(stream).toBeTruthy();const chunks:Buffer[]=[];for await(const chunk of stream!)chunks.push(Buffer.from(chunk));const bytes=Buffer.concat(chunks);
+ expect(bytes.subarray(0,8)).toEqual(png.subarray(0,8));expect(createHash('sha256').update(bytes).digest('hex')).not.toBe(sha256);
+ await expect(markup.getByRole('status')).toContainText('Original evidence and server records remain unchanged.');
+ expect(statusReads).toBe(3);expect(byteReads).toBe(1);
+ denied=true;
+ await markup.getByRole('button',{name:'Download local annotated copy'}).click();
+ await expect(page.getByRole('status')).toContainText('Current access could not be verified. Annotated copy was not saved.');
+ await expect(markup).toHaveCount(0);expect(statusReads).toBe(4);expect(byteReads).toBe(1);
+});
