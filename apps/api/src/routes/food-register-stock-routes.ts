@@ -5,7 +5,7 @@ import {draftFoodReorder,readFoodReorder,reviewFoodReorder,StockReorderError,rea
 import {reorderDraft,reorderReview} from '../lib/industry/food-stock-reorder-shape.js';
 import {prepPlanInput,readFoodPrepPlan} from '../lib/industry/food-prep-ingredient-plan.js';
 import {cancelPrepRun,createPrepRun,listPrepRuns,nextUnfinishedPrepRun,prepRunCancellation,prepRunCreate,prepRunMeasurement,recordPrepRunMeasured} from '../lib/industry/food-prep-runs.js';
-import {exceptionRecountInput,readExceptionRecount,readExceptionRecountReceipt,recordExceptionRecount} from '../lib/industry/food-stock-exception-recount.js';
+import {exceptionRecountInput,readExceptionRecount,readExceptionRecountReceipt,recordExceptionRecount,readExceptionFollowup,recordExceptionFollowup,exceptionFollowupInput} from '../lib/industry/food-stock-exception-recount.js';
 import {stockCountBatchInput,recordStockCountBatch} from '../lib/industry/food-stock-count-batch.js';
 import {stockWasteBatchInput,recordStockWasteBatch} from '../lib/industry/food-stock-waste-batch.js';
 import {paidWasteInput,readPaidWaste,recordPaidWaste} from '../lib/industry/food-paid-waste.js';
@@ -258,6 +258,8 @@ export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
     if(!s)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
     try{return await readExceptionRecount(s);}catch(error){return fail(request,reply,error);}
   });
+  app.get(recountRoute+'/followup',guard,async(request,reply)=>{const p=recountReceipt.safeParse(request.params),q=z.object({recountCommandId:stockId.optional()}).strict().safeParse(request.query);if(!p.success||!q.success)return invalid(reply);const s=recountScope(request,p.data.stationId,p.data.receiptId);if(!s)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));try{return await readExceptionFollowup(s,q.data.recountCommandId);}catch(e){return fail(request,reply,e);}});
+  app.put(recountRoute+'/followup/:commandId',guard,async(request,reply)=>{const p=recountCommand.safeParse(request.params),b=exceptionFollowupInput.safeParse(request.body);if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);const s=recountScope(request,p.data.stationId,p.data.receiptId);if(!s)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));try{const out=await recordExceptionFollowup(s,p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return fail(request,reply,e);}});
   app.get(recountRoute+'/:commandId',guard,async(request,reply)=>{
     const path=recountCommand.safeParse(request.params);
     if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);

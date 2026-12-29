@@ -3920,6 +3920,8 @@ export const foodRegisterApi = {
   },
   stockExceptionRecount:(tenant:string,station:string,receipt:string,signal?:AbortSignal)=>
     foodRegisterFetch<FoodExceptionRecountPlan>(tenant,stockPath(station)+'/sale-usage/'+encodeURIComponent(receipt)+'/recount','GET',undefined,signal),
+  stockExceptionFollowup:(tenant:string,station:string,receipt:string,recountCommandId?:string)=>foodRegisterFetch<import('../components/industry/FoodTruckExceptionFollowup').FollowupDesk>(tenant,stockPath(station)+'/sale-usage/'+encodeURIComponent(receipt)+'/recount/followup'+(recountCommandId?'?'+new URLSearchParams({recountCommandId}):'')),
+  saveStockExceptionFollowup:(tenant:string,station:string,receipt:string,commandId:string,input:import('../components/industry/FoodTruckExceptionFollowup').FollowupInput)=>foodRegisterFetch<import('../components/industry/FoodTruckExceptionFollowup').FollowupReceipt>(tenant,stockPath(station)+'/sale-usage/'+encodeURIComponent(receipt)+'/recount/followup/'+encodeURIComponent(commandId),'PUT',input),
   stockExceptionRecountReceipt:(tenant:string,station:string,receipt:string,command:string)=>
     foodRegisterFetch<FoodExceptionRecountReceipt>(tenant,stockPath(station)+'/sale-usage/'+encodeURIComponent(receipt)+'/recount/'+encodeURIComponent(command)),
   saveStockExceptionRecount:(tenant:string,station:string,receipt:string,command:string,input:FoodExceptionRecountInput)=>
