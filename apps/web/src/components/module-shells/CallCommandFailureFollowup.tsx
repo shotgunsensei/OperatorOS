@@ -81,7 +81,7 @@ export default function CallCommandFailureFollowup({callId,disabled,hrefFor,onRe
  </details>;
 }
 
-type WorkdayItem={taskId:string;callId:string;status:'open'|'in_progress';assignedToMe:boolean;updatedAt:string;createdAt:string;lineName:string;failureKind:FailureKind|null};
+type WorkdayItem={taskId:string;callId:string;status:'open'|'in_progress';assignedToMe:boolean;unassigned?:boolean;updatedAt:string;createdAt:string;lineName:string;failureKind:FailureKind|null};
 export function CallCommandInvestigationWorkday({disabled,canAdmin,hrefFor,onRecorded}:{disabled:boolean;canAdmin:boolean;hrefFor:(path:string)=>string;onRecorded?:()=>void}){
  const tenant=getActiveTenantId()??'',active=useRef<AbortController|null>(null),[list,setList]=useState<WorkdayItem[]|null>(null),[selected,setSelected]=useState(''),[busy,setBusy]=useState(false),[note,setNote]=useState(''),[truncated,setTruncated]=useState(false);
  useEffect(()=>{const clear=()=>{active.current?.abort();active.current=null;setList(null);setSelected('');setBusy(false);setNote('');};clear();window.addEventListener('storage',clear);window.addEventListener('offline',clear);return()=>{active.current?.abort();window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);};},[tenant]);
@@ -119,7 +119,7 @@ function isNativeReceipt(x:NativeReceipt):boolean {
   (x.lastReview===null||!!x.lastReview&&typeof x.lastReview.status==='string'&&Number.isInteger(x.lastReview.recordVersion)&&Number.isFinite(Date.parse(x.lastReview.reviewedAt)));
 }
 const labelStatus=(status:string|null)=>status?status.replaceAll('_',' '):'Unavailable';
-export function CallCommandCallerRequests({callId,disabled,onRecorded,focusTaskId}:{callId:string;disabled:boolean;onRecorded?:()=>void;focusTaskId?:string}){
+export function CallCommandCallerRequests({callId,disabled,onRecorded,focusTaskId,canAdmin=false}:{callId:string;disabled:boolean;onRecorded?:()=>void;focusTaskId?:string;canAdmin?:boolean}){
  const tenant=getActiveTenantId()??'',controller=useRef<AbortController|null>(null),initialReviewLoaded=useRef(false),[tasks,setTasks]=useState<CallerReviewTask[]|null>(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState(''),
   [review,setReview]=useState<CallerReviewTask|null>(null),[closeout,setCloseout]=useState<CallerReviewTask|null>(null),[outcome,setOutcome]=useState<CallerReviewTask['outcome']>(null),[confirmed,setConfirmed]=useState(false),[route,setRoute]=useState<CallerRoute|null>(null),[sourceVersion,setSourceVersion]=useState('');
  useEffect(()=>{const clear=()=>{controller.current?.abort();controller.current=null;setTasks(null);setReview(null);setCloseout(null);setOutcome(null);setConfirmed(false);setBusy(false);setNotice('');setRoute(null);setSourceVersion('');};
@@ -163,6 +163,7 @@ export function CallCommandCallerRequests({callId,disabled,onRecorded,focusTaskI
      <button style={button} type="button" disabled={disabled||busy||!confirmed} onClick={()=>void act('review-native',closeout)}>Record reviewed native disposition</button>
      <button style={button} type="button" disabled={busy} onClick={()=>{setCloseout(null);setConfirmed(false);}}>Cancel native disposition review</button></section>}
    </section>}
+   {canAdmin&&['open','in_progress'].includes(task.status)&&<CallerDispatch key={task.id+':'+task.updatedAt} callId={callId} task={task} disabled={disabled||busy} onSaved={()=>{void act();onRecorded?.();}}/>}
    {task.status==='open'&&task.unassigned&&<button style={button} type="button" disabled={disabled||busy} onClick={()=>void act('claim',task)}>Take caller request for review</button>}
    {task.status==='in_progress'&&task.assignedToMe&&<><button style={button} type="button" disabled={disabled||busy} onClick={()=>void act('release',task)}>Return caller request to queue</button><button style={button} type="button" disabled={disabled||busy} onClick={()=>{setReview(task);setCloseout(null);setOutcome(null);setConfirmed(false);}}>Review closing caller request</button></>}
    {review?.id===task.id&&<div><label>Recorded review outcome <select value={outcome??''} onChange={e=>{setOutcome(e.target.value as CallerReviewTask['outcome']);setConfirmed(false);}}><option value="">Choose outcome</option><option value="no-further-action">No further action needed</option><option value="operator-reported-handled">Handled by operator (manual attestation)</option>{route&&<option value="native-request-created">Create {destinationLabels[route.destination]}</option>}</select></label>{outcome==='native-request-created'&&route&&<p>Current phone line destination: {destinationLabels[route.destination]}. This creates one internal record containing only the fact that a caller requested help after an unsuccessful transfer. No name, contact, clinical details, or AI summary are copied. {route.destination==='pulsedesk'?'Confirm that this is exclusively an operational request, not clinical or patient work.':''}</p>}<label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact caller request{outcome==='native-request-created'&&route?.destination==='pulsedesk'?' and confirm it is operations-only':''}. Do not claim that OperatorOS contacted the caller.</label><button style={button} type="button" disabled={disabled||busy||!outcome||!confirmed} onClick={()=>void act(outcome==='native-request-created'?'route-native':'complete',task)}>{outcome==='native-request-created'?'Create reviewed native request':'Record reviewed caller request outcome'}</button></div>}
@@ -172,9 +173,44 @@ export function CallCommandCallerRequests({callId,disabled,onRecorded,focusTaskI
 }
 
 
+type CallerDispatchView={callId:string;taskId:string;taskVersion:string;currentAssigneeId:string|null;status:string;candidates:{id:string;name:string}[];reviewDigest:string};
+function CallerDispatch({callId,task,disabled,onSaved}:{callId:string;task:CallerReviewTask;disabled:boolean;onSaved:()=>void}){
+ const tenant=getActiveTenantId()??'',active=useRef<AbortController|null>(null),[view,setView]=useState<CallerDispatchView|null>(null),[assignee,setAssignee]=useState(''),[reason,setReason]=useState(''),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ useEffect(()=>{const clear=()=>{active.current?.abort();active.current=null;setBusy(false);setView(null);setAssignee('');setReason('');setConfirmed(false);setNote('');};
+  const hidden=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hidden);
+  return()=>{active.current?.abort();window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hidden);};},[tenant,callId,task.id,task.updatedAt]);
+ const valid=!!view&&confirmed&&assignee!==view.currentAssigneeId&&view.candidates.some(m=>m.id===assignee)&&(view.currentAssigneeId===null?reason==='initial-dispatch':['operator-unavailable','responsibility-changed'].includes(reason));
+ async function act(save=false){
+  if(active.current||disabled||!tenant||getActiveTenantId()!==tenant||!navigator.onLine||document.visibilityState!=='visible'||save&&!valid)return;
+  const c=new AbortController();active.current=c;setBusy(true);setNote('');
+  try{const r=await fetch(root+encodeURIComponent(callId)+'/caller-requests/'+encodeURIComponent(task.id)+'/assignment',{method:save?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,...(save?{'Content-Type':'application/json'}:{})},
+    ...(save?{body:JSON.stringify({reviewDigest:view!.reviewDigest,assigneeId:assignee,reason,confirmed:true})}:{})}),data=await r.json();
+   if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||data.callId!==callId||data.taskId!==task.id)throw Error('Exact caller assignment unavailable. Reload before acting.');
+   if(save){if(data.assignedUserId!==assignee||data.status!=='in_progress'||!Number.isFinite(Date.parse(data.updatedAt)))throw Error('Exact assignment unconfirmed. Reload current task.');
+    setView(null);setAssignee('');setConfirmed(false);setNote('Assigned the original caller request. No contact was sent.');onSaved();}
+   else{const v=data as CallerDispatchView;if(v.taskVersion!==task.updatedAt||v.status!==task.status||!Array.isArray(v.candidates)||v.candidates.length>100||v.candidates.some(m=>!m||!/^[a-f0-9-]{36}$/i.test(m.id)||typeof m.name!=='string')||
+      !/^[a-f0-9]{64}$/.test(v.reviewDigest)||(v.currentAssigneeId===null)!==task.unassigned)throw Error('Current caller task changed. Reload before assigning.');
+    setView(v);setAssignee('');setReason(v.currentAssigneeId===null?'initial-dispatch':'');setConfirmed(false);}
+  }catch(e){if(!c.signal.aborted){setView(null);setConfirmed(false);setNote(e instanceof Error?e.message:'Caller dispatch unconfirmed. Reload.');}}
+  finally{if(active.current===c){active.current=null;setBusy(false);}}
+ }
+ return <details style={{marginBlock:7}}><summary>Assign caller request to a team member</summary>
+  <p>Dispatch the existing caller request to an active organization member who already has CallCommand write access. No access, call, text or email is created.</p>
+  <button type="button" style={button} disabled={busy||disabled} onClick={()=>void act()}>Review current caller assignment</button>
+  {view&&<section aria-label="Review caller request dispatch" style={{display:'grid',gap:8}}>
+   <strong>{view.currentAssigneeId?'Current reviewer: '+(view.candidates.find(m=>m.id===view.currentAssigneeId)?.name??'No longer eligible'):'Currently unassigned'}</strong>
+   <label>Assign existing caller request to <select style={{maxWidth:'100%'}} value={assignee} disabled={disabled||busy} onChange={e=>{setAssignee(e.target.value);setConfirmed(false);}}><option value="">Choose eligible team member</option>{view.candidates.filter(m=>m.id!==view.currentAssigneeId).map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
+   {view.currentAssigneeId&&<label>Reason for reassignment <select value={reason} disabled={busy||disabled} onChange={e=>{setReason(e.target.value);setConfirmed(false);}}><option value="">Choose reason</option><option value="operator-unavailable">Current operator unavailable</option><option value="responsibility-changed">Responsibility changed</option></select></label>}
+   <label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact caller request and selected its responsible team member.</label>
+   <button type="button" style={button} disabled={busy||disabled||!valid} onClick={()=>void act(true)}>Save reviewed caller assignment</button>
+  </section>}{note&&<p role="status">{note}</p>}
+ </details>;
+}
+
 type CallerWorkdayItem={taskId:string;callId:string;status:'open'|'in_progress';assignedToMe:boolean;updatedAt:string;createdAt:string;lineName:string;lineRetired:boolean};
 type CallerHandoffItem=Omit<CallerWorkdayItem,'status'>&{receipt:NativeReceipt};
-export function CallCommandCallerWorkday({disabled,hrefFor}:{disabled:boolean;hrefFor:(path:string)=>string}){
+export function CallCommandCallerWorkday({disabled,hrefFor,canAdmin=false}:{disabled:boolean;hrefFor:(path:string)=>string;canAdmin?:boolean}){
  const tenant=getActiveTenantId()??'',active=useRef<AbortController|null>(null),[work,setWork]=useState<CallerWorkdayItem[]|null>(null),
   [selected,setSelected]=useState<CallerWorkdayItem|CallerHandoffItem|null>(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[truncated,setTruncated]=useState(false),[handoffs,setHandoffs]=useState<CallerHandoffItem[]>([]),[handoffsTruncated,setHandoffsTruncated]=useState(false);
  useEffect(()=>{const clear=()=>{active.current?.abort();active.current=null;setWork(null);setHandoffs([]);setHandoffsTruncated(false);setSelected(null);setBusy(false);setNotice('');setTruncated(false);};
@@ -190,7 +226,7 @@ export function CallCommandCallerWorkday({disabled,hrefFor}:{disabled:boolean;hr
    if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||typeof v.truncated!=='boolean'||!Array.isArray(v.work)||v.work.length>100||
     new Set(v.work.map((x:CallerWorkdayItem)=>x?.taskId)).size!==v.work.length||v.work.some((x:CallerWorkdayItem)=>!x||
       !/^[a-f0-9-]{36}$/i.test(x.taskId)||!/^[a-f0-9-]{36}$/i.test(x.callId)||!['open','in_progress'].includes(x.status)||
-      x.assignedToMe!==(x.status==='in_progress')||typeof x.lineName!=='string'||typeof x.lineRetired!=='boolean'||!Number.isFinite(Date.parse(x.createdAt))||!Number.isFinite(Date.parse(x.updatedAt))))throw Error('Current caller workday could not be verified.');
+      typeof x.assignedToMe!=='boolean'||x.status==='open'&&x.assignedToMe||x.status==='in_progress'&&!x.assignedToMe&&!canAdmin||x.unassigned!==undefined&&x.unassigned!==(x.status==='open')||typeof x.lineName!=='string'||typeof x.lineRetired!=='boolean'||!Number.isFinite(Date.parse(x.createdAt))||!Number.isFinite(Date.parse(x.updatedAt))))throw Error('Current caller workday could not be verified.');
    if(typeof v.handoffsTruncated!=='boolean'||!Array.isArray(v.handoffs)||v.handoffs.length>100||new Set(v.handoffs.map((x:CallerHandoffItem)=>x?.taskId)).size!==v.handoffs.length||
     v.handoffs.some((x:CallerHandoffItem)=>!x||!/^[a-f0-9-]{36}$/i.test(x.taskId)||!/^[a-f0-9-]{36}$/i.test(x.callId)||typeof x.lineName!=='string'||typeof x.lineRetired!=='boolean'||
       typeof x.assignedToMe!=='boolean'||!Number.isFinite(Date.parse(x.updatedAt))||!Number.isFinite(Date.parse(x.createdAt))||!isNativeReceipt(x.receipt)||x.receipt.reviewed))throw Error('Current routed follow-through could not be verified.');
@@ -201,9 +237,9 @@ export function CallCommandCallerWorkday({disabled,hrefFor}:{disabled:boolean;hr
  return <section aria-label="Caller follow-up workday" style={{...cardStyle,padding:12,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
   <h3 style={{margin:0}}>Caller requests waiting for your team</h3><p>Claim explicit caller-requested follow-up here, then review and record the exact disposition or create the configured native work. Technical investigations are separate. No contact is sent.</p>
   <button style={button} type="button" disabled={disabled||busy} onClick={()=>void load()}>Load caller follow-up workday</button>
-  {work&&<><p role="status">{work.filter(x=>x.assignedToMe).length} assigned to you; {work.filter(x=>!x.assignedToMe).length} waiting for review. {truncated?'More are waiting; refresh after completing review.':''}</p>
+  {work&&<><p role="status">{work.filter(x=>x.assignedToMe).length} assigned to you; {work.filter(x=>x.status==='open').length} waiting for review{canAdmin?'; '+work.filter(x=>x.status==='in_progress'&&!x.assignedToMe).length+' assigned to other reviewers':''}. {truncated?'More are waiting; refresh after completing review.':''}</p>
    {work.map(item=><article key={item.taskId} style={{padding:8,borderTop:'1px solid currentColor'}}><strong>{item.lineName}{item.lineRetired?' (historical retired line)':''}</strong>
-    <p>{item.assignedToMe?'Assigned to you':'Waiting for reviewer'} - {new Date(item.createdAt).toLocaleString()}</p>
+    <p>{item.assignedToMe?'Assigned to you':item.status==='in_progress'?'Assigned to another reviewer':'Waiting for reviewer'} - {new Date(item.createdAt).toLocaleString()}</p>
     <button style={button} type="button" disabled={disabled||busy} onClick={()=>setSelected(item)} aria-pressed={selected?.taskId===item.taskId}>Work on this caller request</button> <a href={hrefFor('/calls/'+encodeURIComponent(item.callId))}>Original call history</a></article>)}
    <section aria-label="Routed native follow-through" style={{display:'grid',gap:8,minWidth:0}}>
     <h4 style={{margin:0}}>Routed work awaiting disposition review ({handoffs.length})</h4>
@@ -216,7 +252,7 @@ export function CallCommandCallerWorkday({disabled,hrefFor}:{disabled:boolean;hr
     </article>)}
    </section>
    {selected&&<section aria-label="Selected caller request"><button style={button} type="button" disabled={busy} onClick={()=>setSelected(null)}>Close selected request</button>
-     <CallCommandCallerRequests key={tenant+':'+selected.taskId} callId={selected.callId} focusTaskId={selected.taskId} disabled={disabled} onRecorded={()=>void load(true)}/></section>}
+     <CallCommandCallerRequests key={tenant+':'+selected.taskId} callId={selected.callId} focusTaskId={selected.taskId} canAdmin={canAdmin} disabled={disabled} onRecorded={()=>void load(true)}/></section>}
   </>}{notice&&<p role="status">{notice}</p>}
  </section>;
 }

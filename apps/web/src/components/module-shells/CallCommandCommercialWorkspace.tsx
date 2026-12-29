@@ -782,7 +782,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
     </div>}
     {view === 'calls' && <CallsWorkspace historyVerified={Boolean(commercialProduct)&&!commercialUnavailable} hasLiveCalls={generalCalls.length>0} recordId={recordId} onRefresh={()=>void refreshVisibleWorkspace()} calls={callRows} query={callQuery} setQuery={setCallQuery} selectedCallId={selectedCallId} setSelectedCallId={id => { setSelectedCallId(id); router.push(hrefFor(`/calls/${id}`)); }} detail={callDetail} detailLoading={callDetailLoading} canWrite={canWrite} canAdmin={canAdmin} busy={busy} numbers={commercialUnavailable?[]:displayedNumbers} hrefFor={hrefFor}/>}
 
-    {view === 'actions'&&canWrite&&<CallCommandCallerWorkday disabled={!!busy||commercialUnavailable} hrefFor={hrefFor}/>}
+    {view === 'actions'&&canWrite&&<CallCommandCallerWorkday canAdmin={canAdmin} disabled={!!busy||commercialUnavailable} hrefFor={hrefFor}/>}
     {view === 'actions'&&canWrite&&<CallCommandInvestigationWorkday disabled={!!busy||commercialUnavailable} canAdmin={canAdmin} hrefFor={hrefFor}/>}
     {view === 'actions' && <FollowUpWorkspace product={commercialProduct} canWrite={canWrite} busy={busy} hrefFor={hrefFor} onAdvance={(type, item) => void run(`work:${item.id}`, () => moduleShellApi.callcommand.productUpdateObject(type, item.id, { status: type === 'leads' ? 'contacted' : 'completed' }), `${type === 'leads' ? 'Lead' : type === 'tickets' ? 'Ticket' : 'Task'} updated.`)}/>}
 
@@ -1122,7 +1122,7 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
           </div>}
           {call.direction==='inbound'&&canWrite&&<CallCommandFailureFollowup key={callId} callId={callId}
             disabled={!!busy||!historyVerified} canAdmin={canAdmin} hrefFor={hrefFor} onRecorded={onRefresh}/>}
-          {call.direction==='inbound'&&canWrite&&<CallCommandCallerRequests key={'caller-request:'+callId} callId={callId} disabled={!!busy||!historyVerified} onRecorded={onRefresh}/>}
+          {call.direction==='inbound'&&canWrite&&<CallCommandCallerRequests key={'caller-request:'+callId} callId={callId} canAdmin={canAdmin} disabled={!!busy||!historyVerified} onRecorded={onRefresh}/>}
           <h3>Transcript</h3>
           <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', padding: 12, background: '#061117', border: '1px solid rgba(94,234,212,.14)', borderRadius: 9, color: '#d8f3ef', fontFamily: 'inherit', lineHeight: 1.55 }}>{call.transcript ?? 'No transcript was retained for this call.'}</pre>
           <Timeline title="Call timeline" items={rows(detail.events)} label={friendlyEventLabel} detail={friendlyEventDetail}/>
