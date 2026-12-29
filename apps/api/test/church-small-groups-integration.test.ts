@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { and, inArray } from 'drizzle-orm';
+import { and, inArray, sql } from 'drizzle-orm';
 import { db } from '../src/db.js';
 import { activityFeed, moduleWorkflowItems, tenantModules, tenantUserModuleAccess, tenantUsers } from '../src/schema.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
@@ -214,6 +214,11 @@ test('Assigned adult small-group leader can close attendance and correct only th
     const commandSeries={...selected,dates:[occurrenceDates[0],occurrenceDates[2]]};
     const savedSeries=check(await schedule(owner,'/manager/series/confirm',commandSeries),200);
     assert.deepEqual(savedSeries.meetings.map((m:any)=>m.date),commandSeries.dates);
+    assert.deepEqual(check(await schedule(owner,'/manager/series/confirm',commandSeries),200),savedSeries);
+    const legacySeries=await db.execute(sql`UPDATE module_workflow_items SET data=(data-'meetingsJson')||jsonb_build_object('meetings',(data->>'meetingsJson')::jsonb)
+      WHERE tenant_id=${owner.currentTenantId} AND module_slug=${slug} AND item_type='industry_v1:church_group_meeting_series_receipt'
+        AND data->>'requestId'=${commandSeries.requestId} AND jsonb_typeof(data->'meetingsJson')='string' RETURNING id`);
+    assert.equal(legacySeries.rows.length,1);
     assert.deepEqual(check(await schedule(owner,'/manager/series/confirm',commandSeries),200),savedSeries);
     check(await schedule(owner,'/manager/series/confirm',{...commandSeries,dates:[occurrenceDates[2],occurrenceDates[3]]}),409);
     check(await schedule(owner,'/manager/series/confirm',{...commandSeries,requestId:randomUUID()}),409);

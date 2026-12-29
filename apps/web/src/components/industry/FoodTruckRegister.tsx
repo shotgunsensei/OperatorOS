@@ -1340,7 +1340,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         !Array.isArray(r.lines)||!r.lines.length||r.lines.length>50)throw Error('Original paid receipt selections could not be verified.');
       const entries=r.lines.map(line=>{const item=active.definition.items.find(x=>x.id===line.itemId);return item&&!soldOut.has(item.id)?foodDraftEntry(item,line):null;});
       if(entries.some(x=>!x))throw Error('An original selection is unavailable on the current menu. Ring a fresh ticket instead.');
-      const quote=quoteRegisterMenuSelection(active.definition,{expectedMenuId:active.id,channel:'walk-up',note:'',tipCents:0,lines:r.lines});
+      const quote=quoteRegisterMenuSelection(active.definition,{tipCents:0,lines:r.lines});
       setRepeatDraft({receiptId:source.id,menuId:active.id,entries:entries as FoodDraftEntry[],totalCents:quote.totalCents});
     });
   }
