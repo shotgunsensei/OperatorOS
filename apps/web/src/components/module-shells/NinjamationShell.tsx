@@ -1,6 +1,7 @@
 'use client';
 
 import CoreSuiteSection from './CoreSuiteSection';
+import ScriptOpsNativeDownloadHistory from './ScriptOpsNativeDownloadHistory';
 import {ScriptOpsReviewedCatalog} from './ScriptOpsReviewedCatalog';
 import {ScriptOpsRunbookReceipt} from './ScriptOpsRunbookReceipt';
 import {ScriptOpsRevisionComparison} from './ScriptOpsRevisionComparison';
@@ -229,6 +230,8 @@ export default function NinjamationShell({
   const [libraryFailed,setLibraryFailed]=useState(false);
   const [account, setAccount] = useState<Row | null>(null);
   const [admin, setAdmin] = useState<Row | null>(null);
+  const [accountLoading,setAccountLoading]=useState(false),[adminLoading,setAdminLoading]=useState(false);
+  const [accountError,setAccountError]=useState(''),[adminError,setAdminError]=useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -242,11 +245,11 @@ export default function NinjamationShell({
     format: '',
     category: '',
     source: '',
-    status: '',
-    sort: 'name',
+    status: view==='review'?'review':'',
+    sort: view==='runs'?'downloads':view==='versions'?'updated':'name',
     favoritesOnly: false,
     ownedOnly: false,
-    includeDeprecated: false,
+    includeDeprecated: view==='versions'||view==='runs',
   });
   const lastLibraryRequest=useRef({page:1,filters:{...query}});
   const [generation, setGeneration] = useState({
@@ -284,7 +287,7 @@ export default function NinjamationShell({
   };
 
   const deepScriptId = useMemo(() => {
-    const match = /^\/scripts\/([A-Za-z0-9-]+)$/.exec(routePath ?? deepLink.routePath ?? '');
+    const match = /^\/scripts\/([A-Za-z0-9-]+)$/.exec((routePath ?? deepLink.routePath ?? '').split(/[?#]/u,1)[0]);
     return match?.[1] ?? null;
   }, [deepLink.routePath, routePath]);
 
@@ -339,18 +342,23 @@ export default function NinjamationShell({
   useEffect(() => {
     setActive(view ? sectionFromView(view) : sectionFromTarget(deepLink.sectionId));
   }, [deepLink.sectionId, view]);
-  useEffect(() => {
-    if (active === 'account' && !account)
-      moduleShellApi.ninjamation
-        .account()
-        .then(setAccount)
-        .catch((caught) => setError(errorMessage(caught, 'Could not load account')));
-    if (active === 'admin' && canManage && !admin)
-      moduleShellApi.ninjamation
-        .admin()
-        .then(setAdmin)
-        .catch((caught) => setError(errorMessage(caught, 'Could not load administration')));
-  }, [active, account, admin, canManage]);
+  const readAccount=useCallback(async()=>{const tenant=getActiveTenantId();setAccountLoading(true);setAccountError('');
+    try{const value=(await moduleShellApi.ninjamation.account()) as Row;if(tenant===getActiveTenantId())setAccount(value);}
+    catch(caught){if(tenant===getActiveTenantId())setAccountError(errorMessage(caught,'Could not load account and usage'));}
+    finally{if(tenant===getActiveTenantId())setAccountLoading(false);}
+  },[]);
+  const readAdmin=useCallback(async()=>{if(!canManage)return;const tenant=getActiveTenantId();setAdminLoading(true);setAdminError('');
+    try{const value=(await moduleShellApi.ninjamation.admin()) as Row;if(tenant===getActiveTenantId())setAdmin(value);}
+    catch(caught){if(tenant===getActiveTenantId())setAdminError(errorMessage(caught,'Could not load administration'));}
+    finally{if(tenant===getActiveTenantId())setAdminLoading(false);}
+  },[canManage]);
+  useEffect(()=>{if(active==='account'&&!account)void readAccount();if(active==='admin'&&canManage&&!admin)void readAdmin();},[active,account,admin,canManage,readAccount,readAdmin]);
+  useEffect(()=>{if(!detail?.script?.id)return;const target=window.location.hash;
+    if(!['#scriptops-download-history','#scriptops-version-history','#ninjamation-review'].includes(target))return;
+    const frame=window.requestAnimationFrame(()=>{const node=document.getElementById(target.slice(1));if(node){if(node instanceof HTMLDetailsElement)node.open=true;node.focus({preventScroll:true});node.scrollIntoView({block:'start'});}});
+    return()=>window.cancelAnimationFrame(frame);
+  },[detail?.script?.id]);
+
 
   async function browseLibrary(page: number, filters = query) {
     setBusy('search');
@@ -989,6 +997,7 @@ export default function NinjamationShell({
                     {busy === 'search' ? 'Filtering…' : 'Apply'}
                   </button>
                   <div style={{ gridColumn: '1 / -1', display: 'flex', flexWrap: 'wrap', gap: 12 }}>
+                    {query.status==='review'&&<div role="status" style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}><strong style={{color:colors.amber}}>Awaiting review only</strong><button type="button" style={secondary} disabled={busy==='search'} onClick={()=>{const filters={...query,status:''};setQuery(filters);void browseLibrary(1,filters);}}>Show all statuses</button></div>}
                     {[
                       ['favoritesOnly', 'Favorites'],
                       ['ownedOnly', 'My generated'],
@@ -1043,7 +1052,7 @@ export default function NinjamationShell({
                             data-testid={`button-ninjamation-script-${script.id}`}
                             onClick={() =>
                               embedded
-                                ? router.push(routeHref(`/scripts/${script.id}`))
+                                ? router.push(routeHref(`/scripts/${script.id}`)+(view==='runs'?'#scriptops-download-history':view==='versions'?'#scriptops-version-history':view==='review'?'#ninjamation-review':''))
                                 : void loadDetail(script.id).catch(caught=>setError(errorMessage(caught,'Could not open the script')))
                             }
                             style={{
@@ -1365,7 +1374,8 @@ export default function NinjamationShell({
                             </p>
                           </details>
                         </div>
-                        <details style={{ marginTop: 14 }}>
+                        <ScriptOpsNativeDownloadHistory rows={detail.downloads} versions={detail.versions} current={Number(detail.script.currentVersionNumber)}/>
+                        <details id="scriptops-version-history" tabIndex={-1} style={{ marginTop: 14 }}>
                           <summary style={{ cursor: 'pointer', fontWeight: 800 }}>
                             <History size={14} /> Revision and update history ({detail.versions.length}
                             )
@@ -1512,7 +1522,7 @@ export default function NinjamationShell({
                     'Requires human review before approved download',
                     'Never executes a script',
                   ].map((item) => (
-                    <p key={item} style={{ display: 'flex', gap: 8, color: colors.muted }}>
+                    <p key={item} style={{ display: 'flex', gap: 8, color: colors.muted,margin:'8px 0',fontSize:13,lineHeight:1.45 }}>
                       <Check size={15} color={colors.green} />
                       {item}
                     </p>
@@ -1533,7 +1543,7 @@ export default function NinjamationShell({
                   }}
                 >
                   <GitBranch size={26} color={colors.blueSoft} />
-                  <div style={{ flex: 1, minWidth: 240 }}>
+                  <div style={{ flex: 1, minWidth: 'min(100%, 220px)' }}>
                     <h2 style={{ margin: '0 0 5px' }}>Refresh the AutomationPacks library</h2>
                     <p style={{ margin: 0, color: colors.muted }}>
                       Bring in new and updated scripts, restore files that return, and mark removed files unavailable without deleting their history.
@@ -1555,7 +1565,7 @@ export default function NinjamationShell({
                   </div>
                 )}
                 <div style={{ display: 'grid', gap: 9 }}>
-                  {(workspace?.syncRuns.length ?? 0) === 0 ? (
+                  {!Array.isArray(workspace.syncRuns)?<p role="status">Library update history is unavailable. Refresh the workspace to review retained runs.</p>:workspace.syncRuns.length === 0 ? (
                     <EmptyState
                       title="No sync history"
                       description="Queue the initial allowlisted catalog synchronization."
@@ -1574,7 +1584,7 @@ export default function NinjamationShell({
                       >
                         <div>
                           <strong>
-                            {String(run.resolvedCommit || run.requestedCommit || 'pending').slice(
+                            {String(run.resolvedCommit || run.requestedCommit || 'Commit unavailable').slice(
                               0,
                               12,
                             )}
@@ -1594,7 +1604,7 @@ export default function NinjamationShell({
                         ].map(([label, value]) => (
                           <div key={String(label)}>
                             <small style={{ color: colors.muted }}>{label}</small>
-                            <strong style={{ display: 'block' }}>{value ?? 0}</strong>
+                            <strong style={{ display: 'block' }}>{typeof value==='number'&&Number.isFinite(value)?value:'—'}</strong>
                           </div>
                         ))}
                         {run.status === 'failed' && (
@@ -1623,7 +1633,7 @@ export default function NinjamationShell({
                   gap: 14,
                 }}
               >
-                {!account ? (
+                {accountError?<ErrorState title="Account and usage unavailable" description={accountError} action={<button type="button" style={secondary} disabled={accountLoading} onClick={()=>void readAccount()}>Retry account</button>}/>:accountLoading||!account ? (
                   <LoadingState label="Loading account and usage" />
                 ) : (
                   <>
@@ -1641,13 +1651,13 @@ export default function NinjamationShell({
                     <article style={card}>
                       <h2>Current period</h2>
                       <p>
-                        Downloads <strong>{account.usage.downloadCount ?? 0}</strong>
+                        Downloads <strong>{account.usage?.downloadCount ?? '—'}</strong>
                         {account.access.limits.monthlyDownloads === null
                           ? ' / unlimited'
                           : ` / ${account.access.limits.monthlyDownloads}`}
                       </p>
                       <p>
-                        Generations <strong>{account.usage.generationCount ?? 0}</strong>
+                        Generations <strong>{account.usage?.generationCount ?? '—'}</strong>
                         {account.access.limits.monthlyGenerations === null
                           ? ' / unlimited'
                           : ` / ${account.access.limits.monthlyGenerations}`}
@@ -1684,7 +1694,7 @@ export default function NinjamationShell({
                     title="Administrator access required"
                     description="An organization owner or administrator manages source schedules, review policy, and administrative script drafts."
                   />
-                ) : !admin ? (
+                ) : adminError?<ErrorState title="Administration unavailable" description={adminError} action={<button type="button" style={secondary} disabled={adminLoading} onClick={()=>void readAdmin()}>Retry administration</button>}/>:adminLoading||!admin ? (
                   <LoadingState label="Loading Script Ops administration" />
                 ) : (
                   <>
