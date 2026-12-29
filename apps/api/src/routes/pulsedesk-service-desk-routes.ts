@@ -542,6 +542,27 @@ async function addMessage(request: FastifyRequest, reply: FastifyReply, forcedVi
     const actorId = user(request);
     const ticket = await ticketRow(tenantId, id);
     if (!ticket) return notFound(reply, 'ticket');
+    if (forcedVisibility === 'internal' && body.expectedVersion !== undefined) {
+      const expectedVersion=versionValue(body.expectedVersion);
+      reply.header('Cache-Control','private, no-store');
+      const exact=await db.transaction(async tx=>{
+        const [current]=await tx.select().from(pulsedeskRequests).where(and(eq(pulsedeskRequests.tenantId,tenantId),eq(pulsedeskRequests.id,id),isNull(pulsedeskRequests.archivedAt))).limit(1).for('update');
+        if(!current)return null;
+        const [existing]=await tx.select().from(pulsedeskTicketMessages).where(and(eq(pulsedeskTicketMessages.tenantId,tenantId),eq(pulsedeskTicketMessages.ticketId,id),eq(pulsedeskTicketMessages.idempotencyKey,key))).limit(1);
+        if(existing){
+          if(existing.visibility!=='internal'||existing.authorUserId!==actorId||existing.body!==text||existing.deletedAt)throw new PulseDeskServiceDeskError('Internal handoff key conflicts with existing work','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+          const [event]=await tx.select().from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,tenantId),eq(pulsedeskRequestEvents.requestId,id),eq(pulsedeskRequestEvents.actorUserId,actorId),eq(pulsedeskRequestEvents.eventType,'internal_note_added'),sql`${pulsedeskRequestEvents.metadata}->>'messageId' = ${existing.id}`)).limit(1);
+          if(!event||event.metadata?.expectedVersion!==expectedVersion)throw new PulseDeskServiceDeskError('Internal handoff source version conflicts','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+          return {message:existing,duplicate:true,notification:null};
+        }
+        if(current.version!==expectedVersion)throw new PulseDeskServiceDeskError('Ticket changed; review current work before recording handoff','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+        const [message]=await tx.insert(pulsedeskTicketMessages).values({id:randomUUID(),tenantId,ticketId:id,authorUserId:actorId,visibility:'internal',body:text,idempotencyKey:key}).returning();
+        await tx.insert(pulsedeskRequestEvents).values({tenantId,requestId:id,actorUserId:actorId,eventType:'internal_note_added',visibility:'internal',metadata:{messageId:message.id,expectedVersion}});
+        await audit(tx,{tenantId,userId:actorId,action:'internal_note_added',entityType:'ticket',entityId:id,metadata:{messageId:message.id,firstResponse:false,expectedVersion}});
+        return {message,duplicate:false,notification:null};
+      });
+      return exact?reply.code(exact.duplicate?200:201).send(exact):notFound(reply,'ticket');
+    }
     const [existing] = await db.select().from(pulsedeskTicketMessages).where(and(
       eq(pulsedeskTicketMessages.tenantId, tenantId), eq(pulsedeskTicketMessages.ticketId, id), eq(pulsedeskTicketMessages.idempotencyKey, key),
     )).limit(1);
@@ -581,6 +602,20 @@ async function addMessage(request: FastifyRequest, reply: FastifyReply, forcedVi
     if (handleError(reply, error)) return;
     throw error;
   }
+}
+
+async function readOwnInternalHandoff(request:FastifyRequest,reply:FastifyReply){
+ reply.header('Cache-Control','private, no-store');
+ try{
+  const {id}=request.params as {id:string},t=tenant(request),actor=user(request),q=request.query as Record<string,unknown>;
+  if(!z.string().uuid().safeParse(id).success||Object.keys(q).length!==1)return reply.code(400).send({error:'Choose exact internal handoff.'});
+  const key=pulseDeskIdempotencyKey(q.key);
+  if(!await ticketRow(t,id))return notFound(reply,'ticket');
+  const [message]=await db.select().from(pulsedeskTicketMessages).where(and(eq(pulsedeskTicketMessages.tenantId,t),eq(pulsedeskTicketMessages.ticketId,id),eq(pulsedeskTicketMessages.authorUserId,actor),eq(pulsedeskTicketMessages.visibility,'internal'),eq(pulsedeskTicketMessages.idempotencyKey,key),isNull(pulsedeskTicketMessages.deletedAt))).limit(1);
+  if(!message)return notFound(reply,'internal handoff');
+  const [event]=await db.select().from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,t),eq(pulsedeskRequestEvents.requestId,id),eq(pulsedeskRequestEvents.actorUserId,actor),eq(pulsedeskRequestEvents.eventType,'internal_note_added'),sql`${pulsedeskRequestEvents.metadata}->>'messageId' = ${message.id}`)).limit(1);
+  return event&&Number.isSafeInteger(event.metadata?.expectedVersion)?{tenantId:t,ticketId:id,message,expectedVersion:event.metadata.expectedVersion}:notFound(reply,'internal handoff');
+ }catch(e){if(handleError(reply,e))return;throw e;}
 }
 
 async function readOwnTimeEntry(request:FastifyRequest,reply:FastifyReply){
@@ -1703,6 +1738,7 @@ export async function registerPulseDeskServiceDeskRoutes(app: FastifyInstance) {
   app.get('/v1/modules/pulsedesk/tickets/:id', { preHandler: readGuards }, ticketDetail);
   app.post('/v1/modules/pulsedesk/tickets/:id/replies', { preHandler: writeGuards }, (request, reply) => addMessage(request, reply, 'requester'));
   app.post('/v1/modules/pulsedesk/tickets/:id/internal-notes', { preHandler: internalGuards }, (request, reply) => addMessage(request, reply, 'internal'));
+  app.get('/v1/modules/pulsedesk/tickets/:id/internal-notes/by-key',{preHandler:internalGuards},readOwnInternalHandoff);
   app.post('/v1/modules/pulsedesk/tickets/:id/notes', { preHandler: writeGuards }, addMessage);
   app.get('/v1/modules/pulsedesk/tickets/:id/time-entries/by-key',{preHandler:internalGuards},readOwnTimeEntry);
   app.post('/v1/modules/pulsedesk/tickets/:id/time-entries', { preHandler: internalGuards }, addTimeEntry);

@@ -1,0 +1,19 @@
+import {expect,test} from '@playwright/test';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+const web=resolve(import.meta.dirname,'..'),require=createRequire(resolve(web,'package.json'));
+const {build}=require('esbuild') as typeof import('esbuild');
+test('390px operator records structured internal shift handoff and recovers lost response',async({page})=>{
+ const [tenant,worker,ticketId,messageId]=Array.from({length:4},(_,i)=>'00000000-0000-4000-8000-'+String(i+1).padStart(12,'0'));
+ const origin='http://127.0.0.1:42735',endpoint='/api/modules/pulsedesk/tickets/'+ticketId+'/internal-notes',ticket={id:ticketId,version:2,status:'in_progress',archivedAt:null};
+ const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:"import {createRoot} from 'react-dom/client';import {PulseDeskInternalHandoff} from './src/components/module-shells/PulseDeskInternalHandoff';localStorage.setItem('activeTenantId',"+JSON.stringify(tenant)+");createRoot(document.getElementById('root')!).render(<PulseDeskInternalHandoff tenantKey="+JSON.stringify(tenant)+" ticket={"+JSON.stringify(ticket)+" as any} busy={false} onSaved={()=>{}}/>);"},bundle:true,write:false,outfile:'pulsedesk-internal-handoff.js',format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))},plugins:[{name:'synthetic-auth',setup(b){b.onResolve({filter:/components\/AuthProvider$/},()=>({path:'auth',namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},()=>({loader:'js',contents:"const auth={user:{id:"+JSON.stringify(worker)+"},captureIdentity:()=>()=>true};export function useAuth(){return auth};"}));}}]});
+ const body='Internal operational handoff\n\nWork actually performed:\nChecked configuration.\n\nCurrent observed state:\nWaiting for local operator.\n\nRemaining next action:\nInspect office scanner.';
+ let writes=0,key='';
+ await page.route('**/*',route=>{const req=route.request(),url=new URL(req.url());if(url.origin!==origin)return route.abort();if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+ if(url.pathname===endpoint&&req.method()==='POST'){writes++;key=req.headers()['idempotency-key'];expect(req.postDataJSON()).toEqual({body,expectedVersion:2,phiAcknowledged:true});return route.abort('failed');}
+ if(url.pathname===endpoint+'/by-key'){expect(url.searchParams.get('key')).toBe(key);return route.fulfill({json:{tenantId:tenant,ticketId,expectedVersion:2,message:{id:messageId,tenantId:tenant,ticketId,authorUserId:worker,visibility:'internal',idempotencyKey:key,body}},headers:{'Cache-Control':'private, no-store'}});}return route.abort();});
+ await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
+ await page.getByText('Prepare internal shift handoff',{exact:true}).click();await page.getByLabel('Work actually performed').fill('Checked configuration.');await page.getByLabel('Current observed state').fill('Waiting for local operator.');await page.getByLabel('Remaining next action').fill('Inspect office scanner.');
+ const save=page.getByRole('button',{name:'Record internal shift handoff'});await expect(save).toBeDisabled();expect(writes).toBe(0);await page.getByRole('checkbox').check();await save.click();
+ await expect(page.getByRole('status')).toContainText('Exact internal handoff recorded. No requester message or ticket status change.');expect(writes).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

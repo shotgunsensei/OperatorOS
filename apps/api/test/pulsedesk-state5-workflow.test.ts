@@ -518,3 +518,19 @@ test('PulseDesk actual work minutes exact owner recovery rejects changed or fore
  const [unchanged]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,ticket.id));assert.equal(unchanged.status,ticket.status);assert.equal(unchanged.version,ticket.version);
  const events=await db.select().from(pulsedeskRequestEvents).where(eq(pulsedeskRequestEvents.requestId,ticket.id));assert.equal(events.length,1);assert.equal(events[0].visibility,'internal');
 });
+test('PulseDesk internal shift handoff exact actor version and no requester delivery',async()=>{
+ const t=ownerA.currentTenantId,check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const [ticket]=await db.insert(pulsedeskRequests).values({tenantId:t,number:900007,createdByUserId:viewer.id,assignedToUserId:member.id,summary:'Synthetic shift handoff',description:'Operational context',status:'in_progress',category:'it_infrastructure',priority:'normal'}).returning();
+ const path='/v1/modules/pulsedesk/tickets/'+ticket.id+'/internal-notes',key='pulsedesk:handoff:'+randomUUID(),head={'idempotency-key':key},read=path+'/by-key?key='+encodeURIComponent(key);
+ const input={body:'Internal operational handoff\n\nWork actually performed:\nChecked configuration.\n\nCurrent observed state:\nAwaiting local operator.\n\nRemaining next action:\nInspect office equipment.',expectedVersion:ticket.version,phiAcknowledged:true};
+ check(await inject('GET',read,member),404);
+ check(await inject('POST',path,member,{...input,expectedVersion:ticket.version+1},head),409);
+ const attempts=await Promise.all([inject('POST',path,member,input,head),inject('POST',path,member,input,head)]);
+ assert.deepEqual(attempts.map(r=>r.statusCode).sort(),[200,201]);assert.equal(attempts[0].json().message.id,attempts[1].json().message.id);assert.equal(attempts[0].json().notification,null);
+ const exact=check(await inject('GET',read,member),200);assert.equal(exact.message.body,input.body);assert.equal(exact.message.authorUserId,member.id);assert.equal(exact.expectedVersion,ticket.version);
+ check(await inject('GET',read,ownerA),404);check(await inject('GET',read,viewer),403);check(await inject('GET',read,ownerB),404);
+ check(await inject('POST',path,ownerA,input,head),409);check(await inject('POST',path,member,{...input,expectedVersion:ticket.version+1},head),409);check(await inject('POST',path,member,{...input,body:'Changed evidence'},head),409);
+ const actual=check(await inject('GET','/v1/modules/pulsedesk/tickets/'+ticket.id,member),200);assert.equal(actual.messages.length,1);assert.equal(actual.messages[0].visibility,'internal');assert.equal(actual.events.length,1);assert.equal(actual.events[0].visibility,'internal');
+ const requester=check(await inject('GET','/v1/modules/pulsedesk/tickets/'+ticket.id,viewer),200);assert.equal(requester.messages.length,0);assert.equal(requester.events.length,0);
+ const [unchanged]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,ticket.id));assert.equal(unchanged.status,ticket.status);assert.equal(unchanged.version,ticket.version);
+});
