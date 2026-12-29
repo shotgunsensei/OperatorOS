@@ -180,6 +180,8 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
     const checkout=page.getByRole('region',{name:'Recorded tender checkout'});
     const scanner=checkout.getByRole('region',{name:'Checkout tag scanner'});
     const checkoutTag=scanner.getByRole('textbox',{name:'Scan or enter checkout tag'});
+    await expect(scanner).toHaveCount(1);
+    await expect(checkoutTag).toHaveCount(1);
     for(const [sku,title] of [[skuA,'Dish'],[skuB,'Vase']]){
       await checkoutTag.fill(sku.toLowerCase());
       await checkoutTag.press('Enter');
