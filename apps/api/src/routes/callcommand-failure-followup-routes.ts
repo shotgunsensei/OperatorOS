@@ -140,7 +140,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
       lineName:String(row.line_name??'Business number'),lineRetired:row.line_retired===true,receipt});
    }
    return {truncated:r.rows.length>limit,work:r.rows.slice(0,limit).map(row=>({taskId:String(row.id),callId:String(row.call_id),status:String(row.status),
-     assignedToMe:row.assigned_user_id===a.userId,unassigned:row.assigned_user_id===null,updatedAt:iso(row.updated_at),createdAt:iso(row.created_at),priority:taskPriority(row.priority),dueAt:taskDue(row.due_at),requestSource:row.caller_source==='capacity-busy'?'capacity-busy':'transfer-failure',
+     assignedToMe:row.assigned_user_id===a.userId,unassigned:row.assigned_user_id===null,updatedAt:iso(row.updated_at),createdAt:iso(row.created_at),priority:taskPriority(row.priority),dueAt:taskDue(row.due_at),requestSource:row.caller_source==='capacity-busy'?'capacity-busy':row.caller_source==='sip-failure'?'sip-failure':'transfer-failure',
      lineName:String(row.line_name??'Business number'),lineRetired:row.line_retired===true})),handoffs,handoffsTruncated:routed.rows.length>limit};
   });
  }catch(e){return fail(reply,e);}});
@@ -233,7 +233,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
   if(rows.length>10)throw stale();
   return rows;
  }
- const callerTaskView=async(tx:Tx,a:Actor,row:Record<string,unknown>)=>({id:String(row.id),status:String(row.status),assignedToMe:row.assigned_user_id===a.userId,unassigned:!row.assigned_user_id,updatedAt:iso(row.updated_at),priority:taskPriority(row.priority),dueAt:taskDue(row.due_at),requestSource:row.caller_source==='capacity-busy'?'capacity-busy':'transfer-failure',outcome:callerOutcome.safeParse(row.outcome).success?String(row.outcome):null,nativeReceipt:await nativeReceipt(tx,a,row)});
+ const callerTaskView=async(tx:Tx,a:Actor,row:Record<string,unknown>)=>({id:String(row.id),status:String(row.status),assignedToMe:row.assigned_user_id===a.userId,unassigned:!row.assigned_user_id,updatedAt:iso(row.updated_at),priority:taskPriority(row.priority),dueAt:taskDue(row.due_at),requestSource:row.caller_source==='capacity-busy'?'capacity-busy':row.caller_source==='sip-failure'?'sip-failure':'transfer-failure',outcome:callerOutcome.safeParse(row.outcome).success?String(row.outcome):null,nativeReceipt:await nativeReceipt(tx,a,row)});
  app.get(base+'/:id/caller-requests',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
   const a=actor(req),{id:callId}=z.object({id}).strict().parse(req.params);
   return await transaction(a,callId,async tx=>{const current=await recorded(tx,a,callId);return {callId,sourceVersion:current.sourceVersion,nativeRoute:await nativeRoute(tx,a,callId),tasks:await Promise.all((await callerTasks(tx,a,callId)).map(row=>callerTaskView(tx,a,row)))};});
@@ -346,7 +346,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
     const matched=input.matchedIdentityDigest?await matchedRoutingIdentity(tx,a,callId,route.digest,true):null;
     if(input.matchedIdentityDigest&&(row.caller_source==='capacity-busy'||matched?.digest!==input.matchedIdentityDigest))throw new Refusal(409,'The current matched caller association changed. Reload and review before including identity.');
     const identityNote=matched?securityIdentityText({outcome:'code_matched',name:matched.name,company:matched.company,email:matched.email}):'No caller identity is asserted.';
-    const description='Recorded caller requested human follow-up after '+(row.caller_source==='capacity-busy'?'assistant admission was refused':'an unsuccessful transfer')+'. No requested issue, AI summary, or completed contact is asserted. Original CallCommand call: '+callId+'\n\n'+identityNote;
+    const description='Recorded caller requested human follow-up after '+(row.caller_source==='capacity-busy'?'assistant admission was refused':row.caller_source==='sip-failure'?'the automated assistant connection was not confirmed':'an unsuccessful transfer')+'. No requested issue, AI summary, or completed contact is asserted. Original CallCommand call: '+callId+'\n\n'+identityNote;
     const destination=input.destination,priority=taskPriority(row.priority);
     let recordId:string;
     if(destination==='tradeflowkit'){
