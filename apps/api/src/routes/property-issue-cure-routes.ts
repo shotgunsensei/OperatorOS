@@ -79,6 +79,15 @@ export function registerPropertyIssueCureRoutes(app:FastifyInstance,service=prop
       return reply.code(result.created?201:200).send(result.issue);
     }catch(error){return sendError(reply,request,error);}
   });
+  const followUp=z.object({revision,digest:z.string().regex(/^[a-f0-9]{64}$/),oldDueOn:dateOnly(),newDueOn:dateOnly(),reason:z.string().trim().min(8).max(500),internalOnlyConfirmed:z.literal(true)}).strict();
+  app.put(base+'/:issueId/internal-follow-up',write,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.rescheduleFollowUp(actor(request),issuePath.parse(request.params).issueId,followUp.parse(request.body));}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/:issueId/internal-follow-up/recover',write,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.rescheduleFollowUp(actor(request),issuePath.parse(request.params).issueId,followUp.parse(request.body),true);}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:issueId/replace-investigator',write,async(request,reply)=>{
     try{empty.parse(request.query);const input=z.object({revision,digest:z.string().regex(/^[a-f0-9]{64}$/),oldInvestigatorId:uuid,newInvestigatorId:uuid,reason:z.string().trim().min(8).max(500),confirmed:z.literal(true)}).strict().parse(request.body);
       return await service.replaceInvestigator(actor(request),issuePath.parse(request.params).issueId,input);}

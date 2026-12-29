@@ -432,3 +432,30 @@ test('390px independent reviewer records separate internal issue outcomes and re
  await form.getByLabel('Each separate internal review is verified.').check();await form.getByRole('button',{name:'Record separate independent reviews'}).click();await page.getByRole('button',{name:'Check saved independent review round'}).click();
  await expect(page.getByText('Separate internal review outcomes recorded. No notice, enforcement or financial action was created.')).toBeVisible();expect(writes).toBe(1);expect(reads).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+test('390px original issue author revises native internal follow-up date and recovers exact lost reply without another write',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const unit={id:randomUUID(),name:'Synthetic follow-up unit'},id=randomUUID();
+ let state:any={id,unitId:unit.id,title:'Routine internal review',dueOn:'2027-01-02',revision:3,status:'routed',digest:'a'.repeat(64),investigatorId:randomUUID(),reviewerId:randomUUID(),evidence:[]};
+ let writes=0,reads=0,receipt:any=null;
+ await installBundle(context,({path,method,body})=>{
+  if(path==='/routing-options')return {status:200,body:{units:[unit],officers:[]}};
+  if(path==='')return {status:200,body:{issues:[state]}};
+  if(path==='/'+id&&method==='GET'){reads++;return {status:200,body:{current:state,canRoute:false,canAdd:false,canResolve:false,canRescheduleFollowUp:true,followUpHistory:receipt?[receipt]:[]}};}
+  if(path==='/'+id+'/internal-follow-up'&&method==='PUT'){
+   writes++;expect(body).toEqual({revision:3,digest:'a'.repeat(64),oldDueOn:'2027-01-02',newDueOn:'2027-01-09',reason:'Internal team availability changed.',internalOnlyConfirmed:true});
+   receipt={issueId:id,unitId:unit.id,fromRevision:3,revision:4,oldDueOn:'2027-01-02',newDueOn:'2027-01-09',sourceDigest:'a'.repeat(64),reason:'Internal team availability changed.'};
+   state={...state,revision:4,dueOn:receipt.newDueOn,digest:'b'.repeat(64)};return {status:200,abort:true};
+  }
+  if(path==='/'+id+'/internal-follow-up/recover'&&method==='POST'){expect(body).toMatchObject({revision:3,newDueOn:'2027-01-09'});return {status:200,body:{issue:state,followUp:receipt}};}
+  return {status:404};
+ });
+ await openFixture(page);await page.getByLabel('Open existing issue').selectOption(id);
+ const form=page.getByRole('form',{name:'Revise internal follow-up date'});
+ await form.getByLabel('New internal follow-up date').fill('2027-01-09');
+ await form.getByLabel('Internal scheduling reason').fill('Internal team availability changed.');
+ await form.getByRole('checkbox').check();await form.getByRole('button',{name:'Save internal follow-up revision'}).click();
+ await page.getByRole('button',{name:'Check saved internal follow-up revision'}).click();
+ await expect(page.getByText('Internal follow-up date revised; original evidence and independent reviewer retained. No notice sent.')).toBeVisible();
+ await expect(page.getByText('Prior internal follow-up revision 4: 2027-01-02 to 2027-01-09. Internal team availability changed.')).toBeVisible();
+ expect(writes).toBe(1);expect(reads).toBe(2);
+});
