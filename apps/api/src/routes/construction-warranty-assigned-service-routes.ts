@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {assignWarrantyService,listDailyWarrantyResolution,listDailyWarrantyReview,listMyWarrantyService,reviewDailyWarrantyResolution,applyDailyWarrantyResolution,handbackReasons,listWarrantyService,resolveWarrantyFromVisit,reviewWarrantyHandbackHold,updateWarrantyService,acceptAndCloseWarrantyService,readWarrantyAcceptanceClose,WarrantyServiceError} from '../lib/industry/construction-warranty-assigned-service.js';
+import {assignWarrantyService,listDailyWarrantyResolution,listDailyWarrantyReview,listMyWarrantyService,reviewDailyWarrantyResolution,applyDailyWarrantyResolution,handbackReasons,listWarrantyService,resolveWarrantyFromVisit,reviewWarrantyHandbackHold,updateWarrantyService,acceptAndCloseWarrantyService,readWarrantyAcceptanceClose,warrantyServiceHistory,WarrantyServiceError} from '../lib/industry/construction-warranty-assigned-service.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/warranty/:claimId/service-dispatch';
@@ -79,6 +79,12 @@ export function registerConstructionWarrantyAssignedServiceRoutes(app:FastifyIns
   app.get(base,{onRequest:noStore,preHandler:read},async(r,reply)=>{
     const p=claim.safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
     try{return reply.send({visits:await listWarrantyService(scope(r,p.data))});}catch(e){return failure(reply,e);}
+  });
+  app.get(base+'/private-history',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    const p=claim.safeParse(r.params),q=z.object({expectedClaimVersion:z.string().regex(/^[1-9]\d{0,15}$/).transform(Number).pipe(version)}).strict().safeParse(r.query);
+    if(!manager(r)||dailyScope(r).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Private service history unavailable.'});
+    if(!p.success||!q.success)return invalid(reply);
+    try{return await warrantyServiceHistory(scope(r,p.data),q.data.expectedClaimVersion);}catch(e){return failure(reply,e);}
   });
   app.post(base,{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
     const p=claim.safeParse(r.params),c=dispatch.safeParse(r.body);

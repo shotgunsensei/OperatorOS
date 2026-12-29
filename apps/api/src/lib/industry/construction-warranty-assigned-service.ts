@@ -386,6 +386,62 @@ async function checkDailyManager(tx:Tx,s:Scope,level:string){
   .where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,s.actorId),eq(users.status,'active'),isNull(users.deletedAt),eq(users.platformRole,'user'))).limit(1).for('share');
  if(!m||m.role==='viewer'||!(level==='manager'||['owner','admin'].includes(m.role)))throw missing();
 }
+// A manager can retain a private, read-only service history from actual native
+// rows. Historical closure links remain verifiable after a later recurrence.
+export async function warrantyServiceHistory(s:Scope,expectedClaimVersion:number){
+ const level=await verifyDailyResolutionManager(s);
+ return db.transaction(async tx=>{
+  await lock(tx,s);await checkDailyManager(tx,s,level);
+  const source=await claim(tx,s);
+  if(source.version!==expectedClaimVersion)throw blocked('The callback changed. Reload before exporting service history.');
+  const visits=await tx.select().from(items).where(visitScope(s)).orderBy(items.createdAt,items.id).limit(51);
+  const closures=await tx.select().from(items).where(resolutionScope(s)).orderBy(items.createdAt,items.id).limit(51);
+  if(visits.length>50||closures.length>50)throw blocked('The private service history exceeds the supported record limit.');
+  const unique=new Set<string>();
+  const reviewed=closures.map(row=>{
+   const receipt=storedResolution(row);
+   const facts=JSON.parse(String(row.data.payload));
+   const v=visits.find(x=>x.id===receipt.visitId);
+   if(!v||unique.has(v.id)||!Number.isSafeInteger(facts.visitVersion)||facts.visitVersion<1||
+     !Number.isSafeInteger(facts.claimVersionBefore)||facts.claimVersionBefore<1||facts.claimVersionAfter!==facts.claimVersionBefore+1||
+     facts.claimVersionAfter>source.version||facts.coverageChanged!==false||
+     !['accepted','reopened'].includes(v.status)||v.version!==facts.visitVersion+(v.status==='reopened'?1:0)||
+     typeof v.data.proofReference!=='string'||!v.data.proofReference||typeof v.data.ackReference!=='string'||!v.data.ackReference||
+     !v.data.acceptedBy||v.data.acceptedBy===v.data.assigneeId||
+     facts.proofSha256!==resolutionFingerprint(JSON.stringify([v.id,facts.visitVersion,v.data.proofReference,v.data.proofSubmittedAt,
+      v.data.ackReference,v.data.ackDate,v.data.acceptedBy,v.data.acceptedAt])))
+    throw blocked('A native closure could not be matched to its retained repair evidence. No history was exported.');
+   if(v.status==='reopened'){
+    const successors=visits.filter(n=>n.data.reopensVisitId===v.id&&n.id===v.data.successorId);
+    if(successors.length!==1||successors[0].data.priorResolutionReceiptId!==receipt.id||
+      successors[0].data.recurrenceFromClaimVersion!==receipt.claimVersion)
+     throw blocked('A historical closure is missing its exact recurrence link. No history was exported.');
+   }else if(source.status!=='resolved'||source.version!==receipt.claimVersion||!String(source.data.resolution).includes(receipt.id))
+    throw blocked('The current closure does not match the callback. No history was exported.');
+   unique.add(v.id);
+   return {...receipt,visitVersion:facts.visitVersion,proofSha256:facts.proofSha256,receiptSha256:row.data.sha256};
+  });
+  if(source.status==='resolved'&&!reviewed.some(r=>r.claimVersion===source.version))
+   throw blocked('The resolved callback has no verified native closure receipt. No history was exported.');
+  const records=visits.map(v=>{
+   const d=v.data;
+   // Allowlist actual operational fields; never expose command keys, tokens,
+   // actor identities, unbound file bytes or arbitrary workflow data.
+   return {visitId:v.id,version:v.version,status:v.status,scheduledFrom:d.startsAt,scheduledTo:d.endsAt,
+    dispatchNote:d.workNote,dispatchAcknowledgedAt:d.dispatchAcknowledgedAt??null,arrivedAt:d.arrivedAt??null,
+    repairSummary:d.repairSummary??null,repairReference:d.proofReference??null,repairSubmittedAt:d.proofSubmittedAt??null,
+    acknowledgmentReference:d.ackReference??null,acknowledgmentDate:d.ackDate??null,acceptedAt:d.acceptedAt??null,
+    declineReference:d.declineReference??null,declineDate:d.declineDate??null,declineReason:d.declineReason??null,
+    handbackReason:d.handbackReasonCode??null,handbackDetail:d.handbackDetail??null,handbackAt:d.handbackAt??null,
+    recurrenceReference:d.recurrenceReference??null,recurrenceDate:d.recurrenceDate??null,
+    priorVisitId:d.reopensVisitId??null,successorVisitId:d.successorId??null,
+    closure:reviewed.find(r=>r.visitId===v.id)??null};
+  });
+  const content=JSON.stringify({format:'permit-warranty-private-service-history-v1',classification:'Private internal manager record; not homeowner signature, coverage, authority result or original file verification',projectId:s.projectId,claimId:s.claimId,claimVersion:source.version,claimStatus:source.status,claimTitle:source.title,generatedAt:new Date().toISOString(),visits:records},null,2);
+  return {projectId:s.projectId,claimId:s.claimId,claimVersion:source.version,visitCount:records.length,closureCount:reviewed.length,content,sha256:resolutionFingerprint(content)};
+ });
+}
+
 async function dailyResolutionSource(tx:Tx,s:Scope,visitId:string){
  const source=await claim(tx,s),v=await visit(tx,s,visitId),[latest]=await tx.select({id:items.id}).from(items).where(visitScope(s))
   .orderBy(sql`${items.createdAt} DESC`,sql`${items.id} DESC`).limit(1);

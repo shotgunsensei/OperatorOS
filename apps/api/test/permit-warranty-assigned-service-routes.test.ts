@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../src/db.js';
@@ -262,6 +262,18 @@ test('signed named warranty service preserves arrival, repair and acknowledgment
     const reopenedClaim=expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:{id:string})=>r.id===original.id);
     assert.equal(reopenedClaim.status,'reported');assert.equal(reopenedClaim.version,resolvedClaim.version+1);
     assert.equal(followUp.data.priorResolutionReceiptId,resolution.id);assert.equal(followUp.data.recurrenceReference,recurring.reportReference);
+    const historyPath=scope+'/private-history?expectedClaimVersion='+reopenedClaim.version;
+    expectStatus(await call(staff,'GET',historyPath),404);
+    expectStatus(await call(other,'GET',historyPath),404);
+    expectStatus(await call(owner,'GET',scope+'/private-history?expectedClaimVersion='+resolvedClaim.version),409);
+    const history=expectStatus(await call(owner,'GET',historyPath),200);
+    assert.equal(history.visitCount,2);assert.equal(history.closureCount,1);
+    assert.equal(createHash('sha256').update(history.content).digest('hex'),history.sha256);
+    const historyBody=JSON.parse(history.content);
+    assert.equal(historyBody.claimStatus,'reported');assert.equal(historyBody.visits[0].closure.id,resolution.id);
+    assert.equal(historyBody.visits[0].repairReference,'REPAIR-REFERENCE-1');assert.equal(historyBody.visits[1].recurrenceReference,recurring.reportReference);
+    for(const secret of ['commandDigest','requestId','Private generic claim note','Synthetic customer',staff.id,owner.id])assert.ok(!history.content.includes(secret));
+
     expectStatus(await call(owner,'POST',close,{...command,requestId:randomUUID(),expectedClaimVersion:reopenedClaim.version}),409);
     assert.equal(followUp.data.reopensVisitId,accepted.id);
     assert.equal(followUp.data.assigneeId,unassigned.id);
