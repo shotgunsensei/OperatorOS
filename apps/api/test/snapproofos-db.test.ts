@@ -456,7 +456,7 @@ test('guided mobile capture binds real private file to exact attached step and p
   const attached=await apply('builtin-sp-install-1',made.json().job.version);assert.equal(attached.statusCode,200,attached.body);
   const job=attached.json().job,step=job.sourceContext.templateSections[0],{sha256Json}=await import('../src/lib/snapproofos.js');
   const guideStep={templateId:job.templateId,templateVersion:job.sourceContext.templateVersion,stepKey:step.key,stepDigest:sha256Json([step.key,step.label,step.guidance])};
-  const payload={title:'Actual synthetic baseline file',fileType:'document',originalName:'baseline.pdf',declaredMimeType:'application/pdf',contentBase64:Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n').toString('base64'),sourceType:'mobile_capture',capturedAt:'2027-01-01T12:00:00.000Z',expectedCaptureIdentity:{userId:ownerA.id,tenantId:ownerA.currentTenantId},clientMutationId:'guided-synthetic-file-1',guideStep};
+  const payload={title:'Actual synthetic baseline file',fileType:'document',originalName:'baseline.pdf',declaredMimeType:'application/pdf',contentBase64:Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n').toString('base64'),sourceType:'mobile_capture',capturedAt:new Date().toISOString(),expectedCaptureIdentity:{userId:ownerA.id,tenantId:ownerA.currentTenantId},clientMutationId:'guided-synthetic-file-1',guideStep};
   const upload=(p:Record<string,unknown>)=>app.inject({method:'POST',url:base+'/jobs/'+id+'/files',headers:h,payload:p});
   assert.equal((await upload({...payload,guideStep:{...guideStep,stepDigest:'0'.repeat(64)}})).statusCode,409);
   assert.equal((await upload({...payload,guideStep:undefined,privacyMetadata:{captureGuide:guideStep}})).statusCode,400);
