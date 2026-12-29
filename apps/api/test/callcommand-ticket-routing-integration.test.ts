@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {randomUUID} from 'node:crypto';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import {and,eq,sql,inArray} from 'drizzle-orm';
@@ -304,5 +305,29 @@ test('signed preferred published workflow route and reviewed external ticket que
   assert.equal((await call('GET',c,200)).destination,'webhook');
   assert.deepEqual(await call('GET',c+'/receipt',200),saved);
 
+  const starter=route+'/lines/'+emptyLine+'/starter';
+  await call('GET',starter,403,undefined,staff);await call('GET',starter,404,undefined,foreign,foreign.currentTenantId);
+  const starterReview=await call('GET',starter,200);assert.equal(starterReview.profile.id,replacement);assert.equal(starterReview.workflow,null);
+  const starterRequest={digest:starterReview.digest,requestId:randomUUID(),businessName:'',greeting:'',confirmed:true};
+  await call('POST',starter,409,{...starterRequest,businessName:'Do not overwrite'});
+  const starterSaved=await call('POST',starter,200,starterRequest);assert.deepEqual(starterSaved.profile,starterReview.profile);assert.equal(starterSaved.workflow.version,1);
+  assert.equal(starterSaved.lineVersion,starterReview.lineVersion+1);assert.equal(starterSaved.lifecycleState,starterReview.lifecycleState);
+  assert.deepEqual(await call('POST',starter,200,starterRequest),starterSaved);
+  await call('POST',starter,409,{...starterRequest,requestId:randomUUID()});
+  const firstRun=(await call('POST','/channels',201,{name:'First setup fixture',phone:'+15550007733',timezone:'UTC',productMode:'general',recordingEnabled:false,businessHours:{always:true}})).channel;
+  const firstPath=route+'/lines/'+firstRun.id+'/starter',firstReview=await call('GET',firstPath,200);
+  assert.equal(firstReview.profile,null);assert.equal(firstReview.workflow,null);
+  const firstRequest={digest:firstReview.digest,requestId:randomUUID(),businessName:'Synthetic first company',greeting:'Welcome to our company',confirmed:true};
+  const createdFirst=await call('POST',firstPath,200,firstRequest);
+  assert.ok(createdFirst.profile.id&&createdFirst.workflow.id);assert.equal(createdFirst.workflow.version,1);
+  assert.equal(createdFirst.lineVersion,firstReview.lineVersion+1);assert.equal(createdFirst.status,firstReview.status);assert.equal(createdFirst.lifecycleState,firstReview.lifecycleState);assert.equal(createdFirst.recordingEnabled,false);
+  assert.deepEqual(await call('POST',firstPath,200,firstRequest),createdFirst);
+  const actualProfile=(await db.execute(sql`SELECT business_name,greeting,is_default,fallback_behavior FROM callcommand_profiles WHERE tenant_id=${tenant} AND id=${createdFirst.profile.id}`)).rows[0];
+  assert.deepEqual(actualProfile,{business_name:firstRequest.businessName,greeting:firstRequest.greeting,is_default:false,fallback_behavior:'voicemail'});
+  assert.equal((await call('GET',route+'/flows/'+createdFirst.workflow.id+'/1',200)).configuration.destination,'none');
+  const actualFlow=(await db.execute(sql`SELECT graph_json FROM callcommand_flow_versions WHERE tenant_id=${tenant} AND flow_id=${createdFirst.workflow.id} AND version=1`)).rows[0];
+  assert.equal((actualFlow.graph_json as any).nodes[0].config.actionType,'task');
+  const nativeLine=(await db.execute(sql`SELECT provider_status,recording_enabled,profile_id,active_flow_id FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${firstRun.id}`)).rows[0];
+  assert.deepEqual(nativeLine,{provider_status:'unavailable',recording_enabled:false,profile_id:createdFirst.profile.id,active_flow_id:createdFirst.workflow.id});
  }finally{await app.close();for(const u of people){const t=u.currentTenantId;await db.delete(activityFeed).where(eq(activityFeed.tenantId,t));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,t));for(const table of ['shared_delivery_attempts','shared_webhook_deliveries','shared_outbox_messages','shared_webhook_endpoints','shared_secret_references','callcommand_tasks','callcommand_action_runs','callcommand_calls','callcommand_transfer_targets','callcommand_channels','callcommand_agent_knowledge','callcommand_flow_versions','callcommand_flows','callcommand_profiles','shared_activity_events','shared_usage_events'])await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id=${t}`);await db.delete(tenantUserModuleAccess).where(eq(tenantUserModuleAccess.tenantId,t));await db.delete(tenantModules).where(eq(tenantModules.tenantId,t));}await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),inArray(tenantUsers.userId,[staff.id])));for(const u of people)await cleanupUser(u.id);for(const id of created)await cleanupModule(id);await databasePool.end();}
 });
