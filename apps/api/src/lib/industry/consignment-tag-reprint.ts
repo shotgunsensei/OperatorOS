@@ -125,12 +125,12 @@ export function registerConsignmentTagReprint(app:FastifyInstance,hasManagerAcce
     const body=request.body as Record<string,unknown>|null;
     if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==5||
       typeof body.batchId!=='string'||!idPattern.test(body.batchId)||!versionValid(body.batchVersion)||
-      body.reviewed!==true||!['standard','thermal','letter'].includes(String(body.format))||
+      body.reviewed!==true||!['standard','thermal','letter','wide128'].includes(String(body.format))||
       !Array.isArray(body.selection)||body.selection.length<1||body.selection.length>8)
       return reply.code(400).send({error:'Review one to eight exact original received tags.'});
     const selection=body.selection.map(parseStockTagSnapshot),format=String(body.format);
-    if(selection.some(r=>!r||r.markdownApplicationId||!(format==='standard'?/^[A-Z0-9. $/+%\-]{1,32}$/:/^[A-Z0-9. $/+%\-]{1,20}$/).test(r.sku))||
-      new Set(selection.map(r=>r?.id)).size!==selection.length||new Set(selection.map(r=>r?.sku)).size!==selection.length)
+    if(selection.some(r=>!r||r.markdownApplicationId||(format==='wide128'?(!/^[\x20-\x7e]{1,48}$/.test(r.sku)||r.sku.trim()!==r.sku):!(format==='standard'?/^[A-Z0-9. $/+%\-]{1,32}$/:/^[A-Z0-9. $/+%\-]{1,20}$/).test(r.sku)))||
+      new Set(selection.map(r=>r?.id)).size!==selection.length||new Set(selection.map(r=>r?.sku.trim().toUpperCase())).size!==selection.length)
       return reply.code(400).send({error:'Use distinct exact tags that fit the selected label format.'});
     const {tenantId}=(request as unknown as {tenantContext:{tenantId:string}}).tenantContext;
     const lines=await db.transaction(async tx=>{
@@ -141,7 +141,7 @@ export function registerConsignmentTagReprint(app:FastifyInstance,hasManagerAcce
       for(const input of selection){
         if(!input)return null;
         const rows=await tx.select().from(items).where(and(...lane,inArray(items.itemType,[stockType,ownedType]),
-          sql`upper(regexp_replace(${items.data}->>'sku','^[[:space:]]+|[[:space:]]+$','','g')) = ${input.sku}`)).limit(2);
+          sql`upper(regexp_replace(${items.data}->>'sku','^[[:space:]]+|[[:space:]]+$','','g')) = ${input.sku.trim().toUpperCase()}`)).limit(2);
         const item=rows[0];
         if(rows.length!==1||!item||item.itemType!==stockType||item.status!=='received'||item.id!==input.id||item.version!==input.version||
           item.data.sku!==input.sku||!matchesOriginalIntakeSnapshot(batch,{batchId:batch.id,batchVersion:batch.version},item))return null;
@@ -151,7 +151,7 @@ export function registerConsignmentTagReprint(app:FastifyInstance,hasManagerAcce
       }
       return result;
     },{isolationLevel:'repeatable read',accessMode:'read only'});
-    return lines?{batchId:body.batchId,batchVersion:body.batchVersion,lines}:reply.code(409).send({error:'At least one original receiving tag or custody basis changed or is ambiguous. Nothing was prepared for printing.'});
+    return lines?{batchId:body.batchId,batchVersion:body.batchVersion,...(format==='wide128'?{format}:{}),lines}:reply.code(409).send({error:'At least one original receiving tag or custody basis changed or is ambiguous. Nothing was prepared for printing.'});
   });
   // Manual single-item intake has no batch receipt. Select actual current
   // receiving tags together before physical placement; never print a sale price.
@@ -161,9 +161,9 @@ export function registerConsignmentTagReprint(app:FastifyInstance,hasManagerAcce
     reply.header('Cache-Control','private, no-store');
     if(!hasManagerAccess(request))return reply.code(403).send({error:'Receiving custody labels require manager access.'});
     const body=request.body as Record<string,unknown>|null;
-    if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==3||body.reviewed!==true||!['thermal','standard','letter'].includes(String(body.format))||!Array.isArray(body.selection)||body.selection.length<1||body.selection.length>8)return reply.code(400).send({error:'Review one to eight exact manual receiving tags.'});
+    if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==3||body.reviewed!==true||!['thermal','standard','letter','wide128'].includes(String(body.format))||!Array.isArray(body.selection)||body.selection.length<1||body.selection.length>8)return reply.code(400).send({error:'Review one to eight exact manual receiving tags.'});
     const format=String(body.format),selection=body.selection.map(parseStockTagSnapshot);
-    if(selection.some(r=>!r||r.markdownApplicationId||!(format==='standard'?/^[A-Z0-9. $/+%\-]{1,32}$/:/^[A-Z0-9. $/+%\-]{1,20}$/).test(r.sku.trim().toUpperCase()))||new Set(selection.map(r=>r?.id)).size!==selection.length||new Set(selection.map(r=>r?.sku.trim().toUpperCase())).size!==selection.length)return reply.code(400).send({error:'Select distinct original tags that fit the chosen format.'});
+    if(selection.some(r=>!r||r.markdownApplicationId||(format==='wide128'?(!/^[\x20-\x7e]{1,48}$/.test(r.sku)||r.sku.trim()!==r.sku):!(format==='standard'?/^[A-Z0-9. $/+%\-]{1,32}$/:/^[A-Z0-9. $/+%\-]{1,20}$/).test(r.sku.trim().toUpperCase())))||new Set(selection.map(r=>r?.id)).size!==selection.length||new Set(selection.map(r=>r?.sku.trim().toUpperCase())).size!==selection.length)return reply.code(400).send({error:'Select distinct original tags that fit the chosen format.'});
     const {tenantId}=(request as unknown as {tenantContext:{tenantId:string}}).tenantContext;
     const lines=await db.transaction(async tx=>{
       const lane=[eq(items.tenantId,tenantId),eq(items.moduleSlug,moduleSlug),isNull(items.deletedAt)],result=[];
