@@ -4,6 +4,7 @@ import { useCallback,useEffect,useRef,useState,type FormEvent } from 'react';
 import { foodRegisterApi as api,getActiveTenantId } from '@/lib/auth';
 import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
 import FoodTruckPickupStaffQueue from './FoodTruckPickupStaffQueue';
+import FoodTruckPickupAdmissionRecovery from './FoodTruckPickupAdmissionRecovery';
 import {pickupCode,pickupCodePattern as codePattern,confirmsPickupDisposition,readPickupDispositionMarker,
   retainPickupDispositionMarker,clearPickupDispositionMarker,verifyPickupDisposition,type PickupDispositionMarker} from './food-pickup-handoff';
 
@@ -393,6 +394,7 @@ function PickupDisplay({tenant,station}:{tenant:string;station:string}) {
         disabled={busy||!!pending||offline||storageBlocked||batchBlocked} autoComplete="off"/></label>
       <button style={button} disabled={busy||!!pending||offline||storageBlocked||batchBlocked}>Add paid pickup</button>
     </form>
+    <FoodTruckPickupAdmissionRecovery key={tenant+':'+station} tenant={tenant} station={station} disabled={busy||!!pending||offline||storageBlocked||batchBlocked} onAdmitted={()=>setQueueRevision(n=>n+1)}/>
     <FoodTruckPickupStaffQueue tenant={tenant} station={station} revision={queueRevision} canUse={!pending&&!busy&&!offline&&!storageBlocked} onBatchBlocked={setBatchBlocked} onBatchRecorded={()=>setQueueRevision(n=>n+1)}
       onChoose={(code,action)=>{if(lock.current||pending||batchBlocked||storageBlocked||!current())return;setHandoffCode(code);setDisposition(action);handoffField.current?.focus();}}/>
     <PickupStatusLookup key={tenant+':'+station} tenant={tenant} station={station} canUseReadyCode={!pending&&!busy&&!offline&&!storageBlocked&&!batchBlocked}

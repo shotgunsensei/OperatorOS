@@ -142,6 +142,24 @@ export async function readRegisterPickupStaffQueue(s:Scope){
   });
 }
 
+/** Private staff recovery desk: recent eligible paid receipts for which no
+ * pickup code was ever admitted. Keep the public board anonymous and unchanged.
+ * This is a read; the existing current-only admission rechecks all fences. */
+export async function readUnadmittedRegisterPickups(s:Scope){
+ return db.transaction(async tx=>{
+  await authorize(tx,s,false);
+  const r=await tx.execute<{receiptId:string;orderId:string;paidAt:string|Date;ready:boolean}>(sql`
+   SELECT p.receipt_id AS "receiptId",o.id AS "orderId",p.posted_at AS "paidAt",(${ready}) AS ready
+   FROM food_register_drawers d
+   JOIN food_register_cash_postings p ON p.tenant_id=d.tenant_id AND p.drawer_id=d.id
+   JOIN food_register_orders o ON o.tenant_id=p.tenant_id AND o.drawer_id=p.drawer_id AND o.id=p.order_id AND o.station_id=d.station_id
+   WHERE d.tenant_id=${s.tenant} AND d.station_id=${s.station} AND ${eligible}
+   AND NOT EXISTS (SELECT 1 FROM food_register_pickup_display e WHERE e.tenant_id=d.tenant_id AND e.station_id=d.station_id AND e.receipt_id=p.receipt_id)
+   ORDER BY p.posted_at,p.receipt_id LIMIT 31`);
+  return {stationId:s.station,entries:r.rows.slice(0,30).map(row=>({receiptId:row.receiptId,orderId:row.orderId,paidAt:new Date(row.paidAt).toISOString(),ready:row.ready})),truncated:r.rows.length>30};
+ });
+}
+
 /** Read one anonymous code in the existing station grant and pickup window. */
 export async function readRegisterPickupStatus(s:Scope,code:string) {
   return db.transaction(async tx=>{

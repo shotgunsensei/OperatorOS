@@ -23,12 +23,12 @@ test('cashier works preparing, ready and refund-blocked pickup queue with exact 
   const root='/v1/modules/food-truck-ops/register',station=root+'/stations/'+f.station,desk=station+'/pickup-display',queuePath=desk+'/staff-queue';
   const call=async(method:string,path:string,data?:object,session=f.session,tenant=f.tenant)=>{const r=await request.fetch(f.url+path,{method,data,headers:{cookie:f.cookieName+'='+session,'x-tenant-id':tenant}});return {status:r.status(),wire:await r.json(),cache:r.headers()['cache-control']};};
   const drawer=randomUUID();expect((await call('PUT',station+'/drawers/'+drawer,{floatCents:1000})).status).toBe(201);
-  async function pickup(ready:boolean){const order=randomUUID(),path=root+'/drawers/'+drawer+'/orders/'+order,lane=station+'/kitchen/cold/tickets/'+drawer+'/'+order+'/action';
+  async function pickup(ready:boolean,admitCode=true){const order=randomUUID(),path=root+'/drawers/'+drawer+'/orders/'+order,lane=station+'/kitchen/cold/tickets/'+drawer+'/'+order+'/action';
    expect((await call('PUT',path,{expectedMenuId:f.menu,channel:'pickup',note:'Private customer details not for staff board',tipCents:0,lines:[{itemId:'tea',variantId:'regular',quantity:1,modifierIds:[]}]})).status).toBe(201);
    const paid=await call('POST',path+'/cash',{operationId:randomUUID(),expectedVersion:1,receivedCents:216});expect(paid.status).toBe(200);
-   const admit=await call('PUT',desk+'/receipts/'+paid.wire.receiptId,{});expect(admit.status).toBe(201);
+   const admit=admitCode?await call('PUT',desk+'/receipts/'+paid.wire.receiptId,{}):null;if(admit)expect(admit.status).toBe(201);
    if(ready)expect((await call('PUT',lane,{action:'ready',revision:0,commandId:randomUUID()},f.managerSession)).status).toBe(200);
-   return {code:admit.wire.code as string,lane,receiptId:paid.wire.receiptId as string,order,path};}
+   return {code:admit?(admit.wire.code as string):'',lane,receiptId:paid.wire.receiptId as string,order,path};}
   const preparing=await pickup(false),ready=await pickup(true),refunded=await pickup(true);
   expect((await call('PUT',root+'/drawers/'+drawer+'/receipts/'+refunded.receiptId+'/cash-refunds/'+randomUUID(),{amountCents:100,reason:'Synthetic return'},f.managerSession)).status).toBe(201);
   const first=await call('GET',queuePath);expect(first.status).toBe(200);expect(first.cache).toBe('no-store');
@@ -109,6 +109,24 @@ test('cashier works preparing, ready and refund-blocked pickup queue with exact 
   let originalRemoval:unknown,reviewWrites=0;await page.route('**/reviewed-removal/*',async route=>{const req=route.request(),u=new URL(req.url()),r=await route.fetch({url:f.url+u.pathname.replace(/^\/api\//,'/v1/')+u.search,maxRedirects:0});if(req.method()==='PUT'){reviewWrites++;expect(r.status()).toBe(201);originalRemoval=await r.json();return route.abort();}expect(r.status()).toBe(200);expect((await r.json()).receipt).toEqual(originalRemoval);return route.fulfill({response:r});});
   await queue.getByRole('button',{name:'Record removal without handoff'}).click();await expect(queue.getByRole('button',{name:'Check original reviewed pickup removal'})).toBeVisible();await expect(queue.getByText('Removal unconfirmed. Check the original saved reference before another disposition.')).toBeVisible();expect(reviewWrites).toBe(1);
   await page.reload();await page.addScriptTag({content:bundle.outputFiles[0].text});await expect(queue.getByRole('button',{name:'Check original reviewed pickup removal'})).toBeVisible();await expect(form.getByRole('button',{name:'Record disposition'})).toBeDisabled();await queue.getByRole('button',{name:'Check original reviewed pickup removal'}).click();await expect(queue.getByText('Original pickup removal verified. No refund or payment change.')).toBeVisible();expect(reviewWrites).toBe(1);await expect(queue.getByRole('group',{name:'Completed',exact:true})).toContainText(preparing.code);
+  // A paid pickup whose original cashier forgot code admission is privately recoverable.
+  const omitted=await pickup(false,false);const missing=desk+'/unadmitted-paid';
+  const missingRead=await call('GET',missing);expect(missingRead.status).toBe(200);
+  expect(missingRead.wire.entries).toEqual([expect.objectContaining({receiptId:omitted.receiptId,orderId:omitted.order,ready:false})]);
+  expect((await call('GET',missing,undefined,f.foreignSession,f.foreignTenant)).status).toBe(404);
+  await page.getByText('Find paid pickups missing a code',{exact:true}).click();
+  const recovery=page.getByRole('region',{name:'Find paid pickups missing a code'});
+  await recovery.getByRole('button',{name:'Find eligible paid pickups'}).click();
+  await recovery.getByRole('button',{name:'Review pickup '+omitted.order.slice(-6).toUpperCase()}).click();
+  await recovery.getByRole('button',{name:'Add exact paid pickup'}).click();
+  await expect(recovery.getByText('Original current pickup code verified. Do not take cash again.')).toBeVisible();
+  const originalCode=await recovery.getByText(/^Customer pickup code /).innerText();
+  await recovery.getByRole('button',{name:'Check original paid pickup code'}).click();
+  await expect(recovery.getByText(originalCode,{exact:true})).toBeVisible();
+  expect((await call('GET',missing)).wire.entries).toEqual([]);
+  expect((await call('GET',desk+'/board')).wire).toEqual({ready:[]});
+  expect((await call('GET',omitted.path)).wire).toMatchObject({remainingCents:0,quote:{totalCents:216}});
+  await recovery.getByRole('button',{name:'Done with original code'}).click();
   await context.setOffline(true);await expect(queue.getByText('Queue paused. Refresh when online.',{exact:true})).toBeVisible();await expect(queue.getByText(preparing.code,{exact:true})).toHaveCount(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
  }finally{if(server.exitCode===null){const done=once(server,'exit');server.kill('SIGTERM');await done;}}
