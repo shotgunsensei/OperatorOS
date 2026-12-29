@@ -661,6 +661,55 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
       return fail(reply, error);
     }
   });
+  type GuideReviewTx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+  async function guideReadiness(tx:GuideReviewTx,t:string,jobId:string,moduleId:string){
+    const parent=await tx.execute(sql`SELECT * FROM snapproof_cases WHERE tenant_id=${t} AND id=${jobId} AND deleted_at IS NULL FOR UPDATE`),j=parent.rows[0] as Row|undefined;
+    if(!j)throw new InputError('Job not found','SNAPPROOF_JOB_NOT_FOUND',404);
+    const context=j.source_context??{},raw=Array.isArray(context.templateSections)?context.templateSections:[],templateVersion=Number(context.templateVersion??1);
+    const valid=typeof j.template_id==='string'&&Number.isSafeInteger(templateVersion)&&templateVersion>=1&&raw.length>=1&&raw.length<=40&&raw.every((x:Row)=>x&&typeof x.key==='string'&&/^[a-z0-9_-]+$/i.test(x.key)&&typeof x.label==='string'&&x.label.trim()&&typeof x.guidance==='string'&&x.guidance.trim())&&new Set(raw.map((x:Row)=>x.key)).size===raw.length;
+    if(!valid)throw new InputError('This job has no exact reviewable attached capture guide.','SNAPPROOF_GUIDE_REVIEW_UNAVAILABLE',409);
+    const read=await tx.execute(sql`SELECT e.id,e.version,e.status,e.attachment_sha256,e.privacy_metadata,a.id AS attachment_id,a.version AS attachment_version,a.sha256,a.scan_status,a.deleted_at AS attachment_deleted_at,a.blob_purged_at,a.module_id,a.object_type,a.object_id
+      FROM snapproof_evidence_items e JOIN shared_attachments a ON a.tenant_id=e.tenant_id AND a.id=e.attachment_id
+      WHERE e.tenant_id=${t} AND e.case_id=${jobId} AND e.deleted_at IS NULL ORDER BY e.id LIMIT 501 FOR SHARE OF e,a`);
+    if(read.rows.length>500)throw new InputError('Too many captured files for this bounded review. Inspect the job evidence individually.','SNAPPROOF_GUIDE_REVIEW_UNAVAILABLE',409);
+    const rows=read.rows as Row[];
+    const steps=raw.map((step:Row)=>{
+      const digest=sha256Json([step.key,step.label,step.guidance]),linked=rows.filter(f=>{const p=f.privacy_metadata?.captureGuide;return p?.templateId===j.template_id&&p.templateVersion===templateVersion&&p.stepKey===step.key&&p.stepDigest===digest;});
+      const clean=linked.filter(f=>f.scan_status==='clean'&&!f.attachment_deleted_at&&!f.blob_purged_at&&f.module_id===moduleId&&f.object_type==='snapproof_evidence'&&f.object_id===jobId&&f.sha256===f.attachment_sha256&&['captured','in_review','verified'].includes(f.status));
+      return {stepKey:step.key,label:step.label,cleanCount:clean.length,otherCount:linked.length-clean.length};
+    });
+    const fingerprint=sha256Json([jobId,j.version,j.status,j.job_status,j.template_id,templateVersion,raw,rows.map(f=>[f.id,f.version,f.status,f.attachment_sha256,f.attachment_id,f.attachment_version,f.sha256,f.scan_status,f.attachment_deleted_at?.toString()??null,f.blob_purged_at?.toString()??null,f.module_id,f.object_type,f.object_id,f.privacy_metadata?.captureGuide??null])]);
+    const receiptRows=await tx.execute(sql`SELECT id,actor_user_id,payload FROM snapproof_custody_events WHERE tenant_id=${t} AND case_id=${jobId} AND event_type='case_updated' AND payload ? 'guideCompletion' ORDER BY sequence_number DESC LIMIT 1`);
+    const receipt=receiptRows.rows[0] as Row|undefined;
+    return {job:j,receipt,view:{jobId,version:Number(j.version),jobStatus:j.job_status,proofStatus:j.status,templateId:j.template_id,templateVersion,templateName:typeof context.templateName==='string'?context.templateName:'Attached capture guide',steps,missing:steps.filter((x:Row)=>x.cleanCount===0).length,reviewDigest:fingerprint,canComplete:j.job_status==='in_progress'&&['draft','collecting'].includes(j.status)&&steps.every((x:Row)=>x.cleanCount>0)}};
+  }
+  app.get(`${base}/jobs/:id/guide-readiness`,{preHandler:adminGuards},async(request,reply)=>{
+    try{reply.header('Cache-Control','private, no-store');const id=identifier(request),mid=await snapModuleId();return await db.transaction(async tx=>(await guideReadiness(tx,tenant(request),id,mid)).view);}
+    catch(error){return fail(reply,error);}
+  });
+  app.post(`${base}/jobs/:id/guide-readiness`,{preHandler:adminGuards},async(request,reply)=>{
+    try{
+      reply.header('Cache-Control','private, no-store');
+      const input=body(request),id=identifier(request),mid=await snapModuleId(),t=tenant(request),a=actor(request);
+      if(input.confirmed!==true||typeof input.expectedVersion!=='number'||input.expectedActorId!==a||input.expectedTenantId!==t)throw new InputError('Confirm actual field work with the exact current account and guide.','SNAPPROOF_GUIDE_REVIEW_CHANGED',409);
+      const expectedVersion=integer(input.expectedVersion,'expectedVersion',1,2147483646),reviewDigest=text(input.reviewDigest,'reviewDigest',64,true)!,commandId=text(input.commandId,'commandId',36,true)!;
+      if(!/^[a-f0-9]{64}$/.test(reviewDigest)||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(commandId))throw new InputError('Invalid reviewed guide command');
+      return await db.transaction(async tx=>{
+        const c=await guideReadiness(tx,t,id,mid),old=c.receipt?.payload?.guideCompletion;
+        if(old?.commandId===commandId){
+          if(c.receipt?.actor_user_id!==a||old.reviewDigest!==reviewDigest||old.expectedVersion!==expectedVersion||old.completedVersion!==expectedVersion+1)throw new InputError('Exact completion command changed.','SNAPPROOF_GUIDE_REVIEW_CHANGED',409);
+          return {jobId:id,receiptId:c.receipt.id,...old,currentStatus:c.job.job_status};
+        }
+        if(c.job.version!==expectedVersion||c.view.reviewDigest!==reviewDigest||!c.view.canComplete)throw new InputError('Current job or linked evidence changed; review again before marking field work complete.','SNAPPROOF_GUIDE_REVIEW_CHANGED',409);
+        const updated=await tx.execute(sql`UPDATE snapproof_cases SET job_status='completed',completed_at=COALESCE(completed_at,NOW()),version=version+1,updated_at=NOW() WHERE tenant_id=${t} AND id=${id} AND version=${expectedVersion} AND job_status='in_progress' AND status IN ('draft','collecting') AND deleted_at IS NULL RETURNING version`);
+        if(!updated.rows[0])throw new InputError('Current field job changed.','SNAPPROOF_GUIDE_REVIEW_CHANGED',409);
+        const completion={commandId,expectedVersion,reviewDigest,completedVersion:expectedVersion+1};
+        const receipt=await appendCustody({tenantId:t,caseId:id,actorUserId:a,eventType:'case_updated',payload:{fields:['job_status','completed_at'],guideCompletion:completion,proofStatusUnchanged:c.job.status}},tx);
+        return {jobId:id,receiptId:receipt.id,...completion,currentStatus:'completed'};
+      });
+    }catch(error){return fail(reply,error);}
+  });
+
   app.patch(`${base}/jobs/:id`, { preHandler: writeGuards }, async (request, reply) => {
     try {
       const input = body(request);
