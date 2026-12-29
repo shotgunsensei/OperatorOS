@@ -1,5 +1,6 @@
 'use client';
 
+import {ConstructionApprovedMilestoneGroup} from './ConstructionApprovedMilestoneGroup';
 import {ConstructionTradeReceiving} from './ConstructionTradeReceiving';
 import {ConstructionApprovedCombinedSchedule} from './ConstructionApprovedCombinedSchedule';
 import {ConstructionApprovedCrewImpact} from './ConstructionApprovedCrewImpact';
@@ -146,6 +147,7 @@ export function ConstructionCostControls({tenantId,projectId,estimateId,canWrite
         {' · '}{String(row.data.scheduleDeltaDays)} planned days · {String(row.data.approvalReference)} · {String(row.data.occurredOn)}
         {typeof row.data.beforeAuthorizedCents==='number'&&typeof row.data.afterAuthorizedCents==='number'&&
           <p>Recorded authorized total: {money(row.data.beforeAuthorizedCents)} → {money(row.data.afterAuthorizedCents)} · Reviewed fingerprint <code>{String(row.data.comparisonSha256)}</code></p>}
+        {typeof row.version==='number'&&<ConstructionApprovedMilestoneGroup key={'approved-dependency:'+row.id+':'+row.version} tenantId={tenantId} projectId={projectId} estimateId={estimateId} approvalId={row.id} approvalVersion={row.version} canWrite={canWrite} onSaved={onTargetRefresh}/>}
         {typeof row.version==='number'&&<ConstructionApprovedCombinedSchedule key={'combined:'+row.id+':'+row.version} tenantId={tenantId} projectId={projectId} estimateId={estimateId} approvalId={row.id} approvalVersion={row.version} canWrite={canWrite} onSaved={onTargetRefresh}/>}
         {typeof row.version==='number'&&<ConstructionApprovedTurnover key={'turnover:'+row.id+':'+row.version} tenantId={tenantId} projectId={projectId} estimateId={estimateId} approvalId={row.id} approvalVersion={row.version} canWrite={canWrite} onRefresh={onTargetRefresh}/>}
         {typeof row.version==='number'&&<ConstructionApprovedCrewImpact key={JSON.stringify([tenantId,projectId,estimateId,row.id,row.version])}

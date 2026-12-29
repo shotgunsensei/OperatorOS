@@ -697,6 +697,41 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
   });return saved??reply.code(409).send({error:'Saved line, workflow or unfinished call changed, or schedule is unchanged. Reload and review.'});}
   catch{return reply.code(409).send({error:'The exact weekly schedule could not be confirmed. Refresh before retrying.'});}
  });
+ // Copy one exact saved schedule to explicitly reviewed existing business
+ // numbers, atomically. This never copies receptionist, workflow or identity.
+ app.post(root+'/lines/:id/copy-business-hours',{preHandler:admin,bodyLimit:6000},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
+  if(!uuid(params.id)||!exact(raw,['sourceDigest','targets','confirmed'])||typeof raw.sourceDigest!=='string'||!/^[a-f0-9]{64}$/.test(raw.sourceDigest)||raw.confirmed!==true||
+    !Array.isArray(raw.targets)||raw.targets.length<1||raw.targets.length>12)return reply.code(400).send({error:'Review one current source and one to twelve exact destination numbers.'});
+  const targets:{id:string;digest:string}[]=[];
+  for(const target of raw.targets){if(!exact(target,['id','digest'])||!uuid(target.id)||target.id===params.id||typeof target.digest!=='string'||!/^[a-f0-9]{64}$/.test(target.digest)||targets.some(t=>t.id===target.id))return reply.code(400).send({error:'Each destination number must be distinct and current.'});targets.push({id:target.id,digest:target.digest});}
+  try{const saved=await withCallCommandRoutingLock(tenant,async tx=>{
+    const source=await answeringPolicy(tx,tenant,params.id,true);
+    if(!source?.schedule||source.digest!==raw.sourceDigest)return null;
+    const reviewed:NonNullable<Awaited<ReturnType<typeof answeringPolicy>>>[]=[];
+    for(const target of [...targets].sort((a,b)=>a.id.localeCompare(b.id))){
+      const current=await answeringPolicy(tx,tenant,target.id,true);
+      if(!current||current.digest!==target.digest||JSON.stringify(current.schedule)===JSON.stringify(source.schedule)||
+       !source.schedule.always&&current.afterHoursBehavior==='voicemail'&&current.voicemailSetupState!=='ready'||
+       !source.schedule.always&&current.afterHoursBehavior==='forward'&&!current.directForward.configured)return null;
+      const open=await tx.execute(sql`SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant} AND channel_id=${target.id} AND provider='twilio' AND status IN ('queued','ringing','in_progress','answered','connected') LIMIT 1`);
+      if(open.rows[0])return null;reviewed.push(current);
+    }
+    const results=[];
+    for(const current of reviewed){
+      const changed=await tx.execute(sql`UPDATE callcommand_channels SET business_hours=${JSON.stringify(source.schedule)}::jsonb,version=version+1,updated_at=NOW() WHERE tenant_id=${tenant} AND id=${current.lineId} AND version=${current.lineVersion} RETURNING id`);
+      if(!changed.rows[0])throw Error('Exact destination changed.');
+      const view=await answeringPolicy(tx,tenant,current.lineId);
+      if(!view||view.lineVersion!==current.lineVersion+1||view.profileId!==current.profileId||view.profileVersion!==current.profileVersion||view.flowId!==current.flowId||view.flowVersion!==current.flowVersion||
+         view.liveBehavior!==current.liveBehavior||view.afterHoursBehavior!==current.afterHoursBehavior||view.recordingEnabled!==current.recordingEnabled||view.recordingConsentRequired!==current.recordingConsentRequired||
+         JSON.stringify(view.schedule)!==JSON.stringify(source.schedule))throw Error('Exact copied hours unconfirmed.');
+      await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.line.business_hours.copied',entityType:'channel',entityId:current.lineId,metadata:{sourceLineId:source.lineId,sourceLineVersion:source.lineVersion,lineVersion:view.lineVersion}});
+      results.push(view);
+    }
+    return {sourceLineId:source.lineId,sourceLineVersion:source.lineVersion,targets:results};
+  });return saved??reply.code(409).send({error:'Source or destination changed, schedule already matches, an unfinished call exists or a closed-hours policy is unavailable. Review each number again; nothing was copied.'});}
+  catch{return reply.code(409).send({error:'Exact schedule copy unconfirmed. Reload the saved numbers before another attempt.'});}
+ });
  // Retire an obsolete human destination without deleting verification or call
  // history. General tenant only; no active calls or live provider activity.
  async function transferRetirement(tx:Tx,tenant:string,targetId:string,write=false){
@@ -823,6 +858,49 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
   try{const result=reviewed?await withCallCommandRoutingLock(tenant,save):await db.transaction(save);
     return result?{flowId:params.id,flowVersion:v,...result}:reply.code(409).send({error:'Workflow, assigned numbers, destination or configuration changed. Refresh and review again.'});
   }catch{return reply.code(409).send({error:'Destination update unconfirmed. Refresh exact workflow and assigned numbers.'});}});
+ // Apply a real current native destination to unconfigured published
+ // workflows, with every affected saved number reviewed. No existing explicit
+ // preference (including "none") is overwritten; no provider or ticket action.
+ app.post(root+'/flows/:id/:version/copy-native-destination',{preHandler:admin,bodyLimit:8000},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),v=Number(params.version),raw=req.body;
+  if(!uuid(params.id)||!version(v)||!exact(raw,['sourceLineId','sourceLineReviewDigest','sourceRevision','destination','targets','confirmed'])||!uuid(raw.sourceLineId)||typeof raw.sourceLineReviewDigest!=='string'||!/^[a-f0-9]{64}$/.test(raw.sourceLineReviewDigest)||!version(raw.sourceRevision)||!['techdeck','tradeflowkit','pulsedesk'].includes(String(raw.destination))||raw.confirmed!==true||!Array.isArray(raw.targets)||raw.targets.length<1||raw.targets.length>12)
+    return reply.code(400).send({error:'Review one current native destination and one to twelve unconfigured published workflows.'});
+  const dest=raw.destination as 'techdeck'|'tradeflowkit'|'pulsedesk';
+  const targets:{flowId:string;flowVersion:number;lineId:string;reviewDigest:string}[]=[];
+  for(const target of raw.targets){
+    if(!exact(target,['flowId','flowVersion','lineId','reviewDigest'])||!uuid(target.flowId)||!version(target.flowVersion)||!uuid(target.lineId)||typeof target.reviewDigest!=='string'||!/^[a-f0-9]{64}$/.test(target.reviewDigest)||target.flowId===params.id||targets.some(t=>t.flowId===target.flowId))
+      return reply.code(400).send({error:'Every destination must be a distinct reviewed published workflow.'});
+    targets.push({flowId:target.flowId,flowVersion:target.flowVersion,lineId:target.lineId,reviewDigest:target.reviewDigest});
+  }
+  const access=await resolveTenantModuleAccess(actor,tenant,dest);
+  if(!access.hasAccess||!['user','manager'].includes(String(access.accessLevel)))return reply.code(403).send({error:'Current native module write access is required.'});
+  try{const result=await withCallCommandRoutingLock(tenant,async tx=>{
+    await lock(tx,tenant);if(!await flow(tx,tenant,params.id,v))return null;
+    const source=await config(tx,tenant,params.id,v),sourceReview=await routeLineReview(tx,tenant,params.id,v);
+    if(!source||source.version!==raw.sourceRevision||source.data.destination!==dest||!sourceReview||sourceReview.reviewDigest!==raw.sourceLineReviewDigest||!sourceReview.affectedLines.some(l=>l.id===raw.sourceLineId&&!['RELEASE_PENDING','RELEASED'].includes(l.lifecycleState)))return null;
+    const reviewed:{target:typeof targets[number];lineReview:NonNullable<Awaited<ReturnType<typeof routeLineReview>>>}[]=[];
+    for(const target of [...targets].sort((a,b)=>a.flowId.localeCompare(b.flowId))){
+      if(!await flow(tx,tenant,target.flowId,target.flowVersion)||await config(tx,tenant,target.flowId,target.flowVersion))return null;
+      const lineReview=await routeLineReview(tx,tenant,target.flowId,target.flowVersion);
+      if(!lineReview||lineReview.reviewDigest!==target.reviewDigest||!lineReview.affectedLines.some(l=>l.id===target.lineId)||lineReview.affectedLines.some(l=>['RELEASE_PENDING','RELEASED'].includes(l.lifecycleState)))return null;
+      const open=await tx.execute(sql`SELECT 1 FROM callcommand_calls c JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
+        WHERE c.tenant_id=${tenant} AND ch.active_flow_id=${target.flowId} AND c.provider='twilio' AND c.status IN ('queued','ringing','in_progress','answered','connected') LIMIT 1`);
+      if(open.rows[0])return null;reviewed.push({target,lineReview});
+    }
+    const results=[];
+    for(const {target,lineReview} of reviewed){
+      const data={flowId:target.flowId,flowVersion:target.flowVersion,destination:dest,email:null,endpointId:null,endpointVersion:null};
+      const [created]=await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:configKind,status:'recorded',title:'Preferred reviewed ticket route',data}).returning();
+      if(!created)throw Error('Exact native destination unconfirmed.');
+      const current=await config(tx,tenant,target.flowId,target.flowVersion);
+      if(!current||current.id!==created.id||current.version!==1||current.data.destination!==dest)throw Error('Exact copied native destination unavailable.');
+      await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.ticket_route.copied_native',entityType:configKind,entityId:created.id,metadata:{flowId:target.flowId,flowVersion:target.flowVersion,sourceFlowId:params.id,sourceFlowVersion:v,destination:dest}});
+      results.push({flowId:target.flowId,flowVersion:target.flowVersion,configuration:configView(current),lineReview});
+    }
+    return {flowId:params.id,flowVersion:v,destination:dest,targets:results};
+  });return result??reply.code(409).send({error:'Source, assigned numbers or destination changed, a target already has a preference, or a live call is unfinished. No preference was copied.'});}
+  catch{return reply.code(409).send({error:'Exact native destination copy unconfirmed. Reload the reviewed workflows before another request.'});}
+ });
  // Actual completed analyzed inbound calls with no original work or reviewed
  // no-ticket decision. A new analysis or route revision is a new review.
  const noTicketKind='call_no_ticket_review_v1';

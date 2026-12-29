@@ -38,6 +38,47 @@ test('390px manager uses actual menu choices in a reviewed catering quote and fr
     await expect(recovery.getByRole('button',{name:'Retry exact saved quote approval'})).toBeDisabled();
     await recovery.getByRole('button',{name:'Recover recorded original quote'}).click();
     await expect(page.getByText(/Quote subtotal \$88\.20 before tax or fees/)).toBeVisible();const prep=page.getByRole('region',{name:'Catering prep brief'});await expect(prep.getByText('Hot prep: 12 × Taco combo / Regular / Choose a side: Beans')).toBeVisible();await expect(prep.getByText('Cold prep: 12 × Synthetic tea / Regular')).toBeVisible();expect(writes).toHaveLength(2);
+    // A separate inquiry may reuse reviewed historical item/price evidence,
+    // but different guest count requires actual new planned quantities.
+    await inquiry.getByLabel('Internal reference').fill('SYN-REPEAT-QUOTE');
+    await inquiry.getByLabel('Service date and time (UTC)').fill('2090-01-19T15:00');
+    await inquiry.getByLabel('Headcount').fill('14');
+    await inquiry.getByRole('button',{name:'Save catering inquiry'}).click();
+    await quote.getByText('Reuse a prior approved catering quote',{exact:true}).click();
+    const reuse=quote.getByRole('region',{name:'Reuse prior catering quote'});
+    await reuse.getByLabel('Prior approved inquiry').selectOption({label:'SYN-MENU-QUOTE'});
+    await reuse.getByRole('button',{name:'Review original approved quote'}).click();
+    await expect(reuse).toContainText('$88.20 historical subtotal');
+    await expect(reuse.getByRole('button',{name:'Reuse historical prices as editable draft'})).toBeDisabled();
+    await reuse.getByLabel(/I reviewed this historical quote/).check();
+    await reuse.getByRole('button',{name:'Reuse historical prices as editable draft'}).click();
+    await expect(line1.getByLabel('Prep item')).toHaveValue('Taco combo / Regular / Choose a side: Beans');
+    await expect(line1.getByLabel('Quantity')).toHaveValue('');
+    await expect(line1.getByLabel('Price each (cents)')).toHaveValue('525');
+    await expect(line2.getByLabel('Price each (cents)')).toHaveValue('210');
+    await expect(quote.getByLabel('Prep deadline (UTC)')).toHaveValue('');
+    await expect(quote.getByRole('button',{name:'Approve quote and freeze prep brief'})).toBeDisabled();
+    expect(writes).toHaveLength(3);
+    await line1.getByText('Plan quantities from guest count',{exact:true}).click();
+    const portions1=line1.getByRole('region',{name:'Portion planner for quote line 1'});
+    await expect(portions1).toContainText('Reviewed planned quantity: 14 whole portions');
+    await portions1.getByRole('button',{name:'Use planned quantity for this line'}).click();
+    await line2.getByText('Plan quantities from guest count',{exact:true}).click();
+    const portions2=line2.getByRole('region',{name:'Portion planner for quote line 2'});
+    await portions2.getByLabel('Guests per group').fill('2');
+    await portions2.getByLabel('Additional planned portions').fill('1');
+    await expect(portions2).toContainText('Reviewed planned quantity: 8 whole portions');
+    await portions2.getByRole('button',{name:'Use planned quantity for this line'}).click();
+    await expect(line1.getByLabel('Quantity')).toHaveValue('14');
+    await expect(line2.getByLabel('Quantity')).toHaveValue('8');
+    await quote.getByLabel('Prep deadline (UTC)').fill('2090-01-19T11:00');
+    await expect(review).toContainText('$90.30 subtotal before tax or fees');
+    await quote.getByRole('checkbox',{name:/Confirm internal approval/}).check();
+    await quote.getByRole('button',{name:'Approve quote and freeze prep brief'}).click();
+    await expect(page.getByText(/Quote subtotal \$90\.30 before tax or fees/)).toBeVisible();
+    await expect(prep).toContainText('Hot prep: 14 × Taco combo / Regular / Choose a side: Beans');
+    await expect(prep).toContainText('Cold prep: 8 × Synthetic tea / Regular');
+    expect(writes).toHaveLength(4);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   }finally{if(server.exitCode===null){const exited=once(server,'exit');server.kill('SIGTERM');await exited;}}
 });

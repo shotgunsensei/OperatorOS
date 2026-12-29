@@ -1,3 +1,4 @@
+import {readEquipmentMaintenance,writeEquipmentMaintenance,equipmentMaintenanceCommand,MaintenanceError} from '../lib/industry/construction-equipment-maintenance.js';
 import {createHash} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
 import {and,desc,eq,isNull,sql} from 'drizzle-orm';
@@ -43,6 +44,12 @@ export function registerConstructionEquipmentWarrantyRoutes(app:FastifyInstance,
   registerConstructionWarrantyClockRoutes(app,manager);
   const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
   registerConstructionEquipmentExpiryFollowupRoutes(app,manager,read,write);
+  for(const method of ['GET','POST'] as const)app.route({method,url:path+'/:editionId/maintenance-work',onRequest:noStore,preHandler:method==='GET'?read:write,...(method==='POST'?{bodyLimit:4096}:{}),handler:async(r,reply)=>{
+   const actor=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};if(!manager(r)||actor.tenantContext.viaPlatformRole)return missing(reply);
+   const p=params.extend({editionId:uuid}).safeParse(r.params),c=method==='POST'?equipmentMaintenanceCommand.safeParse(r.body):undefined;if(!p.success||!empty.safeParse(r.query).success||c?.success===false)return reject(reply,400,'Check actual maintenance work.');
+   const audience={...p.data,tenantId:actor.tenantContext.tenantId,actorId:actor.user.id};try{return c?.success?await writeEquipmentMaintenance(audience,c.data):await readEquipmentMaintenance(audience);}catch(e){if(e instanceof MaintenanceError)return reject(reply,e.status,e.message);throw e;}
+  }});
+
   for(const method of ['GET','POST'] as const) app.route({method,url:path,onRequest:noStore,preHandler:method==='GET'?read:write,
     ...(method==='POST'?{bodyLimit:8192}:{}),handler:async(r,reply)=>{
       const parsed=params.safeParse(r.params),body=method==='POST'?cmd.safeParse(r.body):null;

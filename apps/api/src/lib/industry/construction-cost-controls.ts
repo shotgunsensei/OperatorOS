@@ -1,5 +1,5 @@
 import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
-import {applyWrittenCrewShiftLocked,DispatchError,reviewWrittenCrewShiftLocked} from './construction-crew-dispatch.js';
+import {applyWrittenCrewShiftLocked,DispatchError,reviewWrittenCrewShiftLocked,inspectScheduleMove,applyCrewScheduleMoveLocked,plannedDependencyRootsLocked} from './construction-crew-dispatch.js';
 import {createHash} from 'node:crypto';
 import {compareTradeBids,type TradeBid} from './construction-trade-bids.js';
 import {and,desc,eq,isNull,sql} from 'drizzle-orm';
@@ -125,6 +125,7 @@ const crewImpactType='construction_approved_crew_shift_receipt_v1';
 const crewImpactScope=(s:Scope,id:string)=>and(base(s),eq(items.itemType,crewImpactType),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'estimateId'=${s.estimateId}`,sql`${items.data}->>'approvalId'=${id}`);
 async function inspectApprovedCrewImpactLocked(tx:Tx,s:Scope,id:string,command:CrewImpactSelection){
     const {estimate}=await accepted(tx,s);
+    const [group]=await tx.select({id:items.id}).from(items).where(approvedMilestoneRows(s,id)).limit(1);if(group)throw blocked('This written approval already moved the native planned milestone group and internal target.');
     const [approval]=await tx.select().from(items).where(and(privateRows(s),eq(items.itemType,approvalType),eq(items.id,id))).limit(1);
     if(!approval)throw missing();
     const {reviewedComparison,comparisonSha256,scheduleDeltaDays,planId,planVersion}=approval.data;
@@ -765,4 +766,42 @@ export function writeTradeReceiving(s:Scope,id:string,c:ReceivingCommand){return
  const payload=JSON.stringify(fact),[saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:receivingType,title:'Internal physical receiving work',status:c.action,createdByUserId:s.actorId,data:{...scopes(s),commitmentId:id,requestId:c.requestId,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning({id:items.id});
  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:receivingType,entityId:saved.id,action:'permit_trade_receiving_'+c.action,metadata:{projectId:s.projectId,commitmentId:id}});
  return receivingView(s,id,await receivingContext(tx,s,id));
+});}
+
+// One explicit written approval may move the internal project target and a
+// wholly untouched downstream native dependency chain, all-or-none. Its
+// monetary delta was already recorded and is never applied a second time.
+const approvedMilestoneType='construction_approved_milestone_group_v1';
+const approvedMilestoneRows=(s:Scope,id:string)=>and(base(s),eq(items.itemType,approvedMilestoneType),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'estimateId'=${s.estimateId}`,sql`${items.data}->>'approvalId'=${id}`);
+type ApprovedMilestoneChoice={approvalVersion:number;milestoneId:string;milestoneVersion:number};
+type ApprovedMilestoneCommand=ApprovedMilestoneChoice&{requestId:string;targetRequestId:string;moveRequestId:string;expectedSha256:string;reason:string;confirmedBoth:true};
+async function approvedMilestoneSource(tx:Tx,s:Scope,id:string,version:number){
+ await receivingManager(tx,s);const turnover=await turnoverSource(tx,s,id),[crew]=await tx.select({id:items.id}).from(items).where(crewImpactScope(s,id)).limit(1),[group]=await tx.select({id:items.id}).from(items).where(approvedMilestoneRows(s,id)).limit(1);
+ if(!turnover.review||turnover.receipt||crew||group||turnover.review.approval.version!==version||!turnover.review.canApply)throw blocked('The written approval or either native schedule effect is no longer unused and current.');
+ const deltaDays=turnover.review.approval.scheduleDeltaDays;if(!Number.isInteger(deltaDays)||!deltaDays||Math.abs(deltaDays)>90)throw blocked('This dependency movement supports a nonzero written offset up to 90 days.');return {turnover:turnover.review,deltaDays};
+}
+export function listApprovedMilestoneCandidates(s:Scope,id:string,version:number){return db.transaction(async tx=>{await lock(tx,s);const b=await approvedMilestoneSource(tx,s,id,version);
+ try{return {projectId:s.projectId,estimateId:s.estimateId,approvalId:id,approvalVersion:version,deltaDays:b.deltaDays,candidates:await plannedDependencyRootsLocked(tx,{...s,manager:true})};}catch(e){if(e instanceof DispatchError)throw blocked(e.message);throw e;}
+});}
+async function approvedMilestoneReview(tx:Tx,s:Scope,id:string,c:ApprovedMilestoneChoice){const b=await approvedMilestoneSource(tx,s,id,c.approvalVersion);let move;
+ try{move=await inspectScheduleMove(tx,{...s,manager:true},{milestoneId:c.milestoneId,deltaDays:b.deltaDays});}catch(e){if(e instanceof DispatchError)throw blocked(e.message);throw e;}
+ if(move.moves[0]?.id!==c.milestoneId||move.moves[0]?.version!==c.milestoneVersion)throw blocked('The exact chosen root milestone changed.');
+ const withinTarget=move.moves.every(r=>r.nextDue&&r.nextDue<=b.turnover.newTargetDate);
+ const facts={projectId:s.projectId,estimateId:s.estimateId,approvalId:id,turnover:b.turnover,move,withinTarget,canApply:withinTarget&&!move.blockers.length};
+ return {...facts,sha256:digest(facts)};
+}
+export function previewApprovedMilestoneGroup(s:Scope,id:string,c:ApprovedMilestoneChoice){return db.transaction(async tx=>{await lock(tx,s);return approvedMilestoneReview(tx,s,id,c);});}
+function approvedMilestoneReceipt(row:Row,s:Scope,id:string,binding?:string){const p=row.data.payload;if(typeof p!=='string'||createHash('sha256').update(p).digest('hex')!==row.data.sha256||row.createdByUserId!==s.actorId||binding&&row.data.binding!==binding)throw missing();let r;try{r=JSON.parse(p);}catch{throw missing();}
+ if(r?.projectId!==s.projectId||r.estimateId!==s.estimateId||r.approvalId!==id||r.binding!==row.data.binding||r.costChanged!==false||r.authorityBooking!==false||!r.move?.id||!r.target?.id)throw missing();return {id:row.id,...r};}
+export function readApprovedMilestoneGroup(s:Scope,id:string){return db.transaction(async tx=>{await lock(tx,s);await receivingManager(tx,s);await accepted(tx,s);const rows=await tx.select().from(items).where(approvedMilestoneRows(s,id)).limit(2);if(rows.length!==1)throw missing();return {receipt:approvedMilestoneReceipt(rows[0],s,id)};});}
+export function applyApprovedMilestoneGroup(s:Scope,id:string,c:ApprovedMilestoneCommand){return db.transaction(async tx=>{await lock(tx,s);await receivingManager(tx,s);await accepted(tx,s);const binding=digest(c),prior=await tx.select().from(items).where(approvedMilestoneRows(s,id)).limit(2);
+ if(prior.length){if(prior.length!==1)throw missing();return {receipt:approvedMilestoneReceipt(prior[0],s,id,binding),replayed:true};}
+ if(!c.confirmedBoth||new Set([c.requestId,c.targetRequestId,c.moveRequestId]).size!==3)throw blocked('Confirm both actual native changes with distinct request identity.');
+ const review=await approvedMilestoneReview(tx,s,id,c);if(!review.canApply||review.sha256!==c.expectedSha256)throw blocked('The exact written approval or dependency group changed; no dates were moved.');
+ let move;try{move=await applyCrewScheduleMoveLocked(tx,{...s,manager:true},{requestId:c.moveRequestId,milestoneId:c.milestoneId,deltaDays:review.move.deltaDays,expectedSha256:review.move.sha256,reason:c.reason,confirmMove:true},binding);}catch(e){if(e instanceof DispatchError)throw blocked(e.message);throw e;}
+ const target=await applyApprovedTurnoverLocked(tx,s,id,{requestId:c.targetRequestId,expectedSha256:review.turnover.sha256,reason:c.reason,confirmApply:true},binding);
+ if(move.replayed||target.replayed)throw blocked('A prior native schedule receipt cannot be reused.');
+ const r={...scopes(s),approvalId:id,requestId:c.requestId,moveRequestId:c.moveRequestId,targetRequestId:c.targetRequestId,binding,expectedSha256:c.expectedSha256,reason:c.reason,move:move.receipt,target:target.receipt,costChanged:false,authorityBooking:false},payload=JSON.stringify(r);
+ const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:approvedMilestoneType,title:'Reviewed written target and planned dependency group movement',status:'recorded',createdByUserId:s.actorId,data:{...scopes(s),approvalId:id,binding,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning({id:items.id});
+ await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:approvedMilestoneType,entityId:saved.id,action:'permit_approved_milestone_group_applied',metadata:{projectId:s.projectId,approvalId:id,moved:review.move.moves.length}});return {receipt:{...r,id:saved.id},replayed:false};
 });}

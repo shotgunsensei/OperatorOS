@@ -54,7 +54,7 @@ export default function FoodTruckStock({tenant,station,onAvailabilityReview}:{te
   const [usage,setUsage]=useState<Awaited<ReturnType<typeof api.stockSaleUsage>>|null>(null);
   const [usageView,setUsageView]=useState<'all'|'exceptions'>('all');
   const [spotCountRequest,setSpotCountRequest]=useState(0);
-  const [prepCountRequest,setPrepCountRequest]=useState<{requestId:string;ingredient:FoodCountRunBasis}>();
+  const [prepCountRequest,setPrepCountRequest]=useState<{requestId:string;ingredients:FoodCountRunBasis[]}>();
   const [countDraft,setCountDraft]=useState(false);
   const [recountReceipt,setRecountReceipt]=useState('');
   const [kind,setKind]=useState<FoodStockMovementInput['kind']>('count');
@@ -116,17 +116,23 @@ export default function FoodTruckStock({tenant,station,onAvailabilityReview}:{te
     setStock(fresh);setHistory(null);
     setSpotCountRequest(request=>request+1);
   });
-  const openPrepCount=(item:FoodPrepIngredientPlan['ingredients'][number])=>void run(async()=>{
-    if(disabled||countDraft||pending||getActiveTenantId()!==tenant||!navigator.onLine)return;
-    const [review,page]=await Promise.all([api.stockThresholdReview(tenant,station,item.ingredientId),api.stockIngredients(tenant,station)]);
-    const row=review.ingredient;
-    if(getActiveTenantId()!==tenant||review.stationId!==station||row.id!==item.ingredientId||row.name!==item.name||row.unit!==item.unit||
-      !Number.isSafeInteger(row.revision)||row.revision<0)throw Error('Could not verify the exact prep ingredient. Recalculate the plan.');
-    const current=page.ingredients.find(i=>i.id===row.id);
-    if(current&&(current.revision!==row.revision||current.name!==row.name||current.unit!==row.unit))throw Error('Ingredient changed during review. Recalculate the plan.');
-    setStock({...page,ingredients:current?page.ingredients:[row,...page.ingredients]});setHistory(null);
-    setPrepCountRequest({requestId:crypto.randomUUID(),ingredient:{id:row.id,name:row.name,unit:row.unit,revision:row.revision}});
-    setNotice('Current ingredient selected for physical recount. No stock changed. Recalculate prep needs after recording the actual measurement.');
+  const openPrepCount=(items:FoodPrepIngredientPlan['ingredients'])=>void run(async()=>{
+    if(disabled||countDraft||pending||getActiveTenantId()!==tenant||!navigator.onLine||!items.length||items.length>12||
+      new Set(items.map(item=>item.ingredientId)).size!==items.length)return;
+    const [reviews,page]=await Promise.all([Promise.all(items.map(item=>api.stockThresholdReview(tenant,station,item.ingredientId))),api.stockIngredients(tenant,station)]);
+    if(getActiveTenantId()!==tenant||!navigator.onLine)throw Error('Organization changed during count review.');
+    const rows=reviews.map((review,index)=>{
+      const item=items[index],row=review.ingredient;
+      if(review.stationId!==station||row.id!==item.ingredientId||row.name!==item.name||row.unit!==item.unit||
+        !Number.isSafeInteger(row.revision)||row.revision<0)throw Error('Could not verify every selected prep ingredient. Recalculate the plan.');
+      const current=page.ingredients.find(i=>i.id===row.id);
+      if(current&&(current.revision!==row.revision||current.name!==row.name||current.unit!==row.unit))throw Error('Ingredient changed during review. Recalculate the plan.');
+      return row;
+    });
+    setStock({...page,ingredients:[...rows.filter(row=>!page.ingredients.some(i=>i.id===row.id)),...page.ingredients]});setHistory(null);
+    setPrepCountRequest({requestId:crypto.randomUUID(),ingredients:rows.map(row=>({id:row.id,name:row.name,unit:row.unit,revision:row.revision}))});
+    setNotice(rows.length===1?'Current ingredient selected for physical recount. No stock changed. Recalculate prep needs after recording the actual measurement.':
+      rows.length+' current ingredients selected for physical recount. No stock changed. Recalculate prep needs after recording actual measurements.');
   });
   const loadWaste=()=>void run(async()=>{
     setWaste(null);

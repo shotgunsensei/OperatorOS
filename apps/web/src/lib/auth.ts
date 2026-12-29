@@ -3738,7 +3738,7 @@ export type FoodNativePosAdjustmentInput={basis:string;direction:'add'|'remove';
 export type FoodNativePosAdjustment=Omit<FoodNativePosAdjustmentInput,'confirmed'>&{id:string;capId:string;stationId:string;stopId:string;menuId:string;itemId:string;revision:number;previousId:string|null;before:number;after:number;used:number;actorId:string;recordedAt:string};
 export type FoodNativePosReconciliation={cap:FoodNativePosCap;basis:string;effective:number;used:number;remaining:number;events:FoodNativePosAdjustment[];adjustmentEnabled:boolean};
 export type FoodNativePosCapDesk={menuId:string;planRevision:number;windowStart:string;windowEnd:string;stopId:string;stationId:string;activationEnabled:boolean;items:{id:string;name:string}[];caps:FoodNativePosCap[]};
-export type FoodPickupAllocationAction={revision:number;orderVersion:number}&
+export type FoodPickupAllocationAction={revision:number;orderVersion:number;expectedActorId?:string}&
   ({action:'allocate';planRevision:number;slotStart:string}|{action:'release'});
 export type FoodPickupAllocation={revision:number;planRevision:number;action:'allocate'|'release';localStart:string;
   slotStart:string;slotEnd:string;recordedAt:string};
@@ -3881,6 +3881,8 @@ export const foodRegisterApi = {
   approveCateringQuote:(tenant:string,id:string,input:FoodCateringApproval&{expectedActorId?:string})=>foodRegisterFetch<NonNullable<FoodCateringCase['quote']>>(tenant,cateringPath(id)+'/approval','PUT',input),
   pickupAllocations:(tenant:string,stop:string,station:string)=>
     foodRegisterFetch<FoodPickupAllocationDesk>(tenant,pickupCapacityPath(stop,station)+'/allocations'),
+  pickupAllocationCommand:(tenant:string,stop:string,station:string,drawer:string,ticket:string,command:string)=>
+    foodRegisterFetch<{tenantId:string;stopId:string;stationId:string;drawerId:string;orderId:string;operationId:string;actorId:string;state:'recorded'|'not_recorded';input:FoodPickupAllocationAction|null;value:FoodPickupAllocation|null}>(tenant,pickupCapacityPath(stop,station)+'/allocations/'+encodeURIComponent(drawer)+'/'+encodeURIComponent(ticket)+'/'+encodeURIComponent(command)),
   recordPickupAllocation:(tenant:string,stop:string,station:string,drawer:string,ticket:string,command:string,input:FoodPickupAllocationAction)=>
     foodRegisterFetch<FoodPickupAllocation>(tenant,pickupCapacityPath(stop,station)+'/allocations/'+encodeURIComponent(drawer)+'/'+
       encodeURIComponent(ticket)+'/'+encodeURIComponent(command),'PUT',input),

@@ -4,7 +4,7 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {activateNativePosCap,readNativePosCaps,nativePosCapInput,nativePosCapsEnabled,NativePosCapError,readNativePosCapAdjustment,adjustNativePosCap,nativePosCapAdjustmentInput,activateNativePosCapBatch,adjustNativePosCapBatch,nativePosCapBatchInput,nativePosAdjustmentBatchInput} from '../lib/industry/food-native-pos-cap.js';
-import {cancelReservedPickup,pickupCancellationInput,createPickupPreorder,pickupPreorderInput,PickupAllocationError,pickupAllocationInput,readPickupAllocations,recordPickupAllocation,recordPickupAllocationBatch,pickupAllocationBatchInput} from '../lib/industry/food-pickup-allocation.js';
+import {cancelReservedPickup,pickupCancellationInput,createPickupPreorder,pickupPreorderInput,PickupAllocationError,pickupAllocationInput,readPickupAllocations,readPickupAllocationCommand,recordPickupAllocation,recordPickupAllocationBatch,pickupAllocationBatchInput} from '../lib/industry/food-pickup-allocation.js';
 import {readStopStockReplan,readStopStockDesk,listStopStockCaps,reviewStopStockCap,writeStopStockClaim,StopStockCapError,stopStockCapInput,stopStockClaimInput,verifyFoodStopStockCap} from '../lib/industry/food-stop-stock-cap.js';
 import {readUpcomingStopMenus,upcomingStopMenuWindow} from '../lib/industry/food-upcoming-stop-menus.js';
 import {readPickupMenuBoard,readPickupMenuPreview} from '../lib/industry/food-pickup-menu-board.js';
@@ -185,6 +185,13 @@ export async function registerFoodPickupCapacityRoutes(app:FastifyInstance){
     const s=scope(request,p.data.stopId,p.data.stationId);
     if(!s)return fail(request,reply,new PickupAllocationError('PICKUP_ALLOCATION_NOT_FOUND'));
     try{return await readPickupAllocations(s);}catch(e){return fail(request,reply,e);}
+  });
+  app.get(root+'/allocations/:drawerId/:orderId/:commandId',write,async(request,reply)=>{
+    const p=allocation.safeParse(request.params);
+    if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=scope(request,p.data.stopId,p.data.stationId);
+    if(!s)return fail(request,reply,new PickupAllocationError('PICKUP_ALLOCATION_NOT_FOUND'));
+    try{return await readPickupAllocationCommand(s,p.data.drawerId,p.data.orderId,p.data.commandId);}catch(e){return fail(request,reply,e);}
   });
   app.put(root+'/allocations/:drawerId/:orderId/:commandId',write,async(request,reply)=>{
     const p=allocation.safeParse(request.params),body=pickupAllocationInput.safeParse(request.body);

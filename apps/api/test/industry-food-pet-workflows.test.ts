@@ -219,6 +219,17 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     const withinHours=check(await post(pet,linked('2027-06-07','09:00')),201);
     check(await patch(pet,withinHours,{data:{startTime:'16:30'}}),409); // 45-minute visit extends past closing.
     check(await patch(pet,withinHours,{status:'cancelled'}),200);
+    const searchPath=endpoint(pet)+'/find-visit-slot',searchSource={householdId:house.id,householdVersion:house.version,petId:foreignPet.id,petVersion:foreignPet.version,roomId:null,roomVersion:null,serviceType:'training',date:'2027-06-07',duration:45,title:'Synthetic appointment search',location:'Studio',instruction:'',timeZone:'UTC'};
+    const searchWorker={qualificationId:workerPass.id,qualificationVersion:workerPass.version};
+    const searchInput={...searchSource,workers:[searchWorker],times:['09:00','18:00']};
+    const search=(payload:typeof searchInput,u=owner)=>app.inject({method:'POST',url:searchPath+'/preview',headers:headers(u),payload});
+    check(await search(searchInput,staff),404);const options=check(await search(searchInput),200).options;assert.equal(options.length,1);assert.equal(options[0].startTime,'09:00');
+    const selectCommand={...searchSource,selection:{...searchWorker,startTime:'09:00'},reviewDigest:options[0].reviewDigest,commandId:'e7b8285d-d720-49ce-b491-363c6d37d59d',confirmed:true};
+    const selectFound=(payload:typeof selectCommand,u=owner)=>app.inject({method:'POST',url:searchPath,headers:headers(u),payload});
+    const raced=check(await post(pet,linked('2027-06-07','09:00')),201);check(await selectFound(selectCommand),409);check(await patch(pet,raced,{status:'cancelled'}),200);
+    const found=check(await selectFound(selectCommand),200).receipt;assert.equal(check(await selectFound(selectCommand),200).receipt.visitId,found.visitId);check(await selectFound({...selectCommand,selection:{...searchWorker,startTime:'18:00'}}),409);
+    const bookedViaSearch=check(await list(pet),200).records.find((r:{id:string})=>r.id===found.visitId);assert.equal(bookedViaSearch.status,'booked');assert.equal(bookedViaSearch.data.startTime,'09:00');assert.equal(bookedViaSearch.data.packageId,null);check(await patch(pet,bookedViaSearch,{status:'cancelled'}),200);
+
     check(await patch(pet,workerHours,{status:'released',data:{opens:'07:00'}}),409);
     check(await patch(pet,workerHours,{status:'released'}),200);
     const ordinaryAfterRelease=check(await post(pet,linked('2027-06-07','18:00')),201);

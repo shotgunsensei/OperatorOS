@@ -28,7 +28,7 @@ const routing=z.object({revision,investigatorId:uuid,reviewerId:uuid}).strict();
 const evidence=z.object({revision:revision.optional(),kind:z.enum(['observation','cure_check','appeal_record']),
   sourceRef:z.string().trim().min(4).max(100).regex(/^[A-Za-z0-9_. -]+$/),notes:z.string().trim().min(5).max(600)}).strict();
 const resolution=z.object({revision,digest:z.string().regex(/^[a-f0-9]{64}$/),outcome:z.enum(['cure_recorded','insufficient_evidence']),
-  reason:z.string().trim().min(5).max(600),internalOnlyConfirmed:z.literal(true)}).strict();
+  reason:z.string().trim().min(5).max(600),internalOnlyConfirmed:z.literal(true),reviewedMaintenanceDigest:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
 const reinspection=z.object({revision,digest:z.string().regex(/^[a-f0-9]{64}$/),resolutionHash:z.string().regex(/^[a-f0-9]{64}$/),
   dueOn:dateOnly(),plan:z.string().trim().min(10).max(1500),routing:z.object({investigatorId:uuid,reviewerId:uuid}).strict().optional(),confirmed:z.literal(true)}).strict();
 function actor(request:FastifyRequest):PropertyActor{
@@ -77,6 +77,14 @@ export function registerPropertyIssueCureRoutes(app:FastifyInstance,service=prop
     try{
       empty.parse(request.query);const result=await service.open(actor(request),issuePath.parse(request.params).issueId,open.parse(request.body));
       return reply.code(result.created?201:200).send(result.issue);
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:issueId/accepted-maintenance-check',write,async(request,reply)=>{
+    try{empty.parse(request.query);const input=z.object({revision,issueDigest:z.string().regex(/^[a-f0-9]{64}$/),workId:uuid,workVersion:z.number().int().positive(),
+      workDigest:z.string().regex(/^[a-f0-9]{64}$/),evidenceId:uuid,notes:z.string().trim().min(5).max(600),performedConfirmed:z.literal(true)}).strict().parse(request.body);
+      const {performedConfirmed:_confirmed,...command}=input;
+      const result=await service.recordMaintenanceCheck(actor(request),issuePath.parse(request.params).issueId,command);
+      return reply.code(result.created?201:200).send({issue:result.issue,evidence:result.evidence,link:result.link});
     }catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:issueId/create-maintenance',write,async(request,reply)=>{
@@ -171,7 +179,7 @@ export function registerPropertyIssueCureRoutes(app:FastifyInstance,service=prop
   app.put(base+'/:issueId/resolve',write,async(request,reply)=>{
     try{
       empty.parse(request.query);const {issueId}=issuePath.parse(request.params),r=resolution.parse(request.body);
-      return await service.resolve(actor(request),issueId,r.revision,r.digest,r.outcome,r.reason);
+      return await service.resolve(actor(request),issueId,r.revision,r.digest,r.outcome,r.reason,r.reviewedMaintenanceDigest);
     }catch(error){return sendError(reply,request,error);}
   });
 }

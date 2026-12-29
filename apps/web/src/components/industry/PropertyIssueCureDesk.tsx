@@ -3,6 +3,7 @@ import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import PropertyIssueMaintenance from './PropertyIssueMaintenance';
+import PropertyIssueMaintenanceCheck from './PropertyIssueMaintenanceCheck';
 const root='/api/modules/hoa-property-management/issue-cure';
 const card={...cardStyle,display:'grid',gap:space.sm,padding:space.md,minWidth:0} as const;
 const field={display:'grid',gap:4,minWidth:0} as const;
@@ -16,12 +17,13 @@ type Row={id:string;unitId:string|null;title:string;dueOn:string;revision:number
 type TimelineBasis={unitId:Row['unitId'];revision?:number};
 type AppealDisposition={issueId:string;unitId:string;revision:number;appealEvidenceId:string;appealEvidenceDigest:string;reviewDigest:string;
   resolutionHash:string;outcome:'cure_recorded'|'insufficient_evidence'};
-type AppealCommand={revision:number;digest:string;appealEvidenceId:string;outcome:AppealDisposition['outcome'];reason:string;internalOnlyConfirmed:true};
+type AppealCommand={revision:number;digest:string;appealEvidenceId:string;outcome:AppealDisposition['outcome'];reason:string;internalOnlyConfirmed:true;reviewedMaintenanceDigest?:string};
 type InvestigatorReplacement={issueId:string;unitId:string;oldInvestigatorId:string;newInvestigatorId:string;reviewerId:string;fromRevision:number;revision:number;reason:string;sourceDigest?:string};
 type ReviewerReplacement={issueId:string;unitId:string;oldReviewerId:string;newReviewerId:string;investigatorId:string;fromRevision:number;revision:number;reason:string;sourceDigest?:string};
 type FollowRound={entries:{issueId:string;unitId:string;revision:number;digest:string;oldDueOn:string;newDueOn:string;reason:string;internalOnlyConfirmed:true}[]};
 type FollowUp={issueId:string;unitId:string;fromRevision:number;revision:number;oldDueOn:string;newDueOn:string;sourceDigest:string;reason:string};
-type Detail={current:Row;canCreateMaintenance?:true;maintenance?:{workId:string;status:string};canCorrectInitialDraft?:true;canRescheduleFollowUp?:true;followUpHistory?:FollowUp[];canFieldRound?:true;canRoute:boolean;canAdd:boolean;canResolve:boolean;canRecuse?:true;canReplaceInvestigator?:true;canReplaceReviewer?:true;reviewerReplacements?:ReviewerReplacement[];investigatorReplacements?:InvestigatorReplacement[];recusals?:{reviewerId:string;reason:string;returnedRevision:number}[];appealDisposition?:AppealDisposition;
+type LinkedReview={workId:string;workVersion:number;evidenceId:string;reviewDigest:string}|{unavailable:true};
+type Detail={current:Row;linkedMaintenanceReview?:LinkedReview;maintenanceCheckBasis?:{workId:string;workVersion:number;workDigest:string};maintenanceCheckRecorded?:{evidenceId:string;workId:string;workVersion:number};canCreateMaintenance?:true;maintenance?:{workId:string;status:string};canCorrectInitialDraft?:true;canRescheduleFollowUp?:true;followUpHistory?:FollowUp[];canFieldRound?:true;canRoute:boolean;canAdd:boolean;canResolve:boolean;canRecuse?:true;canReplaceInvestigator?:true;canReplaceReviewer?:true;reviewerReplacements?:ReviewerReplacement[];investigatorReplacements?:InvestigatorReplacement[];recusals?:{reviewerId:string;reason:string;returnedRevision:number}[];appealDisposition?:AppealDisposition;
   reinspection?:{canOpen:boolean;earliestDue:string;successor:{id:string;dueOn:string}|null};
   predecessor?:{id:string;resolutionHash:string}};
 type FieldEntry={issueId:string;unitId:string;revision:number;digest:string;evidenceId:string;kind:'observation'|'cure_check';sourceRef:string;notes:string};
@@ -55,6 +57,14 @@ async function request<T>(tenantId:string,path:string,signal:AbortSignal,body?:u
 }
 
 /** Mount only after server-side admission of a current, unfenced HOA manager. */
+function LinkedMaintenanceReview({basis,disabled}:{basis:LinkedReview;disabled:boolean}){
+  if('unavailable' in basis)return <p role="status">Linked accepted work could not be verified for this independent reviewer. Insufficient evidence remains available; cure cannot be recorded on this source.</p>;
+  return <fieldset style={field}><legend>Review linked accepted maintenance and actual field check</legend>
+    <p style={wrap}>Native work reference: {basis.workId} · Accepted version {basis.workVersion}. Field check reference: {basis.evidenceId}.</p>
+    <p>Open the exact work in the maintenance board and review the performed field-check observation in this issue. The work acceptance alone does not establish cure.</p>
+    <label><input key={basis.reviewDigest} name="linkedWorkReviewed" type="checkbox" disabled={disabled}/> I independently reviewed this exact accepted work and field check for any internal cure finding.</label>
+  </fieldset>;
+}
 export default function PropertyIssueCureDesk({tenantId}:{tenantId:string}){
   return <Desk tenantId={tenantId} key={tenantId}/>;
 }
@@ -287,6 +297,14 @@ function Desk({tenantId}:{tenantId:string}){
     save({id,path:ref(id),kind:'open',body:{unitId,title:String(data.get('title')??'').trim(),summary:String(data.get('summary')??'').trim(),
       dueOn:String(data.get('due')??''),representation}});
   }
+  function linkedReviewDigest(data:FormData,outcome:string){
+    const link=details?.linkedMaintenanceReview;
+    if(outcome!=='cure_recorded'||!link)return undefined;
+    if(!('reviewDigest' in link)||data.get('linkedWorkReviewed')!=='on'){
+      setError('Review the exact linked accepted work and field check before recording cure.');return null;
+    }
+    return link.reviewDigest;
+  }
   function command(event:FormEvent<HTMLFormElement>,kind:'route'|'evidence'|'resolve'){
     event.preventDefault();if(!current||pending.current)return;
     const data=new FormData(event.currentTarget),value=(key:string)=>String(data.get(key)??'').trim();
@@ -300,8 +318,9 @@ function Desk({tenantId}:{tenantId:string}){
         evidenceReceipt:{id,kind:evidenceKind,sourceRef:body.sourceRef,notes:body.notes,basisRevision:current.revision}});
       return;
     }
+    const linkedDigest=kind==='resolve'?linkedReviewDigest(data,value('outcome')):undefined;if(linkedDigest===null)return;
     const body=kind==='route'?{revision:current.revision,investigatorId:current.investigatorId??value('investigator'),reviewerId:value('reviewer')}:
-      {revision:current.revision,digest:current.digest,outcome:value('outcome'),reason:value('reason'),internalOnlyConfirmed:true};
+      {revision:current.revision,digest:current.digest,outcome:value('outcome'),reason:value('reason'),internalOnlyConfirmed:true,...(linkedDigest?{reviewedMaintenanceDigest:linkedDigest}:{})};
     save({id:current.id,path:ref(current.id)+'/'+kind,kind,body});
   }
   function correctInitialDraft(event:FormEvent<HTMLFormElement>){
@@ -346,8 +365,9 @@ function Desk({tenantId}:{tenantId:string}){
     const data=new FormData(event.currentTarget),selected=String(data.get('appeal')??''),outcome=String(data.get('outcome')??'');
     if(data.get('confirm')!=='on'||!current.evidence?.some(e=>e.id===selected&&e.kind==='appeal_record')||
       !(outcome==='cure_recorded'||outcome==='insufficient_evidence'))return;
+    const linkedDigest=linkedReviewDigest(data,outcome);if(linkedDigest===null)return;
     const body:AppealCommand={revision:current.revision,digest:current.digest,appealEvidenceId:selected,outcome,
-      reason:String(data.get('reason')??'').trim(),internalOnlyConfirmed:true};
+      reason:String(data.get('reason')??'').trim(),internalOnlyConfirmed:true,...(linkedDigest?{reviewedMaintenanceDigest:linkedDigest}:{})};
     save({id:current.id,expectedUnitId:current.unitId,path:ref(current.id)+'/appeal-disposition',kind:'appeal',body,appealCommand:body});
   }
   return <section style={card} aria-label="Private issue and cure reviews">
@@ -451,6 +471,10 @@ function Desk({tenantId}:{tenantId:string}){
       {current.summary&&<p style={wrap}>{current.summary}</p>}
       {current.ownerReceiptId&&<p style={wrap}>Verified owner designation as of {current.representedOn}: {current.ownerReceiptId}</p>}
       {details.maintenance&&<p style={wrap}>Linked operational maintenance reference: {details.maintenance.workId} · Current work status: {details.maintenance.status}. This is not an independent issue disposition.</p>}
+      {details.maintenanceCheckRecorded&&<p style={wrap}>Performed field check recorded against accepted work version {details.maintenanceCheckRecorded.workVersion}. Independent issue review remains separate.</p>}
+      {details.maintenanceCheckBasis&&current.unitId&&current.digest&&<PropertyIssueMaintenanceCheck key={current.id+':'+current.revision} tenantId={tenantId}
+        issue={{id:current.id,unitId:current.unitId,revision:current.revision,digest:current.digest}} basis={details.maintenanceCheckBasis} disabled={locked}
+        onChanged={()=>choose(current.id,current)}/>}
       {details.canCreateMaintenance&&current.unitId&&current.digest&&<PropertyIssueMaintenance key={current.id+':'+current.revision} tenantId={tenantId}
         issue={{id:current.id,unitId:current.unitId,revision:current.revision,digest:current.digest}} disabled={locked}
         onSaved={()=>choose(current.id,current)}/>}
@@ -509,11 +533,12 @@ function Desk({tenantId}:{tenantId:string}){
         <small>Use an internal reference, not a URL or upload. Entries cannot be overwritten.</small>
         <button style={buttonStyles.secondary} disabled={locked}>Record evidence reference</button>
       </form>}
-      {details.canResolve&&current.unitId&&current.digest&&current.evidence?.length&&!current.evidence.some(e=>e.kind==='appeal_record')&&<button type="button" style={buttonStyles.secondary} disabled={locked||(!reviewSelection.some(r=>r.id===current.id)&&reviewSelection.length>=8)} onClick={()=>setReviewSelection(prev=>prev.some(r=>r.id===current.id)?prev.filter(r=>r.id!==current.id):[...prev,current])}>{reviewSelection.some(r=>r.id===current.id)?'Remove exact issue from review round':'Add exact issue to independent review round'}</button>}
+      {details.canResolve&&!details.linkedMaintenanceReview&&current.unitId&&current.digest&&current.evidence?.length&&!current.evidence.some(e=>e.kind==='appeal_record')&&<button type="button" style={buttonStyles.secondary} disabled={locked||(!reviewSelection.some(r=>r.id===current.id)&&reviewSelection.length>=8)} onClick={()=>setReviewSelection(prev=>prev.some(r=>r.id===current.id)?prev.filter(r=>r.id!==current.id):[...prev,current])}>{reviewSelection.some(r=>r.id===current.id)?'Remove exact issue from review round':'Add exact issue to independent review round'}</button>}
       {details.canResolve&&<form style={field} onSubmit={e=>command(e,'resolve')}>
+        {details.linkedMaintenanceReview&&<LinkedMaintenanceReview basis={details.linkedMaintenanceReview} disabled={locked}/>}
         <label style={field}>Internal resolution<select name="outcome" defaultValue="" required disabled={locked}>
           <option value="">Select a review finding</option>
-          {!!current.evidence?.some(entry=>entry.kind==='cure_check')&&<option value="cure_recorded">Cure documented internally</option>}
+          {(!details.linkedMaintenanceReview||'reviewDigest' in details.linkedMaintenanceReview)&&!!current.evidence?.some(entry=>entry.kind==='cure_check')&&<option value="cure_recorded">Cure documented internally</option>}
           <option value="insufficient_evidence">Insufficient evidence</option>
         </select></label>
         <label style={field}>Resolution reason<textarea name="reason" rows={4} required minLength={5} maxLength={600} disabled={locked}/></label>
@@ -524,12 +549,13 @@ function Desk({tenantId}:{tenantId:string}){
       {details.canResolve&&current.evidence?.some(e=>e.kind==='appeal_record')&&<form style={field} onSubmit={disposeAppeal}
         aria-label="Independent internal appeal disposition">
         <h4>Disposition of recorded appeal evidence</h4>
+        {details.linkedMaintenanceReview&&<LinkedMaintenanceReview basis={details.linkedMaintenanceReview} disabled={locked}/>}
         <p>Choose the exact recorded appeal; review all issue evidence before recording the existing internal cure or insufficient-evidence outcome. This is not a legal hearing ruling or authorization to enforce.</p>
         <label style={field}>Recorded appeal evidence<select name="appeal" required defaultValue="" disabled={locked}>
           <option value="">Choose the existing appeal record</option>{current.evidence.filter(e=>e.kind==='appeal_record').map(e=><option key={e.id} value={e.id}>{e.sourceRef} · Entry {e.order}</option>)}</select></label>
         <label style={field}>Internal appeal disposition<select name="outcome" required defaultValue="" disabled={locked}>
           <option value="">Select an internal outcome</option>
-          {current.evidence.some(e=>e.kind==='cure_check')&&<option value="cure_recorded">Cure documented internally</option>}
+          {(!details.linkedMaintenanceReview||'reviewDigest' in details.linkedMaintenanceReview)&&current.evidence.some(e=>e.kind==='cure_check')&&<option value="cure_recorded">Cure documented internally</option>}
           <option value="insufficient_evidence">Insufficient evidence</option>
         </select></label>
         <label style={field}>Independent disposition reason<textarea name="reason" rows={3} minLength={5} maxLength={600} required disabled={locked}/></label>

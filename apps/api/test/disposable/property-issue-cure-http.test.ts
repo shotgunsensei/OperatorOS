@@ -439,6 +439,68 @@ test('HOA insufficient evidence leads to one exact new internal reinspection and
     assert.deepEqual(operationalAfter.current,observedOperational.current);assert.deepEqual(operationalAfter.maintenance,{workId:nativeOrderId,status:'reported'});
     assert.equal((await call('GET',operationalIssue,reviewer)).json().maintenance,undefined);
     assert.equal((await call('PUT',operationalPath,manager,{...operationalCommand,description:'Different operational scope.'})).statusCode,409);
+    const postRepairPath=operationalIssue+'/accepted-maintenance-check';
+    const initialPostRepair={revision:operationalAfter.current.revision,issueDigest:operationalAfter.current.digest,workId:nativeOrderId,workVersion:1,
+      workDigest:'a'.repeat(64),evidenceId:randomUUID(),notes:'Personally checked the mounting brackets after the actual repair.',performedConfirmed:true};
+    assert.equal((await call('PUT',postRepairPath,manager,initialPostRepair)).statusCode,409);
+    let nativeVersion=1;
+    for(const [status,data,who] of [
+      ['assigned',{assignee:'Synthetic maintenance worker'},alternate],
+      ['scheduled',{scheduledDate:'2026-12-30'},alternate],
+      ['awaiting_acceptance',{resolution:'Synthetic work completed and ready for independent verification.'},alternate],
+      ['accepted',{reviewNote:'Separate manager reviewed the actual synthetic repair.'},replacement],
+    ] as const){
+      const changed=await api.inject({method:'PATCH',url:'/v1/modules/'+slug+'/industry-operations/'+nativeOrderId,headers:signed(who),
+        payload:{expectedVersion:nativeVersion,status,data}});assert.equal(changed.statusCode,200,changed.body);nativeVersion=changed.json().version;
+    }
+    const acceptedOperational=(await call('GET',operationalIssue,manager)).json();
+    assert.equal(acceptedOperational.maintenanceCheckBasis.workVersion,nativeVersion);
+    assert.equal((await call('GET',operationalIssue,reviewer)).json().maintenanceCheckBasis,undefined);
+    const observedRepair={...initialPostRepair,...acceptedOperational.maintenanceCheckBasis};
+    assert.equal((await call('PUT',postRepairPath,reviewer,observedRepair)).statusCode,404);
+    assert.equal((await call('PUT',postRepairPath,manager,{...observedRepair,workDigest:'f'.repeat(64)})).statusCode,409);
+    const checkPair=await Promise.all([1,2].map(()=>call('PUT',postRepairPath,manager,observedRepair)));
+    assert.deepEqual(checkPair.map(r=>r.statusCode).sort(),[200,201],checkPair.map(r=>r.body).join(' '));assert.deepEqual(checkPair[0].json(),checkPair[1].json());
+    assert.equal(checkPair[0].json().evidence.kind,'cure_check');assert.equal(checkPair[0].json().evidence.notes,observedRepair.notes);
+    assert.equal(checkPair[0].json().issue.status,'routed');
+    assert.equal((await call('PUT',postRepairPath,manager,{...observedRepair,notes:'Different actual observation.'})).statusCode,409);
+    const afterWorkCheck=(await call('GET',operationalIssue,reviewer)).json();
+    assert.equal(afterWorkCheck.current.outcome,null);assert.equal(afterWorkCheck.current.evidence.length,2);assert.equal(afterWorkCheck.canResolve,true);
+    assert.equal(afterWorkCheck.maintenanceCheckRecorded,undefined);
+    const workUnchanged=await databasePool.query<{status:string;version:number}>(`SELECT status,version FROM module_workflow_items WHERE tenant_id=$1 AND id=$2`,[tenant,nativeOrderId]);
+    assert.deepEqual(workUnchanged.rows[0],{status:'accepted',version:nativeVersion});
+    const linkedBasis=afterWorkCheck.linkedMaintenanceReview;
+    assert.equal(linkedBasis.workId,nativeOrderId);assert.equal(linkedBasis.evidenceId,observedRepair.evidenceId);
+    assert.equal(linkedBasis.workVersion,nativeVersion);
+    assert.doesNotMatch(JSON.stringify(linkedBasis),/Synthetic work completed|Separate manager reviewed|submittedBy|acceptedBy/);
+    const linkedCure={revision:afterWorkCheck.current.revision,digest:afterWorkCheck.current.digest,outcome:'cure_recorded',reason:'Independently reviewed the actual linked field check.',internalOnlyConfirmed:true};
+    assert.equal((await call('PUT',operationalIssue+'/resolve',reviewer,linkedCure)).statusCode,409);
+    assert.equal((await call('PUT',operationalIssue+'/resolve',reviewer,{...linkedCure,reviewedMaintenanceDigest:'e'.repeat(64)})).statusCode,409);
+    const anotherReview='/'+randomUUID();
+    assert.equal((await call('PUT',anotherReview,manager,body)).statusCode,201);
+    assert.equal((await call('PUT',anotherReview+'/route',manager,route)).statusCode,200);
+    assert.equal((await call('PUT',anotherReview+'/evidence/'+randomUUID(),alternate,evidence)).statusCode,201);
+    const anotherBasis=(await call('GET',anotherReview,reviewer)).json().current;
+    const linkedRound={eachIndependentlyReviewed:true,entries:[
+      {issueId:operationalIssue.slice(1),unitId:unit.id,revision:linkedCure.revision,digest:linkedCure.digest,outcome:linkedCure.outcome,reason:linkedCure.reason},
+      {issueId:anotherReview.slice(1),unitId:unit.id,revision:anotherBasis.revision,digest:anotherBasis.digest,outcome:'insufficient_evidence',reason:'Separate synthetic finding requires more evidence.'}]};
+    assert.equal((await call('PUT','/independent-review-round',reviewer,linkedRound)).statusCode,409);
+    assert.equal((await call('GET',anotherReview,reviewer)).json().current.outcome,null);
+    const linkedAppealId=randomUUID();
+    assert.equal((await call('PUT',operationalIssue+'/evidence/'+linkedAppealId,alternate,{kind:'appeal_record',sourceRef:'SYNTHETIC-FOLLOWUP',notes:'Retained synthetic private appeal evidence.'})).statusCode,201);
+    const linkedAppealBasis=(await call('GET',operationalIssue,reviewer)).json();
+    const linkedAppeal={...linkedCure,revision:linkedAppealBasis.current.revision,digest:linkedAppealBasis.current.digest,appealEvidenceId:linkedAppealId};
+    assert.equal((await call('PUT',operationalIssue+'/appeal-disposition',reviewer,linkedAppeal)).statusCode,409);
+    assert.equal((await call('PUT',operationalIssue+'/appeal-disposition',reviewer,{...linkedAppeal,reviewedMaintenanceDigest:linkedBasis.reviewDigest})).statusCode,409);
+    const linkedReviewCommand={...linkedAppeal,reviewedMaintenanceDigest:linkedAppealBasis.linkedMaintenanceReview.reviewDigest};
+    const independentLinked=await call('PUT',operationalIssue+'/appeal-disposition',reviewer,linkedReviewCommand);
+    assert.equal(independentLinked.statusCode,200,independentLinked.body);
+    assert.equal(independentLinked.json().issue.outcome,'cure_recorded');
+    assert.deepEqual((await call('PUT',operationalIssue+'/appeal-disposition',reviewer,linkedReviewCommand)).json(),independentLinked.json());
+    const linkedWitness=await databasePool.query<{created_by_user_id:string;data:Record<string,string>}>(`SELECT created_by_user_id,data FROM module_workflow_items WHERE tenant_id=$1 AND item_type='private_hoa_issue_maintenance_review_v1' AND data->>'issueId'=$2`,[tenant,operationalIssue.slice(1)]);
+    assert.equal(linkedWitness.rows.length,1);assert.equal(linkedWitness.rows[0].created_by_user_id,reviewer.id);
+    assert.equal(linkedWitness.rows[0].data.reviewDigest,linkedReviewCommand.reviewedMaintenanceDigest);
+
     await databasePool.query("UPDATE module_workflow_items SET status='archived' WHERE tenant_id=$1 AND id=$2",[tenant,unit.id]);
     assert.equal((await call('PUT',command,manager,plan)).statusCode,404);
     const inactive=(await call('GET',active,alternate)).json();

@@ -590,7 +590,7 @@ export async function recordCrewDependency(s:Scope,input:DependencyCommand){
 const scheduleMoveType='construction_crew_dependency_schedule_move_v1';
 type ScheduleMove={milestoneId:string;deltaDays:number};
 const scheduleMoveScope=(s:Scope)=>and(matchTenant(s),eq(items.itemType,scheduleMoveType),sql`${items.data}->>'projectId'=${s.projectId}`);
-async function inspectScheduleMove(tx:Tx,s:Scope,c:ScheduleMove){
+export async function inspectScheduleMove(tx:Tx,s:Scope,c:ScheduleMove){
   await checkProject(tx,s);
   const graph=await dependencyGraph(tx,s),root=await nativeMilestone(tx,s,c.milestoneId);
   if(!root)throw missing();
@@ -650,10 +650,13 @@ export async function listCrewScheduleMoves(s:Scope){
     if(rows.length>50)throw blocked('This job exceeds the supported schedule receipt history.');return {receipts:rows.map(scheduleMoveReceipt)};
   });
 }
-export async function applyCrewScheduleMove(s:Scope,c:ScheduleMove&{requestId:string;expectedSha256:string;reason:string;confirmMove:true}){
-  if(!s.manager)throw missing();return db.transaction(async tx=>{
-    await lock(tx,s);await checkProject(tx,s);
-    const prior=await tx.select().from(items).where(scheduleMoveScope(s)).limit(51),inputSha256=proofDigest(c);
+type ScheduleMoveCommand=ScheduleMove&{requestId:string;expectedSha256:string;reason:string;confirmMove:true};
+export async function applyCrewScheduleMove(s:Scope,c:ScheduleMoveCommand){
+  if(!s.manager)throw missing();return db.transaction(async tx=>{await lock(tx,s);return applyCrewScheduleMoveLocked(tx,s,c);});
+}
+export async function applyCrewScheduleMoveLocked(tx:Tx,s:Scope,c:ScheduleMoveCommand,binding?:string){
+    if(!s.manager)throw missing();await checkProject(tx,s);
+    const prior=await tx.select().from(items).where(scheduleMoveScope(s)).limit(51),inputSha256=binding?proofDigest({command:c,binding}):proofDigest(c);
     const replay=prior.find(r=>r.data.requestId===c.requestId);
     if(replay){if(replay.createdByUserId!==s.actorId||replay.data.inputSha256!==inputSha256)throw blocked('This schedule request already recorded different details.');return {receipt:scheduleMoveReceipt(replay),replayed:true};}
     if(prior.length>=50)throw blocked('The dependent schedule receipt history is full.');
@@ -674,7 +677,12 @@ export async function applyCrewScheduleMove(s:Scope,c:ScheduleMove&{requestId:st
       data:{projectId:s.projectId,payload,sha256:createHash('sha256').update(payload).digest('hex'),requestId:c.requestId,inputSha256}}).returning();
     await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:scheduleMoveType,entityId:saved.id,action:'permit_crew_dependency_schedule_moved',metadata:{projectId:s.projectId,milestoneId:c.milestoneId,moved:review.moves.length}});
     return {receipt:scheduleMoveReceipt(saved),replayed:false};
-  });
+}
+export async function plannedDependencyRootsLocked(tx:Tx,s:Scope){
+ if(!s.manager)throw missing();await checkProject(tx,s);const graph=await dependencyGraph(tx,s);
+ const roots=[...new Set([...graph.current.values()].map(r=>String(r.data.predecessorId)))].sort();
+ if(roots.length>200)throw blocked('The current dependency root list exceeds the supported limit.');
+ const candidates=[];for(const id of roots){const row=await nativeMilestone(tx,s,id);if(row?.status==='scheduled'&&calendar(row.data.start)&&calendar(row.data.due))candidates.push({id:row.id,version:row.version,title:row.title,start:row.data.start,due:row.data.due});}return candidates;
 }
 
 const crewHandoffType='construction_crew_completion_handoff_v1';

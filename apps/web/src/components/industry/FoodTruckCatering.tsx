@@ -48,6 +48,22 @@ function matchesApproval(quote:FoodCateringCase['quote'],m:QuotePending){
   return !!quote&&quote.requestId===m.input.requestId&&quote.approvedBy===m.actorId&&quote.managerApproved===true&&quote.prepDueAt===m.input.prepDueAt&&quote.subtotalCents===subtotal(m.input.lines)&&
     Number.isFinite(Date.parse(quote.approvedAt))&&quote.lines.length===m.input.lines.length&&m.input.lines.every((l,i)=>{const r=quote.lines[i];return r.item===l.item&&r.lane===l.lane&&r.quantity===l.quantity&&r.unitCents===l.unitCents;});
 }
+/** Explicit planned serving ratio, rounded up once per quote line. */
+function PortionPlanner({headcount,line,disabled,apply}:{headcount:number;line:number;disabled:boolean;apply:(value:string)=>void}){
+ const [servings,setServings]=useState('1'),[guests,setGuests]=useState('1'),[extra,setExtra]=useState('0');
+ const valid=Number.isSafeInteger(headcount)&&headcount>=1&&headcount<=5000&&/^\d{1,4}$/.test(servings)&&/^\d{1,4}$/.test(guests)&&/^\d{1,4}$/.test(extra)&&
+  Number(servings)>=1&&Number(servings)<=5000&&Number(guests)>=1&&Number(guests)<=5000&&Number(extra)<=5000;
+ const calculated=valid?Math.ceil(headcount*Number(servings)/Number(guests))+Number(extra):null;
+ return <details><summary>Plan quantities from guest count</summary><section aria-label={'Portion planner for quote line '+line} style={panel}>
+   <p>For this inquiry of {headcount} guests, enter the actual serving rule you intend to quote. Whole units round up; extra portions must be explicit. There is no reservation or automatic charge.</p>
+   <label style={label}>Planned portions per group<input style={field} inputMode="numeric" maxLength={4} value={servings} disabled={disabled} onChange={e=>setServings(e.target.value)}/></label>
+   <label style={label}>Guests per group<input style={field} inputMode="numeric" maxLength={4} value={guests} disabled={disabled} onChange={e=>setGuests(e.target.value)}/></label>
+   <label style={label}>Additional planned portions<input style={field} inputMode="numeric" maxLength={4} value={extra} disabled={disabled} onChange={e=>setExtra(e.target.value)}/></label>
+   <button type="button" style={button} disabled={disabled} onClick={()=>{setServings('1');setGuests('1');setExtra('0');}}>One portion per guest</button>
+   {calculated!==null&&calculated<=5000?<strong aria-live="polite">Reviewed planned quantity: {calculated} whole portions</strong>:<p>Enter whole positive serving and guest groups, and a total between 1 and 5000 portions.</p>}
+   <button type="button" style={button} disabled={disabled||calculated===null||calculated<1||calculated>5000} onClick={()=>{if(calculated!==null&&calculated>=1&&calculated<=5000)apply(String(calculated));}}>Use planned quantity for this line</button>
+ </section></details>;
+}
 const closeReasons={customer_withdrew:'Customer withdrew',capacity_unavailable:'Capacity unavailable',outside_service_area:'Outside service area',duplicate_inquiry:'Duplicate inquiry',not_proceeding:'Not proceeding'} as const;
 
 export default function FoodTruckCatering({tenant}:{tenant:string}){
@@ -55,6 +71,9 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
   const [selected,setSelected]=useState<FoodCateringCase|null>(null);
   const [rows,setRows]=useState<QuoteDraft[]>([blankQuote()]),[approved,setApproved]=useState(false);
   const rowCount=rows.length;
+  const [sourceId,setSourceId]=useState(''),[sourceQuote,setSourceQuote]=useState<FoodCateringCase|null>(null),[sourceReviewed,setSourceReviewed]=useState(false);
+  const emptyDraft=rows.length===1&&!rows[0].item&&!rows[0].quantity&&!rows[0].unitCents;
+
   function editRow(index:number,changes:Partial<QuoteDraft>){setRows(old=>old.map((row,i)=>i===index?{...row,...changes}:row));setApproved(false);}
   const [pending,setPending]=useState<Save|null>(null);
   const [busy,setBusy]=useState(false);
@@ -71,7 +90,7 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
     const next=await api.cateringInquiries(tenant,after);
     setPage(old=>({...next,entries:after?[...(old?.entries??[]),...next.entries]:next.entries}));
   };
-  const open=async(id:string)=>{const next=await api.cateringInquiry(tenant,id);setSelected(next);setRows([blankQuote()]);setApproved(false);};
+  const open=async(id:string)=>{const next=await api.cateringInquiry(tenant,id);setSelected(next);setRows([blankQuote()]);setApproved(false);setSourceId('');setSourceQuote(null);setSourceReviewed(false);};
   const run=async(task:Save)=>{
     if(lock.current)return;
     lock.current=true;setBusy(true);setError('');
@@ -86,6 +105,27 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
     setPending(()=>retry);
     await retry();
   });
+  async function reviewPriorQuote(){
+    if(disabled||!selected||selected.quote||selected.closure||!emptyDraft||!sourceId||sourceId===selected.inquiry.id)return;
+    const destination=selected.inquiry.id,source=sourceId;
+    await run(async()=>{
+      setSourceQuote(null);setSourceReviewed(false);
+      const [prior,current]=await Promise.all([api.cateringInquiry(tenant,source),api.cateringInquiry(tenant,destination)]);
+      if(getActiveTenantId()!==tenant||prior.inquiry.id!==source||current.inquiry.id!==destination||current.quote||current.closure||
+        !current.currentManagerId||prior.currentManagerId!==current.currentManagerId||!prior.quote||prior.withdrawal||prior.closure||
+        !validLines(prior.quote.lines)||prior.quote.subtotalCents!==subtotal(prior.quote.lines))
+        throw Error('Original approved quote or current inquiry could not be verified.');
+      setSourceQuote(prior);
+    });
+  }
+  function applyPriorQuote(reuse:boolean){
+    if(disabled||lock.current||!selected||selected.quote||selected.closure||!emptyDraft||!sourceQuote?.quote||!sourceReviewed||
+      sourceQuote.inquiry.id!==sourceId||sourceQuote.currentManagerId!==selected.currentManagerId||getActiveTenantId()!==tenant)return;
+    const sameCount=sourceQuote.inquiry.headcount===selected.inquiry.headcount;
+    setRows(sourceQuote.quote.lines.map(line=>({item:line.item,lane:line.lane,quantity:reuse&&sameCount?String(line.quantity):'',
+      unitCents:reuse?String(line.unitCents):''})));
+    setApproved(false);setSourceQuote(null);setSourceId('');setSourceReviewed(false);
+  }
   function newInquiry(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(disabled)return;
     try{
@@ -231,6 +271,19 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
         <button style={button} disabled={disabled}>Record closed inquiry</button>
       </form></details>}
       {!selected.quote&&!selected.closure&&<form aria-label="Approve catering quote" style={panel} onSubmit={approve}>
+        {emptyDraft&&page?.entries.some(e=>e.id!==selected.inquiry.id&&e.approved&&!e.withdrawn&&!e.closed)&&<details><summary>Reuse a prior approved catering quote</summary><section style={panel} aria-label="Reuse prior catering quote">
+          <p>Load the exact earlier private quote. Use item names and lanes only, or explicitly reuse historical unit prices and quantities as an editable starting point. Different guest counts require new quantities; no old acceptance, payment, deadline or prep state is copied.</p>
+          <label style={label}>Prior approved inquiry<select style={field} value={sourceId} disabled={disabled} onChange={e=>{setSourceId(e.target.value);setSourceQuote(null);setSourceReviewed(false);}}>
+            <option value="">Choose an approved inquiry</option>{page.entries.filter(e=>e.id!==selected.inquiry.id&&e.approved&&!e.withdrawn&&!e.closed).map(e=><option key={e.id} value={e.id}>{e.reference}</option>)}
+          </select></label>
+          <button type="button" style={button} disabled={disabled||!sourceId} onClick={()=>void reviewPriorQuote()}>Review original approved quote</button>
+          {sourceQuote?.quote&&<><p>Original {sourceQuote.inquiry.reference} · {sourceQuote.inquiry.headcount} guests · {money(sourceQuote.quote.subtotalCents)} historical subtotal.</p>
+            {sourceQuote.quote.lines.map((line,index)=><p key={index}>{line.quantity} × {line.item} · {money(line.unitCents)} each · {laneName[line.lane]}</p>)}
+            <label><input type="checkbox" checked={sourceReviewed} disabled={disabled} onChange={e=>setSourceReviewed(e.target.checked)}/> I reviewed this historical quote; the new inquiry requires its own current approval.</label>
+            <button type="button" style={button} disabled={disabled||!sourceReviewed} onClick={()=>applyPriorQuote(false)}>Use item names and prep lanes only</button>
+            <button type="button" style={button} disabled={disabled||!sourceReviewed} onClick={()=>applyPriorQuote(true)}>Reuse historical prices as editable draft</button>
+          </>}
+        </section></details>}
         <FoodTruckCateringMenuDraft key={selected.inquiry.id} tenant={tenant} headcount={selected.inquiry.headcount} disabled={disabled} addLines={lines=>{
           if(disabled||lock.current)return false;
           const onlyBlank=rows.length===1&&!rows[0].item&&!rows[0].quantity&&!rows[0].unitCents;
@@ -243,6 +296,7 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
           <label style={label}>Prep item<input style={field} name={'item'+i} value={rows[i].item} onChange={e=>editRow(i,{item:e.target.value})} maxLength={60} required disabled={disabled}/></label>
           <label style={label}>Prep lane<select style={field} name={'lane'+i} value={rows[i].lane} onChange={e=>editRow(i,{lane:e.target.value as FoodCateringLine['lane']})} required disabled={disabled}>{Object.entries(laneName).map(([value,name])=><option key={value} value={value}>{name}</option>)}</select></label>
           <label style={label}>Quantity<input style={field} name={'quantity'+i} value={rows[i].quantity} onChange={e=>editRow(i,{quantity:e.target.value})} inputMode="numeric" required disabled={disabled}/></label>
+          <PortionPlanner key={selected.inquiry.id+':'+i} headcount={selected.inquiry.headcount} line={i+1} disabled={disabled} apply={value=>editRow(i,{quantity:value})}/>
           <label style={label}>Price each (cents)<input style={field} name={'unitCents'+i} value={rows[i].unitCents} onChange={e=>editRow(i,{unitCents:e.target.value})} inputMode="numeric" required disabled={disabled}/></label>
         </fieldset>)}
         <button type="button" style={button} disabled={disabled||rowCount>=20} onClick={()=>{setRows(old=>[...old,blankQuote()]);setApproved(false);}}>Add quote line</button>

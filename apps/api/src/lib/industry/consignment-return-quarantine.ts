@@ -66,7 +66,8 @@ async function load(tx:Tx,tenantId:string,returnId:string){
    const d=r.data,prev=history[i-1];
    if(r.status!=='recorded'||r.version!==1||r.createdByUserId===source.createdByUserId||
      d.sequence!==i+1||d.priorId!==(prev?.id??null)||d.previousBin!==(prev?.data.destination??null)||
-     !bin(d.destination)||d.destination===d.previousBin||!conditions.some(c=>c===d.condition)||
+     !bin(d.destination)||!conditions.some(c=>c===d.condition)||
+     (d.inspection===true?(!prev||d.destination!==d.previousBin||d.condition===prev.data.condition||d.physicalTag!==stock.data.sku):(d.inspection!==undefined||d.physicalTag!==undefined||d.destination===d.previousBin))||
      d.returnVersion!==source.version||d.stockVersion!==stock.version||d.stockId!==stock.id||d.checkoutId!==source.data.checkoutId||
      !id(d.reference)||!day(d.movedOn)||d.movedOn<String(prev?.data.movedOn??source.data.returnDate)||
      d.movedOn>new Date().toISOString().slice(0,10))return null;
@@ -79,7 +80,7 @@ function view(s:NonNullable<Awaited<ReturnType<typeof load>>>,actorId:string,pri
  return {returnId:s.source.id,returnVersion:s.source.version,stockVersion:s.stock.version,returnedOn:s.source.data.returnDate,
    canRecord:!prior&&s.source.createdByUserId!==actorId,
    ...(s.party&&safeRef(s.party.data.reference)&&safeRef(s.stock.data.sku)?{physicalBasis:{sku:s.stock.data.sku,consignorReference:s.party.data.reference}}:{}),
-   ...(storageEnabled()||s.history.length?{storage:{canRecord:storageEnabled()&&!prior&&s.source.createdByUserId!==actorId&&s.history.length<20,history:s.history.map(r=>({id:r.id,sequence:r.data.sequence,destination:r.data.destination,previousBin:r.data.previousBin,condition:r.data.condition,movedOn:r.data.movedOn,reference:r.data.reference,recordedByCurrentManager:r.createdByUserId===actorId}))}}:{}),
+   ...(storageEnabled()||s.history.length?{storage:{canRecord:storageEnabled()&&!prior&&s.source.createdByUserId!==actorId&&s.history.length<20,history:s.history.map(r=>({id:r.id,sequence:r.data.sequence,destination:r.data.destination,previousBin:r.data.previousBin,condition:r.data.condition,movedOn:r.data.movedOn,reference:r.data.reference,recordedByCurrentManager:r.createdByUserId===actorId,...(r.data.inspection===true?{inspection:true,physicalTag:r.data.physicalTag}:{})}))}}:{}),
    handoff:prior?{id:prior.id,handoffOn:prior.data.handoffOn,reference:prior.data.reference,
      recordedByCurrentManager:prior.createdByUserId===actorId,...(safeRef(prior.data.physicalTag)&&safeRef(prior.data.consignorReference)?{physicalTag:prior.data.physicalTag,consignorReference:prior.data.consignorReference}:{})}:null};
 }
@@ -112,19 +113,24 @@ async function recordHandoff(tx:Tx,tenantId:string,actorId:string,s:Loaded,input
      return {status:201 as const,payload:view(s,actorId,handoff)};
 }
 
-type Placement={returnId:string;returnVersion:number;stockVersion:number;priorId:string|null;destination:string;condition:string;movedOn:string;reference:string};
+type Placement={returnId:string;returnVersion:number;stockVersion:number;priorId:string|null;destination:string;condition:string;movedOn:string;reference:string;inspection?:true;physicalTag?:string};
 async function recordPlacement(tx:Tx,tenantId:string,actorId:string,s:Loaded,input:Placement,cohortDigest?:string){
- const {returnId,returnVersion,stockVersion,priorId,destination,condition,movedOn,reference}=input;
+ const {returnId,returnVersion,stockVersion,priorId,destination,condition,movedOn,reference,inspection,physicalTag}=input;
      if(s.source.version!==returnVersion||s.stock.version!==stockVersion||s.source.createdByUserId===actorId||
        [s.source.data.originalReference,s.source.data.refundReference].some(v=>String(v).trim().toLowerCase()===reference))return {status:409 as const};
-     const data={returnId,returnVersion,stockVersion,priorId,destination,condition,movedOn,reference,...(cohortDigest?{cohortDigest}:{})};
+     const data={returnId,returnVersion,stockVersion,priorId,destination,condition,movedOn,reference,...(inspection===true?{inspection:true,physicalTag}:{}),...(cohortDigest?{cohortDigest}:{})};
      const [existing]=await tx.select().from(items).where(and(...scope(tenantId,lane),or(eq(items.itemType,kind),eq(items.itemType,storageKind)),sql`${items.data}->>'reference'=${reference}`)).limit(1);
-     if(existing)return existing.itemType===storageKind&&existing.createdByUserId===actorId&&s.history.some(r=>r.id===existing.id)&&Object.entries(data).every(([k,v])=>existing.data[k]===v)?{status:200 as const,payload:view(s,actorId)}:{status:409 as const};
+     if(existing)return existing.itemType===storageKind&&Boolean(existing.data.inspection)===Boolean(inspection)&&existing.createdByUserId===actorId&&s.history.some(r=>r.id===existing.id)&&Object.entries(data).every(([k,v])=>existing.data[k]===v)?{status:200 as const,payload:view(s,actorId)}:{status:409 as const};
      const current=s.history.at(-1);
-     if(!storageEnabled()||s.prior||s.history.length>=20||(current?.id??null)!==priorId||current?.data.destination===destination||
+     if(!storageEnabled()||s.prior||s.history.length>=20||(current?.id??null)!==priorId||
+       (inspection===true?(!current||current.data.destination!==destination||current.data.condition===condition||physicalTag!==s.stock.data.sku):current?.data.destination===destination)||
        !maySealQuarantineHandoff(s.source.createdByUserId,actorId,current?.data.movedOn??s.source.data.returnDate,movedOn,new Date().toISOString().slice(0,10)))return {status:409 as const};
-     const [record]=await tx.insert(items).values({tenantId,createdByUserId:actorId,moduleSlug:lane,itemType:storageKind,status:'recorded',title:'Witnessed quarantined return placement',data:{...data,sequence:s.history.length+1,previousBin:current?.data.destination??null,stockId:s.stock.id,checkoutId:s.source.data.checkoutId}}).returning();
-     await tx.insert(activityFeed).values({tenantId,userId:actorId,action:'consignment_return_storage_recorded',entityType:storageKind,entityId:record.id,metadata:{moduleSlug:module,returnId,sequence:s.history.length+1}});
+     if(inspection===true){
+       const matches=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,module),inArray(items.itemType,['industry_v1:stock_item','industry_v1:owned_stock_item']),sql`upper(btrim(${items.data}->>'sku'))=${String(physicalTag).trim().toUpperCase()}`)).limit(2);
+       if(matches.length!==1||matches[0].id!==s.stock.id)return {status:409 as const};
+     }
+     const [record]=await tx.insert(items).values({tenantId,createdByUserId:actorId,moduleSlug:lane,itemType:storageKind,status:'recorded',title:inspection?'Witnessed quarantined return condition inspection':'Witnessed quarantined return placement',data:{...data,sequence:s.history.length+1,previousBin:current?.data.destination??null,stockId:s.stock.id,checkoutId:s.source.data.checkoutId}}).returning();
+     await tx.insert(activityFeed).values({tenantId,userId:actorId,action:inspection?'consignment_return_condition_inspected':'consignment_return_storage_recorded',entityType:storageKind,entityId:record.id,metadata:{moduleSlug:module,returnId,sequence:s.history.length+1}});
      return {status:201 as const,payload:view({...s,history:[...s.history,record]},actorId)};
 }
 
@@ -159,17 +165,17 @@ export function registerConsignmentReturnQuarantine(app:FastifyInstance,isManage
      'The evidence was used, original return changed, or a different manager must verify the completed physical handoff.'});
    return reply.code(result.status).send(result.payload);
  });
- app.post(path+'/storage',{preHandler:[...guards,requireTenantModuleWriteAccess],bodyLimit:1500},async(request,reply)=>{
+ for(const inspection of [false,true])app.post(path+(inspection?'/storage-condition':'/storage'),{preHandler:[...guards,requireTenantModuleWriteAccess],bodyLimit:1500},async(request,reply)=>{
    reply.header('Cache-Control','private, no-store');
    if(!isManager(request))return reply.code(403).send({error:'Quarantine custody requires a manager.'});
    const {tenantId,actorId,returnId}=actor(request),raw=request.body;
-   const keys=['returnVersion','stockVersion','priorId','destination','condition','movedOn','reference','reviewed'];
+   const keys=['returnVersion','stockVersion','priorId','destination','condition','movedOn','reference','reviewed',...(inspection?['physicalTag']:[])];
    if(!id(returnId)||!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).length!==keys.length||keys.some(k=>!Object.hasOwn(raw,k)))return reply.code(400).send({error:'Review exact physical quarantine placement.'});
-   const {returnVersion,stockVersion,priorId,destination,condition,movedOn,reference,reviewed}=raw as Record<string,unknown>;
-   if(!integer(returnVersion,1,2147483647)||!integer(stockVersion,1,2147483647)||(priorId!==null&&!id(priorId))||!bin(destination)||!conditions.some(c=>c===condition)||!day(movedOn)||!id(reference)||reviewed!==true)return reply.code(400).send({error:'Review exact physical quarantine placement.'});
+   const {returnVersion,stockVersion,priorId,destination,condition,movedOn,reference,reviewed,physicalTag}=raw as Record<string,unknown>;
+   if(!integer(returnVersion,1,2147483647)||!integer(stockVersion,1,2147483647)||(priorId!==null&&!id(priorId))||!bin(destination)||!conditions.some(c=>c===condition)||!day(movedOn)||!id(reference)||reviewed!==true||inspection&&(!id(priorId)||!safeRef(physicalTag)||physicalTag.length>48))return reply.code(400).send({error:'Review exact physical quarantine placement.'});
    const result=await db.transaction(async tx=>{
      await lock(tx,tenantId);const s=await load(tx,tenantId,returnId);if(!s)return {status:404 as const};
-     return recordPlacement(tx,tenantId,actorId,s,{returnId,returnVersion,stockVersion,priorId,destination,condition:String(condition),movedOn,reference});
+     return recordPlacement(tx,tenantId,actorId,s,{returnId,returnVersion,stockVersion,priorId,destination,condition:String(condition),movedOn,reference,...(inspection?{inspection:true,physicalTag:String(physicalTag)}:{})});
    });
    return 'payload' in result?reply.code(result.status).send(result.payload):reply.code(result.status).send({error:'The exact return, location or custody evidence changed, or placement is unavailable. No stock or payable changed.'});
  });
@@ -212,19 +218,20 @@ function registerQuarantinePlacementBatch(app:FastifyInstance,isManager:(r:unkno
  const context=(request:unknown)=>{const r=request as {tenantContext:{tenantId:string};user:{id:string}};return {tenantId:r.tenantContext.tenantId,actorId:r.user.id};};
  const exact=(raw:unknown,keys:string[])=>raw&&typeof raw==='object'&&!Array.isArray(raw)&&Object.keys(raw).length===keys.length&&keys.every(k=>Object.hasOwn(raw,k))?raw as Record<string,unknown>:null;
  const allowed=()=>storageEnabled()&&process.env.OPERATOROS_CONSIGNMENT_QUARANTINE_PLACEMENT_BATCH==='1';
- app.post(path+'/review',{preHandler:guards,bodyLimit:2500},async(request,reply)=>{
+ for(const inspection of [false,true]){const operation=inspection?path.replace('placement-batch','inspection-batch'):path;
+ app.post(operation+'/review',{preHandler:guards,bodyLimit:2500},async(request,reply)=>{
   reply.header('Cache-Control','private, no-store');if(!isManager(request))return reply.code(403).send({error:'Manager access required.'});
   const body=exact(request.body,['returnIds']);if(!body||!Array.isArray(body.returnIds)||body.returnIds.length<2||body.returnIds.length>8||!body.returnIds.every(id)||new Set(body.returnIds).size!==body.returnIds.length)return reply.code(400).send({error:'Scan two to eight unique original returned tags.'});
-  const {tenantId,actorId}=context(request),lines=await db.transaction(async tx=>{const result=[];for(const returnId of body.returnIds as string[]){const s=await load(tx,tenantId,returnId),previous=s?.history.at(-1);if(!s||s.prior||s.history.length>=20||s.source.createdByUserId===actorId)return null;result.push({returnId,returnVersion:s.source.version,stockVersion:s.stock.version,sku:s.source.data.sku,priorId:previous?.id??null,priorBin:previous?.data.destination??null,priorCondition:previous?.data.condition??null,earliestOn:previous?.data.movedOn??s.source.data.returnDate});}return result;},{isolationLevel:'repeatable read',accessMode:'read only'});
+  const {tenantId,actorId}=context(request),lines=await db.transaction(async tx=>{const result=[];for(const returnId of body.returnIds as string[]){const s=await load(tx,tenantId,returnId),previous=s?.history.at(-1);if(!s||s.prior||s.history.length>=20||s.source.createdByUserId===actorId||inspection&&(!previous||!bin(previous.data.destination)))return null;result.push({returnId,returnVersion:s.source.version,stockVersion:s.stock.version,sku:s.source.data.sku,priorId:previous?.id??null,priorBin:previous?.data.destination??null,priorCondition:previous?.data.condition??null,earliestOn:previous?.data.movedOn??s.source.data.returnDate});}if(inspection&&new Set(result.map(l=>l.priorBin)).size!==1)return null;return result;},{isolationLevel:'repeatable read',accessMode:'read only'});
   return lines?{lines,writeEnabled:allowed()}:reply.code(409).send({error:'Original custody changed, is complete, or needs a different reviewing manager.'});
  });
- app.post(path,{preHandler:guards,bodyLimit:5500},async(request,reply)=>{
+ app.post(operation,{preHandler:guards,bodyLimit:5500},async(request,reply)=>{
   reply.header('Cache-Control','private, no-store');if(!isManager(request))return reply.code(403).send({error:'Manager access required.'});
   const body=exact(request.body,['destination','movedOn','selection','reviewed']);if(!body||!bin(body.destination)||!day(body.movedOn)||body.reviewed!==true||!Array.isArray(body.selection)||body.selection.length<2||body.selection.length>8)return reply.code(400).send({error:'Confirm exact reviewed physical placements.'});
-  const commands:Placement[]=[];for(const raw of body.selection){const row=exact(raw,['returnId','returnVersion','stockVersion','priorId','condition','reference']);if(!row||!id(row.returnId)||!integer(row.returnVersion,1,2147483647)||!integer(row.stockVersion,1,2147483647)||(row.priorId!==null&&!id(row.priorId))||!conditions.some(c=>c===row.condition)||!id(row.reference))return reply.code(400).send({error:'Choose each actual condition and distinct physical evidence UUID.'});commands.push({returnId:row.returnId,returnVersion:row.returnVersion,stockVersion:row.stockVersion,priorId:row.priorId,destination:body.destination,condition:String(row.condition),movedOn:body.movedOn,reference:row.reference});}
-  if(new Set(commands.map(c=>c.returnId)).size!==commands.length||new Set(commands.map(c=>c.reference)).size!==commands.length)return reply.code(400).send({error:'Choose distinct original tags and references.'});
+  const commands:Placement[]=[];for(const raw of body.selection){const row=exact(raw,['returnId','returnVersion','stockVersion','priorId','condition','reference',...(inspection?['physicalTag']:[])]);if(!row||!id(row.returnId)||!integer(row.returnVersion,1,2147483647)||!integer(row.stockVersion,1,2147483647)||(row.priorId!==null&&!id(row.priorId))||!conditions.some(c=>c===row.condition)||!id(row.reference)||inspection&&(!id(row.priorId)||!safeRef(row.physicalTag)||row.physicalTag.length>48))return reply.code(400).send({error:'Choose each actual condition and distinct physical evidence UUID.'});commands.push({returnId:row.returnId,returnVersion:row.returnVersion,stockVersion:row.stockVersion,priorId:row.priorId,destination:body.destination,condition:String(row.condition),movedOn:body.movedOn,reference:row.reference,...(inspection?{inspection:true,physicalTag:String(row.physicalTag)}:{})});}
+  if(new Set(commands.map(c=>c.returnId)).size!==commands.length||new Set(commands.map(c=>c.reference)).size!==commands.length||inspection&&new Set(commands.map(c=>String(c.physicalTag).trim().toUpperCase())).size!==commands.length)return reply.code(400).send({error:'Choose distinct original tags and references.'});
   const {tenantId,actorId}=context(request),digest=createHash('sha256').update(JSON.stringify({tenantId,actorId,commands})).digest('hex');
   try{const result=await db.transaction(async tx=>{await lock(tx,tenantId);const records=[];for(const command of commands){const s=await load(tx,tenantId,command.returnId);if(!s)throw Error('EXACT_PLACEMENT');const r=await recordPlacement(tx,tenantId,actorId,s,command,digest);if(!('payload' in r)||!r.payload)throw Error('EXACT_PLACEMENT');const proof=r.payload.storage?.history.find(h=>h.reference===command.reference);if(!proof)throw Error('EXACT_PLACEMENT');records.push({returnId:command.returnId,returnVersion:command.returnVersion,stockVersion:command.stockVersion,status:r.status,placement:proof});}const fresh=records.every(r=>r.status===201);if((fresh&&!allowed())||(!fresh&&records.some(r=>r.status===201)))throw Error('EXACT_PLACEMENT');return {fresh,records};});return reply.code(result.fresh?201:200).send({records:result.records});}
   catch{return reply.code(409).send({error:'One or more original returns, physical conditions or references changed. No new batch placement was recorded.'});}
- });
+ }); }
 }

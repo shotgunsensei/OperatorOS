@@ -9,7 +9,7 @@ import {PickupCapacityError,readLockedPickupCapacity,validatePersistedPickupCapa
 import {readPickupMenuInTransaction,resolvePickupMenuWindow} from './food-pickup-menu.js';
 
 const revision=z.number().int().min(0).max(2147483646);
-const base=z.object({revision,orderVersion:z.number().int().min(1).max(2147483647)}).strict();
+const base=z.object({revision,orderVersion:z.number().int().min(1).max(2147483647),expectedActorId:z.string().uuid().optional()}).strict();
 export const pickupAllocationInput=z.discriminatedUnion('action',[
   base.extend({action:z.literal('allocate'),planRevision:z.number().int().min(1).max(2147483647),
     slotStart:z.string().regex(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/)}),
@@ -122,6 +122,7 @@ export async function readPickupAllocations(s:Scope){
 
 async function recordPickupAllocationInTx(tx:Tx,s:Scope,drawer:string,order:string,operation:string,input:Input,locked:Awaited<ReturnType<typeof scope>>){
     const {row,available}=locked;
+    if(input.expectedActorId!==undefined&&input.expectedActorId!==s.actor)throw reject('PICKUP_ALLOCATION_NOT_FOUND');
     const prev=(await tx.execute<Event>(sql`SELECT ${fields} FROM food_pickup_allocations
       WHERE tenant_id=${s.tenant} AND operation_id=${operation}::uuid`)).rows[0];
     if(prev){
@@ -180,6 +181,26 @@ async function recordPickupAllocationInTx(tx:Tx,s:Scope,drawer:string,order:stri
       ON CONFLICT DO NOTHING RETURNING ${fields}`)).rows[0];
     if(!saved)throw reject('PICKUP_ALLOCATION_CONFLICT');
     return {created:true,value:value(saved)};
+}
+/** Read the original actor's exact command without changing the allocation.
+ * An absent command is not an authorization to bypass current write checks. */
+export async function readPickupAllocationCommand(s:Scope,drawer:string,order:string,operation:string){
+  return db.transaction(async tx=>{
+    await scope(tx,s,false);
+    const previous=(await tx.execute<Event>(sql`SELECT ${fields} FROM food_pickup_allocations
+      WHERE tenant_id=${s.tenant} AND operation_id=${operation}::uuid`)).rows[0];
+    const result={tenantId:s.tenant,stopId:s.stop,stationId:s.station,drawerId:drawer,orderId:order,operationId:operation,actorId:s.actor};
+    if(previous){
+      if(previous.actor!==s.actor||previous.stationId!==s.station||previous.stopId!==s.stop||previous.drawerId!==drawer||previous.orderId!==order)
+        throw reject('PICKUP_ALLOCATION_NOT_FOUND');
+      const input={revision:previous.revision-1,orderVersion:previous.orderVersion,action:previous.action,
+        ...(previous.action==='allocate'?{planRevision:previous.planRevision,slotStart:previous.localStart}:{})};
+      return {...result,state:'recorded' as const,input,value:value(previous)};
+    }
+    const allowed=(await tx.execute<Held>(sql`SELECT ${summaryFields} ${heldJoin(s)} AND o.drawer_id=${drawer} AND o.id=${order}`)).rows[0];
+    if(!allowed)throw reject('PICKUP_ALLOCATION_NOT_FOUND');
+    return {...result,state:'not_recorded' as const,input:null,value:null};
+  });
 }
 export async function recordPickupAllocation(s:Scope,drawer:string,order:string,operation:string,input:Input){
   return db.transaction(async tx=>recordPickupAllocationInTx(tx,s,drawer,order,operation,input,await scope(tx,s,true)));
