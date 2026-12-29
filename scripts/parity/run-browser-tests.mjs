@@ -423,6 +423,8 @@ try {
       'e2e/ninjamation-phase36.spec.ts',
       'e2e/faultline-revision-desk-component.spec.ts',
       'e2e/pulsedesk-work-time.spec.ts',
+      'e2e/pulsedesk-asset-location.spec.ts',
+      'e2e/faultline-assignment-workday-component.spec.ts',
       'e2e/techdeck-native-worklog-focus.spec.ts',
       'e2e/snapproof-share-controls-component.spec.ts',
       'e2e/pulsedesk-supply-followthrough.spec.ts',
