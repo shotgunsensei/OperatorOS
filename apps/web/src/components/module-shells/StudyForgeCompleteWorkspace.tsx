@@ -1,6 +1,7 @@
 'use client';
 
 import CoreSuiteSection from './CoreSuiteSection';
+import StudyForgeExamWorkday from './StudyForgeExamWorkday';
 import StudyForgeLearningDesk from './StudyForgeLearningDesk';
 import StudyForgeFlashcardFocus from './StudyForgeFlashcardFocus';
 import StudyForgeQuizWorkbench from './StudyForgeQuizWorkbench';
@@ -172,7 +173,7 @@ function StudyForgeCompleteWorkspaceContent({ routePath = '', view = 'overview',
       {view === 'sets' && <Organizer workspace={workspace} busy={busy || opening} act={act} open={open} canWrite={canWrite} />}
       {view === 'sets' && <SetCreator workspace={workspace} busy={busy || opening} act={act} canWrite={canWrite} />}
       {view === 'sets' && selected && <SetWorkspace key={selected.id} set={selected} plan={workspace.plan} busy={busy || opening} act={act} close={closeSelected} canWrite={canWrite} />}
-      {view === 'sessions' && <Countdowns workspace={workspace} busy={busy || opening} act={act} canWrite={canWrite} />}
+      {view === 'sessions' && <Countdowns workspace={workspace} busy={busy || opening} act={act} canWrite={canWrite} hrefFor={hrefFor} onChanged={row=>setWorkspace(current=>current?{...current,countdowns:current.countdowns.map(c=>c.id===row.id?row:c)}:current)} />}
       {view === 'settings' && <Account workspace={workspace} />}
     </>}
   </div>;
@@ -350,12 +351,14 @@ function AttemptReview({ attempt, questions }: { attempt: Item; questions: Item[
   </details>;
 }
 
-function Countdowns({ workspace, busy, act, canWrite }: { workspace: CompleteWorkspace; busy: boolean; act: (action: () => Promise<unknown>) => Promise<void>; canWrite: boolean }) {
-  const [title, setTitle] = useState(''); const [examDate, setExamDate] = useState('');
+function Countdowns({ workspace, busy, act, canWrite,hrefFor,onChanged }: { workspace: CompleteWorkspace; busy: boolean; act: (action: () => Promise<unknown>) => Promise<void>; canWrite: boolean;hrefFor:(path:string)=>string;onChanged:(row:Item)=>void }) {
+  const {user}=useAuth();const {activeTenant}=useTenant();const tenantId=activeTenant?.id??user?.currentTenantId;
+  const [title, setTitle] = useState(''); const [examDate, setExamDate] = useState('');const [studySetId,setStudySetId]=useState('');
   const entitled = workspace.plan.limits.examCountdowns;
   return <Panel id="studyforge-exams" eyebrow="Exam planning" title="Countdowns that respect your time zone" description={entitled ? 'Save exam dates and see accurate day-by-day countdowns in your learning calendar.' : 'Exam countdowns are available on the OperatorOS Pro or Tutor StudyForge plan.'}>
-    {entitled && <form onSubmit={(event) => { event.preventDefault(); void act(async () => { await moduleShellApi.studyforge.createCountdown({ title, examDate, timeZone: workspace.preferences.timeZone }); setTitle(''); setExamDate(''); }); }} style={{ ...shellCard, display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}><input aria-label="Exam title" value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Certification exam" style={{ ...input, flex: '2 1 240px' }} /><input aria-label="Exam date" type="date" value={examDate} onChange={(event) => setExamDate(event.target.value)} style={{ ...input, flex: '1 1 180px' }} /><button disabled={busy || !canWrite || !title || !examDate} style={primary}><CalendarClock size={15} /> Add countdown</button></form>}
-    <div style={grid}>{workspace.countdowns.length ? workspace.countdowns.map((countdown) => <article key={countdown.id} style={shellCard}><CalendarClock color="#a78bfa" /><strong style={{ display: 'block', margin: '10px 0 3px' }}>{countdown.title}</strong><span style={{ fontSize: 26 }}>{countdown.daysRemaining} days</span><div style={{ color: semantic.textMuted, margin: '5px 0 12px' }}>{String(countdown.examDate).slice(0, 10)}</div><button disabled={busy || !canWrite} onClick={() => void act(() => moduleShellApi.studyforge.deleteCountdown(countdown.id))} style={quiet}><Trash2 size={14} /> Remove</button></article>) : <div style={shellCard}>No exam countdowns yet.</div>}</div>
+    {entitled && <form onSubmit={(event) => { event.preventDefault(); void act(async () => { await moduleShellApi.studyforge.createCountdown({ title, examDate, timeZone: workspace.preferences.timeZone,studySetId:studySetId||null }); setTitle(''); setExamDate('');setStudySetId(''); }); }} style={{ ...shellCard, display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}><input aria-label="Exam title" value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Certification exam" style={{ ...input, flex: '2 1 240px' }} /><input aria-label="Exam date" type="date" value={examDate} onChange={(event) => setExamDate(event.target.value)} style={{ ...input, flex: '1 1 180px' }} /><select aria-label="Study material for new exam" value={studySetId} onChange={e=>setStudySetId(e.target.value)} style={{...input,flex:'1 1 180px'}}><option value="">No linked study set</option>{workspace.sets.map(set=><option key={set.id} value={set.id}>{set.title}</option>)}</select><button disabled={busy || !canWrite || !title || !examDate} style={primary}><CalendarClock size={15} /> Add countdown</button></form>}
+    {tenantId&&user?.id&&workspace.countdowns.length>0&&<StudyForgeExamWorkday tenantId={tenantId} userId={user.id} rows={workspace.countdowns} sets={workspace.sets} canWrite={canWrite&&entitled} disabled={busy} hrefFor={hrefFor} onChanged={onChanged}/>}
+    <div style={grid}>{workspace.countdowns.length ? workspace.countdowns.map((countdown) => <article key={countdown.id} style={shellCard}><CalendarClock color="#a78bfa" /><strong style={{ display: 'block', margin: '10px 0 3px' }}>{countdown.title}</strong><span style={{ fontSize: 26 }}>{countdown.examDayState==='past'?'Date passed':countdown.examDayState==='today'?'Today':countdown.daysRemaining+' days'}</span><div style={{ color: semantic.textMuted, margin: '5px 0 12px' }}>{String(countdown.examDate).slice(0, 10)}</div><button disabled={busy || !canWrite} onClick={() => void act(() => moduleShellApi.studyforge.deleteCountdown(countdown.id))} style={quiet}><Trash2 size={14} /> Remove</button></article>) : <div style={shellCard}>No exam countdowns yet.</div>}</div>
   </Panel>;
 }
 

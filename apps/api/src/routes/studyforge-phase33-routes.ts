@@ -470,6 +470,12 @@ async function recordDaily(args: { tenantId: string; userId: string; executor: E
   `);
 }
 
+function countdownView(row:unknown,now=new Date()){
+  const r=row as Row;
+  const examDay=String(r.exam_date).slice(0,10),today=calendarDayInTimeZone(now,String(r.time_zone));
+  return {...camel(r),daysRemaining:countdownDays(examDay,today),examDayState:examDay<today?'past':examDay===today?'today':'upcoming'};
+}
+
 async function completeWorkspacePayload(request: FastifyRequest) {
   const tenantId = tenant(request), userId = actor(request);
   const settings = await preference(tenantId, userId);
@@ -494,7 +500,7 @@ async function completeWorkspacePayload(request: FastifyRequest) {
       currentStreak: streak.current, longestStreak: streak.longest,
     },
     folders: folders.rows.map(camel), sets: sets.rows.map(camel),
-    countdowns: countdowns.rows.map((row) => ({ ...camel(row), daysRemaining: countdownDays(String((row as Row).exam_date).slice(0, 10), today) })),
+    countdowns: countdowns.rows.map(row=>countdownView(row)),
     activity: activity.rows.map(camel), quizTrend: attempts.rows.map(camel),
   };
 }
@@ -858,10 +864,9 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
   });
 
   app.get(`${base}/exam-countdowns`, { preHandler: readGuards }, async (request) => {
-    const tenantId = tenant(request), userId = actor(request), settings = await preference(tenantId, userId);
-    const today = calendarDayInTimeZone(new Date(), String(settings.time_zone));
+    const tenantId = tenant(request), userId = actor(request);
     const rows = await db.execute(sql`SELECT * FROM studyforge_exam_countdowns WHERE tenant_id=${tenantId} AND user_id=${userId} AND deleted_at IS NULL ORDER BY exam_date`);
-    return { countdowns: rows.rows.map((row) => ({ ...camel(row), daysRemaining: countdownDays(String((row as Row).exam_date).slice(0, 10), today) })) };
+    return { countdowns: rows.rows.map(row=>countdownView(row)) };
   });
 
   app.post(`${base}/exam-countdowns`, { preHandler: writeGuards }, async (request, reply) => {
@@ -878,6 +883,34 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
     } catch (error) { return failure(reply, error); }
   });
 
+  app.get(`${base}/exam-countdowns/:id`,{preHandler:readGuards},async(request,reply)=>{
+    try{
+      const result=await db.execute(sql`SELECT * FROM studyforge_exam_countdowns WHERE tenant_id=${tenant(request)} AND user_id=${actor(request)} AND id=${identifier(request)} AND deleted_at IS NULL`);
+      if(!result.rows[0])return reply.code(404).send({error:'Countdown not found',code:'STUDYFORGE_COUNTDOWN_NOT_FOUND'});
+      return reply.header('Cache-Control','no-store').send(countdownView(result.rows[0]));
+    }catch(error){return failure(reply,error);}
+  });
+  app.patch(`${base}/exam-countdowns/:id`,{preHandler:writeGuards},async(request,reply)=>{
+    try{
+      const tenantId=tenant(request),userId=actor(request),access=await resolveStudyForgeAccess(userId,tenantId);
+      if(!access.limits.examCountdowns)throw new InputError('Exam countdowns require a Pro or Tutor OperatorOS entitlement','STUDYFORGE_FEATURE_NOT_ENTITLED',403);
+      const input=body(request);
+      if(Object.keys(input).some(k=>!['expectedVersion','title','examDate','timeZone','studySetId'].includes(k))||!Object.hasOwn(input,'studySetId'))throw new InputError('Exact countdown fields are required');
+      const expected=integer(input.expectedVersion,'expectedVersion',1,2147483646),title=text(input.title,'title',1,200),examDate=date(input.examDate,'examDate'),timeZone=text(input.timeZone,'timeZone',1,100)!;
+      calendarDayInTimeZone(new Date(),timeZone);
+      const setId=optionalId(input.studySetId,'studySetId'),id=identifier(request);
+      const changed=await db.transaction(async tx=>{
+        const prior=await tx.execute(sql`SELECT * FROM studyforge_exam_countdowns WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} AND deleted_at IS NULL FOR UPDATE`);
+        if(!prior.rows[0])throw new InputError('Countdown not found','STUDYFORGE_COUNTDOWN_NOT_FOUND',404);
+        if(Number((prior.rows[0] as Row).version)!==expected)throw new InputError('Countdown changed. Reopen the current countdown.','STUDYFORGE_VERSION_CONFLICT',409);
+        if(setId)await loadStudySet(tenantId,userId,setId,tx,true);
+        const result=await tx.execute(sql`UPDATE studyforge_exam_countdowns SET title=${title},exam_date=${examDate},time_zone=${timeZone},study_set_id=${setId},version=version+1,updated_at=NOW() WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} AND version=${expected} AND deleted_at IS NULL RETURNING *`);
+        if(!result.rows[0])throw new InputError('Countdown changed','STUDYFORGE_VERSION_CONFLICT',409);
+        return result.rows[0];
+      });
+      return reply.header('Cache-Control','no-store').send(countdownView(changed));
+    }catch(error){return failure(reply,error);}
+  });
   app.delete(`${base}/exam-countdowns/:id`, { preHandler: writeGuards }, async (request, reply) => {
     const result = await db.execute(sql`UPDATE studyforge_exam_countdowns SET deleted_at=NOW(),updated_at=NOW() WHERE tenant_id=${tenant(request)} AND user_id=${actor(request)} AND id=${identifier(request)} AND deleted_at IS NULL RETURNING id`);
     if (!result.rows[0]) return reply.code(404).send({ error: 'Countdown not found', code: 'STUDYFORGE_COUNTDOWN_NOT_FOUND' });
