@@ -3,7 +3,7 @@
 import { useEffect,useRef,useState,type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
 
-type Block={id:string;version:number;from:string;through:string;canWithdraw:boolean};
+type Block={id:string;version:number;from:string;through:string;canWithdraw:boolean;canReplace?:boolean};
 type Impact={id:string;title:string;service:string;date:string;status:string};
 type Review={from:string;through:string;digest:string;conflicts:Impact[];requestId:string};
 type Withdrawal={row:Block;requestId:string};
@@ -13,12 +13,17 @@ export default function ChurchSelfAvailability({disabled}:{disabled:boolean}){
   const [blocks,setBlocks]=useState<Block[]|null>(null),[review,setReview]=useState<Review|null>(null);
   const [withdrawal,setWithdrawal]=useState<Withdrawal|null>(null),[checked,setChecked]=useState(false);
   const [batchOpen,setBatchOpen]=useState(false);
+  const [replacement,setReplacement]=useState<Block|null>(null);
+  const [replacementReview,setReplacementReview]=useState<{facts:{blockId:string;expectedVersion:number;oldFrom:string;oldThrough:string;from:string;through:string;conflicts:Impact[]};digest:string}|null>(null);
+  const [replacementCommand,setReplacementCommand]=useState<{blockId:string;expectedVersion:number;from:string;through:string;digest:string;requestId:string;confirmed:true}|null>(null);
+  const [replacementChecked,setReplacementChecked]=useState(false);
+  function clearReplacement(){setReplacement(null);setReplacementReview(null);setReplacementCommand(null);setReplacementChecked(false);}
   const [working,setWorking]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
   const busy=useRef(false),scope=useRef<string|null>(null);
   useEffect(()=>{
     const changed=(event:StorageEvent)=>{
       if(event.key!=='activeTenantId')return;
-      scope.current=null;setBlocks(null);setReview(null);setWithdrawal(null);setBatchOpen(false);setNotice('');setError('');
+      scope.current=null;setBlocks(null);setReview(null);setWithdrawal(null);setBatchOpen(false);clearReplacement();setNotice('');setError('');
     };
     window.addEventListener('storage',changed);
     return ()=>window.removeEventListener('storage',changed);
@@ -76,24 +81,25 @@ export default function ChurchSelfAvailability({disabled}:{disabled:boolean}){
   return <details>
     <summary>My private unavailable dates</summary>
     <p>Date ranges include both days. Recording dates does not cancel any existing assignment and does not send a message.</p>
-    <button type="button" disabled={disabled||working||batchOpen} onClick={()=>void run(async()=>{
-      scope.current=getActiveTenantId()??null;setBlocks(null);setReview(null);setWithdrawal(null);setChecked(false);await fetchBlocks();
+    <button type="button" disabled={disabled||working||batchOpen||!!replacement} onClick={()=>void run(async()=>{
+      scope.current=getActiveTenantId()??null;clearReplacement();setBlocks(null);setReview(null);setWithdrawal(null);setChecked(false);await fetchBlocks();
     })}>Load my unavailable dates</button>
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {blocks&&<>
       <ul aria-label="My active date blocks">{blocks.map(block=><li key={block.id}>
         {block.from} through {block.through}{' · '}{block.canWithdraw?
-          <button type="button" disabled={disabled||working||!!review||!!withdrawal||batchOpen} onClick={()=>setWithdrawal({row:block,requestId:crypto.randomUUID()})}>
+          <button type="button" disabled={disabled||working||!!review||!!withdrawal||batchOpen||!!replacement} onClick={()=>setWithdrawal({row:block,requestId:crypto.randomUUID()})}>
             Review withdrawal of my block</button>:'Managed by your roster coordinator'}
+        {block.canReplace&&<button type="button" disabled={disabled||working||!!review||!!withdrawal||batchOpen||!!replacement} onClick={()=>{clearReplacement();setReplacement(block);}}>Change my exact unavailable dates</button>}
       </li>)}</ul>
       {blocks.length===0&&<p>No active date blocks are recorded for you.</p>}
-      {!review&&!withdrawal&&!batchOpen&&<form aria-label="Review my unavailable dates" onSubmit={prepare}>
+      {!review&&!withdrawal&&!batchOpen&&!replacement&&<form aria-label="Review my unavailable dates" onSubmit={prepare}>
         <label>Unavailable from <input type="date" name="from" required/></label>
         <label>Unavailable through <input type="date" name="through" required/></label>
         <button type="submit" disabled={disabled||working}>Check dates and my assignments</button>
       </form>}
     </>}
-    {blocks&&!review&&!withdrawal&&<><button type="button" disabled={disabled||working||batchOpen} onClick={()=>setBatchOpen(true)}>Plan repeated unavailable weekdays</button>
+    {blocks&&!review&&!withdrawal&&!replacement&&<><button type="button" disabled={disabled||working||batchOpen} onClick={()=>setBatchOpen(true)}>Plan repeated unavailable weekdays</button>
       {batchOpen&&scope.current&&<RepeatedAvailability tenantId={scope.current} disabled={disabled||working}
         onClose={()=>{setBatchOpen(false);void run(fetchBlocks);}}
         onSaved={message=>{setBatchOpen(false);void run(async()=>{await fetchBlocks();setNotice(message);});}}/>}</>}
@@ -104,6 +110,23 @@ export default function ChurchSelfAvailability({disabled}:{disabled:boolean}){
       <label><input type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/> I reviewed these dates and understand existing duties stay assigned.</label>
       <button type="button" disabled={disabled||working||!checked} onClick={()=>void run(commit)}>Save exact unavailable dates</button>
       <button type="button" disabled={working} onClick={()=>{setReview(null);setChecked(false);}}>Go back</button>
+    </section>}
+    {replacement&&<section aria-label="Review replacement unavailable dates"><p>Replace {replacement.from} through {replacement.through}. The original stays in history; existing assignments are not cancelled.</p>
+      {!replacementCommand&&<form onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget),from=String(f.get('from')),through=String(f.get('through'));setReplacementReview(null);setReplacementChecked(false);
+        void run(async()=>{const r=await api<NonNullable<typeof replacementReview>>('/replace/review',{blockId:replacement.id,expectedVersion:replacement.version,from,through});
+          if(r.facts?.blockId!==replacement.id||r.facts.expectedVersion!==replacement.version||r.facts.oldFrom!==replacement.from||r.facts.oldThrough!==replacement.through||r.facts.from!==from||r.facts.through!==through||!Array.isArray(r.facts.conflicts)||!/^[0-9a-f]{64}$/.test(r.digest))throw Error('Exact replacement review unavailable.');setReplacementReview(r);});}}>
+        <label>Replacement unavailable from <input type="date" name="from" defaultValue={replacement.from} required onChange={()=>{setReplacementReview(null);setReplacementChecked(false);}}/></label>
+        <label>Replacement unavailable through <input type="date" name="through" defaultValue={replacement.through} required onChange={()=>{setReplacementReview(null);setReplacementChecked(false);}}/></label>
+        <button type="submit" disabled={disabled||working}>Review changed dates and existing duties</button></form>}
+      {replacementReview&&<><p>New range {replacementReview.facts.from} through {replacementReview.facts.through}.</p>{replacementReview.facts.conflicts.length?<ul>{replacementReview.facts.conflicts.map(r=><li key={r.id}>{r.title} - {r.service} - {r.date} - {r.status}</li>)}</ul>:<p>No current assigned duty intersects.</p>}
+      {!replacementCommand&&<label><input type="checkbox" checked={replacementChecked} onChange={e=>setReplacementChecked(e.target.checked)}/> I reviewed the changed dates and retained assignments.</label>}
+      <button type="button" disabled={disabled||working||(!replacementCommand&&!replacementChecked)} onClick={()=>{const c=replacementCommand??{blockId:replacement.id,expectedVersion:replacement.version,from:replacementReview.facts.from,through:replacementReview.facts.through,digest:replacementReview.digest,requestId:crypto.randomUUID(),confirmed:true as const};setReplacementCommand(c);void run(async()=>{
+        const r=await api<{requestId:string;oldBlockId:string;oldVersion:number;oldFrom:string;oldThrough:string;blockId:string;blockVersion:number;from:string;through:string;receiptId:string}>('/replace/confirm',c);
+        const current=await readBlocks();if(r.requestId!==c.requestId||r.oldBlockId!==c.blockId||r.oldVersion!==c.expectedVersion+1||r.oldFrom!==replacement.from||r.oldThrough!==replacement.through||r.from!==c.from||r.through!==c.through||!r.receiptId||
+          current.some(b=>b.id===c.blockId)||!current.some(b=>b.id===r.blockId&&b.version===r.blockVersion&&b.from===c.from&&b.through===c.through&&b.canReplace===true))throw Error('Exact replacement unconfirmed. Retry the same request or reload.');
+        setBlocks(current);clearReplacement();setNotice('Your exact unavailable dates were replaced. Existing duties remain assigned.');
+      });}}>{replacementCommand?'Retry same date replacement':'Confirm exact replacement date range'}</button></>}
+      <button type="button" disabled={working} onClick={()=>{clearReplacement();void run(fetchBlocks);}}>Keep or reload my date blocks</button>
     </section>}
     {withdrawal&&<section aria-label="Confirm withdrawal of my block">
       <p>Withdraw {withdrawal.row.from} through {withdrawal.row.through}? This does not change an assignment or withdraw a coordinator’s block.</p>

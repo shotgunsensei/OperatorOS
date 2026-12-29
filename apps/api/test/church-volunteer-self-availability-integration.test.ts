@@ -128,7 +128,27 @@ test('A signed linked adult writes only own unavailable dates without cancelling
     const release={blockId:batch.entries[0].blockId,expectedVersion:batch.entries[0].blockVersion,requestId:crypto.randomUUID(),confirmed:true};
     check(await ownAvailability(staff,'/withdraw',release),200);
     assert.equal(check(await ownAvailability(staff,'/batch/receipt/'+batchCmd.requestId),200).batch.entries[0].currentStatus,'withdrawn');
+    const retainedBlock=batch.entries[1];
+    const changeDates={blockId:retainedBlock.blockId,expectedVersion:retainedBlock.blockVersion,from:'2027-12-21',through:'2027-12-22'};
+    check(await ownAvailability(second,'/replace/review',changeDates),404);
+    check(await ownAvailability(staff,'/replace/review',{...changeDates,blockId:managerBlock.id,expectedVersion:managerBlock.version}),404);
+    check(await ownAvailability(staff,'/replace/review',{...changeDates,from:'2027-12-20'}),409);
+    const reviewedChange=check(await ownAvailability(staff,'/replace/review',changeDates),200);
+    assert.equal(reviewedChange.facts.oldFrom,retainedBlock.date);
+    const replacementCmd={...changeDates,digest:reviewedChange.digest,requestId:crypto.randomUUID(),confirmed:true};
+    check(await ownAvailability(staff,'/replace/confirm',{...replacementCmd,digest:'0'.repeat(64)}),409);
+    const changedRaces=await Promise.all([ownAvailability(staff,'/replace/confirm',replacementCmd),ownAvailability(staff,'/replace/confirm',replacementCmd)]);
+    const replaced=check(changedRaces[0],200);assert.deepEqual(check(changedRaces[1],200),replaced);
+    assert.notEqual(replaced.blockId,retainedBlock.blockId);assert.equal(replaced.oldVersion,retainedBlock.blockVersion+1);
+    check(await ownAvailability(staff,'/replace/confirm',{...replacementCmd,requestId:crypto.randomUUID()}),409);
+    const activeAfter=check(await ownAvailability(staff),200).blocks;
+    assert.ok(!activeAfter.some((r:any)=>r.id===retainedBlock.blockId));assert.ok(activeAfter.some((r:any)=>r.id===replaced.blockId&&r.canReplace&&r.from===changeDates.from&&r.through===changeDates.through));
+    const historic=check(await ownAvailability(staff,'/batch/receipt/'+batchCmd.requestId),200).batch;
+    assert.equal(historic.entries[1].currentStatus,'withdrawn');assert.equal(historic.entries[1].date,retainedBlock.date);
+    assert.equal(check(await request('GET',staff),200).assignments.length,2);
     check(await link(owner,staff,alice.id,'revoke'),200);
+    check(await ownAvailability(staff,'/replace/confirm',replacementCmd),404);
+
     check(await ownAvailability(staff),404);
     check(await ownAvailability(staff,'/batch/receipt/'+batchCmd.requestId),404);
   } finally {
