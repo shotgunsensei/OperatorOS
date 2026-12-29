@@ -68,27 +68,49 @@ async function preparePreinspectionLocked(tx:Tx,s:Scope,c:PrepCommand,binding?:s
  const selected=await resolvePrep(tx,s,plan,c.evidence);
  const previous=rows.map(record).find(r=>r.facts.planId===plan.facts.previousPlanId);if(previous){const returned=(await history(tx,s,decisionType)).map(record).some(r=>r.facts.preparationId===previous.id&&r.facts.decision==='return');if(returned&&hash(previous.facts.evidence)===hash(selected))throw blocked('The prior preparation was returned. Choose fresh or corrected evidence before resubmitting.');}
  const facts={projectId:s.projectId,inspectionId:s.inspectionId,planId:plan.id,planSha256:plan.sha256,evidence:selected,note:c.note,recordedBy:s.actorId};return {preparation:await write(tx,s,prepType,'Prepared exact inspection evidence references',c,facts,binding),replayed:false};}
-export type CapturePreparation={requestId:string;planId:string;planSha256:string;evidence:PrepCommand['evidence'];capture:{requirementIndex:number;title:string;observed:string;reference:string;observation:string};note:string};
-/** Record one actually observed native reference and submit the exact current plan, atomically. */
-export async function captureAndPreparePreinspection(s:Scope,c:CapturePreparation){return db.transaction(async tx=>{
- await lock(tx,s);const h=await head(tx,s),rows=await history(tx,s,prepType),binding=hash({capture:c});
+type CapturedLine={requirementIndex:number;title:string;observed:string;reference:string;observation:string};
+export type CapturePreparation={requestId:string;planId:string;planSha256:string;evidence:PrepCommand['evidence'];capture:CapturedLine;note:string};
+export type CapturePreparationGroup={requestId:string;planId:string;planSha256:string;evidence:PrepCommand['evidence'];captures:CapturedLine[];note:string};
+/** Record actually observed native references and submit the exact current plan, atomically. */
+export async function captureAndPreparePreinspection(s:Scope,c:CapturePreparation){
+ return db.transaction(async tx=>{await lock(tx,s);return capturePreparationLocked(tx,s,{requestId:c.requestId,planId:c.planId,planSha256:c.planSha256,evidence:c.evidence,captures:[c.capture],note:c.note},hash({capture:c}));});
+}
+export async function captureAndPreparePreinspectionGroup(s:Scope,c:CapturePreparationGroup){
+ if(c.captures.length<2||c.captures.length>12)throw blocked('Choose two to twelve actual missing references.');
+ return db.transaction(async tx=>{await lock(tx,s);return capturePreparationLocked(tx,s,c,hash({captureGroup:c}));});
+}
+async function capturePreparationLocked(tx:Tx,s:Scope,c:CapturePreparationGroup,binding:string){
+ const h=await head(tx,s),rows=await history(tx,s,prepType);
  const prior=rows.find(row=>row.data.requestId===c.requestId);
  if(prior){if(prior.createdByUserId!==s.actorId||prior.data.commandHash!==binding)throw blocked('This request already belongs to different readiness evidence.');return {preparation:record(prior),replayed:true};}
  const plans=await history(tx,s,planType),plan=plans[0]?record(plans[0]):null;
  if(!plan||plan.id!==c.planId||plan.sha256!==c.planSha256||!planCurrent(plan,h)||rows.some(r=>record(r).facts.planId===plan.id))throw blocked('The current inspection preparation changed.');
- const requirements=plan.facts.template.requirements as Requirement[],req=requirements[c.capture.requirementIndex];
- if(!req||c.evidence.length!==requirements.length-1||c.evidence.some(e=>e.requirementIndex===c.capture.requirementIndex)||
-  !day(c.capture.observed)||c.capture.observed>today()||c.capture.observed>h.scheduledDate)throw blocked('Choose one required line and enter its actual observed date and exact remaining references.');
+ const requirements=plan.facts.template.requirements as Requirement[],allIndexes=[...c.evidence,...c.captures].map(r=>r.requirementIndex);
+ if(allIndexes.length!==requirements.length||new Set(allIndexes).size!==requirements.length||allIndexes.some(i=>!requirements[i])||
+    new Set(c.evidence.map(e=>e.evidenceId)).size!==c.evidence.length||
+    c.captures.some(e=>!day(e.observed)||e.observed>today()||e.observed>h.scheduledDate))throw blocked('Supply each exact required line once with its actual observed date or existing native reference.');
+ const available=await evidence(tx,s),existing=c.evidence.map(e=>available.find(a=>a.id===e.evidenceId&&a.version===e.evidenceVersion&&a.category===requirements[e.requirementIndex].category));
+ if(existing.some(e=>!e))throw blocked('An existing selected evidence reference is no longer current.');
+ // Distinct actual opaque references prevent a capture group from using one
+ // reported reference as multiple newly observed checklist lines.
+ const newReferences=c.captures.map(e=>norm(e.reference));
+ if(c.captures.length>1&&(newReferences.some(r=>!r)||new Set(newReferences).size!==newReferences.length||
+    c.captures.some(e=>existing.some(old=>old&&norm(old.reference)===norm(e.reference)))))throw blocked('Use a distinct actual reference for each newly captured requirement.');
  const contract=constructionContract.inspection_evidence;
- let data:ReturnType<typeof contract.parse>;
- try{data=contract.parse({inspectionId:s.inspectionId,observed:c.capture.observed,category:req.category,reference:c.capture.reference,observation:c.capture.observation});contract.validateState({status:contract.initial,data},undefined);}
- catch{throw blocked('The captured native evidence details are invalid.');}
- const [made]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:'industry_v1:inspection_evidence',status:contract.initial,title:c.capture.title,createdByUserId:s.actorId,data}).returning();
- await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:made.itemType,entityId:made.id,action:slug+'_industry_created',metadata:{moduleSlug:slug,status:made.status}});
- // Reuse the complete native preparation guard, including same inspection, distinct references and independent manager requirements.
- return preparePreinspectionLocked(tx,s,{requestId:c.requestId,planId:c.planId,planSha256:c.planSha256,note:c.note,
-  evidence:[...c.evidence,{requirementIndex:c.capture.requirementIndex,evidenceId:made.id,evidenceVersion:made.version}]},binding);
-});}
+ const selections=[...c.evidence];
+ for(const captured of c.captures){
+  const req=requirements[captured.requirementIndex];
+  let data:ReturnType<typeof contract.parse>;
+  try{data=contract.parse({inspectionId:s.inspectionId,observed:captured.observed,category:req.category,reference:captured.reference,observation:captured.observation});contract.validateState({status:contract.initial,data},undefined);}
+  catch{throw blocked('The captured native evidence details are invalid.');}
+  const [made]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:'industry_v1:inspection_evidence',status:contract.initial,title:captured.title,createdByUserId:s.actorId,data}).returning();
+  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:made.itemType,entityId:made.id,action:slug+'_industry_created',metadata:{moduleSlug:slug,status:made.status}});
+  selections.push({requirementIndex:captured.requirementIndex,evidenceId:made.id,evidenceVersion:made.version});
+ }
+ // Same native independent review, reference and version checks; a refusal
+ // rolls back every captured source and its audit entry.
+ return preparePreinspectionLocked(tx,s,{requestId:c.requestId,planId:c.planId,planSha256:c.planSha256,note:c.note,evidence:selections},binding);
+}
 export async function decidePreinspection(s:Scope,c:DecisionCommand){return db.transaction(async tx=>{await lock(tx,s);return decidePreinspectionLocked(tx,s,c);});}
 async function decidePreinspectionLocked(tx:Tx,s:Scope,c:DecisionCommand){const h=await head(tx,s),rows=await history(tx,s,decisionType),prior=retry(rows,s,c);if(prior)return {decision:prior,replayed:true};
  const plans=await history(tx,s,planType),plan=plans[0]?record(plans[0]):null;if(!plan||plan.id!==c.planId||!planCurrent(plan,h))throw blocked('The exact current scheduled inspection or plan changed.');

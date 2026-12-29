@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {listPreinspection,savePreinspectionTemplate,createPreinspectionPlan,preparePreinspection,captureAndPreparePreinspection,decidePreinspection,listDailyPreinspectionReviews,listPreinspectionPlanningWork,applyPreinspectionPlanningWork,previewDailyPreinspection,applyDailyPreinspection,readDailyPreinspection,previewCorrectedPreparation,submitCorrectedPreparation,readCorrectedPreparation,PreinspectionError} from '../lib/industry/construction-preinspection-plan.js';
+import {listPreinspection,savePreinspectionTemplate,createPreinspectionPlan,preparePreinspection,captureAndPreparePreinspection,captureAndPreparePreinspectionGroup,decidePreinspection,listDailyPreinspectionReviews,listPreinspectionPlanningWork,applyPreinspectionPlanningWork,previewDailyPreinspection,applyDailyPreinspection,readDailyPreinspection,previewCorrectedPreparation,submitCorrectedPreparation,readCorrectedPreparation,PreinspectionError} from '../lib/industry/construction-preinspection-plan.js';
 const base='/v1/modules/permit-warranty/projects/:projectId/inspections/:inspectionId/preinspection-plan';
 const uuid=z.string().uuid().transform(v=>v.toLowerCase()),sha=z.string().regex(/^[a-f0-9]{64}$/),version=z.number().int().positive();
 const path=z.object({projectId:uuid,inspectionId:uuid}).strict(),query=z.object({}).strict();
@@ -38,6 +38,12 @@ export function registerPreinspectionPlanRoutes(app:FastifyInstance,manager:(r:u
  app.post(base+'/capture-and-prepare',{onRequest:noStore,preHandler:write,bodyLimit:8192},async(r,reply)=>{
   if(!manager(r))return hide(reply);const p=path.safeParse(r.params),b=capture.safeParse(r.body);if(!p.success||!b.success||!query.safeParse(r.query).success)return invalid(reply);
   try{const {confirmedActualReference:_,...input}=b.data;const result=await captureAndPreparePreinspection(scope(r,p.data),input);return reply.code(result.replayed?200:201).send(result);}catch(e){return fail(reply,e);}
+ });
+ const captureGroup=prep.extend({evidence:z.array(prep.shape.evidence.element).max(10),captures:z.array(capture.shape.capture).min(2).max(12),confirmedActualReferences:z.literal(true)}).strict();
+ app.post(base+'/capture-group-and-prepare',{onRequest:noStore,preHandler:write,bodyLimit:32768},async(r,reply)=>{
+  if(!manager(r)||(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return hide(reply);
+  const p=path.safeParse(r.params),b=captureGroup.safeParse(r.body);if(!p.success||!b.success||!query.safeParse(r.query).success)return invalid(reply);
+  try{const {confirmedActualReferences:_,...input}=b.data;const result=await captureAndPreparePreinspectionGroup(scope(r,p.data),input);return reply.code(result.replayed?200:201).send(result);}catch(e){return fail(reply,e);}
  });
  app.post(base+'/prepare',{onRequest:noStore,preHandler:write,bodyLimit:8192},async(r,reply)=>{if(!manager(r))return hide(reply);const p=path.safeParse(r.params),b=prep.safeParse(r.body);if(!p.success||!b.success||!query.safeParse(r.query).success)return invalid(reply);try{const result=await preparePreinspection(scope(r,p.data),b.data);return reply.code(result.replayed?200:201).send(result);}catch(e){return fail(reply,e);}});
  app.post(base+'/decision',{onRequest:noStore,preHandler:write,bodyLimit:2048},async(r,reply)=>{if(!manager(r))return hide(reply);const p=path.safeParse(r.params),b=decision.safeParse(r.body);if(!p.success||!b.success||!query.safeParse(r.query).success)return invalid(reply);try{const result=await decidePreinspection(scope(r,p.data),b.data);return reply.code(result.replayed?200:201).send(result);}catch(e){return fail(reply,e);}});

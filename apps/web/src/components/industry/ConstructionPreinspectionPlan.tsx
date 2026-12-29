@@ -4,6 +4,8 @@ import {getActiveTenantId} from '@/lib/auth';
 import {ConstructionReturnedPreparation} from './ConstructionReturnedPreparation';
 import {buttonStyles,space} from '@/lib/design-tokens';
 type Requirement={label:string;category:string};
+type CaptureFields={title:string;observed:string;reference:string;observation:string};
+const blankCapture=():CaptureFields=>({title:'',observed:'',reference:'',observation:''});
 type Template={id:string;version:number;title:string;trade:string;requirements:Requirement[];sha256:string};
 type Evidence={id:string;version:number;title:string;category:string;reference:string;observed:string;creator:string};
 type Head={inspectionId:string;inspectionVersion:number;title:string;status:string;scheduledDate:string;permitId:string;permitVersion:number;projectId:string;canPrepare:boolean;reason:string};
@@ -17,6 +19,7 @@ export function ConstructionPreinspectionPlan({tenantId,projectId,inspectionId,c
  const [open,setOpen]=useState(false),[report,setReport]=useState<Report>(),[selected,setSelected]=useState(''),[title,setTitle]=useState(''),[trade,setTrade]=useState(''),[requirements,setRequirements]=useState<Requirement[]>([{label:'',category:'report_reference'}]),[revise,setRevise]=useState(false);
  const [sources,setSources]=useState<Record<number,string>>({}),[prepNote,setPrepNote]=useState(''),[decision,setDecision]=useState<'accept'|'return'>('accept'),[decisionNote,setDecisionNote]=useState(''),[confirmed,setConfirmed]=useState(false),[working,setWorking]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const [captureIndex,setCaptureIndex]=useState<number|null>(null),[captured,setCaptured]=useState({title:'',observed:'',reference:'',observation:''}),[captureConfirmed,setCaptureConfirmed]=useState(false);
+ const [groupOpen,setGroupOpen]=useState(false),[groupDraft,setGroupDraft]=useState<Record<number,CaptureFields>>({}),[groupConfirmed,setGroupConfirmed]=useState(false);
  const flight=useRef<AbortController>(),busy=useRef(false),request=useRef<{key:string;id:string}>();
  const path='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/inspections/'+encodeURIComponent(inspectionId)+'/preinspection-plan';
  const button={...buttonStyles.secondary,minHeight:44,whiteSpace:'normal' as const},input={display:'block',width:'100%',minWidth:0,maxWidth:'100%',boxSizing:'border-box' as const};
@@ -25,7 +28,7 @@ export function ConstructionPreinspectionPlan({tenantId,projectId,inspectionId,c
  async function api(suffix='',init:RequestInit={}){if(getActiveTenantId()!==tenantId)throw Error('Organization changed. Reopen inspection.');const r=await fetch(path+suffix,{...init,credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-Tenant-Id':tenantId}});const data=await r.json();if(getActiveTenantId()!==tenantId)throw Error('Organization changed. Reopen inspection.');if(!r.ok)throw Error(typeof data.error==='string'?data.error:'Could not verify preparation.');return data;}
  async function read(signal:AbortSignal){const data=await api('',{signal}) as Report;if(data.head?.projectId!==projectId||data.head.inspectionId!==inspectionId||!Array.isArray(data.templates)||!Array.isArray(data.evidence)||!Array.isArray(data.plans)||!Array.isArray(data.preparations)||!Array.isArray(data.decisions)||!data.current)throw Error('Current inspection preparation could not be verified.');return data;}
  async function run(action:(signal:AbortSignal)=>Promise<void>){if(busy.current)return;const c=new AbortController();flight.current=c;busy.current=true;setWorking(true);setError('');setNotice('');try{await action(c.signal);}catch(e){if(!c.signal.aborted)setError(e instanceof Error?e.message:'Could not confirm exact preparation.');}finally{if(flight.current===c){flight.current=undefined;busy.current=false;setWorking(false);}}}
- function load(){void run(async signal=>{const r=await read(signal);if(!signal.aborted){setReport(r);setSources({});setConfirmed(false);setCaptureIndex(null);setCaptureConfirmed(false);}});}
+ function load(){void run(async signal=>{const r=await read(signal);if(!signal.aborted){setReport(r);setSources({});setConfirmed(false);setCaptureIndex(null);setCaptureConfirmed(false);setGroupOpen(false);setGroupDraft({});setGroupConfirmed(false);}});}
  useEffect(()=>{if(!open)return;load();return()=>{flight.current?.abort();flight.current=undefined;busy.current=false;}; // eslint-disable-next-line react-hooks/exhaustive-deps
  },[open,path,tenantId,nativeRevision]);
  function templateSave(){const c={templateId:revise?template?.id??null:null,expectedVersion:revise?template?.version??0:0,title:title.trim(),trade:trade.trim(),requirements:requirements.map(r=>({...r,label:r.label.trim()}))};if(!canWrite||!c.title||!c.trade||c.requirements.some(r=>!r.label))return;const id=remember(JSON.stringify(c));void run(async signal=>{const result=await api('/templates',{signal,method:'POST',body:JSON.stringify({...c,requestId:id})});const t=result.template as Template;if(!t||!validHash(t.sha256)||t.version!==c.expectedVersion+1||t.title!==c.title||t.trade!==c.trade||JSON.stringify(t.requirements)!==JSON.stringify(c.requirements))throw Error('Template save was not confirmed. Retry exact request.');const fresh=await read(signal);if(!signal.aborted){setReport(fresh);setSelected(t.id+':'+t.version);setRevise(false);setTitle('');setTrade('');setRequirements([{label:'',category:'report_reference'}]);request.current=undefined;setNotice('Trade-specific template edition saved.');}});}
@@ -51,6 +54,32 @@ export function ConstructionPreinspectionPlan({tenantId,projectId,inspectionId,c
    setReport(fresh);setCaptureIndex(null);setCaptureConfirmed(false);setCaptured({title:'',observed:'',reference:'',observation:''});setPrepNote('');request.current=undefined;setNotice('Actual native field reference recorded and exact preparation submitted for independent review.');
   });
  }
+ const captureIndexes=Object.keys(groupDraft).map(Number).sort((a,b)=>a-b);
+ const groupReady=!!plan&&!!current?.canPrepare&&captureIndexes.length>=2&&captureIndexes.every(i=>chosen[i]===undefined&&Object.values(groupDraft[i]).every(v=>v.trim()))&&
+  chosen.every((e,i)=>captureIndexes.includes(i)||!!e)&&new Set(chosen.filter((_,i)=>!captureIndexes.includes(i)).map(e=>e?.id)).size===chosen.length-captureIndexes.length&&
+  new Set(captureIndexes.map(i=>groupDraft[i].reference.trim().toLowerCase())).size===captureIndexes.length&&prepNote.trim().length>=6&&groupConfirmed;
+ function changeCapture(i:number,key:keyof CaptureFields,value:string){setGroupDraft(old=>({...old,[i]:{...old[i],[key]:value}}));setGroupConfirmed(false);}
+ function toggleCapture(i:number,checked:boolean){
+  setGroupDraft(old=>{const next={...old};if(checked)next[i]=blankCapture();else delete next[i];return next;});
+  if(checked)setSources(old=>{const next={...old};delete next[i];return next;});setGroupConfirmed(false);
+ }
+ function captureGroup(){
+  if(!plan||!canWrite||!groupReady)return;
+  const c={planId:plan.id,planSha256:plan.sha256,evidence:chosen.flatMap((e,i)=>captureIndexes.includes(i)?[]:[{requirementIndex:i,evidenceId:e!.id,evidenceVersion:e!.version}]),
+   captures:captureIndexes.map(i=>({requirementIndex:i,title:groupDraft[i].title.trim(),observed:groupDraft[i].observed,reference:groupDraft[i].reference.trim(),observation:groupDraft[i].observation.trim()})),
+   note:prepNote.trim(),confirmedActualReferences:true as const};
+  const id=remember(JSON.stringify(c));void run(async signal=>{
+   let result:Prep|undefined;
+   try{result=(await api('/capture-group-and-prepare',{signal,method:'POST',body:JSON.stringify({...c,requestId:id})})).preparation;}catch{/* Read the exact original saved preparation. */}
+   const fresh=await read(signal);if(signal.aborted)return;
+   const r=fresh.preparations.find(p=>exact(p,id)&&p.facts.planId===c.planId&&p.facts.planSha256===c.planSha256&&p.facts.note===c.note&&p.facts.evidence.length===c.evidence.length+c.captures.length&&
+    c.evidence.every(e=>p.facts.evidence.some(x=>x.requirementIndex===e.requirementIndex&&x.source.id===e.evidenceId&&x.source.version===e.evidenceVersion))&&
+    c.captures.every(e=>p.facts.evidence.some(x=>x.requirementIndex===e.requirementIndex&&x.source.title===e.title&&x.source.observed===e.observed&&x.source.reference===e.reference)));
+   if(!r||(result&&r.id!==result.id))throw Error('Exact captured references and preparation not confirmed. Retry the unchanged request or reload.');
+   setReport(fresh);setGroupOpen(false);setGroupDraft({});setGroupConfirmed(false);setPrepNote('');request.current=undefined;
+   setNotice('Actual native field references recorded together and exact preparation submitted for independent review.');
+  });
+ }
  function decide(){if(!plan||!prep||!current?.canReview||!confirmed||!canWrite||decisionNote.trim().length<6)return;const c={planId:plan.id,preparationId:prep.id,preparationSha256:prep.sha256,decision,note:decisionNote.trim()};const id=remember(JSON.stringify(c));void run(async signal=>{let result:Decision|undefined;try{const data=await api('/decision',{signal,method:'POST',body:JSON.stringify({...c,requestId:id})});result=data.decision;}catch{/* Check exact retained review. */}
  const fresh=await read(signal);if(signal.aborted)return;const r=fresh.decisions.find(d=>exact(d,id)&&d.facts.planId===c.planId&&d.facts.preparationId===c.preparationId&&d.facts.preparationSha256===c.preparationSha256&&d.facts.decision===c.decision&&d.facts.note===c.note);if(!r||(result&&result.id!==r.id))throw Error('Independent review not confirmed. Retry exact request or reload.');setReport(fresh);setDecisionNote('');setConfirmed(false);request.current=undefined;setNotice(c.decision==='accept'?'Independent internal readiness accepted. No official result changed.':'Preparation returned. Create a reviewed successor with corrected evidence.');});}
  return <section aria-label="Scheduled inspection preparation" style={{display:'grid',gridTemplateColumns:'minmax(0,1fr)',gap:space.sm,minWidth:0,overflowWrap:'anywhere'}}>
@@ -66,7 +95,7 @@ export function ConstructionPreinspectionPlan({tenantId,projectId,inspectionId,c
  <button type="button" style={button} disabled={working||requirements.length>=12} onClick={()=>setRequirements(old=>[...old,{label:'',category:'report_reference'}])}>Add requirement</button><button type="button" style={button} disabled={working||!title.trim()||!trade.trim()||requirements.some(r=>!r.label.trim())} onClick={templateSave}>{revise?'Save successor template':'Save trade readiness template'}</button></details>}
  {canWrite&&template&&report.head.canPrepare&&<button type="button" style={button} disabled={working} onClick={savePlan}>Record reviewed scheduled readiness plan</button>}
  {plan&&<section aria-label="Exact scheduled inspection plan" style={{minWidth:0}}><h4>{plan.facts.template.trade} · {plan.facts.template.title} V{plan.facts.template.version}</h4><p>{current?.current?'Current exact plan':'Historical plan — native inspection or evidence changed.'}</p>
- {current?.canPrepare&&canWrite&&<>{plan.facts.template.requirements.map((r,i)=><label key={i}>{r.label} · {labels[r.category]}<select style={input} value={sources[i]??''} disabled={working} onChange={e=>setSources(old=>({...old,[i]:e.target.value}))}><option value="">Select recorded evidence</option>{report.evidence.filter(e=>e.category===r.category).map(e=><option key={e.id} value={e.id}>{e.title} · {e.reference} · {e.observed}</option>)}</select></label>)}<label>Preparation note<textarea style={input} value={prepNote} maxLength={750} disabled={working} onChange={e=>setPrepNote(e.target.value)}/></label><button type="button" style={buttonStyles.primary} disabled={working||!canSubmit||captureIndex!==null} onClick={prepare}>Submit exact preparation for review</button>
+ {current?.canPrepare&&canWrite&&<>{plan.facts.template.requirements.map((r,i)=><label key={i}>{r.label} · {labels[r.category]}<select style={input} value={sources[i]??''} disabled={working||groupOpen&&captureIndexes.includes(i)} onChange={e=>setSources(old=>({...old,[i]:e.target.value}))}><option value="">Select recorded evidence</option>{report.evidence.filter(e=>e.category===r.category).map(e=><option key={e.id} value={e.id}>{e.title} · {e.reference} · {e.observed}</option>)}</select></label>)}<label>Preparation note<textarea style={input} value={prepNote} maxLength={750} disabled={working} onChange={e=>setPrepNote(e.target.value)}/></label><button type="button" style={buttonStyles.primary} disabled={working||!canSubmit||captureIndex!==null||groupOpen} onClick={prepare}>Submit exact preparation for review</button>
  <details><summary>Record an actual missing field reference and submit</summary>
   <p>Choose one missing checklist line and record its actual observation and reference. Choose saved native evidence above for every other line. This does not upload or verify original files.</p>
   <label>Missing checklist line<select style={input} value={captureIndex??''} disabled={working} onChange={e=>{setCaptureIndex(e.target.value===''?null:Number(e.target.value));setCaptureConfirmed(false);}}><option value="">Choose one line</option>{plan.facts.template.requirements.map((r,i)=><option key={i} value={i}>{r.label}</option>)}</select></label>
@@ -75,8 +104,25 @@ export function ConstructionPreinspectionPlan({tenantId,projectId,inspectionId,c
    <label>Actual document or field reference<input style={input} value={captured.reference} maxLength={240} disabled={working} onChange={e=>{setCaptured(v=>({...v,reference:e.target.value}));setCaptureConfirmed(false);}}/></label>
    <label>Observed findings<textarea style={input} value={captured.observation} maxLength={750} disabled={working} onChange={e=>{setCaptured(v=>({...v,observation:e.target.value}));setCaptureConfirmed(false);}}/></label>
    <label><input type="checkbox" checked={captureConfirmed} disabled={working} onChange={e=>setCaptureConfirmed(e.target.checked)}/> I recorded a real observed reference; this does not certify files or an official inspection.</label>
-   <button type="button" style={buttonStyles.primary} disabled={working||!captureReady} onClick={capturePrepare}>Record actual reference and submit preparation</button></>}
- </details></>}
+   <button type="button" style={buttonStyles.primary} disabled={working||!captureReady||groupOpen} onClick={capturePrepare}>Record actual reference and submit preparation</button></>}
+ </details>
+ {plan.facts.template.requirements.length>=2&&<button type="button" style={button} disabled={working||captureIndex!==null} aria-expanded={groupOpen}
+  onClick={()=>{setGroupOpen(v=>!v);setGroupDraft({});setGroupConfirmed(false);}}>{groupOpen?'Close multi-reference capture':'Record multiple actual missing references together'}</button>}
+ {groupOpen&&<section aria-label="Multiple actual field references" style={{display:'grid',gap:space.sm,minWidth:0}}>
+  <p>Choose two or more missing lines. Each needs a real recorded observation and distinct opaque reference; select saved native evidence above for the other lines.</p>
+  {plan.facts.template.requirements.map((requirement,i)=><section key={i} aria-label={'New reference for requirement '+(i+1)} style={{display:'grid',gap:space.sm}}>
+    <label><input type="checkbox" checked={captureIndexes.includes(i)} disabled={working} onChange={e=>toggleCapture(i,e.target.checked)}/> Capture line {i+1}: {requirement.label}</label>
+    {groupDraft[i]&&<>
+     <label>Line {i+1} actual evidence title<input style={input} maxLength={160} value={groupDraft[i].title} disabled={working} onChange={e=>changeCapture(i,'title',e.target.value)}/></label>
+     <label>Line {i+1} actual observed date<input style={input} type="date" value={groupDraft[i].observed} disabled={working} onChange={e=>changeCapture(i,'observed',e.target.value)}/></label>
+     <label>Line {i+1} actual document or field reference<input style={input} maxLength={240} value={groupDraft[i].reference} disabled={working} onChange={e=>changeCapture(i,'reference',e.target.value)}/></label>
+     <label>Line {i+1} observed findings<textarea style={input} maxLength={750} value={groupDraft[i].observation} disabled={working} onChange={e=>changeCapture(i,'observation',e.target.value)}/></label>
+    </>}
+  </section>)}
+  <label><input type="checkbox" checked={groupConfirmed} disabled={working} onChange={e=>setGroupConfirmed(e.target.checked)}/> I recorded these distinct actual observed references; this does not verify original files or official inspection results.</label>
+  <button type="button" style={buttonStyles.primary} disabled={working||!groupReady} onClick={captureGroup}>Record actual references and submit preparation together</button>
+ </section>}
+ </>}
  {prep&&<><h5>Prepared native references</h5><ul>{prep.facts.evidence.map(e=><li key={e.requirementIndex}>{e.label} · {e.source.reference} · {e.source.observed}</li>)}</ul><p>{prep.facts.note}</p></>}
  {prep&&current?.current&&!current.decision&&!current.canReview&&<p>Another authorized manager who did not prepare or author this evidence must review.</p>}
  {prep&&current?.canReview&&canWrite&&<><label>Independent readiness decision<select style={input} value={decision} disabled={working} onChange={e=>{setDecision(e.target.value as 'accept'|'return');setConfirmed(false);}}><option value="accept">Accept internal preparation</option><option value="return">Return for corrected preparation</option></select></label><label>Independent review findings<textarea style={input} value={decisionNote} disabled={working} maxLength={750} onChange={e=>{setDecisionNote(e.target.value);setConfirmed(false);}}/></label><label><input type="checkbox" checked={confirmed} disabled={working} onChange={e=>setConfirmed(e.target.checked)}/> I independently reviewed each required reference and acknowledge this is not an authority inspection result.</label><button type="button" style={buttonStyles.primary} disabled={working||!confirmed||decisionNote.trim().length<6} onClick={decide}>Record independent preparation decision</button></>}
