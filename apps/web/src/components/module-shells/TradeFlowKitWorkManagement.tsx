@@ -1,4 +1,5 @@
 'use client';
+import TradeFlowKitMyWork from './TradeFlowKitMyWork';
 
 import { useAuth } from '@/components/AuthProvider';
 import TradeFlowKitRecordPicker from './TradeFlowKitRecordPicker';
@@ -255,6 +256,7 @@ function WorkManagementWorkspace({
         <button type="button" onClick={() => void load()} disabled={loading || pending}>Refresh</button>
       </header>
 
+      {view==='tasks'&&!recordId&&<TradeFlowKitMyWork key={tenantKey} tenantKey={tenantKey} canWrite={canWrite} routePrefix={routePrefix} onSaved={()=>void load()}/>}
       {error && <div className="tfk-work-alert" role="alert" data-testid="tradeflowkit-work-management-error"><AlertTriangle size={17} />{error}</div>}
       {loading ? (
         <div className="tfk-work-state" aria-busy="true" data-testid="tradeflowkit-work-management-loading">
