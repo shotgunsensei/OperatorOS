@@ -3,6 +3,7 @@ import {useEffect,useRef,useState} from 'react';
 import {ConstructionCrewCompletionHandoff} from './ConstructionCrewCompletionHandoff';
 import {ConstructionWorkOrderCompletion} from './ConstructionWorkOrderCompletion';
 import {ConstructionWarrantyAssignedService} from './ConstructionWarrantyAssignedService';
+import {ConstructionMyCorrectionWork} from './ConstructionMyCorrectionWork';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Kind='crew'|'punch'|'correction'|'scope'|'warranty';
@@ -43,8 +44,8 @@ function task(source:WorkSource,r:Packet):FieldDayTask|null{
   else return null;
  }else if(source.kind==='correction'){
   row.title=str(r,'findings');row.when=verifiedDate(str(r,'due'));
-  if(status==='assigned'){row.action=Array.isArray(r.proof)&&r.proof.length>0?'Submit actual repair reference':'Record fresh repair evidence';row.rank=0;}
-  else if(status==='submitted'){row.action='Check independent review';row.rank=2;}
+  if(status==='assigned'){row.action=Array.isArray(r.proof)&&r.proof.length>0?'Submit actual repair reference':'Record fresh repair evidence';row.rank=0;row.inlineCompletion=true;row.version=Number(r.version);}
+  else if(status==='submitted'){row.action='Check independent review';row.rank=2;row.inlineCompletion=true;row.version=Number(r.version);}
   else return null;
  }else if(source.kind==='warranty'){
   row.targetId=str(r,'claimId');row.title=str(r,'claimTitle');row.when=verifiedDate(str(r,'startsAt'));
@@ -118,6 +119,7 @@ export function ConstructionFieldDay({tenantId,open,canWrite=false,onWorkPending
       <button type="button" style={buttonStyles.primary} disabled={nativePending||!!activeNative&&activeNative!==r.kind+':'+r.id} aria-expanded={activeNative===r.kind+':'+r.id} onClick={()=>{if(getActiveTenantId()===tenantId)setActiveNative(old=>old===r.kind+':'+r.id?undefined:r.kind+':'+r.id);}}>{activeNative===r.kind+':'+r.id?'Close exact completion work':r.action+': '+r.title}</button>
       {activeNative===r.kind+':'+r.id&&r.kind==='crew'&&r.milestoneVersion!==undefined&&<ConstructionCrewCompletionHandoff tenantId={tenantId} path={base+'/projects/'+encodeURIComponent(r.projectId)+'/crew-dispatch/'+encodeURIComponent(r.id)+'/completion-handoff'} appointmentId={r.id} appointmentVersion={r.version} milestoneVersion={r.milestoneVersion} milestoneId={r.targetId} disabled={!canWrite} onWorkPending={setNativePending}/>}
       {activeNative===r.kind+':'+r.id&&r.kind==='scope'&&r.editionSha256&&<ConstructionWorkOrderCompletion tenantId={tenantId} projectId={r.projectId} orderId={r.id} orderVersion={r.version} editionSha256={r.editionSha256} canWrite={canWrite} onWorkPending={setNativePending}/>}
+      {activeNative===r.kind+':'+r.id&&r.kind==='correction'&&<ConstructionMyCorrectionWork key={r.id} tenantId={tenantId} canWrite={canWrite} focus={{id:r.id,projectId:r.projectId,version:r.version}} openJob={()=>{if(getActiveTenantId()===tenantId)open(r);}} onWorkPending={setNativePending}/>}
       <button type="button" style={buttonStyles.secondary} disabled={!!activeNative} onClick={()=>{if(getActiveTenantId()===tenantId)open(r);}}>Open original work: {r.title}</button>
     </>:<button type="button" style={r.rank===0?buttonStyles.primary:buttonStyles.secondary} disabled={!!activeNative} onClick={()=>{if(getActiveTenantId()===tenantId)open(r);}}>{r.action}: {r.title}</button>}
    </article>)}

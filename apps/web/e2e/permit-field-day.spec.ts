@@ -20,6 +20,8 @@ test('390px personal field day prioritizes current native tasks and preserves ex
  const scopePath=base+'/projects/job-c/subcontractor-work-orders/scope-done/work-completion';
  const scopeBasis={orderId:completedScope.id,orderVersion:completedScope.version,editionSha256:completedScope.editionSha256,assigneeId:'worker-a',startsAt:'2027-01-01T09:00:00Z',endsAt:'2027-01-01T10:00:00Z'};
  const scopeHash='b'.repeat(64);let scopeHistory:Record<string,unknown>[]=[];
+ const correctionPath=base+'/projects/job-d/inspection-corrections/repair-a/capture-and-submit';
+ let nativeCorrection={id:'repair-a',projectId:'job-d',projectTitle:'North site',inspectionId:'inspection-a',failureId:'failure-a',findings:'Repair bracket',version:1,status:'assigned',due:'2027-01-02',instructions:'Repair the bracket',proof:[] as Record<string,unknown>[],proofTruncated:false,submittedEvidenceId:null as string|null,submittedByMe:false};
  let failCorrection=true,writes=0;
  const built=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:`import {createRoot} from 'react-dom/client';import {ConstructionFieldDay} from './src/components/industry/ConstructionFieldDay';localStorage.setItem('activeTenantId','${tenant}');createRoot(document.getElementById('root')!).render(<ConstructionFieldDay tenantId="${tenant}" canWrite={true} open={task=>{document.getElementById('handoff')!.textContent=task.kind+':'+task.projectId+':'+task.targetId;}}/>);`},write:false,bundle:true,outfile:'field-day.js',format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
  await page.route('**/*',async route=>{
@@ -28,7 +30,12 @@ test('390px personal field day prioritizes current native tasks and preserves ex
    const headers={'cache-control':'private, no-store'};
    if(u.pathname===base+'/my-crew-work')return route.fulfill({headers,json:{assignments:[crew,crewHandoff],truncated:false}});
    if(u.pathname===base+'/punch-agenda')return route.fulfill({headers,json:{rows:[punch,otherPunch,blockedPunch,foreignBlocked],truncated:false}});
-   if(u.pathname===base+'/my-correction-work')return failCorrection?route.fulfill({status:503,headers,json:{error:'Unavailable'}}):route.fulfill({headers,json:{work:[{id:'repair-a',projectId:'job-d',projectTitle:'North site',findings:'Repair bracket',version:1,status:'assigned',due:'2027-01-02',proof:[]}],truncated:false,unverified:0}});
+   if(u.pathname===base+'/my-correction-work')return failCorrection?route.fulfill({status:503,headers,json:{error:'Unavailable'}}):route.fulfill({headers,json:{work:[nativeCorrection],truncated:false,unverified:0}});
+   if(u.pathname===correctionPath&&r.method()==='POST'){
+    const c=r.postDataJSON();expect(c).toMatchObject({expectedVersion:1,inspectionId:'inspection-a',failureId:'failure-a',reference:'BRACKET-REF',observation:'Actual bracket repaired',category:'correction',confirmedActualReference:true});
+    nativeCorrection={...nativeCorrection,version:2,status:'submitted',submittedByMe:true,submittedEvidenceId:'proof-a'};
+    return route.fulfill({headers,json:{receipt:{id:'capture-a',evidenceId:'proof-a',evidenceVersion:1,projectId:'job-d',correctionId:'repair-a',status:'submitted',version:2,...c}}});
+   }
    if(u.pathname===base+'/my-warranty-service')return route.fulfill({headers,json:{work:[warranty],truncated:false,unverified:0}});
    if(u.pathname===warrantyPath)return route.fulfill({headers,json:{visits:[nativeVisit,{...nativeVisit,id:'other-visit',status:'proof_submitted',canAccept:true}]}});
    if(u.pathname===warrantyPath+'/'+warranty.visitId&&r.method()==='PATCH'){
@@ -49,8 +56,16 @@ test('390px personal field day prioritizes current native tasks and preserves ex
  await page.getByRole('button',{name:'Acknowledge scheduled visit: Crew start'}).click();await expect(page.locator('#handoff')).toHaveText('crew:job-a:milestone-a');
  await page.getByRole('button',{name:'Record corrected after-work proof: Door seal'}).click();await expect(page.locator('#handoff')).toHaveText('punch:job-b:punch-a');
  await page.getByRole('button',{name:'Respond to the exact scope edition: Roof direction'}).click();await expect(page.locator('#handoff')).toHaveText('scope:job-c:scope-a');
- failCorrection=false;await page.getByRole('button',{name:'Load my field day'}).click();await page.getByRole('button',{name:'Record fresh repair evidence: Repair bracket'}).click();await expect(page.locator('#handoff')).toHaveText('correction:job-d:repair-a');
- await expect(page.getByRole('alert')).toHaveCount(0);expect(writes).toBe(0);
+ failCorrection=false;await page.getByRole('button',{name:'Load my field day'}).click();await page.getByRole('button',{name:'Record fresh repair evidence: Repair bracket'}).click();
+ await page.getByRole('button',{name:'Load exact assigned correction'}).click();await page.getByRole('button',{name:'Record new actual repair reference: North site'}).click();
+ await expect(page.getByRole('button',{name:'Close exact completion work'})).toBeDisabled();
+ await page.getByLabel('Actual repair reference title').fill('Bracket repair');await page.getByLabel('Actual repair observed date').fill('2027-01-02');
+ await page.getByLabel('New actual repair reference').fill('BRACKET-REF');await page.getByLabel('Actual repair observation').fill('Actual bracket repaired');
+ await page.getByLabel('I recorded this actual new repair observation and reference for this exact assigned inspection correction.').check();
+ await page.getByRole('button',{name:'Record and submit actual repair reference'}).click();await expect(page.getByText('Actual new repair reference recorded and submitted for independent manager review.',{exact:false})).toBeVisible();
+ await expect(page.getByText('Due 2027-01-02; submitted. Assignment: Repair the bracket')).toBeVisible();expect(writes).toBe(1);
+ await page.getByRole('button',{name:'Close exact completion work'}).click();
+ await expect(page.getByRole('alert')).toHaveCount(0);expect(writes).toBe(1);
  await expect(page.getByText('Other blocked repair hidden')).toHaveCount(0);
  await page.getByRole('button',{name:'Check my reported work blocker: My waiting repair'}).click();await expect(page.locator('#handoff')).toHaveText('punch:job-b:punch-blocked');
  await page.getByRole('button',{name:'Record actual arrival or handback: Warranty fitting'}).click();
@@ -59,7 +74,7 @@ test('390px personal field day prioritizes current native tasks and preserves ex
  await expect(page.getByText('Server-stamped arrival recorded.')).toBeVisible();
  await expect(page.getByRole('button',{name:'Submit repair proof'})).toBeVisible();
  await expect(page.getByText('Record service acceptance',{exact:true})).toHaveCount(0);
- expect(writes).toBe(1);
+ expect(writes).toBe(2);
  await page.getByRole('button',{name:'Close exact warranty visit'}).click();
  await page.getByRole('button',{name:'Report actual work or check completion handoff: Crew handoff'}).click();
  await page.getByText('Field-work completion handoff',{exact:true}).click();await page.getByRole('button',{name:'Load this handoff'}).click();
@@ -72,7 +87,7 @@ test('390px personal field day prioritizes current native tasks and preserves ex
  await page.getByLabel('Opaque proof reference').fill('ROOF-PROOF');await page.getByLabel('Actual completed scope summary').fill('Installed the actual scoped material');
  await page.getByLabel('I performed this scope and checked the exact reference.').check();await page.getByRole('button',{name:'Report actual scope completion'}).click();
  await expect(page.getByText('Exact scope completion receipt verified.',{exact:false})).toBeVisible();
- await expect(page.getByRole('button',{name:'Verify internal completed scope'})).toHaveCount(0);expect(writes).toBe(2);
+ await expect(page.getByRole('button',{name:'Verify internal completed scope'})).toHaveCount(0);expect(writes).toBe(3);
  await page.getByRole('button',{name:'Close exact completion work'}).click();
  await page.getByRole('button',{name:'Open original warranty callback: Warranty fitting'}).click();
  await expect(page.locator('#handoff')).toHaveText('warranty:job-w:claim-w');
