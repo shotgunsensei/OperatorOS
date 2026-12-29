@@ -6,7 +6,7 @@ import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import {PetMyClassAssignments} from './PetMyClassAssignments';
 import type {IndustryRecord} from './useIndustryRecords';
 type Row=IndustryRecord;
-export type WorkdayAction='visit'|'complete'|'training'|'training-outcome'|'care'|'arrival'|'arrival-scheduling'|'timeline';
+export type WorkdayAction='visit'|'complete'|'training'|'training-outcome'|'care'|'arrival'|'arrival-scheduling'|'timeline'|'dispatch-delay';
 export function petWorkdayVisits(records:Row[],tenantId:string,date:string,userId:string,manager:boolean){
  const qualifications=new Map(records.filter(q=>q.tenantId===tenantId&&q.kind==='worker_qualification').map(q=>[q.id,q]));
  return records.filter(r=>r.tenantId===tenantId&&r.kind==='service_booking'&&r.data.date===date&&['booked','arrived','completed'].includes(r.status)).filter(r=>{
@@ -71,6 +71,7 @@ export function PetWorkdayOverview({tenantId,date,records,manager,ready,blocked,
       {checked?.[r.id]?.training&&<span>Training plan: {({acknowledged:'acknowledged',pending:'awaiting acknowledgement',returned:'returned for manager review',none:'none recorded',unknown:'not verified'} as const)[checked[r.id].training!]}</span>}
       {checked?.[r.id]?.arrival&&<span>Access exception: {({clear:'none recorded',manager_review:'manager review pending',worker_confirmation:'worker confirmation pending',scheduling_review:'scheduling review pending',resolved:'worker confirmed access',unknown:'not verified'} as const)[checked[r.id].arrival!]}</span>}
       {typeof r.data.workerQualificationId==='string'&&open(r,'arrival','Open pre-service access action')}
+      {records.some(q=>q.tenantId===tenantId&&q.kind==='worker_qualification'&&q.status==='qualified'&&q.id===r.data.workerQualificationId&&q.data.workerId===user.id)&&open(r,'dispatch-delay','Report delay to dispatch')}
       {open(r,'visit','Open booked appointment')}{r.data.serviceType==='training'&&typeof r.data.workerQualificationId==='string'&&open(r,'training','Open training follow-up')}</div>)}
   </section>}
   <PetMyClassAssignments key={tenantId+':'+date} tenantId={tenantId} defaultDay={date} ready={ready&&!blocked}/>
