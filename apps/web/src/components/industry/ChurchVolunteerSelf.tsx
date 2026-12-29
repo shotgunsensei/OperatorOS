@@ -634,18 +634,21 @@ const prepNames:Record<PrepState,string>={ready:'Prepared for this instruction',
 type PrepProgress={id:string;requestId:string;step:Step;state:PrepState;previousId:string|null;sequence:number;recordedAt:string};
 type PrepDesk={coverageId:string;coverageVersion:number;serviceVersion:number;briefId:string;mayAssist:boolean;steps:{step:Step;current:PrepProgress|null}[]};
 type PrepCommand={coverageVersion:number;serviceVersion:number;briefId:string;step:Step;previousId:string|null;requestId:string;state:PrepState;confirmed:true};
+type PrepBatchCommand={coverageVersion:number;serviceVersion:number;briefId:string;batchId:string;confirmed:true;steps:Pick<PrepCommand,'step'|'previousId'|'requestId'|'state'>[]};
+type PrepRequest=PrepCommand|PrepBatchCommand;
 function RolePreparationDesk({tenantId,coverageId,coverageVersion,serviceVersion,briefId,managerView,disabled}:{tenantId:string;coverageId:string;coverageVersion:number;serviceVersion:number;briefId:string;managerView:boolean;disabled:boolean}){
  const [desk,setDesk]=useState<PrepDesk|null>(null),[pending,setPending]=useState<{command:PrepCommand;sequence:number}|null>(null);
  const [choice,setChoice]=useState<{step:Step;state:PrepState}|null>(null),[confirm,setConfirm]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const [batchMode,setBatchMode]=useState(false),[batchChoices,setBatchChoices]=useState<Partial<Record<Step,PrepState>>>({}),[batchPending,setBatchPending]=useState<{command:PrepBatchCommand;sequences:number[]}|null>(null);
  const inflight=useRef<AbortController|null>(null);
  const path=(managerView?'/role-preparation-admin/':'/role-preparation/')+coverageId,query='?'+new URLSearchParams({coverageVersion:String(coverageVersion),serviceVersion:String(serviceVersion)});
- useEffect(()=>{const wipe=()=>{inflight.current?.abort();inflight.current=null;setBusy(false);setDesk(null);setChoice(null);setConfirm(false);setMessage('');};const hide=()=>{if(document.visibilityState!=='visible')wipe();};
+ useEffect(()=>{const wipe=()=>{inflight.current?.abort();inflight.current=null;setBusy(false);setDesk(null);setChoice(null);setBatchMode(false);setBatchChoices({});setConfirm(false);setMessage('');};const hide=()=>{if(document.visibilityState!=='visible')wipe();};
   window.addEventListener('offline',wipe);window.addEventListener('storage',wipe);document.addEventListener('visibilitychange',hide);
   return()=>{inflight.current?.abort();window.removeEventListener('offline',wipe);window.removeEventListener('storage',wipe);document.removeEventListener('visibilitychange',hide);};},[]);
- async function run(work:(read:<T>(suffix:string,body?:PrepCommand)=>Promise<T>)=>Promise<void>){
+ async function run(work:(read:<T>(suffix:string,body?:PrepRequest)=>Promise<T>)=>Promise<void>){
   if(disabled||inflight.current||getActiveTenantId()!==tenantId||!navigator.onLine||document.visibilityState!=='visible')return;
   const c=new AbortController();inflight.current=c;setBusy(true);setMessage('');
-  async function read<T>(suffix:string,body?:PrepCommand):Promise<T>{
+  async function read<T>(suffix:string,body?:PrepRequest):Promise<T>{
    const r=await fetch(base+path+suffix,{method:body?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,
     headers:{'X-Tenant-Id':tenantId,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
    if(c.signal.aborted||getActiveTenantId()!==tenantId||document.visibilityState!=='visible'||!r.headers.get('cache-control')?.includes('no-store'))throw Error('The exact preparation reply could not be verified.');
@@ -654,7 +657,7 @@ function RolePreparationDesk({tenantId,coverageId,coverageVersion,serviceVersion
   try{await work(read);}catch(e){if(!c.signal.aborted)setMessage(e instanceof Error?e.message:'Preparation could not be verified.');}
   finally{if(inflight.current===c){inflight.current=null;setBusy(false);}}
  }
- async function load(read:<T>(suffix:string,body?:PrepCommand)=>Promise<T>){
+ async function load(read:<T>(suffix:string,body?:PrepRequest)=>Promise<T>){
   setDesk(null);const result=await read<PrepDesk>(query);
   if(result.coverageId!==coverageId||result.coverageVersion!==coverageVersion||result.serviceVersion!==serviceVersion||result.briefId!==briefId||
     !Array.isArray(result.steps)||result.steps.length>4||new Set(result.steps.map(s=>s.step)).size!==result.steps.length||
@@ -672,17 +675,40 @@ function RolePreparationDesk({tenantId,coverageId,coverageVersion,serviceVersion
     setPending(null);setChoice(null);setConfirm(false);setMessage(managerView?'Help availability recorded. The adult must verify their own preparation.':'Your exact preparation status recorded. Duty confirmation and qualification remain separate.');await load(read);
   });
  }
+ const selectedBatch=desk?.steps.filter(row=>batchChoices[row.step]&&batchChoices[row.step]!==row.current?.state)??[];
+ function saveBatch(){
+  const work=batchPending??(batchMode&&confirm&&selectedBatch.length>=2?{command:{coverageVersion,serviceVersion,briefId,batchId:crypto.randomUUID(),confirmed:true as const,
+    steps:selectedBatch.map(row=>({step:row.step,previousId:row.current?.id??null,requestId:crypto.randomUUID(),state:batchChoices[row.step]!}))},
+    sequences:selectedBatch.map(row=>(row.current?.sequence??0)+1)}:null);
+  if(!work)return;setBatchPending(work);void run(async read=>{
+    const result=await read<{batchId:string;progresses:PrepProgress[]}>('',work.command);
+    if(result.batchId!==work.command.batchId||!Array.isArray(result.progresses)||result.progresses.length!==work.command.steps.length||
+      result.progresses.some((progress,index)=>{const expected=work.command.steps[index];return !progress?.id||progress.requestId!==expected.requestId||
+        progress.previousId!==expected.previousId||progress.step!==expected.step||progress.state!==expected.state||progress.sequence!==work.sequences[index];}))
+      throw Error('Exact preparation group not confirmed. Retry only these selected instructions.');
+    setBatchPending(null);setBatchMode(false);setBatchChoices({});setConfirm(false);setMessage(managerView?'Reviewed help availability recorded together; the adult still verifies each instruction.':'Selected preparation instructions recorded together. Duty confirmation remains separate.');await load(read);
+  });
+ }
  return <details style={{minWidth:0,overflowWrap:'anywhere'}}><summary>{managerView?'Review volunteer preparation and help needs':'Prepare for my assigned role'}</summary><section aria-label="Exact role preparation">
   <p>{managerView?'See the assigned adult’s current preparation and mark only verified help availability.':'Privately review each published instruction, record whether you are prepared, or ask for coordinator help. This is not actual check-in, equipment operation, duty completion or certification.'}</p>
-  <button type="button" disabled={disabled||busy||!!pending} onClick={()=>void run(load)}>Load exact role preparation</button>
+  <button type="button" disabled={disabled||busy||!!pending||!!batchPending||batchMode} onClick={()=>void run(load)}>Load exact role preparation</button>
+  {desk&&!pending&&!batchPending&&!choice&&!batchMode&&desk.steps.filter(row=>!managerView||desk.mayAssist&&row.current?.state==='needs-help').length>=2&&
+    <button type="button" disabled={disabled||busy} onClick={()=>{setBatchMode(true);setBatchChoices({});setConfirm(false);}}>Review several preparation instructions</button>}
   {desk?.steps.map(row=><article key={row.step} style={{marginBlock:10}}><strong>{stepLabels[row.step]}</strong><p>{row.current?prepNames[row.current.state]:'Not reviewed yet'}</p>
-   {!pending&&!choice&&(managerView?(desk.mayAssist&&row.current?.state==='needs-help'?<button type="button" disabled={disabled||busy} onClick={()=>select(row.step,'assistance-ready')}>Confirm help available for {stepLabels[row.step]}</button>:null):
+   {batchMode&&!batchPending&&(!managerView||desk.mayAssist&&row.current?.state==='needs-help')&&<label>Reviewed status for {stepLabels[row.step]} <select style={{width:'100%',minHeight:44}} disabled={disabled||busy} value={batchChoices[row.step]??''} onChange={e=>{const value=e.target.value;setBatchChoices(previous=>({...previous,[row.step]:value||undefined} as Partial<Record<Step,PrepState>>));setConfirm(false);}}><option value="">Leave unchanged</option>{(managerView?(['assistance-ready'] as const):(['ready','needs-help','not-ready'] as const)).filter(state=>state!==row.current?.state).map(state=><option key={state} value={state}>{prepNames[state]}</option>)}</select></label>}
+   {!pending&&!choice&&!batchMode&&!batchPending&&(managerView?(desk.mayAssist&&row.current?.state==='needs-help'?<button type="button" disabled={disabled||busy} onClick={()=>select(row.step,'assistance-ready')}>Confirm help available for {stepLabels[row.step]}</button>:null):
     (['ready','needs-help','not-ready'] as const).filter(state=>state!==row.current?.state).map(state=><button key={state} type="button" disabled={disabled||busy} onClick={()=>select(row.step,state)}>{prepNames[state]}: {stepLabels[row.step]}</button>))}
   </article>)}
   {choice&&!pending&&<section aria-label="Review exact preparation step"><p>{stepLabels[choice.step]}: {prepNames[choice.state]}. {managerView?'Confirm actual available help, not that the volunteer has completed the instruction.':'Record your own honest preparation status for this instruction only.'}</p>
    <label><input type="checkbox" checked={confirm} disabled={disabled||busy} onChange={e=>setConfirm(e.target.checked)}/> I reviewed this exact instruction and status.</label>
    <button type="button" disabled={disabled||busy||!confirm} onClick={save}>Record exact preparation step</button><button type="button" disabled={busy} onClick={()=>setChoice(null)}>Cancel preparation review</button></section>}
   {pending&&<><button type="button" disabled={disabled||busy} onClick={save}>Retry exact preparation action</button><button type="button" disabled={busy} onClick={()=>{setPending(null);setChoice(null);setDesk(null);setConfirm(false);}}>Close uncertain review and reload</button></>}
+  {batchMode&&!batchPending&&<section aria-label="Review selected preparation instructions"><p>Only independently selected changed instructions will be recorded. Unselected instructions retain their status.</p>
+   <ul>{selectedBatch.map(row=><li key={row.step}>{stepLabels[row.step]}: {prepNames[batchChoices[row.step]!]}</li>)}</ul>
+   <label><input type="checkbox" disabled={disabled||busy||selectedBatch.length<2} checked={confirm} onChange={e=>setConfirm(e.target.checked)}/> I reviewed each selected instruction and its recorded status individually.</label>
+   <button type="button" disabled={disabled||busy||!confirm||selectedBatch.length<2} onClick={saveBatch}>Record selected preparation instructions</button>
+   <button type="button" disabled={busy} onClick={()=>{setBatchMode(false);setBatchChoices({});setConfirm(false);}}>Cancel selected preparation review</button></section>}
+  {batchPending&&<><button type="button" disabled={disabled||busy} onClick={saveBatch}>Retry exact selected preparation instructions</button><button type="button" disabled={busy} onClick={()=>{setBatchPending(null);setBatchMode(false);setBatchChoices({});setDesk(null);setConfirm(false);}}>Close uncertain group and reload</button></>}
   {message&&<p role="status">{message}</p>}
  </section></details>;
 }
