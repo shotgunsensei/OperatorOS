@@ -39,6 +39,7 @@ import FoodTruckQuickPick,{quickPickName} from './FoodTruckQuickPick';
 import {orderedFoodQuickPicks} from './food-quick-pick-order';
 import {foodRegisterMenuMatcher} from './food-register-menu-search';
 import FoodTruckRegisterSetup from './FoodTruckRegisterSetup';
+import FoodTruckCashierAssignment from './FoodTruckCashierAssignment';
 import FoodTruckStock from './FoodTruckStock';
 import FoodTruckPickupDisplayPilot,{FoodTruckPaidPickupHandoff} from './FoodTruckPickupDisplayPilot';
 import FoodTruckCustomerPickupGrant from './FoodTruckCustomerPickupGrant';
@@ -147,6 +148,7 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage,initialSt
       <label>Register station<select style={input} disabled={controlsBlocked} value={station.id} onChange={e=>setStationId(e.target.value)}>
         {stations.map(s=><option value={s.id} key={s.id}>{s.label}</option>)}
       </select></label>
+      {canWrite&&canManage&&openingChecked&&!openingBlocked&&!closeUncertain&&<FoodTruckCashierAssignment key={'cashier:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} updated={()=>setEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&!controlsBlocked&&<FoodTruckQuickPriceRevision key={'prices:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} refresh={()=>setMenuEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&!controlsBlocked&&<FoodTruckMenuEditor key={'menu:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}
         quickPickWrites={station.quickPickWritesAvailable===true} updated={()=>setMenuEpoch(n=>n+1)}/>}

@@ -2929,6 +2929,27 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       check(await call('PUT',path,manager,{...input,replacement:{...replacement,headcount:51}}),409);
     }
     {
+      const handoffStation='/stations/'+randomUUID(),oldDrawer=randomUUID(),newDrawer=randomUUID();
+      check(await call('PUT',handoffStation,manager,{...setup,label:'Synthetic shift cashier rotation'}),201);
+      check(await call('PUT',handoffStation+'/drawers/'+oldDrawer,cashier,{floatCents:500}),201);
+      const reviewPath=handoffStation+'/cashier-assignment',review=check(await call('GET',reviewPath,manager),200);
+      assert.equal(review.activeDrawer,true);assert.equal(review.revision,0);assert.equal(review.cashierId,cashier.id);
+      const path=reviewPath+'/'+randomUUID(),input={expectedCashierId:cashier.id,expectedRevision:0,cashierId:coworker.id,reason:'Next scheduled crew shift',reviewed:true};
+      check(await call('PUT',path,cashier,input),403);
+      check(await call('PUT',path,outsider,input,outsider.currentTenantId),404);
+      check(await call('PUT',path,manager,input),409);
+      const close=check(await call('PUT','/drawers/'+oldDrawer+'/close',cashier,{countedCents:500}),201);
+      assert.equal(check(await call('GET',reviewPath,manager),200).activeDrawer,false);
+      check(await call('PUT',path,manager,{...input,cashierId:outsider.id}),404);
+      const recorded=check(await call('PUT',path,manager,input),201);
+      assert.equal(recorded.revision,1);assert.equal(recorded.input.cashierId,coworker.id);
+      check(await call('PUT',handoffStation+'/drawers/'+newDrawer,cashier,{floatCents:100}),404);
+      check(await call('PUT',handoffStation+'/drawers/'+newDrawer,coworker,{floatCents:100}),201);
+      assert.deepEqual(check(await call('PUT',path,manager,input),200),recorded);
+      assert.deepEqual(check(await call('GET','/drawers/'+oldDrawer+'/close',cashier),200),close);
+      check(await call('PUT',reviewPath+'/'+randomUUID(),manager,{...input,expectedCashierId:coworker.id,cashierId:cashier.id}),409);
+    }
+    {
       const blindStation='/stations/'+randomUUID(),blindDrawer=randomUUID(),blindMenu=randomUUID();
       check(await call('PUT',blindStation,manager,{...setup,label:'Synthetic blind close review'}),201);
       check(await call('PUT',blindStation+'/menus/'+blindMenu,manager,definition),201);
