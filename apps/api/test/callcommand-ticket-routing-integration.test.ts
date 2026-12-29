@@ -353,5 +353,28 @@ test('signed preferred published workflow route and reviewed external ticket que
   const copiedFAQ=(await db.execute(sql`SELECT title,content,priority FROM callcommand_agent_knowledge WHERE tenant_id=${tenant} AND profile_id=${dedicated.profile.id}`)).rows;
   assert.deepEqual(copiedFAQ,[{title:'What is your public service?',content:'Synthetic public answer',priority:100}]);
 
+  const separateFlowLine=(await call('POST','/channels',201,{name:'Second basic follow-up fixture',phone:'+15550007734',profileId:dedicated.profile.id,timezone:'UTC',productMode:'general',recordingEnabled:false,businessHours:{always:true}})).channel;
+  // Create the exact shared saved assignment if channel creation takes only profile.
+  await db.execute(sql`UPDATE callcommand_channels SET active_flow_id=${dedicated.workflow.id} WHERE tenant_id=${tenant} AND id=${separateFlowLine.id}`);
+  const nativeFlowRoute=route+'/flows/'+dedicated.workflow.id+'/1';
+  await call('PUT',nativeFlowRoute,200,config(0,'email','original@example.invalid'));
+  const separateFlowPath=route+'/lines/'+emptyLine+'/dedicated-workflow';
+  await call('GET',separateFlowPath,403,undefined,staff);
+  await call('GET',separateFlowPath,404,undefined,foreign,foreign.currentTenantId);
+  const initialReview=await call('GET',separateFlowPath,200);assert.equal(initialReview.eligible,true);assert.equal(initialReview.affectedLines.length,2);
+  const [security]=await db.insert(moduleWorkflowItems).values({tenantId:tenant,createdByUserId:owner.id,moduleSlug:'callcommand-security-confirmation-private',itemType:'security_confirmation_config_v1',title:'Synthetic confirmation policy',status:'recorded',data:{channelId:emptyLine,enabled:true,flowId:dedicated.workflow.id,flowVersion:1}}).returning();
+  const blockedWorkflow=await call('GET',separateFlowPath,200);assert.equal(blockedWorkflow.eligible,false);
+  const flowCommand={name:'Dedicated basic follow-up',requestId:randomUUID(),digest:initialReview.digest,confirmed:true};
+  await call('POST',separateFlowPath,409,flowCommand);
+  await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,security.id));
+  const eligibleFlow=await call('GET',separateFlowPath,200);assert.equal(eligibleFlow.eligible,true);
+  const acceptedCommand={...flowCommand,digest:eligibleFlow.digest};
+  const separated=await call('POST',separateFlowPath,200,acceptedCommand);
+  assert.equal(separated.profile.id,dedicated.profile.id);assert.notEqual(separated.workflow.id,dedicated.workflow.id);
+  assert.deepEqual(await call('POST',separateFlowPath,200,acceptedCommand),separated);
+  assert.equal((await call('GET',route+'/flows/'+separated.workflow.id+'/1',200)).configuration.destination,'none');
+  assert.equal((await call('GET',nativeFlowRoute,200)).configuration.email,'original@example.invalid');
+  const otherFlow=(await db.execute(sql`SELECT active_flow_id FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${separateFlowLine.id}`)).rows[0];assert.equal(otherFlow.active_flow_id,dedicated.workflow.id);
+
  }finally{await app.close();for(const u of people){const t=u.currentTenantId;await db.delete(activityFeed).where(eq(activityFeed.tenantId,t));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,t));for(const table of ['shared_delivery_attempts','shared_webhook_deliveries','shared_outbox_messages','shared_webhook_endpoints','shared_secret_references','callcommand_tasks','callcommand_action_runs','callcommand_calls','callcommand_transfer_targets','callcommand_channels','callcommand_agent_knowledge','callcommand_flow_versions','callcommand_flows','callcommand_profiles','shared_activity_events','shared_usage_events'])await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id=${t}`);await db.delete(tenantUserModuleAccess).where(eq(tenantUserModuleAccess.tenantId,t));await db.delete(tenantModules).where(eq(tenantModules.tenantId,t));}await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),inArray(tenantUsers.userId,[staff.id])));for(const u of people)await cleanupUser(u.id);for(const id of created)await cleanupModule(id);await databasePool.end();}
 });
