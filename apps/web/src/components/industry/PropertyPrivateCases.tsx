@@ -1,4 +1,5 @@
 'use client';
+import PropertyCaseClarification from './PropertyCaseClarification';
 
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
@@ -547,6 +548,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
           {visibleReports.map(row=><li key={row.id} style={wrap}><strong>{statuses[row.status]}</strong>
             {!matchesReceipt(row)&&<p>Open follow-up kept visible</p>}
             <div>Reference: {row.id}</div>{row.update&&<p>{row.update}</p>}
+            {followups&&<PropertyCaseClarification key={'clarify:'+row.id+':'+row.version} tenantId={tenantId} item={row} mode="resident" disabled={busy||retryFollowup||retryReady} onChanged={refresh}/>}
             {row.update&&<PropertyCaseAcknowledgment key={row.id+':'+row.version} tenantId={tenantId} item={row} mode="resident" disabled={busy||retryFollowup||retryReady}/>}
             {followups&&<button type="button" style={buttonStyles.secondary} disabled={busy||retryFollowup}
               onClick={()=>openFollowups(row.id)}>View follow-ups</button>}
@@ -698,6 +700,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
               <p>Reopen this assigned report to refresh its exact follow-ups before closing.</p>)}
             <button style={buttonStyles.primary} disabled={busy||Boolean(closingWithNotes&&(!mayConfirm||!threadConfirmed))}>Save review</button>
           </form>}
+        {followups&&<PropertyCaseClarification key={'clarify:'+selected.id+':'+selected.version} tenantId={tenantId} item={selected} mode="reviewer" disabled={busy||Boolean(returnRetry)} onChanged={refresh}/>}
         {selected.status!=='closed'&&selected.canReturnToRouting&&<form style={label} onSubmit={event=>{
           event.preventDefault();if(returnConfirmed)returnReview({id:selected.id,version:selected.version});
         }}>

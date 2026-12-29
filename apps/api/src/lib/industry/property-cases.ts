@@ -59,6 +59,12 @@ export class PropertyCaseError extends Error {
 const absent = () => new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict = () => new PropertyCaseError('HOA_CASE_CONFLICT');
 const receipt = (row: Row) => ({ id:row.case_id, status:row.status, version:row.version, update:row.public_note });
+const clarificationPrefix='Resident clarification requested: ';
+const answerPrefix='Reply to resident clarification: ';
+function clarificationKey(actor:PropertyActor,row:Row,question:string){
+ const h=createHash('sha256').update(JSON.stringify(['hoa-case-clarification-v1',actor.tenantId,row.case_id,row.reporter_id,row.reviewer_id,question])).digest('hex');
+ return h.slice(0,8)+'-'+h.slice(8,12)+'-5'+h.slice(13,16)+'-a'+h.slice(17,20)+'-'+h.slice(20,32);
+}
 const reviewerReturnKind='private_hoa_case_reviewer_return_v1';
 const returnKey=(actor:PropertyActor,id:string,version:number)=>{
   const digest=createHash('sha256').update(JSON.stringify(['hoa-case-review-return-v1',actor.tenantId,id,version,actor.userId])).digest('hex');
@@ -143,6 +149,15 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
       !(await hasResidencyConflict(client,actor.tenantId,row.unit_id,actor.userId));
   }
 
+  async function clarificationReviewer(client:PoolClient,actor:PropertyActor,row:Row,requireQuestionAuthor=false){
+    if(!row.reviewer_id||!await canReview(client,{...actor,userId:row.reviewer_id},row))return false;
+    const grant=await client.query(`SELECT 1 FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id
+      WHERE a.tenant_id=$1 AND a.user_id=$2 AND m.slug=$3 AND m.archived_at IS NULL AND a.access_level IN ('user','manager') FOR SHARE OF a,m`,[actor.tenantId,row.reviewer_id,propertyModuleSlug]);
+    if(grant.rows.length!==1)return false;
+    if(!requireQuestionAuthor)return true;
+    const witness=(await client.query<{actor_id:string;event:string}>(`SELECT actor_id,event FROM hoa_case_audit WHERE tenant_id=$1 AND case_id=$2 AND event IN ('review_updated','reviewer_assigned','reviewer_removed') ORDER BY case_version DESC LIMIT 1`,[actor.tenantId,row.case_id])).rows[0];
+    return witness?.event==='review_updated'&&witness.actor_id===row.reviewer_id;
+  }
   async function activeUnit(client:PoolClient,tenant:string,unitId:string|null,lock=false){
     if(!unitId)return false;
     const result=await client.query(`
@@ -323,6 +338,45 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
         if (row.reporter_id !== actor.userId || row.unit_id !== unit) throw absent();
         if (row.description !== description) throw conflict();
         return { created:false, receipt:receipt(row) };
+      });
+    },
+
+    async publishClarification(actor:PropertyActor,caseId:string,expectedVersion:number,question:string){
+      return transaction(actor,async client=>{
+        const row=await find(client,actor.tenantId,caseId,true),update=clarificationPrefix+question;
+        if(!await canReview(client,actor,row)||!await clarificationReviewer(client,actor,row))throw absent();
+        if(row.status!=='under_review'||!row.reporter_id||!await resident(client,actor.tenantId,row.unit_id,row.reporter_id))throw conflict();
+        if(row.version===expectedVersion+1&&row.public_note===update)return receipt(row);
+        if(row.version!==expectedVersion||row.public_note===update)throw conflict();
+        const previous=await client.query('SELECT 1 FROM hoa_case_followups WHERE tenant_id=$1 AND case_id=$2 AND followup_id=$3',[actor.tenantId,caseId,clarificationKey(actor,row,question)]);
+        if(previous.rows.length)throw conflict();
+        const saved=await client.query<Row>(`UPDATE hoa_private_cases SET public_note=$3,version=version+1,updated_at=now() WHERE tenant_id=$1 AND case_id=$2 RETURNING case_id,status,version,public_note`,[actor.tenantId,caseId,update]);
+        await log(client,actor,'review_updated',row.unit_id,saved.rows[0]);return receipt(saved.rows[0]);
+      });
+    },
+    async readClarification(actor:PropertyActor,caseId:string,reviewerAllowed:boolean){
+      return transaction(actor,async client=>{
+        const row=await find(client,actor.tenantId,caseId);
+        const reporter=row.reporter_id===actor.userId&&await resident(client,actor.tenantId,row.unit_id,actor.userId);
+        if(!reporter&&!(reviewerAllowed&&await canReview(client,actor,row)))throw absent();
+        const question=row.public_note?.startsWith(clarificationPrefix)?row.public_note.slice(clarificationPrefix.length):null;
+        if(!question||row.status!=='under_review'||!await clarificationReviewer(client,actor,row,true))return {caseId,version:row.version,available:false};
+        const key=clarificationKey(actor,row,question),prior=(await client.query<FollowupRow>('SELECT followup_id,note,received_at FROM hoa_case_followups WHERE tenant_id=$1 AND case_id=$2 AND followup_id=$3',[actor.tenantId,caseId,key])).rows[0];
+        if(prior&&!prior.note.startsWith(answerPrefix+question+'\nResident answer: '))throw conflict();
+        return {caseId,version:row.version,available:true,question,key,answer:prior?followupReceipt(prior):null,canAnswer:reporter&&!prior};
+      });
+    },
+    async answerClarification(actor:PropertyActor,caseId:string,expectedVersion:number,key:string,question:string,answer:string){
+      return transaction(actor,async client=>{
+        const row=await find(client,actor.tenantId,caseId,true);
+        if(row.reporter_id!==actor.userId||!await resident(client,actor.tenantId,row.unit_id,actor.userId))throw absent();
+        const note=answerPrefix+question+'\nResident answer: '+answer;
+        const same=(await client.query<FollowupRow>('SELECT followup_id,note,received_at FROM hoa_case_followups WHERE tenant_id=$1 AND case_id=$2 AND followup_id=$3',[actor.tenantId,caseId,key])).rows[0];
+        if(same){if(same.note!==note||key!==clarificationKey(actor,row,question))throw conflict();return {created:false,followup:followupReceipt(same)};}
+        if(row.status!=='under_review'||row.version!==expectedVersion||row.public_note!==clarificationPrefix+question||key!==clarificationKey(actor,row,question)||!await clarificationReviewer(client,actor,row,true))throw conflict();
+        const count=await client.query<{at_limit:boolean}>('SELECT count(*)>=50 AS at_limit FROM hoa_case_followups WHERE tenant_id=$1 AND case_id=$2',[actor.tenantId,caseId]);if(count.rows[0]?.at_limit)throw conflict();
+        const added=await client.query<FollowupRow>('INSERT INTO hoa_case_followups(tenant_id,case_id,followup_id,note) VALUES ($1,$2,$3,$4) RETURNING followup_id,note,received_at',[actor.tenantId,caseId,key,note]);
+        await client.query('UPDATE hoa_private_cases SET version=version+1,updated_at=now() WHERE tenant_id=$1 AND case_id=$2',[actor.tenantId,caseId]);return {created:true,followup:followupReceipt(added.rows[0])};
       });
     },
 
