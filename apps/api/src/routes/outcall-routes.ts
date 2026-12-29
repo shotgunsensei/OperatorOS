@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sql } from 'drizzle-orm';
+import {z} from 'zod';
 import { db } from '../db.js';
 import {
   requireTenantModuleAccess,
@@ -703,6 +704,56 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
     return {tenantId,userId,call:{id:r.id,status:r.status,category,scheduledAt:r.scheduledAt,startedAt:r.startedAt??null,
       completedAt:r.completedAt??null,canceledAt:r.canceledAt??null,updatedAt:r.updatedAt},checkedAt:new Date().toISOString(),providerContacted:false};
   });
+
+  // Optional personal delivery observation, separate from retained carrier
+  // status, queue resolution, credits and provider events. No device action.
+  const observationType='owner_delivery_observation';
+  const choices=z.enum(['received_personally','not_received','unsure']);
+  const observedCategory=z.enum(['service_completed','unconfirmed','failed']);
+  const stamp=z.string().max(45).refine(v=>Number.isFinite(Date.parse(v))&&(/^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?$/.test(v)||z.string().datetime({offset:true}).safeParse(v).success));
+  const observed=z.object({choice:choices,observedCategory,observedUpdatedAt:stamp,confirmed:z.literal(true)}).strict();
+  const observationRow=observed.omit({confirmed:true}).strict();
+  function exactTimestamp(v:unknown){const wire=v instanceof Date?v.toISOString():v;return stamp.safeParse(wire).success?String(wire):null;}
+  function observedAt(v:unknown){const d=v instanceof Date?v:typeof v==='string'?new Date(v):null;return d&&Number.isFinite(d.getTime())?d.toISOString():null;}
+  async function observation(request:FastifyRequest,reply:FastifyReply,write:boolean){
+    reply.header('Cache-Control','private, no-store');
+    const {tenantId,userId}=context(request),id=String((request.params as {id:string}).id);
+    const input=write?observed.safeParse(request.body):null;
+    if(!/^[a-zA-Z0-9-]{1,36}$/.test(id)||Object.keys(request.query as object).length||input&&!input.success)
+      return reply.code(400).send({code:'OUTCALL_OBSERVATION_INVALID',error:'Review the exact callback and confirm a personal observation.'});
+    const result=await db.transaction(async tx=>{
+      const selected=await tx.execute(sql`SELECT id,status,provider,source,started_at,completed_at,updated_at,failure_code FROM outcall_call_requests
+        WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${id} FOR UPDATE`);
+      if(selected.rows.length!==1)return {state:'missing' as const};
+      const row=selected.rows[0] as Row,updatedAt=exactTimestamp(row.updated_at);
+      const category=row.failure_code==='OUTCALL_PROVIDER_OUTCOME_UNKNOWN'?'unconfirmed':row.status==='completed'&&row.completed_at?'service_completed':row.status==='failed'&&!['OUTCALL_ACCESS_REVOKED','OUTCALL_CALL_CONFIGURATION_INVALID','OUTCALL_PROVIDER_NOT_READY','OUTCALL_DESTINATION_INTEGRITY_FAILED'].includes(row.failure_code)?'failed':null;
+      const eligible=!!updatedAt&&row.provider==='twilio'&&row.source!=='test'&&!!row.started_at&&['processing','completed','failed'].includes(row.status)&&category!==null;
+      const currentCategory=eligible?category:null;
+      const base={tenantId,userId,callId:id,currentCategory,currentUpdatedAt:updatedAt,providerContacted:false as const};
+      const events=await tx.execute(sql`SELECT id,safe_payload,created_at AT TIME ZONE current_setting('TimeZone') AS created_at,provider_event_id FROM outcall_events
+        WHERE tenant_id=${tenantId} AND call_request_id=${id} AND event_type=${observationType} LIMIT 2`);
+      if(events.rows.length>1||!updatedAt)return {state:'changed' as const};
+      if(events.rows.length){
+        const event=events.rows[0] as Row,v=observationRow.safeParse(event.safe_payload),recordedAt=observedAt(event.created_at);
+        if(event.provider_event_id!==null||!v.success||!recordedAt||!z.string().uuid().safeParse(event.id).success)return {state:'changed' as const};
+        const previous=v.data,exact=currentCategory===previous.observedCategory&&updatedAt===previous.observedUpdatedAt;
+        if(input?.success&&(!exact||input.data.choice!==previous.choice||input.data.observedCategory!==previous.observedCategory||input.data.observedUpdatedAt!==previous.observedUpdatedAt))return {state:'changed' as const};
+        return {state:'ok' as const,body:{...base,canRecord:false,observation:{...previous,id:String(event.id),recordedAt,matchesCurrentEvidence:exact}}};
+      }
+      if(!input)return {state:'ok' as const,body:{...base,canRecord:eligible,observation:null}};
+      if(!input.success||!eligible||input.data.observedCategory!==currentCategory||input.data.observedUpdatedAt!==updatedAt)return {state:'changed' as const};
+      const data=observationRow.parse({choice:input.data.choice,observedCategory:input.data.observedCategory,observedUpdatedAt:input.data.observedUpdatedAt});
+      const inserted=await tx.execute(sql`INSERT INTO outcall_events(tenant_id,call_request_id,event_type,safe_payload) VALUES(${tenantId},${id},${observationType},${JSON.stringify(data)}::jsonb) RETURNING id,created_at AT TIME ZONE current_setting('TimeZone') AS created_at`);
+      const saved=inserted.rows[0] as Row,recordedAt=observedAt(saved.created_at);
+      if(!recordedAt)throw Error('Observation receipt timestamp unavailable.');
+      return {state:'ok' as const,body:{...base,canRecord:false,observation:{...data,id:String(saved.id),recordedAt,matchesCurrentEvidence:true}}};
+    });
+    if(result.state==='missing')return reply.code(404).send({code:'OUTCALL_CALL_NOT_FOUND',error:'Call not found'});
+    if(result.state==='changed')return reply.code(409).send({code:'OUTCALL_OBSERVATION_CHANGED',error:'Current callback evidence or observation changed. Reopen the saved request.'});
+    return result.body;
+  }
+  app.get('/v1/modules/outcall/calls/:id/owner-observation',{preHandler:readGuards},(req,reply)=>observation(req,reply,false));
+  app.post('/v1/modules/outcall/calls/:id/owner-observation',{preHandler:writeGuards,bodyLimit:1024},(req,reply)=>observation(req,reply,true));
 
   app.get('/v1/modules/outcall/calls/:id', { preHandler: readGuards }, async (request, reply) => {
     const { tenantId, userId } = context(request);
