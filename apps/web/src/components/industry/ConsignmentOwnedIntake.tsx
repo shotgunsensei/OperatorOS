@@ -9,7 +9,7 @@ import ConsignmentOwnedBinCount from './ConsignmentOwnedBinCount';
 import ConsignmentOwnedTagDesk from './ConsignmentOwnedTagDesk';
 import ConsignmentOwnedTagBatch from './ConsignmentOwnedTagBatch';
 import ConsignmentOwnedMovement from './ConsignmentOwnedMovement';
-import ConsignmentOwnedMovementBatch from './ConsignmentOwnedMovementBatch';
+import ConsignmentOwnedMovementBatch,{type OwnedWorkStage} from './ConsignmentOwnedMovementBatch';
 import {useRef,useState,type CSSProperties} from 'react';
 import ConsignmentCameraScan from './ConsignmentCameraScan';
 import {getActiveTenantId} from '@/lib/auth';
@@ -46,7 +46,7 @@ function receiptRows(receipt:IndustryRecord):Array<Line&{id:string}>|null{
 export default function ConsignmentOwnedIntake({tenantId,ops,canEdit}:{tenantId:string;ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean}){
   const today=new Date().toISOString().slice(0,10),[rows,setRows]=useState<Row[]>([blank()]),[ref,setRef]=useState(''),[acquiredOn,setAcquiredOn]=useState(today),[basis,setBasis]=useState(''),[review,setReview]=useState<Line[]|null>(null),[verified,setVerified]=useState(false),[error,setError]=useState('');
   const [scan,setScan]=useState(''),[scanNotice,setScanNotice]=useState(''),[receivingBin,setReceivingBin]=useState('');
-  const scanInput=useRef<HTMLInputElement>(null);
+  const scanInput=useRef<HTMLInputElement>(null),movementStage=useRef<OwnedWorkStage>(null);
   const enabled=ops.canManage&&ops.consignmentOwnedIntake&&canEdit&&getActiveTenantId()===tenantId;
   const owned=ops.records.filter(r=>r.kind==='owned_stock_item'&&r.tenantId===tenantId),receipts=ops.records.filter(r=>r.kind==='owned_intake'&&r.tenantId===tenantId);
   const change=()=>{setReview(null);setVerified(false);setError('');};
@@ -115,13 +115,13 @@ export default function ConsignmentOwnedIntake({tenantId,ops,canEdit}:{tenantId:
     </form>}
     {review&&<section style={panel} aria-label="Review shop ownership"><h3>Verify actual ownership and bins</h3>{review.map(l=><div style={formStyle} key={l.sku}><strong>{l.sku} · {l.title}</strong><span>{l.condition} · {l.binCode} · asking {money(l.askingCents)} · cost {money(l.acquisitionCostCents)}</span></div>)}<label><input type="checkbox" checked={verified} disabled={!enabled} onChange={e=>setVerified(e.target.checked)}/> I reviewed the actual acquisition evidence, confirmed the shop owns every item and verified the original tags and physical bins. None is held on a consignor’s behalf.</label><button type="button" disabled={!enabled||!verified} onClick={()=>void save()} style={buttonStyles.primary}>Record reviewed shop-owned intake</button></section>}
     {error&&<p role="alert">{error}</p>}
-    {ops.canManage&&<ConsignmentOwnedStockWorklist key={'owned-worklist:'+tenantId} tenantId={tenantId}/>}
+    {ops.canManage&&<ConsignmentOwnedStockWorklist key={'owned-worklist:'+tenantId} tenantId={tenantId} onStage={enabled?(...args)=>movementStage.current?.stage(...args)??false:undefined}/>}
     <h3>Original owned intake receipts ({receipts.length})</h3>{receipts.map(receipt=>{const lines=receiptRows(receipt);return <details key={receipt.id} style={panel}><summary>{String(receipt.data.reference)} · {String(receipt.data.receivedOn)} · {String(receipt.data.itemCount)} item(s)</summary>{lines?lines.map(l=><span key={l.id}>{l.sku} · {l.title} · {l.condition} · {l.binCode} · asking {money(l.askingCents)} · cost {money(l.acquisitionCostCents)}</span>):<p>Original receipt cannot be verified.</p>}<small>Original acquisition {String(receipt.data.acquiredOn)} · {String(receipt.data.ownershipBasis)}. Not a payment or consignor statement.</small>{lines&&<ConsignmentOwnedReceipt key={receipt.id+":"+receipt.version+":"+tenantId} receipt={receipt} lines={lines}/>}{lines&&<ConsignmentOwnedTagBatch key={JSON.stringify([receipt.id,owned.filter(r=>r.data.ownedIntakeId===receipt.id).map(r=>[r.id,r.version])])} tenantId={tenantId} intakeId={receipt.id} originalIds={lines.map(l=>l.id)} records={ops.records} canEdit={canEdit&&!ops.refreshRequired&&!ops.loading&&!ops.working}/>}</details>;})}
     {owned.length>0&&<ConsignmentOwnedTagDesk key={'owned-tag-desk:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit&&!ops.refreshRequired&&!ops.loading&&!ops.working}/>}
     {owned.length>0&&ops.canManage&&<ConsignmentOwnedInspection key={'owned-inspection:'+tenantId} tenantId={tenantId} records={ops.records} canWrite={canEdit&&!ops.refreshRequired&&!ops.loading&&!ops.working} onSaved={ops.reload}/>}
     {owned.length>0&&<ConsignmentOwnedBinCount key={'owned-bin-count:'+tenantId} tenantId={tenantId} canEdit={canEdit&&ops.canManage} onSaved={ops.reload}/>}
     {owned.length>0&&<ConsignmentOwnedMissingDesk key={'owned-missing-desk:'+tenantId} tenantId={tenantId} canEdit={canEdit&&ops.canManage} onSaved={ops.reload}/>}
-    <ConsignmentOwnedMovementBatch key={'owned-movement:'+tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit} items={owned}/>
+    <ConsignmentOwnedMovementBatch stageRef={movementStage} key={'owned-movement:'+tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit} items={owned}/>
     <h3>Owned receiving inventory ({owned.filter(r=>r.status!=='retired').length})</h3>{owned.map(r=><article key={r.id} style={panel}><strong>{String(r.data.sku)} · {r.title}</strong><span>Shop-owned · {String(r.data.condition)} · {String(r.data.binCode)}</span><span>Asking {money(Number(r.data.askingPriceCents))} · acquisition cost {money(Number(r.data.acquisitionCostCents))}</span><small>Physical status: {r.status}. Shop-owned checkout is not enabled.</small><ConsignmentOwnedCustodyDocument key={r.id+':custody:'+r.version+':'+tenantId} item={r}/><ConsignmentOwnedMovement key={r.id+':'+r.version} tenantId={tenantId} item={r} ops={ops} canEdit={canEdit}/></article>)}
     <h3>Owned physical action receipts</h3>{ops.records.filter(r=>r.kind==='owned_stock_movement'&&r.tenantId===tenantId).map(r=><details key={r.id} style={panel}><summary>{String(r.data.reference)} · {String(r.data.sku)} · {String(r.data.action)}</summary><span>{String(r.data.expectedBin)} / {String(r.data.expectedCondition)} → {String(r.data.destination)} / {String(r.data.condition)} · {String(r.data.newStatus)}</span><span>{String(r.data.reason)} · {String(r.data.recordedOn)} · revision {String(r.data.newVersion)}</span><small>Original acquisition {String(r.data.intakeId)}. No payment recorded.</small></details>)}
   </section>;

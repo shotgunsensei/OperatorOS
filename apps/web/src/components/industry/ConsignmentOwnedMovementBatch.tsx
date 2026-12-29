@@ -1,24 +1,32 @@
 'use client';
-import {useRef,useState,type CSSProperties} from 'react';
+import {useImperativeHandle,useRef,useState,type CSSProperties,type Ref} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 const panel:CSSProperties={...cardStyle,display:'grid',gap:space.sm,padding:space.md,minWidth:0,overflowWrap:'anywhere'};
 const releasedConditions=['new','excellent','good','fair'];
 type BatchAction='move'|'quarantine'|'release'|'retire';
+export type OwnedWorkPin={id:string;version:number;sku:string;stage:string;bin:string;condition:string};
+export type OwnedWorkStage={stage:(action:'quarantine'|'retire',pins:OwnedWorkPin[])=>boolean};
 type BatchLine={stockId:string;intakeId:unknown;expectedVersion:number;expectedStatus:string;expectedBin:unknown;expectedCondition:unknown;sku?:string;condition?:string;finding?:string};
 type BatchCommand={reference:string;action:BatchAction;destination:string|null;reason:string;selection:BatchLine[];verified:true};
 const input:CSSProperties={minHeight:44,width:'100%',minWidth:0,boxSizing:'border-box'};
-export default function ConsignmentOwnedMovementBatch({tenantId,ops,canEdit,items}:{tenantId:string;ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;items:IndustryRecord[]}){
+export default function ConsignmentOwnedMovementBatch({tenantId,ops,canEdit,items,stageRef}:{tenantId:string;ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;items:IndustryRecord[];stageRef?:Ref<OwnedWorkStage>}){
  const [selected,setSelected]=useState<string[]>([]),[scan,setScan]=useState(''),[action,setAction]=useState<BatchAction>('move'),[destination,setDestination]=useState(''),[reference,setReference]=useState(''),[reason,setReason]=useState(''),[verified,setVerified]=useState(false),[busy,setBusy]=useState(false),[uncertain,setUncertain]=useState(false),[error,setError]=useState(''),[info,setInfo]=useState('');
  const [pending,setPending]=useState<BatchCommand|null>(null),[reviewedBasis,setReviewedBasis]=useState('');
  const [releaseEvidence,setReleaseEvidence]=useState<Record<string,{condition:string;finding:string}>>({});
- const running=useRef(false),enabled=canEdit&&ops.canManage&&ops.consignmentOwnedIntake&&!ops.refreshRequired&&!ops.loading&&!ops.working&&getActiveTenantId()===tenantId;
+ const details=useRef<HTMLDetailsElement>(null),running=useRef(false),enabled=canEdit&&ops.canManage&&ops.consignmentOwnedIntake&&!ops.refreshRequired&&!ops.loading&&!ops.working&&getActiveTenantId()===tenantId;
  const candidates=items.filter(r=>r.tenantId===tenantId&&(action==='release'?r.status==='quarantined':r.status==='received'||((action==='move'||action==='retire')&&r.status==='quarantined'))),chosen=candidates.filter(r=>selected.includes(r.id));
  const target=destination.trim().toUpperCase(),ref=reference.trim().toUpperCase();
  const basis=JSON.stringify(chosen.map(r=>[r.id,r.version,r.status,r.data.sku,r.data.ownedIntakeId,r.data.binCode,r.data.condition]));
  const valid=enabled&&verified&&reviewedBasis===basis&&chosen.length===selected.length&&chosen.length>=2&&chosen.length<=8&&/^[A-Z0-9][A-Z0-9_.:/-]{2,64}$/.test(ref)&&(action==='retire'||/^[A-Z0-9][A-Z0-9_-]{0,11}(?:\/[A-Z0-9][A-Z0-9_-]{0,11}){0,3}$/.test(target))&&reason.trim().length>=8&&reason.trim().length<=100&&chosen.every(r=>action==='release'?releasedConditions.includes(releaseEvidence[r.id]?.condition??'')&&(releaseEvidence[r.id]?.finding.trim().length??0)>=8&&(releaseEvidence[r.id]?.finding.trim().length??0)<=70:action==='retire'?(releaseEvidence[r.id]?.finding.trim().length??0)>=8&&(releaseEvidence[r.id]?.finding.trim().length??0)<=70:action==='quarantine'||r.data.binCode!==target);
  const clear=()=>{setVerified(false);setReviewedBasis('');setInfo('');setError('');};
+ useImperativeHandle(stageRef,()=>({stage:(next,pins)=>{
+  if(!enabled||busy||running.current||pending||uncertain||selected.length||scan.trim()||destination.trim()||reference.trim()||reason.trim()||pins.length<2||pins.length>8||new Set(pins.map(p=>p.id)).size!==pins.length)return false;
+  if(!pins.every(pin=>{const all=ops.records.filter(r=>r.tenantId===tenantId&&['stock_item','owned_stock_item'].includes(r.kind)&&String(r.data.sku??'').trim().toUpperCase()===pin.sku.trim().toUpperCase()),r=all[0];return all.length===1&&r.kind==='owned_stock_item'&&r.id===pin.id&&r.version===pin.version&&r.data.sku===pin.sku&&r.status===pin.stage&&r.data.binCode===pin.bin&&r.data.condition===pin.condition&&(next==='quarantine'?r.status==='received':['received','quarantined'].includes(r.status));}))return false;
+  clear();setAction(next);setSelected(pins.map(p=>p.id));setReleaseEvidence({});setInfo('Exact reviewed inventory tags staged for '+(next==='retire'?'retirement':'quarantine')+'. Confirm actual physical evidence and action separately; nothing was recorded.');
+  if(details.current){details.current.open=true;details.current.scrollIntoView({block:'nearest'});}return true;
+ }}));
  if(!pending&&!selected.length&&items.filter(r=>['received','quarantined'].includes(r.status)).length<2)return null;
  async function save(check=false){
   const readable=ops.canManage&&!ops.loading&&!ops.error&&getActiveTenantId()===tenantId;
@@ -30,7 +38,7 @@ export default function ConsignmentOwnedMovementBatch({tenantId,ops,canEdit,item
    const response=await fetch('/api/modules/consignment/industry-operations/owned-movement-batch'+(check?'/receipt':''),{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-Tenant-Id':tenantId},body:JSON.stringify(command)});const data=await response.json();
    if(getActiveTenantId()!==tenantId)return;
    if(!response.ok||data.reference!==command.reference||!Array.isArray(data.records)||data.records.length!==command.selection.length||!command.selection.every((r,i)=>data.records.filter((line:Record<string,unknown>)=>typeof line.id==='string'&&line.stockId===r.stockId&&line.reference===command.reference+'/TAG-'+(i+1)&&line.expectedVersion===r.expectedVersion&&line.newVersion===r.expectedVersion+1&&line.newStatus===(command.action==='quarantine'?'quarantined':command.action==='release'?'received':command.action==='retire'?'retired':r.expectedStatus)&&line.destination===(command.action==='retire'?r.expectedBin:command.destination)&&line.condition===(command.action==='quarantine'?'needs_review':command.action==='release'?r.condition:r.expectedCondition)).length===1))throw Error('The original exact batch could not be confirmed. No additional movement was attempted by receipt lookup.');
-   setInfo(`Confirmed ${command.selection.length} original physical custody receipts. No ownership, price or money changed.`);setPending(null);setUncertain(false);setSelected([]);setReleaseEvidence({});setVerified(false);setReviewedBasis('');ops.reload();
+   setInfo(`Confirmed ${command.selection.length} original physical custody receipts. No ownership, price or money changed.`);setPending(null);setUncertain(false);setSelected([]);setReleaseEvidence({});setVerified(false);setReviewedBasis('');setReference('');setReason('');setDestination('');ops.reload();
   }catch(e){setUncertain(true);setError(e instanceof Error?e.message:'Batch not confirmed. Check the exact original receipt without submitting movement again.');}finally{running.current=false;setBusy(false);}
  }
  function selectScan(){
@@ -40,7 +48,7 @@ export default function ConsignmentOwnedMovementBatch({tenantId,ops,canEdit,item
   clear();setSelected(ids=>ids.includes(item.id)?ids:[...ids,item.id]);setScan('');
  }
  const disabled=busy||!!pending||!enabled;
- return <details style={panel} data-testid="consignment-owned-movement-batch"><summary>Move, quarantine or release multiple owned tags</summary><p>Use this when you physically moved a group of known owned tags to one destination. Every tag keeps its exact acquisition and physical action receipt. For release, enter a separate actual inspection result for each tag; unresolved items must stay quarantined. Retirement removes exact owned tags from the active inventory only; it is not proof of disposal, sale, write-off or accounting action.</p>
+ return <details ref={details} style={panel} data-testid="consignment-owned-movement-batch"><summary>Move, quarantine or release multiple owned tags</summary><p>Use this when you physically moved a group of known owned tags to one destination. Every tag keeps its exact acquisition and physical action receipt. For release, enter a separate actual inspection result for each tag; unresolved items must stay quarantined. Retirement removes exact owned tags from the active inventory only; it is not proof of disposal, sale, write-off or accounting action.</p>
  <label>Batch physical action<select style={input} value={action} disabled={disabled} onChange={e=>{clear();setSelected([]);setReleaseEvidence({});setAction(e.target.value as BatchAction);}}><option value="move">Move to one bin</option><option value="quarantine">Quarantine damaged or suspect tags</option><option value="release">Release inspected tags from quarantine</option><option value="retire">Retire verified owned tags from active inventory</option></select></label>
  <label>Scan exact owned tag to select<input style={input} value={scan} maxLength={48} disabled={disabled} onChange={e=>setScan(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();selectScan();}}}/></label>
  <button type="button" style={buttonStyles.secondary} disabled={disabled||!scan.trim()} onClick={selectScan}>Select scanned tag</button>
@@ -54,6 +62,6 @@ export default function ConsignmentOwnedMovementBatch({tenantId,ops,canEdit,item
  {!pending&&selected.length!==chosen.length&&<p role="alert">One or more selected tags are unavailable. Clear and physically rescan the exact group.</p>}{!pending&&selected.length>0&&<button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={()=>{clear();setSelected([]);setReleaseEvidence({});}}>Clear selection and recheck physical tags</button>}
  <p>{chosen.length} tags selected · {action==='retire'?'Original physical bins retained':'Destination '+(target||'not entered')}</p>
  {!pending&&<button type="button" disabled={busy||!valid} onClick={()=>void save()} style={buttonStyles.primary}>Record reviewed owned tag batch</button>}
- {pending&&<section style={panel}><strong>Original movement request {pending.reference}</strong><p>{pending.selection.length} exact tags · {pending.action} · {pending.destination??'original bins retained'}. Do not repeat the physical action or submit another batch to resolve this request.</p>{uncertain&&<button type="button" disabled={busy||!ops.canManage||ops.loading||!!ops.error} style={buttonStyles.primary} onClick={()=>void save(true)}>Check exact original batch receipt (read only)</button>}<button type="button" disabled={busy} style={buttonStyles.secondary} onClick={()=>{setPending(null);setUncertain(false);setSelected([]);setReleaseEvidence({});setVerified(false);setReviewedBasis('');ops.reload();}}>Exit and reload exact physical records</button></section>}
+ {pending&&<section style={panel}><strong>Original movement request {pending.reference}</strong><p>{pending.selection.length} exact tags · {pending.action} · {pending.destination??'original bins retained'}. Do not repeat the physical action or submit another batch to resolve this request.</p>{uncertain&&<button type="button" disabled={busy||!ops.canManage||ops.loading||!!ops.error} style={buttonStyles.primary} onClick={()=>void save(true)}>Check exact original batch receipt (read only)</button>}<button type="button" disabled={busy} style={buttonStyles.secondary} onClick={()=>{setPending(null);setUncertain(false);setSelected([]);setReleaseEvidence({});setVerified(false);setReviewedBasis('');setReference('');setReason('');setDestination('');ops.reload();}}>Exit and reload exact physical records</button></section>}
  {error&&<p role="alert">{error}</p>}{info&&<p role="status">{info}</p>}</details>;
 }
