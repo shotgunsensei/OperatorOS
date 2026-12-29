@@ -346,6 +346,7 @@ try {
       'e2e/property-arc-desk.spec.ts',
       'e2e/food-register-postgres-browser.spec.ts',
       'e2e/consignment-unpaid-hold-batch.spec.ts',
+      'e2e/consignment-resume-holds.spec.ts',
       'e2e/permit-preinspection-planning-work-mobile.spec.ts',
       'e2e/consignment-receiving-location.spec.ts',
       'e2e/permit-turnover-setup-mobile.spec.ts',
