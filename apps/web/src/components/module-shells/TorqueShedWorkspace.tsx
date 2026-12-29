@@ -44,6 +44,7 @@ import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-token
 import { buildOperatorOSHelpUrl, DEFAULT_OPERATOROS_NAVIGATION_URLS } from '../../../../../packages/modules/navigation.js';
 import TorqueShedFeatureGarage from './TorqueShedFeatureGarage';
 import TorqueShedGarageSpread from './TorqueShedGarageSpread';
+import TorqueShedVehicleLedger from './TorqueShedVehicleLedger';
 import TorqueShedNativeAuthorizePanel from './TorqueShedNativeAuthorizePanel';
 import { GARAGE_COVERS, GARAGE_STYLES, DEFAULT_GARAGE_APPEARANCE, garageAppearanceScope, readGarageAppearance, saveGarageAppearance, type GarageAppearance } from './torqueshed-profile-appearance';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
@@ -254,7 +255,6 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
   useEffect(() => {
     setVehicleDetail(null);
     setDiagnosticDetail(null);
-    if (route.kind === 'vehicle-detail' && route.recordId) void openVehicle(route.recordId);
     if ((route.kind === 'diagnostic-detail' || route.kind === 'diagnostic-assist') && route.recordId) void openDiagnostic(route.recordId);
   }, [openDiagnostic, openVehicle, route.kind, route.recordId]);
 
@@ -708,34 +708,8 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
           </div>}
           {route.kind !== 'vehicle-new' && <div style={{ display: 'grid', gap: space.md, minWidth: 0 }}>
             {route.kind === 'garage' && <TorqueShedGarageSpread key={profileScope??'unavailable'} rows={vehicleListKey===vehicleQueryKey?vehicles:[]} loading={loading} unavailable={!loading&&vehicleListKey!==vehicleQueryKey} scope={profileScope} userId={user?.id} search={search} onSearch={setSearch} vehicleHref={id=>hrefFor(`/garage/vehicles/${id}`)} profileHref={hrefFor('/profile')} createHref={hrefFor('/garage/vehicles/new')} canWrite={canWriteModule}/>}
-            {vehicleDetail && (
-              <article style={{ ...cardStyle, borderColor: '#f59e0b55' }}>
-                <h2 style={{ marginTop: 0, color: semantic.text }}>
-                  {vehicleDetail.vehicle.nickname ||
-                    `${vehicleDetail.vehicle.year} ${vehicleDetail.vehicle.make} ${vehicleDetail.vehicle.model}`}
-                </h2>
-                <p style={{ color: semantic.textMuted }}>
-                  {vehicleDetail.serviceRecords.length} service records ·{' '}
-                  {vehicleDetail.diagnostics.length} diagnostic sessions ·{' '}
-                  {vehicleDetail.builds.length} builds
-                </p>
-                {vehicleDetail.serviceRecords.slice(0, 5).map((row: any) => (
-                  <div
-                    key={row.id}
-                    style={{
-                      padding: '8px 0',
-                      borderTop: `1px solid ${semantic.border}`,
-                      color: semantic.text,
-                    }}
-                  >
-                    {row.title}
-                    <span style={{ float: 'right', color: semantic.textMuted }}>
-                      {money(row.totalCostMinor)}
-                    </span>
-                  </div>
-                ))}
-              </article>
-            )}
+            {route.kind==='vehicle-detail'&&route.recordId&&profileScope&&user?.id&&(activeTenant?.id??user.currentTenantId)&&<TorqueShedVehicleLedger key={profileScope+':'+route.recordId} vehicleId={route.recordId} tenantId={(activeTenant?.id??user.currentTenantId)!} userId={user.id} canWrite={canWriteModule} hrefFor={hrefFor}/>}
+
           </div>}
         </section>
       )}
