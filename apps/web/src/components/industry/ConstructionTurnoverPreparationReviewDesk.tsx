@@ -1,0 +1,29 @@
+'use client';
+import {useEffect,useRef,useState} from 'react';
+import {useAuth} from '@/components/AuthProvider';
+import {getActiveTenantId} from '@/lib/auth';
+import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import {ConstructionTurnoverFieldWork} from './ConstructionTurnoverFieldWork';
+const stack={display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
+type Work={projectId:string;projectTitle:string;itemId:string;title:string;due:string;sourceSha256:string;tailId:string;workerName:string;submittedAt:string;reference:string;observation:string};
+const uuid=(v:unknown)=>typeof v==='string'&&/^[a-f0-9-]{36}$/i.test(v);
+export function ConstructionTurnoverPreparationReviewDesk({tenantId,canWrite}:{tenantId:string;canWrite:boolean}){
+ const [opened,setOpened]=useState(false);return <section aria-label="Independent preparation review across jobs" style={{...cardStyle,...stack,padding:space.sm}}><button type="button" style={buttonStyles.secondary} disabled={opened} onClick={()=>setOpened(true)}>{opened?'Current independent preparation reviews':'Review actual preparation across jobs'}</button>{opened&&<Desk key={tenantId} tenantId={tenantId} canWrite={canWrite}/>}</section>;
+}
+function Desk({tenantId,canWrite}:{tenantId:string;canWrite:boolean}){
+ const {user,captureIdentity}=useAuth(),[rows,setRows]=useState<Work[]>(),[selected,setSelected]=useState<Work>(),[pending,setPending]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[withheld,setWithheld]=useState(0),[truncated,setTruncated]=useState(false);
+ const active=useRef<AbortController>(),key=JSON.stringify([tenantId,user?.id]),latest=useRef(key);latest.current=key;
+ useEffect(()=>{active.current?.abort();active.current=undefined;setRows(undefined);setSelected(undefined);setPending(false);setBusy(false);setError('');setNotice('');setWithheld(0);setTruncated(false);return()=>active.current?.abort();},[key]);
+ async function load(){
+  if(active.current||selected||!user||getActiveTenantId()!==tenantId)return;const c=new AbortController(),identity=captureIdentity(user);active.current=c;setBusy(true);setRows(undefined);setError('');const still=()=>!c.signal.aborted&&identity()&&latest.current===key&&getActiveTenantId()===tenantId;
+  try{const r=await fetch('/api/modules/permit-warranty/turnover-preparation-review-work',{signal:c.signal,cache:'no-store',credentials:'same-origin',redirect:'error',headers:{'X-Tenant-Id':tenantId}});if(!r.ok||!still()||!r.headers.get('cache-control')?.includes('no-store'))throw Error('Current independent preparation reviews are unavailable.');
+   const d=await r.json();if(!still()||!Array.isArray(d.work)||d.work.length>60||typeof d.truncated!=='boolean'||!Number.isSafeInteger(d.withheld)||d.withheld<0||d.work.some((w:Work)=>!uuid(w.projectId)||!uuid(w.itemId)||!uuid(w.tailId)||typeof w.projectTitle!=='string'||typeof w.title!=='string'||typeof w.due!=='string'||typeof w.workerName!=='string'||!Number.isFinite(Date.parse(w.submittedAt))||typeof w.reference!=='string'||w.reference.length<3||w.reference.length>120||typeof w.observation!=='string'||w.observation.length<3||w.observation.length>220||!/^[a-f0-9]{64}$/.test(w.sourceSha256))||new Set(d.work.map((w:Work)=>w.projectId+':'+w.itemId)).size!==d.work.length)throw Error('The exact preparation review candidates could not be verified.');
+   setRows(d.work);setWithheld(d.withheld);setTruncated(d.truncated);
+  }catch(e){if(still())setError(e instanceof Error?e.message:'Current independent preparation reviews unavailable.');}finally{if(active.current===c){active.current=undefined;if(still())setBusy(false);}}
+ }
+ return <div style={stack}><p>Review real document and equipment preparation submitted by other assigned workers across jobs. Check the precise reference and observation before accepting or returning the native preparation. Acceptance only updates the open native checklist reference; sign-off and delivery remain separate.</p>
+ <button type="button" style={buttonStyles.secondary} disabled={busy||!!selected} onClick={()=>void load()}>Load current independent preparation submissions</button>{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}{truncated&&<small>First 60 preparation submission records checked; this is a bounded desk.</small>}{withheld>0&&<small>Some prior records could not be verified against current native sources.</small>}
+ {rows?.length===0&&<p>No current preparation submissions awaiting your independent review.</p>}{!selected&&rows?.map(w=><article key={w.itemId} style={{...stack,borderTop:'1px solid currentColor'}}><strong>{w.projectTitle} / {w.title}</strong><small>Due {w.due} · {w.workerName} · {new Date(w.submittedAt).toLocaleString()}</small><p>Actual reference: {w.reference}</p><p>{w.observation}</p><button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>setSelected(w)}>Open this exact preparation for review</button></article>)}
+ {selected&&<><strong>{selected.projectTitle} / {selected.title}</strong><button type="button" style={buttonStyles.secondary} disabled={pending} onClick={()=>{setSelected(undefined);setRows(undefined);}}>Close review and refresh desk</button><ConstructionTurnoverFieldWork key={selected.itemId+':'+selected.tailId} tenantId={tenantId} projectId={selected.projectId} itemId={selected.itemId} canWrite={canWrite} reviewOnly focus={{sourceSha256:selected.sourceSha256,tailId:selected.tailId}} onWorkPending={setPending} onSaved={()=>{}} onReviewRecorded={decision=>{setSelected(undefined);setRows(undefined);setNotice(decision==='accept'?'Exact preparation accepted; open native requirement reference updated.':'Exact preparation returned for actual correction. Reload to see remaining reviews.');}}/></>}
+ </div>;
+}
