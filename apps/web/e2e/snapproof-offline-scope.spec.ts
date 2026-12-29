@@ -339,3 +339,31 @@ test('phone explicitly recovers only unchanged held guide step and retains origi
  expect(uploads[0].payload.clientMutationId).toBe(original.id);expect(uploads[0].payload.guideStep).toEqual({...original.payload.guideStep,templateVersion:2});
  expect(uploads[0].payload.guideRecovery).toEqual({originalGuide:original.payload.guideStep,confirmed:true});
 });
+
+test('phone guided capture skips exact queued steps without treating local originals as stored evidence',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ await page.evaluate(async()=>{
+  const w=window as any,steps=[{key:'before',label:'Before',guidance:'Observe original condition'},{key:'after',label:'After',guidance:'Observe actual repair'}];
+  const pin=async(step:any)=>({templateId:'offline-example',templateVersion:1,stepKey:step.key,stepDigest:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([step.key,step.label,step.guidance])))),(x:number)=>x.toString(16).padStart(2,'0')).join('')});
+  w.guideScenario={templateId:'offline-example',sourceContext:{templateVersion:1,templateSections:steps}};
+  const own=w.capture('owned-before');own.payload.guideStep=await pin(steps[0]);await w.queue.queueSnapProofCapture(own,w.scope);
+  const foreign=w.capture('foreign-after');foreign.payload.guideStep=await pin(steps[1]);await w.queue.queueSnapProofCapture(foreign,{...w.scope,userId:'other'});
+  const otherJob=w.capture('other-job-after');otherJob.jobId='job-b';otherJob.payload.guideStep=await pin(steps[1]);await w.queue.queueSnapProofCapture(otherJob,w.scope);
+  Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>false});
+  w.renderFixture();
+ });
+ const coverage=page.getByRole('region',{name:'Exact guide capture coverage'});
+ await expect(coverage).toContainText('1 exact guide step has original captures waiting on this device');
+ await expect(coverage).toContainText('0 of 2 steps have a linked clean-scanned file');
+ await expect(coverage.getByRole('button',{name:'Capture next missing step: Before'})).toHaveCount(0);
+ await coverage.getByRole('button',{name:'Capture next missing step: After'}).click();
+ await page.getByLabel('Camera, file, or voice note').setInputFiles({name:'after.txt',mimeType:'text/plain',buffer:Buffer.from('synthetic original after evidence')});
+ await page.getByRole('button',{name:'Secure capture'}).click();
+ await expect(coverage).toContainText('2 exact guide steps have original captures waiting on this device');
+ await expect(coverage).toContainText('0 of 2 steps have a linked clean-scanned file');
+ await expect(coverage).toContainText('No additional missing step suggested');
+ await expect(coverage.getByRole('button',{name:/Capture next missing step/})).toHaveCount(0);
+ expect(await page.evaluate(()=>(window as any).uploadRequests)).toEqual([]);
+ const local=await page.evaluate(async()=>{const w=window as any;return (await w.queue.listSnapProofCaptures(w.scope)).items.filter((item:any)=>item.jobId==='job-a').map((item:any)=>item.payload.guideStep.stepKey);});
+ expect(local).toEqual(['before','after']);
+});
