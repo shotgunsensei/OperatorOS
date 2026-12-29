@@ -23,6 +23,7 @@ import ConsignmentPeriodCloseReview from './ConsignmentPeriodCloseReview';
 import ConsignmentStockReport,{type AgedMarkdownPin} from './ConsignmentStockReport';
 import ConsignmentPayableProof from './ConsignmentPayableProof';
 import ConsignmentPickupDesk from './ConsignmentPickupDesk';
+import type {RetrievalPartyPin} from './ConsignmentPickupRetrieval';
 import {nextMatchedIntakeStock} from './consignment-handoff-tag';
 import ConsignmentOwnedIntake from './ConsignmentOwnedIntake';
 import ConsignmentBatchIntake from './ConsignmentBatchIntake';
@@ -184,6 +185,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const [correctionStatement,setCorrectionStatement]=useState('');
   const [selected,setSelected]=useState<string|null>(null);
   const [intakeConsignor,setIntakeConsignor]=useState('');
+  const [pickupConsignor,setPickupConsignor]=useState<{tenantId:string;party:RetrievalPartyPin}|null>(null);
   const [batchConsignor,setBatchConsignor]=useState<{tenantId:string;id:string}|null>(null);
   const [repeatIntake,setRepeatIntake]=useState(false);
   const [newConsignorSetup,setNewConsignorSetup]=useState<{tenantId:string;receipt:NewConsignorReceipt}|null>(null);
@@ -635,7 +637,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         const tag=String(exact.data.sku).trim();
         setTab('Inventory');setSelected(exact.id);setFormError('');setScan(tag);setScannedSku(tag);
       }}/>}
-    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Pickup queue'&&<ConsignmentPickupDesk key={'ConsignmentPickupDesk:'+tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit}
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Pickup queue'&&<ConsignmentPickupDesk key={'ConsignmentPickupDesk:'+tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit} initialParty={pickupConsignor?.tenantId===tenantId?pickupConsignor.party:undefined} onInitialConsumed={()=>setPickupConsignor(null)}
       onOpen={id=>{setTab('Inventory');setSelected(id);setFormError('');setScannedSku('');setScan('');}}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Payable proof'&&<ConsignmentPayableProof key={'ConsignmentPayableProof:'+tenantId} tenantId={tenantId}
       statements={ops.records.filter(r=>r.kind==='period_statement')} onOpenWorksheet={(partyId,worksheetId)=>{
@@ -979,7 +981,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     {!ops.loading && !ops.error && tab==='Consignors' && <div className="cs-work-columns" style={grid}>
       <section style={panel} aria-label="Consignor directory">
         <h2 style={{margin:0}}>Consignor directory</h2>
-        <ConsignmentConsignorCounter key={'ConsignmentConsignorCounter:'+tenantId} tenantId={tenantId} records={ops.records} ready={!ops.loading&&!ops.error&&!ops.refreshRequired&&!checkoutBlocked&&!basketCancelling&&!batchHolding} canEdit={canEdit} manager={ops.canManage} onOpen={(party,action)=>{if(getActiveTenantId()!==tenantId||!consignors.some(c=>c.id===party.id&&c.version===party.version&&c.tenantId===tenantId))return;setFormError('');if(action==='settlements'){setSettlementConsignor(party.id);setCorrectionStatement('');setTab('Settlements');return;}if(!canEdit||party.status!=='active')return;if(action==='batch'&&ops.canManage){setBatchConsignor({tenantId,id:party.id});setTab('Batch intake');return;}if(action==='receive'){setIntakeConsignor(party.id);setIntakeSku('');setIntakePrice('');setIntakeManualSplit('');setRepeatIntake(false);setTab('Inventory');setCounterFocus('receive');}}}/>
+        <ConsignmentConsignorCounter key={'ConsignmentConsignorCounter:'+tenantId} tenantId={tenantId} records={ops.records} ready={!ops.loading&&!ops.error&&!ops.refreshRequired&&!checkoutBlocked&&!basketCancelling&&!batchHolding} canEdit={canEdit} manager={ops.canManage} onOpen={(party,action)=>{if(getActiveTenantId()!==tenantId||!consignors.some(c=>c.id===party.id&&c.version===party.version&&c.tenantId===tenantId))return;setFormError('');if(action==='settlements'){setSettlementConsignor(party.id);setCorrectionStatement('');setTab('Settlements');return;}if(action==='pickup'){if(!ops.canManage||party.status!=='active'||typeof party.data.reference!=='string')return;setPickupConsignor({tenantId,party:{id:party.id,version:party.version,title:party.title,reference:party.data.reference}});setTab('Pickup queue');return;}if(!canEdit||party.status!=='active')return;if(action==='batch'&&ops.canManage){setBatchConsignor({tenantId,id:party.id});setTab('Batch intake');return;}if(action==='receive'){setIntakeConsignor(party.id);setIntakeSku('');setIntakePrice('');setIntakeManualSplit('');setRepeatIntake(false);setTab('Inventory');setCounterFocus('receive');}}}/>
         {!consignors.length && <p>{canWrite?(ops.canManage?'Add a consignor first. Their split agreement and custody terms become available after saving.':'Add a consignor first to begin recording stock.'):'No consignors are recorded.'}</p>}
         {consignors.map(c=><article key={c.id} style={panel}><strong>{c.title}</strong><span>{String(c.data.reference)}</span><small>{stock.filter(r=>r.data.consignorId===c.id).length} items · {unsettled.filter(r=>r.data.consignorId===c.id).length} sales awaiting settlement</small><button type="button" style={buttonStyles.secondary} onClick={()=>{setSettlementConsignor(c.id);setTab('Settlements');setFormError('');}}>Open settlements for {c.title}</button></article>)}
       </section>
