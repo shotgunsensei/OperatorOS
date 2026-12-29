@@ -65,6 +65,17 @@ export async function recordRegisterMovement(s: Scope, id: string, command: Inpu
   });
 }
 
+// A cashier recovering an interrupted write needs the original signed movement, not a fresh cash action.
+export async function readOwnRegisterMovement(s: Scope,id:string) {
+  const result=await db.execute<Movement>(sql`SELECT ${columns} FROM food_register_drawers d
+    JOIN food_register_movements m ON m.tenant_id=d.tenant_id AND m.drawer_id=d.id
+    JOIN tenant_users u ON u.tenant_id=d.tenant_id AND u.user_id=${s.actor}
+    WHERE ${scope(s)} AND m.operation_id=${id}::uuid AND m.actor_id=${s.actor}
+      AND u.role IN ('owner','admin','member')`);
+  if(!result.rows[0])throw new RegisterMovementError('REGISTER_DRAWER_NOT_FOUND');
+  return value(result.rows[0]);
+}
+
 export async function listRegisterMovements(s: Scope, after?: string) {
   const result = await db.execute<Movement | { id: null }>(sql`SELECT ${columns}
     FROM food_register_drawers d LEFT JOIN food_register_movements m

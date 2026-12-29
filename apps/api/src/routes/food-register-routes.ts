@@ -9,7 +9,7 @@ import { databasePool } from '../db.js';
 import { createRegisterOrder, listPendingRegisterOrders, readRegisterOrder, registerOrderInput, readRegisterCorrection, replaceRegisterOrder, cancelRegisterCorrection, registerCorrectionInput, cancelCorrectionInput, RegisterOrderError } from '../lib/industry/food-register-orders.js';
 import { readReceiptRepeatSelections, findStationReceipt, listRegisterReceipts, readRegisterReceipt, readSealedRegisterReceiptSuffix, searchStationReceipts, validReceiptHistoryRange, RegisterReceiptNotFound } from '../lib/industry/food-register-receipts.js';
 import { readClosedRegisterShift, listClosedRegisterShifts, reviewBlindDrawerClose, closeRegisterDrawer, readRegisterDrawerClose, RegisterCloseError } from '../lib/industry/food-register-close.js';
-import { listClosedRegisterMovements, listRegisterMovements, recordRegisterMovement, registerMovementInput, RegisterMovementError } from '../lib/industry/food-register-movements.js';
+import { listClosedRegisterMovements, listRegisterMovements, readOwnRegisterMovement, recordRegisterMovement, registerMovementInput, RegisterMovementError } from '../lib/industry/food-register-movements.js';
 import { voidRegisterOrder, RegisterVoidError } from '../lib/industry/food-register-void.js';
 import { registerCashInDatabase,readRegisterCashPosting,readPartialRegisterCash } from '../lib/industry/food-register-postgres.js';
 import { RegisterSettlementError } from '../lib/industry/food-register-settlement.js';
@@ -454,6 +454,12 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
     try {
       return await listClosedRegisterMovements(registerReadScope(request,path.data.drawerId),path.data.stationId,query.data.after);
     } catch (error) { return movementFailure(request,reply,error); }
+  });
+  app.get(movementPath+'/:movementId',write,async(request,reply)=>{
+    const path=movementIdPath.safeParse(request.params);
+    if(!path.success||!querySchema.safeParse(request.query).success)return invalidMovement(reply);
+    try{return await readOwnRegisterMovement(registerReadScope(request,path.data.drawerId),path.data.movementId);}
+    catch(error){return movementFailure(request,reply,error);}
   });
   app.put(movementPath + '/:movementId', { ...write, bodyLimit: 2048 }, async (request, reply) => {
     const path = movementIdPath.safeParse(request.params), body = registerMovementInput.safeParse(request.body);

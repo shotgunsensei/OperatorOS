@@ -4107,6 +4107,7 @@ export const foodRegisterApi = {
   close: (tenant: string, drawer: string, countedCents:number,reviewBasis?:string) =>
     foodRegisterFetch<FoodRegisterCloseReceipt>(tenant,registerDrawer(drawer)+'/close','PUT',{countedCents,...(reviewBasis?{reviewBasis}:{})}),
   savedClose: (tenant:string,drawer:string)=>foodRegisterFetch<FoodRegisterCloseReceipt>(tenant,registerDrawer(drawer)+'/close'),
+  savedMovement: (tenant:string,drawer:string,id:string) => foodRegisterFetch<FoodRegisterMovementInput&{id:string;movedAt:string;actorId:string}>(tenant,registerDrawer(drawer)+'/movements/'+encodeURIComponent(id)),
   move: (tenant: string, drawer: string, id: string, command:FoodRegisterMovementInput) =>
     foodRegisterFetch<FoodRegisterMovementInput&{id:string;movedAt:string}>(tenant,registerDrawer(drawer)+'/movements/'+encodeURIComponent(id),'PUT',command),
 };

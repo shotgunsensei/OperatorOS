@@ -1158,6 +1158,18 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       await postOriginalCash(pending,true);
     });
   }
+  async function checkSavedMovement(){
+    if(!movementPending||getActiveTenantId()!==tenant||movement.unreadable)return;
+    const pending=movementPending;
+    await run(async()=>{
+      const saved=await api.savedMovement(tenant,drawer.id,pending.id);
+      if(getActiveTenantId()!==tenant||saved.id!==pending.id||saved.kind!==pending.kind||saved.amountCents!==pending.amountCents||typeof saved.reason!=='string'||
+        typeof saved.movedAt!=='string'||!Number.isFinite(Date.parse(saved.movedAt))||await movementReasonDigest(pending.id,saved.reason)!==pending.reasonDigest)
+        throw Error('Original movement could not be verified. Do not move cash again.');
+      if(getActiveTenantId()!==tenant)return;
+      sessionStorage.removeItem(movementKey);setMovement({pending:null,unreadable:false});setNotice('Original cash movement confirmed. No new cash movement was recorded.');
+    });
+  }
   async function move(e:FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if(closing||recovery.command||recovery.unreadable||voidBlocked||closePending!==null||movement.unreadable)return;
@@ -1667,7 +1679,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     {movement.unreadable&&<p role="alert">This tab cannot verify the last cash movement. Ask a manager to reconcile the drawer before closing.</p>}
     {!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&!movement.unreadable&&!voidBlocked&&
       <details open={movementPending?true:undefined}><summary>Cash movements</summary>
-      {movementPending&&<p role="status">Last cash movement unconfirmed. Do not move the cash again.</p>}
+      {movementPending&&<><p role="status">Last cash movement unconfirmed. Do not move the cash again. Check the original receipt first; retry only with the exact original reason if it cannot be confirmed.</p><button type="button" style={primary} disabled={busy} onClick={()=>void checkSavedMovement()}>Check original cash movement receipt</button></>}
       <form onSubmit={e=>void move(e)} style={{display:'grid',gap:8}}>
         <label>Movement type<select name="kind" style={input} key={movementPending?.id??'new'} defaultValue={movementPending?.kind} disabled={busy||!!movementPending}>
           <option value="pay-in">Pay in</option><option value="pay-out">Pay out</option><option value="drop">Safe drop</option>
