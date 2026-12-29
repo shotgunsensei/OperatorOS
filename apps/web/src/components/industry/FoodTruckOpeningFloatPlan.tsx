@@ -8,15 +8,16 @@ const money=(n:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency
 const total=(v:number[])=>v.reduce((n,count,i)=>n+count*denoms[i][2],0);
 const valid=(v:unknown):v is number[]=>Array.isArray(v)&&v.length===denoms.length&&v.every(n=>Number.isInteger(n)&&n>=0&&n<=9999)&&total(v)<=999999999;
 type Pending={id:string;input:FoodOpeningFloatPlanInput};
-export default function FoodTruckOpeningFloatPlan({tenant,station,manage,disabled=false}:{tenant:string;station:string;manage:boolean;disabled?:boolean}){
+export type OpeningReserveGuide={revision:number;counts:number[]};
+export default function FoodTruckOpeningFloatPlan({tenant,station,manage,disabled=false,onGuide}:{tenant:string;station:string;manage:boolean;disabled?:boolean;onGuide?:(guide:OpeningReserveGuide|null)=>void}){
  const [review,setReview]=useState<FoodOpeningFloatPlanReview|null>(null),[counts,setCounts]=useState<string[]>([]),[confirmed,setConfirmed]=useState(false),[pending,setPending]=useState<Pending|null>(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
  const lock=useRef(false),current=()=>getActiveTenantId()===tenant&&navigator.onLine&&!document.hidden;
  const parsed=counts.map(v=>/^\d{1,4}$/.test(v)?Number(v):NaN),draftValid=valid(parsed);
  function change(i:number,value:string){setCounts(old=>old.map((v,j)=>i===j?value:v));setConfirmed(false);}
- async function load(){if(disabled||lock.current||pending||!current())return;lock.current=true;setBusy(true);setReview(null);setNotice('');
+ async function load(){if(disabled||lock.current||pending||!current())return;lock.current=true;setBusy(true);setReview(null);setNotice('');if(!manage)onGuide?.(null);
   try{const r=await api.openingFloatPlan(tenant,station);
    if(!current()||r.stationId!==station||!r.currentActorId||!Number.isSafeInteger(r.revision)||r.revision<0||typeof r.configured!=='boolean'||r.configured!==(r.counts!==null)||r.configured!==(r.revision>0)||r.counts!==null&&!valid(r.counts)||manage&&!r.canManage)throw Error();
-   setReview(r);setCounts((r.counts??denoms.map(()=>0)).map(String));setConfirmed(false);
+   setReview(r);setCounts((r.counts??denoms.map(()=>0)).map(String));setConfirmed(false);if(!manage&&r.counts)onGuide?.({revision:r.revision,counts:[...r.counts]});
   }catch{setNotice('Could not verify the current opening reserve plan. Review again when online.');}finally{lock.current=false;setBusy(false);}
  }
  async function save(m:Pending){if(disabled||!manage||lock.current||!current())return;lock.current=true;setBusy(true);setNotice('');
