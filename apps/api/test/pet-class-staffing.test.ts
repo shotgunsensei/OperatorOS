@@ -160,6 +160,23 @@ test('signed Pet confirms and atomically replaces class staffing without reservi
     assert.equal(releaseLink.data.replacementReason,'trainer_unavailable');
     assert.equal(ledger.find(row=>row.id===successor.staffingId)?.data.replacesStaffingId,original.staffingId);
     assert.equal(ledger.find(row=>row.id===receipt.staffingId)?.status,'confirmed');
+    const laterA=await classSeries('Synthetic workday coverage A','11:00'),laterB=await classSeries('Synthetic workday coverage B','12:00');
+    const claimA=check(await confirm(laterA),201),claimB=check(await confirm(laterB),201);
+    const selection=[{...exact(laterA),staffingId:claimA.staffingId,decision:'acknowledged'},{...exact(laterB),staffingId:claimB.staffingId,decision:'clarification_needed'}];
+    const cohort={date,selection,confirmed:true},respond=mine+'/respond-day';
+    check(await req('POST',respond,otherWorker,cohort),409);
+    check(await req('POST',respond,workerAccount,{...cohort,selection:[selection[0],{...selection[1],classVersion:laterB.version+1}]}),409);
+    assert.equal(check(await req('GET',url(laterA)),200).response,null);
+    assert.equal(check(await req('GET',url(laterB)),200).response,null);
+    const batch=check(await req('POST',respond,workerAccount,cohort),200);
+    assert.deepEqual(batch.assignments.map((a:any)=>a.response.decision),['acknowledged','clarification_needed']);
+    assert.deepEqual(check(await req('POST',respond,workerAccount,cohort),200),batch);
+    assert.equal(check(await req('GET',url(laterA)),200).response.decision,'acknowledged');
+    assert.equal(check(await req('GET',url(laterB)),200).response.decision,'clarification_needed');
+    const laterC=await classSeries('Synthetic unchanged class','13:00'),claimC=check(await confirm(laterC),201);
+    check(await req('POST',respond,workerAccount,{...cohort,selection:[selection[0],{...exact(laterC),staffingId:claimC.staffingId,decision:'acknowledged'}]}),409);
+    assert.equal(check(await req('GET',url(laterC)),200).response,null);
+
   }finally{
     await app.close();
     const ids=people.map(person=>person.currentTenantId);

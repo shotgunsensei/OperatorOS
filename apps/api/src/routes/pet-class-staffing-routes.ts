@@ -25,6 +25,7 @@ const responseKind='industry_v1:private_class_staffing_response';
 const responseChoice=z.enum(['acknowledged','unavailable','clarification_needed']);
 const day=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(x=>Number.isFinite(Date.parse(x+'T00:00:00Z'))&&new Date(x+'T00:00:00Z').toISOString().slice(0,10)===x);
 const responseCommand=z.object({classId:id,classVersion:version,staffingId:id,decision:responseChoice,confirmed:z.literal(true)}).strict();
+const responseBatch=z.object({date:day,selection:z.array(responseCommand.omit({confirmed:true})).min(2).max(12),confirmed:z.literal(true)}).strict().refine(p=>new Set(p.selection.map(x=>x.classId)).size===p.selection.length&&new Set(p.selection.map(x=>x.staffingId)).size===p.selection.length);
 async function workerMembership(tx:Tx,t:string,worker:string){
   const m=await tx.execute<{id:string}>(sql`select m.id from tenant_users m join users u on u.id=m.user_id where m.tenant_id=${t} and m.user_id=${worker} and m.role in ('owner','admin','member') and u.status='active' and u.deleted_at is null and u.platform_role='user' for share of m,u`);
   await tx.execute(sql`select a.id from tenant_user_module_access a join modules mod on mod.id=a.module_id where a.tenant_id=${t} and a.user_id=${worker} and mod.slug='pet-service-manager' for share of a`);
@@ -148,25 +149,29 @@ export function registerPetClassStaffing(app:FastifyInstance,path:string,guards:
     });
   };
   // A trainer sees their own upcoming and in-progress occurrences; no roster or household data.
-  async function mine(request:FastifyRequest,input:{date:string}|z.infer<typeof responseCommand>){
+  async function mine(request:FastifyRequest,input:{date:string}|z.infer<typeof responseCommand>|z.infer<typeof responseBatch>){
     const r=request as FastifyRequest&{tenantContext?:{tenantId:string;membershipRole?:string;status?:string;viaPlatformRole?:boolean};user?:{id:string};authTokenFingerprint?:string;authSession?:{sessionType:string;moduleId?:string}};
     const c=r.tenantContext,worker=r.user?.id;
     if(!c||c.viaPlatformRole||c.status!=='active'||!worker||!id.safeParse(worker).success||!r.authTokenFingerprint||!['owner','admin','member'].includes(String(c.membershipRole))||
        (r.authSession?.sessionType!=='platform'&&(r.authSession?.sessionType!=='module'||r.authSession.moduleId!=='pet-service-manager')))return {status:404,body:missing};
     return db.transaction(async tx=>{
       const t=c.tenantId;await lock(tx,t);const member=await workerMembership(tx,t,worker);if(!member)return {status:404,body:missing};
-      const write='decision' in input;
+      const batch='selection' in input,write='decision' in input||batch;
+      const selected=batch?input.selection:'decision' in input?[input]:[];
       const claims=await tx.execute<{id:string;data:Record<string,unknown>;classId:string;classData:Record<string,unknown>;classVersion:number;title:string}>(sql`
         select c.id::text as "classId",c.version as "classVersion",c.data as "classData",c.title,claim.id::text as id,claim.data
         from module_workflow_items claim join module_workflow_items c on c.tenant_id=claim.tenant_id and c.module_slug=claim.module_slug and c.item_type='industry_v1:group_class' and c.id::text=claim.data->>'classId'
         where claim.tenant_id=${t} and claim.module_slug='pet-service-manager' and claim.item_type=${petClassStaffingKind} and claim.status='confirmed' and claim.deleted_at is null
           and claim.data->>'workerId'=${worker} and claim.version=1 and c.status='open' and c.deleted_at is null
-          and ${write?sql`c.id::text=${input.classId}`:sql`c.data->>'date'=${input.date}`}
+          and ${'decision' in input?sql`c.id::text=${input.classId}`:sql`c.data->>'date'=${input.date}`}
           and not exists(select 1 from module_workflow_items rel where rel.tenant_id=claim.tenant_id and rel.module_slug=claim.module_slug and rel.item_type=${petClassStaffingReleaseKind} and rel.status='released' and rel.deleted_at is null and rel.data->>'staffingId'=claim.id::text)
         limit 51 for share of claim,c`);
       if(claims.rows.length>50)return {status:409,body:stale};
       const views=[];
+      const staged:{classId:string;classVersion:number;staffingId:string;decision:z.infer<typeof responseChoice>}[]=[];
       for(const claim of claims.rows){
+        const selection=selected.find(x=>x.classId===claim.classId&&x.classVersion===claim.classVersion&&x.staffingId===claim.id);
+        if(write&&!selection)continue;
         const slot=exactStaffingClass(claim.classData);
         const now=Date.now();
         if(!slot||slot.end<=now||write&&slot.start<=now||claim.data.classVersion!==claim.classVersion)continue;
@@ -177,17 +182,20 @@ export function registerPetClassStaffing(app:FastifyInstance,path:string,guards:
         if(active.rows.length!==1||active.rows[0].id!==claim.id)continue;
         try{await assertPetWorkerNotAbsent(tx,t,worker,slot.date,slot.localTime,slot.duration,conflict);await assertClassTrainerSchedule(tx,t,claim.classId,worker,slot,conflict);}catch(e){if(e instanceof CoverageConflict)continue;throw e;}
         let response=await currentResponse(tx,t,claim.id,claim.classId,claim.classVersion,worker,member);
-        if(write){
-          if(input.classId!==claim.classId||input.classVersion!==claim.classVersion||input.staffingId!==claim.id)continue;
-          if(response&&response.decision!==input.decision)return {status:409,body:stale};
-          if(!response){
-            response={decision:input.decision,recordedAt:new Date().toISOString()};
-            await tx.insert(rows).values({tenantId:t,moduleSlug:'pet-service-manager',itemType:responseKind,status:'recorded',title:'Private assigned trainer response',createdByUserId:worker,data:{classId:claim.classId,classVersion:claim.classVersion,staffingId:claim.id,membershipId:member,...response}});
-          }
+        if(selection){
+          if(response&&response.decision!==selection.decision)return {status:409,body:stale};
+          if(!response)staged.push(selection);
         }
         views.push({classId:claim.classId,classVersion:claim.classVersion,staffingId:claim.id,title:claim.title,date:slot.date,time:slot.localTime,timeZone:slot.timeZone,duration:slot.duration,response,responseOpen:slot.start>now,arrivalWindow:now>=slot.start-30*60_000&&now<slot.end});
       }
-      if(write&&views.length!==1)return {status:409,body:stale};
+      if(write&&views.length!==selected.length)return {status:409,body:stale};
+      // Refuse mixed previously answered and new classes; never partially apply a stale workday review.
+      if(batch&&staged.length!==0&&staged.length!==selected.length)return {status:409,body:stale};
+      for(const choice of staged){
+        const response={decision:choice.decision,recordedAt:new Date().toISOString()};
+        await tx.insert(rows).values({tenantId:t,moduleSlug:'pet-service-manager',itemType:responseKind,status:'recorded',title:'Private assigned trainer response',createdByUserId:worker,data:{classId:choice.classId,classVersion:choice.classVersion,staffingId:choice.staffingId,membershipId:member,...response}});
+        const view=views.find(x=>x.staffingId===choice.staffingId)!;view.response=response;
+      }
       return {status:200,body:{tenantId:t,assignments:views.sort((a,b)=>a.time.localeCompare(b.time))}};
     });
   }
@@ -267,6 +275,7 @@ export function registerPetClassStaffing(app:FastifyInstance,path:string,guards:
   app.post(path+'/check-in-cohort/recover',{preHandler:guards,bodyLimit:8192},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const p=cohortCommand.safeParse(req.body);if(!p.success)return reply.code(400).send({error:'Choose the original exact arrival cohort.'});try{const result=await checkIn(req,p.data,true);return reply.code(result.status).send(result.body);}catch{return reply.code(409).send(stale);}});
   app.get(path+'/check-in',{preHandler:guards},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const p=query.safeParse(req.query);if(!p.success)return reply.code(400).send({error:'Choose the exact class.'});try{const result=await checkIn(req,p.data);return reply.code(result.status).send(result.body);}catch{return reply.code(409).send(stale);}});
   app.post(path+'/check-in',{preHandler:guards,bodyLimit:1024},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const p=checkInCommand.safeParse(req.body);if(!p.success)return reply.code(400).send({error:'Confirm the exact observed reservation arrival.'});try{const result=await checkIn(req,p.data);return reply.code(result.status).send(result.body);}catch{return reply.code(409).send(stale);}});
+  app.post(path+'/mine/respond-day',{preHandler:guards,bodyLimit:8192},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const p=responseBatch.safeParse(req.body);if(!p.success)return reply.code(400).send({error:'Choose each exact class coverage response.'});try{const result=await mine(req,p.data);return reply.code(result.status).send(result.body);}catch{return reply.code(409).send(stale);}});
   app.get(path+'/mine',{preHandler:guards},async(req,reply)=>{
     reply.header('Cache-Control','private, no-store');const p=z.object({date:day}).strict().safeParse(req.query);if(!p.success)return reply.code(400).send({error:'Choose a service date.'});
     try{const result=await mine(req,p.data);return reply.code(result.status).send(result.body);}catch{return reply.code(409).send(stale);}
