@@ -94,6 +94,10 @@ async function fixture(page: Page, options: { built?: boolean; owner?: boolean; 
     return route.fulfill({ status, json: body });
   });
   await page.goto(new URL(options.built ? '/app?page=apps' : '/component-probe',origin).href);
+  if (options.built) {
+    expect(new URL(page.url()).searchParams.get('page')).toBe('apps');
+    if (exactHost) expect(new URL(page.url()).pathname).toBe('/');
+  }
   await expect(page.getByTestId('independent-tools-catalog')).toBeVisible();
   return {
     requests,
@@ -127,7 +131,9 @@ for (const paid of [false, true]) {
     await expect(catalog.getByRole('link')).toHaveCount(0);
     await expect(page.getByTestId('lunch-break-entry')).toBeVisible();
     await expect(page.getByTestId('module-card-ninja-pool-hall')).toBeVisible();
-    expect(h.requests.filter(request => request.path === '/tools/catalog').every(request => request.tenant === 'tenant-A')).toBe(true);
+    const catalogReads = h.requests.filter(request => request.path === '/tools/catalog');
+    expect(catalogReads.length).toBeGreaterThan(0);
+    expect(catalogReads.every(request => request.tenant === 'tenant-A')).toBe(true);
     h.clean();
   });
 }
