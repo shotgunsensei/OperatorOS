@@ -41,7 +41,7 @@ async function mount(page: Page, standard = true) {
   await page.route('**/*', route => {
     const { hostname, pathname } = new URL(route.request().url());
     if (hostname !== 'localhost') return route.abort();
-    if (/^\/(?:app-logos|brand)\/[a-z0-9-]+\.(?:png|svg)$/.test(pathname)) {
+    if (/^\/(?:app-logos|brand|app-brand)\/[a-z0-9-]+\.(?:png|svg|webp)$/.test(pathname)) {
       return route.fulfill({ path: resolve(root, 'public', pathname.slice(1)) });
     }
     return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body style="margin:0"><div id="root" style="height:100dvh"></div></body></html>' });
