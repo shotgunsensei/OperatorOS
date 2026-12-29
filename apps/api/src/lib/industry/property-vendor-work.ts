@@ -176,7 +176,7 @@ export function propertyVendorWorkService(pool:Pick<Pool,'connect'>){
         await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[slot]);
         const retained=(await db.query<{data:{commandDigest?:string};created_by_user_id:string|null;status:string;deleted_at:Date|null}>(`SELECT data,created_by_user_id,status,deleted_at FROM module_workflow_items
           WHERE tenant_id=$1 AND id=$2 AND module_slug=$3 AND item_type=$4 FOR SHARE`,[actor.tenantId,slot,propertyModuleSlug,kind])).rows[0];
-        const locked=[];
+        const locked:Row[]=[];
         for(const e of ordered){const old=await item(db,actor.tenantId,e.jobId);if(!old.unit_id||!old.vendor_id||assignmentDigest(old)!==e.assignmentDigest)throw conflict();locked.push(old);}
         // Revocation never requires the vendor to remain eligible or the unit active: it removes access rather than grants it.
         if(retained||recover){
