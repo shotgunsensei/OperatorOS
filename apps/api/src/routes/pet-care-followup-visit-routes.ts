@@ -58,7 +58,7 @@ export function registerPetCareFollowupVisit(app:FastifyInstance,path:string,gua
    if(!follow||follow.id===source.id||follow.status!=='booked'||follow.version!==p.targetVersion||follow.data.petId!==pet.id||!day.safeParse(follow.data.date).success||String(follow.data.date)<=String(source.data.date)||String(follow.data.date)<today||!id.safeParse(follow.data.workerQualificationId).success)throw changed('Choose an exact booked later-date visit for the same pet with a current qualified worker.');
    const q=await native('worker_qualification',String(follow.data.workerQualificationId)),date=String(follow.data.date);
    if(!q||q.status!=='qualified'||!id.safeParse(q.data.workerId).success||typeof q.data.effectiveFrom!=='string'||typeof q.data.validThrough!=='string'||q.data.effectiveFrom>date||q.data.validThrough<date||!await activePetWorker(tx,t,{id:String(q.data.workerId)}))throw changed('The follow-up worker qualification is unavailable.');
-   await assertPetEligibleOnDate(tx,t,pet.id,date,changed);
+   await assertPetEligibleOnDate(tx,t,pet.id,date,changed,follow.data.serviceType);
    await assertPetWorkerNotAbsent(tx,t,String(q.data.workerId),date,String(follow.data.startTime),Number(follow.data.duration),changed);
    const conflict=await tx.select({id:items.id}).from(items).where(and(scope(t,kind),sql`${items.data}->>'targetId'=${follow.id} and ${items.data}->>'visitId'<>${source.id}`)).limit(1).for('share');
    if(conflict.length)throw changed('This appointment already belongs to another recorded care follow-up.');

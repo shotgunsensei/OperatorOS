@@ -104,7 +104,7 @@ export async function enforcePetGroupClass({tx,tenantId,kind,next,current,actorI
   const verifyMember=async()=>{
   const [pet]=await tx.select({id:items.id}).from(items).where(and(scope('pet_profile'),eq(items.id,petId))).limit(1);
   if(!pet)throw notFound();
-  await assertPetEligibleOnDate(tx,tenantId,petId,String(session.data.date),badState);
+  await assertPetEligibleOnDate(tx,tenantId,petId,String(session.data.date),badState,'training');
   if(!await petHasClassPrerequisite(tx,tenantId,session.data.prerequisiteId,petId))
     throw badState('This pet has no attended record for the required prerequisite class.');
   const overlaps=await classConflict(petId,session.data,classId);
@@ -130,7 +130,7 @@ export async function enforcePetGroupClass({tx,tenantId,kind,next,current,actorI
   }
   if(kind==='class_waitlist'){
     await enforcePetClassWaitlist({tx,tenantId,classId,actorId,next,current,capacity:Number(session.data.capacity),
-      seats:await seats(classId),verifyMember,eligible:()=>petEligibleOnDate(tx,tenantId,petId,String(session.data.date)),badState});
+      seats:await seats(classId),verifyMember,eligible:()=>petEligibleOnDate(tx,tenantId,petId,String(session.data.date),'training'),badState});
     return;
   }
   if(current&&current.data.petId!==petId)throw badState('A reservation cannot be transferred to another pet.');

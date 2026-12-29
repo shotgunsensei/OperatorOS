@@ -1,4 +1,5 @@
 'use client';
+import {PetServiceEligibilityHold} from './PetServiceEligibilityHold';
 
 import {PetOwnerReportRelease,PetReportFollowupQueue} from './PetOwnerReports';
 import {PetContactManager,PetVisitContactReveal} from './PetVisitContacts';
@@ -1098,6 +1099,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
             {canWrite&&store.canManage&&pet.status==='active'&&household.status==='active'&&pet.tenantId===tenantId&&household.tenantId===tenantId&&store.records.some(record=>record.tenantId===tenantId&&record.kind==='group_class'&&record.status==='open')&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={!bookingShortcutsReady||!!adding||!!editingProfile||!!guide||editingVisible} onClick={()=>classDesk.current?.openProfileRegistration({tenantId,petId:pet.id,petVersion:pet.version,householdId:household.id,householdVersion:household.version})}>Register class for {pet.title}</button>}
             <PetTrainingGoals key={'goal-'+pet.id} store={store} pet={pet} canWrite={canWrite} ready={ready}/>
             <PetEligibilityReview key={pet.id} pet={pet} store={store} ready={ready} canWrite={canWrite}/>
+            <PetServiceEligibilityHold key={pet.id+':service-hold:'+pet.version} pet={pet} store={store} ready={ready&&!store.refreshRequired} canWrite={canWrite}/>
             <PetPackageWallet key={pet.id} tenantId={tenantId} pet={pet} packages={packages} bookings={bookings} adjustments={packageAdjustments} freezes={packageFreezes} store={store} canWrite={canWrite}/>
             {exporting&&<p role="status">Checking current access and the exact completed visit before downloading…</p>}
             {exportError&&<p role="alert">{exportError}</p>}
