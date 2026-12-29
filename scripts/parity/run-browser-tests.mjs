@@ -439,6 +439,7 @@ try {
       'e2e/pulsedesk-knowledge-outcome.spec.ts',
       'e2e/studyforge-folder-workbench-component.spec.ts',
       'e2e/techdeck-native-dispatch-focus.spec.ts',
+      'e2e/techdeck-resume-followup-handoff.spec.ts',
       'e2e/torqueshed-measurement-bay-component.spec.ts',
       'e2e/brandforge-offer-workbench-component.spec.ts',
       'e2e/brandforge-calendar-workbench-component.spec.ts',
