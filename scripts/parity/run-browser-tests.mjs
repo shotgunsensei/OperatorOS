@@ -377,6 +377,8 @@ try {
       'e2e/snapproof-template-guide-component.spec.ts',
       'e2e/workspace-quick-switch-component.spec.ts',
       'e2e/tradeflowkit-dispatch-day.spec.ts',
+      'e2e/tradeflowkit-my-work.spec.ts',
+      'e2e/torqueshed-garage-spread-component.spec.ts',
       'e2e/snapproof-offline-scope.spec.ts',
       'e2e/tradeflowkit-workday-component.spec.ts',
       'e2e/tradeflowkit-dispatch-desk.spec.ts',
