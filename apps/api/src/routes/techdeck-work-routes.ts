@@ -1,9 +1,9 @@
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
-import {and,eq,isNull,sql} from 'drizzle-orm';
+import {and,asc,eq,isNull,sql} from 'drizzle-orm';
 import {db} from '../db.js';
-import {activityFeed,techdeckTicketComments,techdeckTimeEntries,techdeckTickets} from '../schema.js';
+import {activityFeed,moduleWorkflowItems,techdeckTicketComments,techdeckTimeEntries,techdeckTickets} from '../schema.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 const root='/v1/modules/techdeck',kind='private_techdeck_ticket_work_log_v1';
 const recurrenceKind='private_techdeck_ticket_recurrence_v1';
@@ -26,6 +26,35 @@ const missing=(reply:FastifyReply)=>reply.code(404).send({code:'TICKET_NOT_FOUND
 export function registerTechDeckWorkRoutes(app:FastifyInstance){
  const guard={preHandler:[requireTenantMember,requireTenantModuleAccess('techdeck'),requireTenantModuleWriteAccess],
   onRequest:async(_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');}};
+ // Native completion handoff for the current assigned technician or existing
+ // organization administrator. Every included actual work log must still match
+ // its original private marker, comment, non-billable time entry and both audits.
+ app.get(root+'/tickets/:ticketId/work-evidence',guard,async(request,reply)=>{
+  const s=scope(request);if(!s)return missing(reply);const p=z.object({ticketId:id}).strict().safeParse(request.params),q=z.object({version:z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).refine(v=>v<=2147483647)}).strict().safeParse(request.query);if(!p.success||!q.success)return invalid(reply);
+  const ticketId=p.data.ticketId,version=q.data.version;
+  const result=await db.transaction(async tx=>{
+   const memberships=(await tx.execute<{role:string}>(sql`SELECT m.role FROM tenant_users m JOIN users u ON u.id=m.user_id AND u.status='active' WHERE m.tenant_id=${s.tenant} AND m.user_id=${s.actor} AND m.role IN ('owner','admin','member')`)).rows;if(memberships.length!==1)return {state:'missing' as const};
+   const [ticket]=await tx.select().from(techdeckTickets).where(and(eq(techdeckTickets.tenantId,s.tenant),eq(techdeckTickets.id,ticketId),isNull(techdeckTickets.deletedAt))).limit(1);
+   if(!ticket||(!(memberships[0].role==='owner'||memberships[0].role==='admin')&&ticket.assignedToUserId!==s.actor))return {state:'missing' as const};if(ticket.version!==version)return {state:'changed' as const};
+   const markers=await tx.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,s.tenant),eq(moduleWorkflowItems.moduleSlug,'techdeck'),eq(moduleWorkflowItems.itemType,kind),isNull(moduleWorkflowItems.deletedAt),sql`${moduleWorkflowItems.data}->>'ticketId'=${ticketId}`)).orderBy(asc(moduleWorkflowItems.createdAt),asc(moduleWorkflowItems.id)).limit(51);
+   if(markers.length>50)return {state:'changed' as const};const lines=[],comments=new Set<string>(),timeEntries=new Set<string>();
+   for(const marker of markers){const parsed=receipt.safeParse(marker.data);if(!parsed.success||marker.status!=='recorded'||marker.version!==1)return {state:'changed' as const};const r=parsed.data;
+    if(r.ticketId!==ticketId||r.commandId!==marker.id||r.actorId!==marker.createdByUserId||r.expectedVersion<1||r.expectedVersion>ticket.version||comments.has(r.commentId)||timeEntries.has(r.timeEntryId))return {state:'changed' as const};
+    const [note]=await tx.select().from(techdeckTicketComments).where(and(eq(techdeckTicketComments.tenantId,s.tenant),eq(techdeckTicketComments.ticketId,ticketId),eq(techdeckTicketComments.id,r.commentId),isNull(techdeckTicketComments.deletedAt))).limit(1);
+    const [time]=await tx.select().from(techdeckTimeEntries).where(and(eq(techdeckTimeEntries.tenantId,s.tenant),eq(techdeckTimeEntries.ticketId,ticketId),eq(techdeckTimeEntries.id,r.timeEntryId),isNull(techdeckTimeEntries.deletedAt))).limit(1);
+    if(!note||!time||note.version!==1||time.version!==1||note.authorUserId!==r.actorId||time.userId!==r.actorId||time.minutes!==r.minutes||time.billable!==false||time.workedAt.toISOString()!==r.workedAt)return {state:'changed' as const};
+    const original=input.safeParse({expectedVersion:r.expectedVersion,workedAt:r.workedAt,minutes:r.minutes,note:note.body,reviewed:true});if(!original.success||original.data.note!==note.body||createHash('sha256').update(JSON.stringify(original.data)).digest('hex')!==r.digest)return {state:'changed' as const};
+    const audits=await tx.select({action:activityFeed.action,entityId:activityFeed.entityId,entityType:activityFeed.entityType,metadata:activityFeed.metadata}).from(activityFeed).where(and(eq(activityFeed.tenantId,s.tenant),eq(activityFeed.userId,r.actorId),sql`${activityFeed.metadata}->>'workLogCommandId'=${r.commandId}`)).limit(3);
+    if(audits.length!==2||audits.filter(a=>a.action==='commented'&&a.entityType==='ticket'&&a.entityId===ticketId&&a.metadata?.commentId===r.commentId).length!==1||audits.filter(a=>a.action==='created'&&a.entityType==='time_entry'&&a.entityId===r.timeEntryId&&a.metadata?.minutes===r.minutes&&a.metadata?.billable===false).length!==1)return {state:'changed' as const};
+    comments.add(r.commentId);timeEntries.add(r.timeEntryId);lines.push({receiptId:r.commandId,commentId:r.commentId,timeEntryId:r.timeEntryId,workedAt:r.workedAt,minutes:r.minutes,note:note.body,recordedAt:r.recordedAt});
+   }
+   const auditCommands=await tx.select({metadata:activityFeed.metadata}).from(activityFeed).where(and(eq(activityFeed.tenantId,s.tenant),eq(activityFeed.entityType,'ticket'),eq(activityFeed.entityId,ticketId),eq(activityFeed.action,'commented'),sql`${activityFeed.metadata}->>'workLogCommandId' IS NOT NULL`)).limit(51);
+   if(auditCommands.length!==lines.length||!lines.every(l=>auditCommands.filter(a=>a.metadata?.workLogCommandId===l.receiptId).length===1))return {state:'changed' as const};
+   const body={ticketId,version,status:ticket.status,number:ticket.number,title:ticket.title,assignedToUserId:ticket.assignedToUserId,resolvedAt:ticket.resolvedAt?.toISOString()??null,closedAt:ticket.closedAt?.toISOString()??null,lines,nonBillableMinutes:lines.reduce((n,l)=>n+l.minutes,0)};
+   return {state:'ok' as const,body:{...body,digest:createHash('sha256').update(JSON.stringify([s.tenant,body])).digest('hex')}};
+  },{isolationLevel:'repeatable read',accessMode:'read only'});
+  if(result.state==='missing')return missing(reply);if(result.state==='changed')return reply.code(409).send({error:'Exact ticket revision or original native work evidence is incomplete or changed. Use the complete ticket history before closure.'});return result.body;
+ });
  app.put(root+'/tickets/:ticketId/work-log/:commandId',{...guard,bodyLimit:32768},async(request,reply)=>{
   const s=scope(request);if(!s)return missing(reply);
   const p=z.object({ticketId:id,commandId:id}).strict().safeParse(request.params),b=input.safeParse(request.body);
