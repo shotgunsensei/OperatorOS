@@ -18,6 +18,7 @@ import SharedCustomerPicker from './SharedCustomerPicker';
 import SnapProofTemplateHelp from './SnapProofTemplateHelp';
 import {SnapProofEvidenceDownload} from './SnapProofEvidenceDownload';
 import {SnapProofReportReview} from './SnapProofReportReview';
+import {SnapProofShareReview} from './SnapProofShareReview';
 import { matchesSnapProofGuide, matchesSnapProofGuideFamily, snapProofGuideFamilies, type SnapProofGuideFamily } from './snapproof-guide-search';
 
 export type SnapProofFieldTab =
@@ -2034,6 +2035,7 @@ function Reports({
                   </>
                 )}
               </div>
+              {job&&<SnapProofShareReview jobId={String(job.id)} reportId={String(item.id)} canWrite={canWrite} saving={saving} bind={bindDownload}/>}
               {item.status==='approved'&&job&&<ReportExportRecovery key={'recover:'+item.id+':'+item.version} jobId={job.id} report={item} bindDownload={bindDownload} downloadStored={downloadStored} blocked={recoveryRequired[item.id]??[]} busy={saving||readingExport} onSeparate={format=>setRecoveryRequired(old=>({...old,[item.id]:(old[item.id]??[]).filter(x=>x!==format)}))}/>}
               {item.status === 'approved' && (() => {
                 const hasVerifiedPdf = verifiedExports.some(exported => exported.format === 'pdf');
