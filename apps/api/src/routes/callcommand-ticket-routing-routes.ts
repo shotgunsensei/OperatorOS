@@ -831,6 +831,7 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
    reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
    if(!uuid(params.id)||!exact(raw,['reviewDigest','remoteReference','confirmed'])||raw.confirmed!==true||typeof raw.reviewDigest!=='string'||!/^[a-f0-9]{64}$/.test(raw.reviewDigest)||
      !externalReference(raw.remoteReference))return reply.code(400).send({error:'Enter only the external ticket reference after separately checking the receiving system.'});
+   const externalRef=raw.remoteReference;
    try{
      const result=await db.transaction(async tx=>{
        await lock(tx,tenant);
@@ -843,7 +844,7 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
        if(!current.reviewDigest||current.reviewDigest!==raw.reviewDigest)return null;
        const [record]=await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:remoteReviewKind,status:'recorded',
          title:'Operator reported external ticket confirmation',data:{callId:params.id,originalReceiptId:current.receiptId,deliveryId:current.deliveryId,reviewDigest:current.reviewDigest,
-           remoteReference:raw.remoteReference,transportStatus:current.transportStatus,transportUpdatedAt:current.updatedAt}}).returning();
+           remoteReference:externalRef,transportStatus:current.transportStatus,transportUpdatedAt:current.updatedAt}}).returning();
        if(!record)throw Error('Missing exact confirmation receipt');
        await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.ticket_route.operator_confirmed',entityType:remoteReviewKind,entityId:record.id,
          metadata:{callId:params.id,originalReceiptId:current.receiptId,transportStatus:current.transportStatus,assurance:'operator-reported-only'}});
