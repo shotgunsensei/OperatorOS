@@ -126,3 +126,38 @@ export async function recordExceptionTriage(scope:Scope,input:ExceptionTriage){
     return {state:'saved',receipt:present(saved)} as const;
   });
 }
+
+// An owned internal work item does not change the underlying exception or external decision.
+const followType='construction_exception_followthrough_v1';
+const followScope=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,'permit-warranty'),eq(items.itemType,followType),isNull(items.deletedAt));
+const followLock=(tx:Tx,s:Scope)=>tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':permit-warranty'},0))`);
+type FollowTake={requestId:string;sourceId:string;jobId:string;kind:PermitExceptionKind;version:number;due:string;asOf:string;followDue:string;note:string};
+type FollowFinish={expectedVersion:number;action:'complete'|'release';outcome:string};
+const followView=(r:typeof items.$inferSelect,s:Scope)=>({...r.data,id:r.id,sourceVersion:r.data.version,version:r.version,status:r.status,ownedByMe:r.createdByUserId===s.actorId,recordedAt:r.createdAt.toISOString()});
+export async function listExceptionFollowthrough(s:Scope){
+ const rows=await db.select().from(items).where(and(followScope(s),eq(items.status,'open'))).orderBy(sql`${items.data}->>'followDue'`,items.id).limit(101);
+ const history=await db.select().from(items).where(and(followScope(s),sql`${items.status} in ('completed','released')`)).orderBy(sql`${items.updatedAt} DESC`,items.id).limit(50);
+ return {work:rows.slice(0,100).map(r=>followView(r,s)),truncated:rows.length>100,history:history.map(r=>followView(r,s))};
+}
+export async function takeExceptionFollowthrough(s:Scope,c:FollowTake){return db.transaction(async tx=>{
+ await followLock(tx,s);
+ const [prior]=await tx.select().from(items).where(and(followScope(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
+ if(prior){if(prior.createdByUserId!==s.actorId||Object.entries(c).some(([key,value])=>prior.data[key]!==value))return {state:'changed'} as const;return {state:'saved',task:followView(prior,s),replayed:true} as const;}
+ const exact=(await listPermitExceptions(s,{asOf:c.asOf,kind:c.kind,exactId:c.sourceId},tx)).rows[0];
+ const today=new Date().toISOString().slice(0,10);
+ if(!exact||exact.jobId!==c.jobId||exact.version!==c.version||exact.due!==c.due||c.followDue<today)return {state:'changed'} as const;
+ const [active]=await tx.select({id:items.id}).from(items).where(and(followScope(s),eq(items.status,'open'),sql`${items.data}->>'sourceId'=${c.sourceId}`)).limit(1);
+ if(active)return {state:'changed'} as const;
+ const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:'permit-warranty',itemType:followType,status:'open',title:'Internal exception follow-through',createdByUserId:s.actorId,data:{...c,sourceTitle:exact.title,jobTitle:exact.jobTitle,sourceStatus:exact.status}}).returning();
+ return {state:'saved',task:followView(saved,s),replayed:false} as const;
+});}
+export async function finishExceptionFollowthrough(s:Scope,id:string,c:FollowFinish){return db.transaction(async tx=>{
+ await followLock(tx,s);
+ const [row]=await tx.select().from(items).where(and(followScope(s),eq(items.id,id))).limit(1);
+ if(!row||row.createdByUserId!==s.actorId)return {state:'missing'} as const;
+ const status=c.action==='complete'?'completed':'released';
+ if(row.status===status&&row.data.finishedFromVersion===c.expectedVersion&&row.data.outcome===c.outcome&&row.data.finishedBy===s.actorId)return {state:'saved',task:followView(row,s)} as const;
+ if(row.status!=='open'||row.version!==c.expectedVersion)return {state:'changed'} as const;
+ const now=new Date(),[saved]=await tx.update(items).set({status,version:row.version+1,updatedAt:now,data:{...row.data,finishedBy:s.actorId,finishedAt:now.toISOString(),finishedFromVersion:row.version,outcome:c.outcome}}).where(and(followScope(s),eq(items.id,id),eq(items.version,row.version),eq(items.status,'open'))).returning();
+ return saved?{state:'saved',task:followView(saved,s)} as const:{state:'changed'} as const;
+});}
