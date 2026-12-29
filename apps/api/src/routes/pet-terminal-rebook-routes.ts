@@ -1,0 +1,62 @@
+import {createHash} from 'node:crypto';
+import type {FastifyInstance,FastifyReply,FastifyRequest,preHandlerHookHandler} from 'fastify';
+import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
+import {z} from 'zod';
+import {db} from '../db.js';
+import {activityFeed,moduleWorkflowItems as items} from '../schema.js';
+import {Refusal,verifyCurrentManager} from './pet-owner-report-routes.js';
+import {normalizePetClassZone,resolvePetOccurrence} from '../lib/industry/pet-class-calendar.js';
+import {petRoomInterval} from '../lib/industry/pet-room-capacity.js';
+import {petContract} from '../lib/industry/pet.js';
+import type {TenantContext} from '../lib/tenant-auth.js';
+const slug='pet-service-manager',prefix='industry_v1:',kind='private_terminal_visit_rebook';
+const id=z.string().uuid(),ver=z.number().int().min(1).max(2147483646),digest=z.string().regex(/^[a-f0-9]{64}$/),date=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s=>Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s),time=z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+const sourcePin=z.object({sourceId:id,sourceVersion:ver}).strict();
+const pin=sourcePin.extend({date,startTime:time,timeZone:z.string().min(1).max(100),qualificationId:id,qualificationVersion:ver,roomId:id,roomVersion:ver}).strict();
+const command=pin.extend({commandId:id,reviewDigest:digest,confirmed:z.literal(true)}).strict();
+const receiptSchema=pin.extend({commandId:id,reviewDigest:digest,sourceDigest:digest,targetDigest:digest,targetId:id,petId:id,serviceType:z.enum(['training','walking','in_home']),duration:z.number().int().min(5).max(480),recordedAt:z.string().datetime()}).strict();
+type Pin=z.infer<typeof pin>;type Cmd=z.infer<typeof command>;type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];type Row=typeof items.$inferSelect;type Data=Record<string,string|number|boolean|null>;type Actor={tenantId:string;userId:string};type Guard=(tx:Tx,t:string,a:string,next:{status:string;data:Data})=>Promise<void>;
+const scope=(t:string,k:string)=>and(eq(items.tenantId,t),eq(items.moduleSlug,slug),eq(items.itemType,prefix+k),isNull(items.deletedAt));
+const hash=(x:unknown)=>createHash('sha256').update(JSON.stringify(x)).digest('hex'),stable=(r:Row)=>[r.id,r.status,r.version,r.title,Object.entries(r.data).sort(([a],[b])=>a.localeCompare(b))];
+const missing=()=>new Refusal(404,'Exact replacement visit or manager authorization unavailable.'),changed=(s='Exact terminal visit, replacement schedule or receipt changed. Review the current records.')=>new Refusal(409,s);
+async function native(tx:Tx,t:string,k:string,rowId:string){const [r]=await tx.select().from(items).where(and(scope(t,k),eq(items.id,rowId))).limit(1).for('share');if(!r)throw missing();return r;}
+async function receipt(tx:Tx,a:Actor,selector:{commandId:string}|{sourceId:string},expected?:Cmd){
+ const lookup='commandId'in selector?sql`${items.data}->>'commandId'=${selector.commandId}`:sql`${items.data}->>'sourceId'=${selector.sourceId}`;const rows=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,prefix+kind),lookup)).limit(2).for('share');
+ if(!rows.length)return null;const [row]=rows,d=receiptSchema.safeParse(row.data);
+ if(rows.length!==1||row.deletedAt||row.status!=='recorded'||row.version!==1||!d.success||!id.safeParse(row.createdByUserId).success||'commandId'in selector&&row.createdByUserId!==a.userId||expected&&(d.data.commandId!==expected.commandId||d.data.reviewDigest!==expected.reviewDigest||hash(pin.parse(Object.fromEntries(Object.entries(d.data).filter(([k])=>Object.hasOwn(pin.shape,k)))))!==hash(pin.parse(Object.fromEntries(Object.entries(expected).filter(([k])=>Object.hasOwn(pin.shape,k)))))))throw changed();
+ const r=d.data,source=await native(tx,a.tenantId,'service_booking',r.sourceId),target=await native(tx,a.tenantId,'service_booking',r.targetId);
+ if(source.version!==r.sourceVersion||hash(stable(source))!==r.sourceDigest||target.data.petId!==r.petId||target.data.serviceType!==r.serviceType||target.data.packageId!==null||target.version===1&&hash(stable(target))!==r.targetDigest)throw changed();
+ return {sourceId:r.sourceId,sourceVersion:r.sourceVersion,targetId:r.targetId,recordedDate:r.date,recordedStartTime:r.startTime,recordedAt:r.recordedAt,currentDate:target.data.date,currentStartTime:target.data.startTime,currentVersion:target.version,currentStatus:target.status,...(row.createdByUserId===a.userId?{receiptId:row.id,commandId:r.commandId,reviewDigest:r.reviewDigest}: {})};
+}
+async function review(tx:Tx,a:Actor,p:Pin,guard:Guard){
+ const r=await native(tx,a.tenantId,'service_booking',p.sourceId),t=a.tenantId;
+ if(r.version!==p.sourceVersion||r.version!==2||!['cancelled','no_show'].includes(r.status)||(r.data.packageId??null)!==null||['visitSeriesId','seriesOriginalDate','applyRequestReviewId','actualArrivedAt','actualCompletedAt','careRecordedAt'].some(k=>r.data[k]!==undefined)||!id.safeParse(r.data.petId).success||!z.enum(['training','walking','in_home']).safeParse(r.data.serviceType).success)throw changed('Choose an ordinary uncredited cancelled or no-show visit with no recorded care or linked series.');
+ if(await receipt(tx,a,{sourceId:r.id}))throw changed('This exact visit already has a replacement. Reopen its original receipt.');
+ const audit=await tx.select().from(activityFeed).where(and(eq(activityFeed.tenantId,t),eq(activityFeed.entityId,r.id),inArray(activityFeed.action,[slug+'_industry_created',slug+'_industry_updated']))).limit(3).for('share');
+ const created=audit.find(x=>x.action===slug+'_industry_created'),ended=audit.find(x=>x.action===slug+'_industry_updated');
+ if(audit.length!==2||!created||!ended||[created,ended].some(x=>x.entityType!==r.itemType||x.metadata?.moduleSlug!==slug||x.metadata?.source!==undefined)||created.metadata?.status!=='booked'||created.createdAt.getTime()!==r.createdAt.getTime()||ended.metadata?.from!=='booked'||ended.metadata?.status!==r.status||ended.metadata?.version!==2)throw changed('Original appointment history is not an ordinary untouched booking and terminal disposition.');
+ const [link]=await tx.select({id:items.id}).from(items).where(and(eq(items.tenantId,t),eq(items.moduleSlug,slug),sql`${items.id}<>${r.id} and (${items.data}->>'visitId'=${r.id} or ${items.data}->>'targetId'=${r.id} or ${items.data}->>'targetVisitId'=${r.id} or ${items.data}->>'bookingId'=${r.id} or ${items.data}->>'sourceVisitId'=${r.id} or ${items.data}->>'replacementVisitId'=${r.id})`)).limit(1);if(link)throw changed('Linked workflows must be reviewed from their original native desk.');
+ const pet=await native(tx,t,'pet_profile',String(r.data.petId)),home=await native(tx,t,'household',String(pet.data.householdId)),q=await native(tx,t,'worker_qualification',p.qualificationId),room=await native(tx,t,'pet_room',p.roomId);
+ if(pet.status!=='active'||home.status!=='active'||q.status!=='qualified'||q.version!==p.qualificationVersion||room.status!=='available'||room.version!==p.roomVersion)throw changed();
+ const duration=Number(r.data.duration),turnaround=Number(room.data.turnaroundMinutes);try{if(!petRoomInterval(p.startTime,duration,turnaround)||normalizePetClassZone(p.timeZone)!==p.timeZone)throw Error();}catch{throw changed('Choose an exact local appointment and canonical time zone.');}
+ let startsAtUtc:string;try{startsAtUtc=resolvePetOccurrence(p.date,p.startTime,p.timeZone,duration+turnaround).startsAtUtc;}catch{throw changed('The destination interval crosses a skipped, repeated or changing clock.');}
+ const stamp=await tx.execute<{ms:number}>(sql`select (extract(epoch from clock_timestamp())*1000)::float8 as ms`);if(!Number.isFinite(stamp.rows[0]?.ms)||Date.parse(startsAtUtc)<=stamp.rows[0].ms)throw changed('Choose a future service appointment.');
+ const next=petContract.service_booking.parse({petId:pet.id,serviceType:r.data.serviceType,date:p.date,startTime:p.startTime,duration,staff:q.title,workerQualificationId:q.id,location:room.data.roomLabel,roomId:room.id,packageId:null,instruction:'',followUp:''});await guard(tx,t,a.userId,{status:'booked',data:next});
+ const view={tenantId:t,...p,sourceStatus:r.status,sourceDate:r.data.date,petLabel:pet.title,workerLabel:q.title,roomLabel:String(room.data.roomLabel),duration,serviceType:r.data.serviceType,startsAtUtc};
+ return {next,source:r,pet,view:{...view,reviewDigest:hash(['terminal-rebook-v1',a.userId,view,stable(r),stable(pet),stable(home),stable(q),stable(room),created.id,ended.id,next])}};
+}
+export function registerPetTerminalRebook(app:FastifyInstance,path:string,guards:preHandlerHookHandler[],canManage:(r:unknown)=>boolean,lock:(tx:Tx,t:string)=>Promise<void>,guard:Guard){
+ const opts={preHandler:guards,bodyLimit:3000,onRequest:async(_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');}};
+ function actor(req:FastifyRequest):Actor{const r=req as FastifyRequest&{tenantContext?:TenantContext;user?:{id:string};authTokenFingerprint?:string;authSession?:{sessionType:string;moduleId?:string}};const c=r.tenantContext;if(!canManage(req)||!c||c.status!=='active'||c.viaPlatformRole||!['owner','admin','member'].includes(String(c.membershipRole))||!r.user||!id.safeParse(r.user.id).success||!r.authTokenFingerprint||(r.authSession?.sessionType!=='platform'&&(r.authSession?.sessionType!=='module'||r.authSession.moduleId!==slug)))throw missing();return{tenantId:c.tenantId,userId:r.user.id};}
+ async function authorize(tx:Tx,a:Actor){await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);}
+ const fail=(reply:FastifyReply,e:unknown)=>e instanceof Refusal?reply.code(e.status).send({error:e.message}):e instanceof z.ZodError?reply.code(400).send({error:'Choose exact replacement date, time, worker and room.'}):reply.code(503).send({error:'Replacement unavailable. Recover the original receipt before another write.'});
+ app.get(path,opts,async(req,reply)=>{try{const a=actor(req),p=sourcePin.extend({sourceVersion:z.coerce.number().pipe(ver)}).parse(req.query);return await db.transaction(async tx=>{await authorize(tx,a);const r=await native(tx,a.tenantId,'service_booking',p.sourceId);if(r.version!==p.sourceVersion)throw changed();return{tenantId:a.tenantId,receipt:await receipt(tx,a,{sourceId:p.sourceId})};});}catch(e){return fail(reply,e);}});
+ app.post(path+'/preview',opts,async(req,reply)=>{try{const a=actor(req),p=pin.parse(req.body);return await db.transaction(async tx=>{await authorize(tx,a);return(await review(tx,a,p,guard)).view;});}catch(e){return fail(reply,e);}});
+ app.get(path+'/receipt',opts,async(req,reply)=>{try{const a=actor(req),p=z.object({commandId:id}).strict().parse(req.query);return await db.transaction(async tx=>{await authorize(tx,a);return{tenantId:a.tenantId,receipt:await receipt(tx,a,p)};});}catch(e){return fail(reply,e);}});
+ app.post(path,opts,async(req,reply)=>{try{const a=actor(req),c=command.parse(req.body),p=pin.parse(Object.fromEntries(Object.entries(c).filter(([k])=>Object.hasOwn(pin.shape,k))));return await db.transaction(async tx=>{await authorize(tx,a);const old=await receipt(tx,a,{commandId:c.commandId},c);if(old)return{tenantId:a.tenantId,receipt:old};const exact=await review(tx,a,p,guard);if(exact.view.reviewDigest!==c.reviewDigest)throw changed();
+  const [target]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:prefix+'service_booking',status:'booked',title:exact.source.title,createdByUserId:a.userId,data:exact.next}).returning();if(!target)throw changed();
+  await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:slug+'_industry_created',entityType:target.itemType,entityId:target.id,metadata:{moduleSlug:slug,status:'booked',source:'terminal_rebook',sourceVisitId:p.sourceId}});
+  await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:prefix+kind,status:'recorded',title:'Private terminal visit replacement receipt',createdByUserId:a.userId,data:receiptSchema.parse({...p,commandId:c.commandId,reviewDigest:c.reviewDigest,sourceDigest:hash(stable(exact.source)),targetDigest:hash(stable(target)),targetId:target.id,petId:exact.pet.id,serviceType:exact.next.serviceType,duration:exact.next.duration,recordedAt:new Date().toISOString()})});
+  return{tenantId:a.tenantId,receipt:await receipt(tx,a,{commandId:c.commandId},c)};
+ });}catch(e){return fail(reply,e);}});
+}

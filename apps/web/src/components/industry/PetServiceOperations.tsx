@@ -22,6 +22,7 @@ import {PetReadinessVisitRelease} from './PetReadinessVisitRelease';
 import {PetMultipetBooking} from './PetMultipetBooking';
 import {PetWorkerReassignment} from './PetWorkerReassignment';
 import {PetRoomRelocation} from './PetRoomRelocation';
+import {PetTerminalRebook} from './PetTerminalRebook';
 import {PetDayMove} from './PetDayMove';
 import {PetImportCorrection} from './PetImportCorrection';
 import {getActiveTenantId,industryOperationsApi} from '@/lib/auth';
@@ -999,6 +1000,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 (row.data.careWater==='needs_followup'||row.data.careCondition==='needs_followup')&&
                 <PetCompletedCareHandoff key={tenantId+':completed-care-handoff:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version}
                   evidence={completedCareHandoffEvidence(row.data.date,row.data.careWater,row.data.careCondition)} ready={ready&&!store.refreshRequired}/>}
+              {canWrite&&store.canManage&&row.version===2&&['cancelled','no_show'].includes(row.status)&&(row.data.packageId??null)===null&&row.data.visitSeriesId===undefined&&row.data.applyRequestReviewId===undefined&&typeof row.data.serviceType==='string'&&Object.hasOwn(petVisitServices,row.data.serviceType)&&<PetTerminalRebook key={tenantId+':terminal-rebook:'+row.id+':'+row.version} tenantId={tenantId} source={row} records={store.records} ready={ready&&!store.refreshRequired&&!store.error&&!editingVisible&&!adding&&!guide&&!editingProfile} reload={store.reload}/>}
               {canWrite&&store.canManage&&repeatableVisit(row)&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={!bookingShortcutsReady||adding!==null||!!guide||!!editingProfile} onClick={()=>openRepeatVisit(row)}>Book this completed service again</button>}
               {store.canManage&&canWrite&&row.status==='completed'&&row.data.careRecordedAt&&(row.data.careWater==='needs_followup'||row.data.careCondition==='needs_followup')&&
                 <PetCareFollowupVisit key={tenantId+':care-followup-visit:'+row.id+':'+row.version} tenantId={tenantId} source={row} records={store.records} ready={ready&&!store.refreshRequired&&!editingVisible&&!adding&&!guide&&!editingProfile} onOpenTarget={target=>{
