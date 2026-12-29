@@ -249,6 +249,22 @@ test('Assigned adult small-group leader can close attendance and correct only th
     check(await api(a,'/'+groupBatch.id),404);
     const named=check(await api(b,'/'+groupBatch.id),200);
     assert.deepEqual(named.members.map((r:any)=>r.name).sort(),[person.title,alternate.title].sort());
+    const batchMeeting=check(await meet(groupBatch.id),201);
+    check(await api(b,'/record',{groupId:groupBatch.id,meetingId:batchMeeting.id,meetingVersion:batchMeeting.version,action:'mark',memberId:firstBatch.assignments[0].id,state:'present',requestId:randomUUID()}),200);
+    const historyRows=await db.execute(sql`SELECT id,data FROM module_workflow_items WHERE tenant_id=${tenant} AND item_type='industry_v1:church_group_attendance' AND data->>'meetingId'=${batchMeeting.id}`);
+    assert.equal(historyRows.rows.length,1);
+    const endPath='/coordinator/roster-end',endPlan={groupId:groupBatch.id,groupVersion:groupBatch.version,members:firstBatch.assignments.map((r:any)=>({memberId:r.id,version:r.version})),reason:'assignment-ended',confirmedAdultRoster:true};
+    check(await api(a,endPath+'/review',endPlan),403);check(await api(outsider,endPath+'/review',endPlan),403);
+    const endReview=check(await api(owner,endPath+'/review',endPlan),200);assert.equal(endReview.facts.remainingMembers,0);
+    const endCommand={plan:endPlan,digest:endReview.digest,requestId:randomUUID(),confirmed:true};
+    check(await api(owner,endPath+'/confirm',{...endCommand,digest:'0'.repeat(64)}),409);
+    const endRace=await Promise.all([api(owner,endPath+'/confirm',endCommand),api(owner,endPath+'/confirm',endCommand)]);
+    const ended=check(endRace[0],200);assert.deepEqual(check(endRace[1],200),ended);assert.equal(ended.ended.length,2);
+    assert.deepEqual(check(await api(b,'/'+groupBatch.id),200).members,[]);
+    check(await api(owner,endPath+'/confirm',{...endCommand,requestId:randomUUID()}),409);
+    const afterHistory=await db.execute(sql`SELECT id,data FROM module_workflow_items WHERE tenant_id=${tenant} AND item_type='industry_v1:church_group_attendance' AND data->>'meetingId'=${batchMeeting.id}`);
+    assert.deepEqual(afterHistory.rows,historyRows.rows);
+
   } finally {
     await app.close();
     const ids=actors.map(user=>user.currentTenantId);
