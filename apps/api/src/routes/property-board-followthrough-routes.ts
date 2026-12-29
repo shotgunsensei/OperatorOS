@@ -79,6 +79,15 @@ export function registerPropertyBoardFollowthroughRoutes(app:FastifyInstance,ser
     try{empty.parse(request.query);return await service.submitCompletionCohort(actor(request),submitCohort.parse(request.body).items,true);}
     catch(error){return sendError(reply,request,error);}
   });
+  const corrections=z.object({items:z.array(boardCompletionInput.extend({followId:uuid,supersedesReturnDigest:digest})).min(2).max(8)}).strict();
+  app.put(base+'/correction-cohort',{...write,bodyLimit:32768},async(request,reply)=>{
+    try{empty.parse(request.query);const result=await service.submitCorrectionCohort(actor(request),corrections.parse(request.body).items);return reply.code(201).send(result);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/correction-cohort/recover',{...read,bodyLimit:32768},async(request,reply)=>{
+    try{empty.parse(request.query);return await service.submitCorrectionCohort(actor(request),corrections.parse(request.body).items,true);}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/review-cohort',write,async(request,reply)=>{
     try{empty.parse(request.query);const result=await service.reviewCompletionCohort(actor(request),reviewCohort.parse(request.body).items.map(({followId,sourceDigest,evidenceDigest})=>({followId,sourceDigest,evidenceDigest})));
       return reply.code(result.created?201:200).send(result);}
