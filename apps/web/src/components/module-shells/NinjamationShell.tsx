@@ -1,6 +1,7 @@
 'use client';
 
 import CoreSuiteSection from './CoreSuiteSection';
+import ScriptOpsNativeDownloadHistory from './ScriptOpsNativeDownloadHistory';
 import {ScriptOpsReviewedCatalog} from './ScriptOpsReviewedCatalog';
 import {ScriptOpsRunbookReceipt} from './ScriptOpsRunbookReceipt';
 import {ScriptOpsRevisionComparison} from './ScriptOpsRevisionComparison';
@@ -50,6 +51,7 @@ import CoreSuiteWorkdayBrief from './CoreSuiteWorkdayBrief';
 import { buildScriptOpsWorkflowFocus } from '@/lib/companion-workflow';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 import quality from './CreativeWorkspaceQuality.module.css';
+import workflow from './ScriptOpsWorkflow.module.css';
 
 type Row = Record<string, any>;
 type Section = 'dashboard' | 'library' | 'generate' | 'sync' | 'account' | 'admin';
@@ -229,6 +231,8 @@ export default function NinjamationShell({
   const [libraryFailed,setLibraryFailed]=useState(false);
   const [account, setAccount] = useState<Row | null>(null);
   const [admin, setAdmin] = useState<Row | null>(null);
+  const [accountLoading,setAccountLoading]=useState(false),[adminLoading,setAdminLoading]=useState(false);
+  const [accountError,setAccountError]=useState(''),[adminError,setAdminError]=useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -242,11 +246,11 @@ export default function NinjamationShell({
     format: '',
     category: '',
     source: '',
-    status: '',
-    sort: 'name',
+    status: view==='review'?'review':'',
+    sort: view==='runs'?'downloads':view==='versions'?'updated':'name',
     favoritesOnly: false,
     ownedOnly: false,
-    includeDeprecated: false,
+    includeDeprecated: view==='versions'||view==='runs',
   });
   const lastLibraryRequest=useRef({page:1,filters:{...query}});
   const [generation, setGeneration] = useState({
@@ -284,7 +288,7 @@ export default function NinjamationShell({
   };
 
   const deepScriptId = useMemo(() => {
-    const match = /^\/scripts\/([A-Za-z0-9-]+)$/.exec(routePath ?? deepLink.routePath ?? '');
+    const match = /^\/scripts\/([A-Za-z0-9-]+)$/.exec((routePath ?? deepLink.routePath ?? '').split(/[?#]/u,1)[0]);
     return match?.[1] ?? null;
   }, [deepLink.routePath, routePath]);
 
@@ -339,18 +343,23 @@ export default function NinjamationShell({
   useEffect(() => {
     setActive(view ? sectionFromView(view) : sectionFromTarget(deepLink.sectionId));
   }, [deepLink.sectionId, view]);
-  useEffect(() => {
-    if (active === 'account' && !account)
-      moduleShellApi.ninjamation
-        .account()
-        .then(setAccount)
-        .catch((caught) => setError(errorMessage(caught, 'Could not load account')));
-    if (active === 'admin' && canManage && !admin)
-      moduleShellApi.ninjamation
-        .admin()
-        .then(setAdmin)
-        .catch((caught) => setError(errorMessage(caught, 'Could not load administration')));
-  }, [active, account, admin, canManage]);
+  const readAccount=useCallback(async()=>{const tenant=getActiveTenantId();setAccountLoading(true);setAccountError('');
+    try{const value=(await moduleShellApi.ninjamation.account()) as Row;if(tenant===getActiveTenantId())setAccount(value);}
+    catch(caught){if(tenant===getActiveTenantId())setAccountError(errorMessage(caught,'Could not load account and usage'));}
+    finally{if(tenant===getActiveTenantId())setAccountLoading(false);}
+  },[]);
+  const readAdmin=useCallback(async()=>{if(!canManage)return;const tenant=getActiveTenantId();setAdminLoading(true);setAdminError('');
+    try{const value=(await moduleShellApi.ninjamation.admin()) as Row;if(tenant===getActiveTenantId())setAdmin(value);}
+    catch(caught){if(tenant===getActiveTenantId())setAdminError(errorMessage(caught,'Could not load administration'));}
+    finally{if(tenant===getActiveTenantId())setAdminLoading(false);}
+  },[canManage]);
+  useEffect(()=>{if(active==='account'&&!account)void readAccount();if(active==='admin'&&canManage&&!admin)void readAdmin();},[active,account,admin,canManage,readAccount,readAdmin]);
+  useEffect(()=>{if(!detail?.script?.id)return;const target=window.location.hash;
+    if(!['#scriptops-download-history','#scriptops-version-history','#ninjamation-review'].includes(target))return;
+    const frame=window.requestAnimationFrame(()=>{const node=document.getElementById(target.slice(1));if(node){if(node instanceof HTMLDetailsElement)node.open=true;node.focus({preventScroll:true});node.scrollIntoView({block:'start'});}});
+    return()=>window.cancelAnimationFrame(frame);
+  },[detail?.script?.id]);
+
 
   async function browseLibrary(page: number, filters = query) {
     setBusy('search');
@@ -754,6 +763,18 @@ export default function NinjamationShell({
                 data-testid="section-ninjamation-dashboard"
                 style={{ display: 'grid', gap: 16 }}
               >
+                <header className={workflow.hero}>
+                  <div className={workflow.heroCopy}><span className={workflow.kicker}>SCRIPT OPS / AUTOMATION LIBRARY</span><h2>Find the right automation. Deliver the reviewed edition.</h2><p>Discover ready-to-use AutomationPacks, check the actual revision, and hand off a verified script or TechDeck draft. Script Ops never executes it.</p><button type="button" style={button} disabled={Boolean(busy)} onClick={()=>navigateSection('library')}><FileCode2 size={17} aria-hidden="true"/>Open script library</button></div>
+                  <span aria-hidden="true" className={workflow.heroArt} style={{'--scriptops-art':'url(/app-brand/scriptops-workbench.svg)'} as React.CSSProperties}/>
+                </header>
+                <div className={workflow.kpiGrid} aria-label="Current script workload">
+                  {[
+                    ['Approved scripts',metrics.approved,ShieldCheck],
+                    ['Awaiting review',metrics.inReview,FileClock],
+                    ['Favorites',metrics.favorites,Heart],
+                    ['Downloads',metrics.downloads,Download],
+                  ].map(([label,value,Icon]:any)=><article key={label} className={workflow.kpi}><Icon size={17} aria-hidden="true"/><strong>{typeof value==='number'?value:'—'}</strong><span>{label}</span></article>)}
+                </div>
                 {workspace && (
                   <CoreSuiteWorkdayBrief
                     moduleId="ninjamation"
@@ -874,15 +895,17 @@ export default function NinjamationShell({
               <section id="ninjamation-scripts" style={{ display: 'grid', gap: 14 }}>
                 <span id="ninjamation-library" tabIndex={-1} />
                 <span id="ninjamation-downloads" tabIndex={-1} />
-                <section style={{ ...card, borderColor: '#2997ff66', background: 'linear-gradient(115deg,#10223d,#081020 70%)' }} aria-label="Choose a script library">
-                  <h2 style={{ margin: '0 0 6px' }}>Find a script before writing one</h2>
-                  <p style={{ color: colors.muted, marginTop: 0 }}>
-                    Start with the reviewed AutomationPacks already available to this organization. New and changed scripts still require review.
-                  </p>
-                  <button type="button" disabled={busy==='search'} style={{...button,minHeight:44,marginBottom:10}}
-                    onClick={chooseReadyAutomationPacks}>
-                    <ShieldCheck size={16} aria-hidden="true"/>Browse ready AutomationPacks
-                  </button>
+                <section className={workflow.libraryHeader} aria-label="Choose a script library">
+                  <div className={workflow.libraryTitle}>
+                    <span className={workflow.titleMark}><FileCode2 size={23} aria-hidden="true"/></span>
+                    <div><span className={workflow.kicker}>READY LIBRARY / ORGANIZATION WORKSPACE</span><h2>Find a script before writing one</h2><p>Start with approved AutomationPacks already available to your organization. New or changed editions still require independent review.</p></div>
+                  </div>
+                  <div className={workflow.primaryActions}>
+                    <button type="button" disabled={busy==='search'} style={{...button,minHeight:44}} onClick={chooseReadyAutomationPacks}>
+                      <ShieldCheck size={16} aria-hidden="true"/>Browse ready AutomationPacks
+                    </button>
+                    {canManage&&canWrite&&<a href="#scriptops-independent-review" className={workflow.secondaryLink}><Clipboard size={15} aria-hidden="true"/>Independent draft review desk</a>}
+                  </div>
                   <div role="group" aria-label="Library source" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                     {[['', 'All scripts'], ['automationpacks', 'AutomationPacks']].map(([source, label]) => (
                       <button key={label} type="button" aria-pressed={query.source === source} disabled={busy === 'search'}
@@ -896,7 +919,6 @@ export default function NinjamationShell({
                     </button>
                   </div>
                 </section>
-                {canManage&&canWrite&&<ScriptOpsIndependentBatch disabled={Boolean(busy)} onRecorded={()=>void loadLibrary().catch(caught=>setError(errorMessage(caught,'Review queue changed; refresh the library')))}/> }
                 {Number(workspace?.catalog?.reviewedCount??0)>0&&<ScriptOpsReviewedCatalog canAdopt={canManage&&canWrite} onAdopted={chooseReadyAutomationPacks} onOpen={id=>void openNewDraft(id).catch(caught=>setError(errorMessage(caught,'Could not open the reviewed script')))}/>}
                 <form
                   onSubmit={search}
@@ -989,6 +1011,7 @@ export default function NinjamationShell({
                     {busy === 'search' ? 'Filtering…' : 'Apply'}
                   </button>
                   <div style={{ gridColumn: '1 / -1', display: 'flex', flexWrap: 'wrap', gap: 12 }}>
+                    {query.status==='review'&&<div role="status" style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}><strong style={{color:colors.amber}}>Awaiting review only</strong><button type="button" style={secondary} disabled={busy==='search'} onClick={()=>{const filters={...query,status:''};setQuery(filters);void browseLibrary(1,filters);}}>Show all statuses</button></div>}
                     {[
                       ['favoritesOnly', 'Favorites'],
                       ['ownedOnly', 'My generated'],
@@ -1043,7 +1066,7 @@ export default function NinjamationShell({
                             data-testid={`button-ninjamation-script-${script.id}`}
                             onClick={() =>
                               embedded
-                                ? router.push(routeHref(`/scripts/${script.id}`))
+                                ? router.push(routeHref(`/scripts/${script.id}`)+(view==='runs'?'#scriptops-download-history':view==='versions'?'#scriptops-version-history':view==='review'?'#ninjamation-review':''))
                                 : void loadDetail(script.id).catch(caught=>setError(errorMessage(caught,'Could not open the script')))
                             }
                             style={{
@@ -1166,6 +1189,27 @@ export default function NinjamationShell({
                             </div>
                           ))}
                         </div>
+                        {reviewedScriptIdentity(detail.script)&&<section aria-label="Approved source delivery" className={workflow.approvedDelivery}>
+                          <div><span className={workflow.approvedBadge}><ShieldCheck size={15} aria-hidden="true"/>Reviewed edition</span><h3>Ready to hand off</h3><p>Download the exact checked source or offline package. TechDeck can create a separate draft runbook with its own review.</p></div>
+                          <div className={workflow.primaryActions}>
+                          {reviewedScriptIdentity(detail.script) && (
+                            <button
+                              data-testid="button-ninjamation-download"
+                              style={{
+                                ...button,
+                                background: 'linear-gradient(135deg,#15803d,#166534)',
+                              }}
+                              onClick={() => void downloadSource()}
+                              disabled={Boolean(busy)}
+                            >
+                              <Download size={14} />
+                              {busy === 'download' ? 'Preparing…' : 'Download verified version'}
+                            </button>
+                          )}
+                          {reviewedScriptIdentity(detail.script)&&<button type="button" style={secondary} disabled={Boolean(busy)} onClick={()=>void downloadSource(true)} data-testid="button-scriptops-handoff-package"><FileCode2 size={14}/>{busy==='handoff-package'?'Verifying source...':'Download offline technician package (ZIP)'}</button>}
+                          </div>
+                        </section>}
+                        {reviewedScriptIdentity(detail.script)&&<div className={workflow.handoffNav}><a href="#scriptops-approved-handoff">TechDeck runbook, receipt &amp; local file verification</a></div>}
                         <div style={{ position: 'relative' }}>
                           <div
                             style={{
@@ -1202,12 +1246,40 @@ export default function NinjamationShell({
                             <code>{detail.script.content}</code>
                           </pre>
                         </div>
+                        <div id="scriptops-approved-handoff" tabIndex={-1}>
+                        {reviewedScriptIdentity(detail.script) && (
+                          <div style={{ marginTop: 16 }}>
+                            <ScriptOpsLocalFileCheck key={'file-check:'+detail.script.id+":"+detail.script.currentVersionNumber} edition={reviewedScriptIdentity(detail.script)!}/>
+                            <ScriptOpsRunbookReceipt key={detail.script.id+":"+detail.script.currentVersionNumber} edition={reviewedScriptIdentity(detail.script)!}/>
+                            <OutcomeWorkflowAction
+                              workflowKey="ninjamation.script_to_techdeck"
+                              aggregateId={detail.script.id}
+                              sourceVersion={detail.script.currentVersionNumber ?? detail.script.version}
+                              sourceDeepLink={`/modules/ninjamation/scripts/${detail.script.id}`}
+                              title="Turn this approved script into a TechDeck runbook package"
+                              description={`Give technicians a controlled, documented way to use “${detail.script.displayName ?? detail.script.name ?? 'this approved script'}” without executing it from Script Ops.`}
+                              destinationLabel="TechDeck"
+                              actionLabel="Review TechDeck package"
+                              previewItems={[
+                                { label: 'One draft TechDeck runbook', detail: 'Purpose, platform, safety notes, and the approved script in a technician-reviewable procedure.' },
+                                { label: 'One saved revision', detail: 'Keeps the exact approved script in the runbook history for later comparison.' },
+                                { label: 'One checksum evidence record', detail: 'Records the approved version and SHA-256 checksum with the runbook.' },
+                              ]}
+                              confirmationText="Create a draft runbook, its first revision, and a checksum evidence record. This does not execute the script, change an endpoint, or approve the runbook."
+                              disabled={!canWrite}
+                              disabledReason={!canWrite ? 'You need script edit access to create a TechDeck package.' : undefined}
+                              testId="scriptops-techdeck-handoff"
+                            />
+                          </div>
+                        )}
+                        </div>
                         <ScriptOpsAdaptationLineage script={detail.script}/>
                         {canWrite&&<ScriptOpsDraftEditor key={'draft-edit:'+detail.script.id+':'+detail.script.version} script={detail.script} disabled={Boolean(busy&&busy!=='source-edit')} onBusy={v=>setBusy(old=>v?'source-edit':old==='source-edit'?null:old)} onRefresh={()=>void loadDetail(detail.script.id).catch(e=>setError(errorMessage(e,'Could not reload saved draft')))}/>}
                         {canWrite&&reviewedScriptIdentity(detail.script)&&<ScriptOpsAdaptation key={'adapt:'+detail.script.id+':'+detail.script.version} script={detail.script} disabled={Boolean(busy&&busy!=='adaptation')} onBusy={v=>setBusy(old=>v?'adaptation':old==='adaptation'?null:old)} onOpen={id=>void openNewDraft(id).catch(e=>setError(errorMessage(e,'Could not open the adaptation draft')))}/>}
                         {canManage&&Number.isSafeInteger(detail.script.currentVersionNumber)&&typeof detail.script.contentSha256==='string'&&typeof detail.script.content==='string'&&<ScriptOpsRevisionComparison key={'comparison:'+detail.script.id+':'+detail.script.currentVersionNumber} scriptId={detail.script.id} currentVersion={detail.script.currentVersionNumber} currentSha256={detail.script.contentSha256} content={detail.script.content} versions={detail.versions.map(v=>({versionNumber:Number(v.versionNumber),contentSha256:String(v.contentSha256??'')}))}/> }
                         <div
                           id="ninjamation-review"
+                          className={workflow.lifecycle}
                           style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}
                         >
                           {(detail.script.status === 'draft' || detail.script.status === 'review') && (
@@ -1253,21 +1325,6 @@ export default function NinjamationShell({
                               </button>
                             </>
                           )}
-                          {reviewedScriptIdentity(detail.script) && (
-                            <button
-                              data-testid="button-ninjamation-download"
-                              style={{
-                                ...button,
-                                background: 'linear-gradient(135deg,#15803d,#166534)',
-                              }}
-                              onClick={() => void downloadSource()}
-                              disabled={Boolean(busy)}
-                            >
-                              <Download size={14} />
-                              {busy === 'download' ? 'Preparing…' : 'Download verified version'}
-                            </button>
-                          )}
-                          {reviewedScriptIdentity(detail.script)&&<button type="button" style={secondary} disabled={Boolean(busy)} onClick={()=>void downloadSource(true)} data-testid="button-scriptops-handoff-package"><FileCode2 size={14}/>{busy==='handoff-package'?'Verifying source...':'Download offline technician package (ZIP)'}</button>}
                           {canManage && detail.script.status !== 'retired' && (
                             <button
                               data-testid="button-ninjamation-retire"
@@ -1282,31 +1339,6 @@ export default function NinjamationShell({
                         </div>
                         {canManage&&detail.script.status==='review'&&Number.isSafeInteger(detail.script.currentVersionNumber)&&typeof detail.script.contentSha256==='string'&&<ScriptOpsReviewWorksheet key={detail.script.id+':'+detail.script.version+':'+detail.script.contentSha256} sourceVersion={detail.script.currentVersionNumber} sha256={detail.script.contentSha256} findings={selectedFindings.length} busy={Boolean(busy)} onDecision={(decision,note)=>void lifecycle(decision,note)}/>}
                         {detail.reviews.length>0&&<section aria-label="Recorded review history" style={{marginTop:12,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}><h3>Recorded review history</h3><p style={{color:colors.muted,margin:0}}>Existing decisions and notes are retained with the source edition they reviewed. A previous approval does not approve a new draft.</p>{detail.reviews.slice(0,100).map(r=><article key={r.id} style={{borderTop:'1px solid #334155',paddingTop:8}}><strong>{String(r.decision).replaceAll('_',' ')} — {detail.versions.find(v=>v.id===r.scriptVersionId)?'Source version '+detail.versions.find(v=>v.id===r.scriptVersionId)?.versionNumber:'Historical source edition'}{r.scriptVersionId===detail.script.scriptVersionId?' (current edition)':''}</strong><p style={{color:colors.muted,margin:'4px 0'}}>{date(r.createdAt)}</p><p style={{whiteSpace:'pre-wrap',margin:'4px 0'}}>{r.note||'No note recorded.'}</p></article>)}</section>}
-                        {reviewedScriptIdentity(detail.script) && (
-                          <div style={{ marginTop: 16 }}>
-                            <ScriptOpsLocalFileCheck key={'file-check:'+detail.script.id+":"+detail.script.currentVersionNumber} edition={reviewedScriptIdentity(detail.script)!}/>
-                            <ScriptOpsRunbookReceipt key={detail.script.id+":"+detail.script.currentVersionNumber} edition={reviewedScriptIdentity(detail.script)!}/>
-                            <OutcomeWorkflowAction
-                              workflowKey="ninjamation.script_to_techdeck"
-                              aggregateId={detail.script.id}
-                              sourceVersion={detail.script.currentVersionNumber ?? detail.script.version}
-                              sourceDeepLink={`/modules/ninjamation/scripts/${detail.script.id}`}
-                              title="Turn this approved script into a TechDeck runbook package"
-                              description={`Give technicians a controlled, documented way to use “${detail.script.displayName ?? detail.script.name ?? 'this approved script'}” without executing it from Script Ops.`}
-                              destinationLabel="TechDeck"
-                              actionLabel="Review TechDeck package"
-                              previewItems={[
-                                { label: 'One draft TechDeck runbook', detail: 'Purpose, platform, safety notes, and the approved script in a technician-reviewable procedure.' },
-                                { label: 'One saved revision', detail: 'Keeps the exact approved script in the runbook history for later comparison.' },
-                                { label: 'One checksum evidence record', detail: 'Records the approved version and SHA-256 checksum with the runbook.' },
-                              ]}
-                              confirmationText="Create a draft runbook, its first revision, and a checksum evidence record. This does not execute the script, change an endpoint, or approve the runbook."
-                              disabled={!canWrite}
-                              disabledReason={!canWrite ? 'You need script edit access to create a TechDeck package.' : undefined}
-                              testId="scriptops-techdeck-handoff"
-                            />
-                          </div>
-                        )}
                         <div
                           style={{
                             marginTop: 18,
@@ -1365,7 +1397,8 @@ export default function NinjamationShell({
                             </p>
                           </details>
                         </div>
-                        <details style={{ marginTop: 14 }}>
+                        <ScriptOpsNativeDownloadHistory rows={detail.downloads} versions={detail.versions} current={Number(detail.script.currentVersionNumber)}/>
+                        <details id="scriptops-version-history" tabIndex={-1} style={{ marginTop: 14 }}>
                           <summary style={{ cursor: 'pointer', fontWeight: 800 }}>
                             <History size={14} /> Revision and update history ({detail.versions.length}
                             )
@@ -1394,6 +1427,7 @@ export default function NinjamationShell({
                     )}
                   </article>
                 </div>
+                {canManage&&canWrite&&<div id="scriptops-independent-review" tabIndex={-1}><ScriptOpsIndependentBatch disabled={Boolean(busy)} onRecorded={()=>void loadLibrary().catch(caught=>setError(errorMessage(caught,'Review queue changed; refresh the library')))}/></div>}
               </section>
             )}
 
@@ -1512,7 +1546,7 @@ export default function NinjamationShell({
                     'Requires human review before approved download',
                     'Never executes a script',
                   ].map((item) => (
-                    <p key={item} style={{ display: 'flex', gap: 8, color: colors.muted }}>
+                    <p key={item} style={{ display: 'flex', gap: 8, color: colors.muted,margin:'8px 0',fontSize:13,lineHeight:1.45 }}>
                       <Check size={15} color={colors.green} />
                       {item}
                     </p>
@@ -1533,7 +1567,7 @@ export default function NinjamationShell({
                   }}
                 >
                   <GitBranch size={26} color={colors.blueSoft} />
-                  <div style={{ flex: 1, minWidth: 240 }}>
+                  <div style={{ flex: 1, minWidth: 'min(100%, 220px)' }}>
                     <h2 style={{ margin: '0 0 5px' }}>Refresh the AutomationPacks library</h2>
                     <p style={{ margin: 0, color: colors.muted }}>
                       Bring in new and updated scripts, restore files that return, and mark removed files unavailable without deleting their history.
@@ -1555,7 +1589,7 @@ export default function NinjamationShell({
                   </div>
                 )}
                 <div style={{ display: 'grid', gap: 9 }}>
-                  {(workspace?.syncRuns.length ?? 0) === 0 ? (
+                  {!Array.isArray(workspace.syncRuns)?<p role="status">Library update history is unavailable. Refresh the workspace to review retained runs.</p>:workspace.syncRuns.length === 0 ? (
                     <EmptyState
                       title="No sync history"
                       description="Queue the initial allowlisted catalog synchronization."
@@ -1574,7 +1608,7 @@ export default function NinjamationShell({
                       >
                         <div>
                           <strong>
-                            {String(run.resolvedCommit || run.requestedCommit || 'pending').slice(
+                            {String(run.resolvedCommit || run.requestedCommit || 'Commit unavailable').slice(
                               0,
                               12,
                             )}
@@ -1594,7 +1628,7 @@ export default function NinjamationShell({
                         ].map(([label, value]) => (
                           <div key={String(label)}>
                             <small style={{ color: colors.muted }}>{label}</small>
-                            <strong style={{ display: 'block' }}>{value ?? 0}</strong>
+                            <strong style={{ display: 'block' }}>{typeof value==='number'&&Number.isFinite(value)?value:'—'}</strong>
                           </div>
                         ))}
                         {run.status === 'failed' && (
@@ -1623,7 +1657,7 @@ export default function NinjamationShell({
                   gap: 14,
                 }}
               >
-                {!account ? (
+                {accountError?<ErrorState title="Account and usage unavailable" description={accountError} action={<button type="button" style={secondary} disabled={accountLoading} onClick={()=>void readAccount()}>Retry account</button>}/>:accountLoading||!account ? (
                   <LoadingState label="Loading account and usage" />
                 ) : (
                   <>
@@ -1641,13 +1675,13 @@ export default function NinjamationShell({
                     <article style={card}>
                       <h2>Current period</h2>
                       <p>
-                        Downloads <strong>{account.usage.downloadCount ?? 0}</strong>
+                        Downloads <strong>{account.usage?.downloadCount ?? '—'}</strong>
                         {account.access.limits.monthlyDownloads === null
                           ? ' / unlimited'
                           : ` / ${account.access.limits.monthlyDownloads}`}
                       </p>
                       <p>
-                        Generations <strong>{account.usage.generationCount ?? 0}</strong>
+                        Generations <strong>{account.usage?.generationCount ?? '—'}</strong>
                         {account.access.limits.monthlyGenerations === null
                           ? ' / unlimited'
                           : ` / ${account.access.limits.monthlyGenerations}`}
@@ -1684,7 +1718,7 @@ export default function NinjamationShell({
                     title="Administrator access required"
                     description="An organization owner or administrator manages source schedules, review policy, and administrative script drafts."
                   />
-                ) : !admin ? (
+                ) : adminError?<ErrorState title="Administration unavailable" description={adminError} action={<button type="button" style={secondary} disabled={adminLoading} onClick={()=>void readAdmin()}>Retry administration</button>}/>:adminLoading||!admin ? (
                   <LoadingState label="Loading Script Ops administration" />
                 ) : (
                   <>

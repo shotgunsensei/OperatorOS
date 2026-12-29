@@ -308,7 +308,7 @@ function WorkspaceStartMenu({ apps, recent, pinned, pinnedIds, onTogglePin, onLa
             return <div key={app.id} className={desktopStyles.startApp}>
               <ModuleLaunchLink data-workspace-search-result={app.name} moduleId={app.card?.registry.id} href={app.href} style={workspaceTileStyle(app.logoSlug ?? app.id, false)}
                 onLaunch={() => { if (app.card) onLaunch(app.card); else onNativeLaunch?.(app.id); }}>
-                <AppLogo slug={app.logoSlug ?? app.id} name={app.name} size={28} /><span>{app.name}</span>
+                <AppLogo slug={app.logoSlug ?? app.id} name={app.name} size={30}/><span className={desktopStyles.startAppText}><strong>{app.name}</strong><small aria-hidden="true">{app.category}</small></span>
               </ModuleLaunchLink>
               {onTogglePin && <button type="button" className={desktopStyles.pinButton}
                 aria-label={'Pin ' + app.name + ' to taskbar'} aria-pressed={fixed}
@@ -364,7 +364,7 @@ function GalleryTileBody({slug,name,category,description,status}:{slug:string;na
   const identity=getAppIdentity(slug);
   return <><CatalogAppArtwork slug={slug}/><div className={desktopStyles.galleryCopy}>
     <div className={desktopStyles.galleryTitle}><AppLogo slug={slug} name={name} size={38}/><div><small style={{color:identity?.accent??'#c4d4e3'}}>{category}</small><strong>{name}</strong></div></div>
-    {description&&<p>{description}</p>}<span className={desktopStyles.galleryOpen}>{status&&<small>{status}</small>}<span>Open <ArrowRight size={15} aria-hidden="true"/></span></span>
+    {description&&<p>{description}</p>}<span className={desktopStyles.galleryOpen}>{status&&<small className={desktopStyles.galleryStatus}>{status}</small>}<span>Open <ArrowRight size={15} aria-hidden="true"/></span></span>
   </div></>;
 }
 function NativeLaunchTile({ slug, stacked = false, gallery = false,onNativeLaunch }: { slug: string; stacked?: boolean; gallery?:boolean;onNativeLaunch?:(slug:string)=>void }) {
@@ -399,6 +399,7 @@ export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards,rec
     { title: 'Secondary modules', items: cards.filter(card => !primarySlugs.has(card.registry.slug) && card.registry.slug !== 'ninja-pool-hall') },
   ];
   const [collection, setCollection] = useState('All apps');
+  const [deskQuery,setDeskQuery]=useState('');
   const [gallery,setGallery]=useState(false);
   useEffect(()=>{try{setGallery(!!pinScope&&window.localStorage.getItem('operatoros.workspaceGallery.v1:'+pinScope)==='true');}catch{setGallery(false);}},[pinScope]);
   function toggleGallery(){const next=!gallery;setGallery(next);canvas.current?.scrollTo({top:0});if(pinScope)try{window.localStorage.setItem('operatoros.workspaceGallery.v1:'+pinScope,String(next));}catch{/* layout remains session-only */}}
@@ -407,8 +408,20 @@ export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards,rec
   const visibleGroups = groups.filter(g => g.items.length || (nativeSlugs.length && g.title === 'Industry apps'));
   const collections = ['All apps', ...visibleGroups.map(g => g.title), 'Lunch Break'];
   const activeCollection = collections.includes(collection) ? collection : 'All apps';
+  const needle=deskQuery.trim().toLocaleLowerCase();
+  const matchesDesk=(name:string,category:string,description?:string)=>!needle||`${name} ${category} ${description??''}`.toLocaleLowerCase().includes(needle);
+  const shownGroups=visibleGroups.filter(group=>activeCollection==='All apps'||group.title===activeCollection).map(group=>({...group,
+    items:group.items.filter(card=>matchesDesk(card.name,group.title+' '+card.category,card.description)),
+    native:group.title==='Industry apps'?nativeSlugs.filter(slug=>matchesDesk(NATIVE_APP_LABELS[slug],group.title,NATIVE_APP_CONTEXT[slug])):[],
+  })).filter(group=>group.items.length||group.native.length);
+  const shownGames=activeCollection==='All apps'||activeCollection==='Lunch Break'?games.filter(game=>matchesDesk(game.name,'Lunch Break')):[];
+  const shownCount=shownGroups.reduce((n,group)=>n+group.items.length+group.native.length,0)+shownGames.length;
+  const collectionCounts=new Map(visibleGroups.map(group=>[group.title,group.items.length+(group.title==='Industry apps'?nativeSlugs.length:0)]));
+  collectionCounts.set('Lunch Break',games.length);
+  collectionCounts.set('All apps',Array.from(collectionCounts.values()).reduce((n,count)=>n+count,0));
   const canvas = useRef<HTMLDivElement>(null);
   const changeCollection = (name: string) => { setCollection(name); canvas.current?.scrollTo({ top: 0 }); };
+  const changeDeskQuery=(value:string)=>{setDeskQuery(value);canvas.current?.scrollTo({top:0});};
   const [fixedPins, setFixedPins] = useState<string[] | null>(null);
   useEffect(() => { setFixedPins(pinScope ? readTaskbarPins({ getItem: key => window.localStorage.getItem(key) }, pinScope) : null); }, [pinScope]);
   const launchable: WorkspaceSearchApp[] = [
@@ -430,7 +443,7 @@ export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards,rec
     <div data-testid="workspace-desktop" className={desktopStyles.desktop}>
       <header className={desktopStyles.headline}>
         <div className={desktopStyles.windowCaption}>
-          <span className={desktopStyles.eyebrow}>OperatorOS / Home</span>
+          <span className={desktopStyles.eyebrow}><AppLogo slug="operatoros" name="OperatorOS" size={24}/> OperatorOS / Home</span>
           <h1>Launchpad</h1>
           <span className={desktopStyles.org}>{organization || 'Personal workspace'}</span>
         </div>
@@ -440,21 +453,25 @@ export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards,rec
           <button type="button" onClick={onClassic}><Monitor size={15} /> Classic view</button>
         </div>
       </header>
-      <div role="group" aria-label="App collections" className={desktopStyles.collections}>
-        {collections.map(name => <button key={name} aria-pressed={activeCollection === name} type="button" onClick={() => changeCollection(name)}>{name}</button>)}
+      <div className={desktopStyles.launcherControls}>
+        <label className={desktopStyles.launcherSearch}><Search size={18} aria-hidden="true"/><input type="search" value={deskQuery} maxLength={100} onChange={event=>changeDeskQuery(event.target.value)} onKeyDown={event=>{if(event.key==='Escape'&&deskQuery){event.preventDefault();changeDeskQuery('');}}} aria-label="Find apps on this desktop" placeholder="Find an app or service…"/>{deskQuery&&<button type="button" aria-label="Clear desktop app search" onClick={()=>changeDeskQuery('')}><X size={16}/></button>}</label>
+        <div role="group" aria-label="App collections" className={desktopStyles.collections}>
+          {collections.map(name=><button key={name} aria-pressed={activeCollection===name} type="button" onClick={()=>changeCollection(name)}>{name}<span className={desktopStyles.collectionCount} aria-hidden="true">{collectionCounts.get(name)??0}</span></button>)}
+        </div>
       </div>
       <div ref={canvas} className={desktopStyles.groups} role="region" tabIndex={0} aria-label="Desktop applications">
       {gallery&&<aside className={desktopStyles.galleryBanner} style={{backgroundImage:'linear-gradient(90deg,#111b2cf5,#111b2cbf 58%,#111b2c35),url("/app-brand/operatoros-hero.webp")'}} aria-label="Visual application directory"><span>OPERATOROS / APP COLLECTION</span><h2>Your visual app library</h2><p>Choose from the applications available to this organization. Artwork helps identify each app; opening uses its normal authenticated launch.</p></aside>}
-      {activeCollection==='All apps'&&recent.length>0&&<section aria-label="Reopen recent workspace apps" className={desktopStyles.resumeSection}>
+      {needle&&<div className={desktopStyles.searchSummary} role="status">{shownCount} {shownCount===1?'entry':'entries'} shown in {activeCollection}. Search changes only the displayed apps.</div>}
+      {activeCollection==='All apps'&&!needle&&recent.length>0&&<section aria-label="Reopen recent workspace apps" className={desktopStyles.resumeSection}>
         <div className={desktopStyles.resumeHeader}><div><h3>Pick up where you left off</h3><p>Recently selected apps in this account and organization. Reopens the app home, not a saved record.</p></div>{onClearRecent&&<button type="button" onClick={onClearRecent}>Clear recent apps</button>}</div>
         <div className={desktopStyles.resumeGrid}>{recent.map(app=><ModuleLaunchLink key={app.id} moduleId={app.card?.registry.id} href={app.href} aria-label={'Reopen '+app.name} className={desktopStyles.resumeTile} onLaunch={()=>{if(app.card)onLaunch(app.card);else onNativeLaunch?.(app.id);}}>
           <AppLogo slug={app.logoSlug??app.id} name={app.name} size={34}/><span><strong>{app.name}</strong><small>{app.category}</small></span><ArrowRight size={16} aria-hidden="true"/>
         </ModuleLaunchLink>)}</div></section>}
-      {visibleGroups.filter(group => activeCollection === 'All apps' || group.title === activeCollection).map(group => (
+      {shownGroups.map(group => (
         <section key={group.title} aria-label={group.title} className={desktopStyles.group}>
-          <h3>{group.title}</h3>
+          <h3>{group.title}<span className={desktopStyles.sectionCount} aria-hidden="true">{group.items.length+group.native.length} apps</span></h3>
           <div className={gallery?desktopStyles.galleryGrid:desktopStyles.iconGrid}>
-            {group.title === 'Industry apps' && nativeSlugs.map(slug => <NativeLaunchTile key={slug} slug={slug} stacked gallery={gallery} onNativeLaunch={onNativeLaunch}/>)}
+            {group.native.map(slug => <NativeLaunchTile key={slug} slug={slug} stacked gallery={gallery} onNativeLaunch={onNativeLaunch}/>)}
             {group.items.map(card => (
               <ModuleLaunchLink key={card.registry.slug} moduleId={card.registry.id} onLaunch={() => onLaunch(card)}
                 data-testid={'button-launch-' + card.registry.slug}
@@ -466,10 +483,11 @@ export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards,rec
         </section>
       ))}
       {cards.length === 0 && nativeSlugs.length === 0 && <p>No apps are available for this organization yet.</p>}
-      {(activeCollection === 'All apps' || activeCollection === 'Lunch Break') && <section aria-label="Lunch Break" className={desktopStyles.group}>
+      {needle&&shownCount===0&&<div className={desktopStyles.searchEmpty}><strong>No apps match this search in {activeCollection}.</strong><p>Try a different term or choose All apps. Workspace access is unchanged.</p><button type="button" onClick={()=>{changeDeskQuery('');changeCollection('All apps');}}>Clear search and show all</button></div>}
+      {shownGames.length>0&&<section aria-label="Lunch Break" className={desktopStyles.group}>
         <h3><a href={LUNCH_BREAK_PATH} data-testid="lunch-break-entry">Lunch Break</a></h3>
         <div className={gallery?desktopStyles.galleryGrid:desktopStyles.iconGrid}>
-          {games.map(({ id, name }) => (
+          {shownGames.map(({ id, name }) => (
             <a key={id} href={LUNCH_BREAK_PATH + '#' + id} aria-label={gallery?name:undefined} className={gallery?desktopStyles.galleryTile:desktopStyles.appIcon}
               style={gallery?undefined:workspaceTileStyle(id, true)}>
               {gallery?<GalleryTileBody slug={id} name={name} category="Lunch Break" description="Open the existing Lunch Break entry."/>:<><AppLogo name={name} slug={id} size={44} /><span>{name}</span></>}
@@ -1198,8 +1216,8 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
           {!desktopView && nativeSlugs.length > 0 && (
             <section aria-label="Industry apps" style={{ marginBottom: space.lg }}>
               <h2 style={{ fontSize: fontSize.lg }}>Industry apps</h2>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm }}>
-                {nativeSlugs.map(slug => <NativeLaunchTile key={slug} slug={slug} onNativeLaunch={recordRecent}/>)}
+              <div className={desktopStyles.galleryGrid}>
+                {nativeSlugs.map(slug => <NativeLaunchTile key={slug} slug={slug} gallery onNativeLaunch={recordRecent}/>)}
               </div>
             </section>
           )}

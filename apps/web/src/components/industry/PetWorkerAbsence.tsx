@@ -18,9 +18,8 @@ function checkRow(r:Request,manager:boolean,actor:string){
  r.version!==(r.status==='pending'?1:2)||!date(r.from)||!date(r.through)||r.from>r.through||
  !((r.fromTime===null&&r.throughTime===null)||(hours(r.fromTime)&&hours(r.throughTime)&&r.from===r.through&&r.fromTime!==null&&r.throughTime!==null&&r.fromTime<r.throughTime))||
  (r.status==='prepared'?!['draft','active','withdrawn'].includes(r.nativeStatus??''):r.nativeStatus!==null)||
- (!manager&&r.nativeDraftId!==null)||typeof (r.release!=null&&(!uuid(r.release.id)||!['pending','approved','declined'].includes(r.release.status)||!Number.isSafeInteger(r.release.nativeVersion)||!Number.isFinite(Date.parse(r.release.recordedAt))))||
- (r.canRequestRelease&&(!['draft','active'].includes(r.nativeStatus??'')||r.workerId!==actor||!!r.release))||(r.canReviewRelease&&(!manager||r.workerId===actor||r.release?.status!=='pending'))||(r.canApproveRelease&&(!r.canReviewRelease||r.nativeVersion!==r.release?.nativeVersion))||
- r.canReview!=='boolean'||typeof r.canWithdraw!=='boolean'||typeof r.canAcknowledge!=='boolean'||
+ (!manager&&r.nativeDraftId!==null)||typeof r.canReview!=='boolean'||typeof r.canWithdraw!=='boolean'||typeof r.canAcknowledge!=='boolean'||
+ [r.canRequestRelease,r.canReviewRelease,r.canApproveRelease].some(flag=>flag!==undefined&&typeof flag!=='boolean')||
  (r.nativeStatus===null?r.nativeVersion!==null:!Number.isSafeInteger(r.nativeVersion)||Number(r.nativeVersion)<1)||
  (r.acknowledgedAt===null?r.acknowledgedNativeVersion!==null:!Number.isFinite(Date.parse(r.acknowledgedAt))||!Number.isSafeInteger(r.acknowledgedNativeVersion)||Number(r.acknowledgedNativeVersion)<1)||
  (r.canAcknowledge&&(r.workerId!==actor||r.nativeStatus!=='active'||r.acknowledgedAt!==null))||

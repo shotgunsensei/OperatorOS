@@ -43,7 +43,7 @@ export default function VerifyEmailPage({ onSwitch }: { onSwitch: (page: 'login'
       : 'The link may have expired or already been used. Sign in to request a new one.';
 
   return (
-    <AccountFlowFrame title={title} description={detail}>
+    <AccountFlowFrame title={title} description={detail} step={state === 'working' ? 'Checking verification' : state === 'verified' ? 'Verification complete' : 'Verification needs attention'}>
       <div data-testid="email-verification-result" role="status" aria-live="polite" style={{ textAlign: 'center' }}>
         <Icon
           size={42}

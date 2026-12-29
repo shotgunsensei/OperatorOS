@@ -39908,7 +39908,7 @@
     },
     {
       "source": "apps/web/src/components/IndependentToolsCatalog.tsx",
-      "line": 37,
+      "line": 80,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -39924,19 +39924,11 @@
     },
     {
       "source": "apps/web/src/components/OfficeExitDeliveryDesk.tsx",
-      "line": 45,
+      "line": 56,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
       "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/OfficeExitTenantLink.tsx",
-      "line": 33,
-      "term": "throw new Error",
-      "classification": "fail-closed-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Explicit validation, integrity, or unavailable-state guard."
     },
     {
       "source": "apps/web/src/components/OfficeExitTenantLink.tsx",
@@ -39948,7 +39940,7 @@
     },
     {
       "source": "apps/web/src/components/OfficeExitTenantLink.tsx",
-      "line": 40,
+      "line": 41,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -39956,7 +39948,7 @@
     },
     {
       "source": "apps/web/src/components/OfficeExitTenantLink.tsx",
-      "line": 42,
+      "line": 44,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -39964,7 +39956,7 @@
     },
     {
       "source": "apps/web/src/components/OfficeExitTenantLink.tsx",
-      "line": 62,
+      "line": 46,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -39972,7 +39964,15 @@
     },
     {
       "source": "apps/web/src/components/OfficeExitTenantLink.tsx",
-      "line": 82,
+      "line": 66,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/OfficeExitTenantLink.tsx",
+      "line": 91,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -39980,7 +39980,7 @@
     },
     {
       "source": "apps/web/src/components/OfficeExitTenantLink.tsx",
-      "line": 86,
+      "line": 94,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -89412,7 +89412,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetWorkerAbsence.tsx",
-      "line": 83,
+      "line": 82,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -89420,7 +89420,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetWorkerAbsence.tsx",
-      "line": 83,
+      "line": 82,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -89428,7 +89428,15 @@
     },
     {
       "source": "apps/web/src/components/industry/PetWorkerAbsence.tsx",
-      "line": 89,
+      "line": 88,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PetWorkerAbsence.tsx",
+      "line": 96,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -89444,7 +89452,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetWorkerAbsence.tsx",
-      "line": 98,
+      "line": 97,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -89476,7 +89484,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetWorkerAbsence.tsx",
-      "line": 101,
+      "line": 100,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -89485,14 +89493,6 @@
     {
       "source": "apps/web/src/components/industry/PetWorkerAbsence.tsx",
       "line": 101,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/PetWorkerAbsence.tsx",
-      "line": 102,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103340,7 +103340,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeTaskWorkday.tsx",
-      "line": 14,
+      "line": 15,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -103348,7 +103348,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeTaskWorkday.tsx",
-      "line": 14,
+      "line": 15,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -103356,7 +103356,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeTaskWorkday.tsx",
-      "line": 26,
+      "line": 28,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -103364,7 +103364,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeTaskWorkday.tsx",
-      "line": 31,
+      "line": 38,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103372,7 +103372,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeTaskWorkday.tsx",
-      "line": 31,
+      "line": 38,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103380,7 +103380,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeTaskWorkday.tsx",
-      "line": 33,
+      "line": 40,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103388,7 +103388,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeTaskWorkday.tsx",
-      "line": 33,
+      "line": 40,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103396,7 +103396,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeTaskWorkday.tsx",
-      "line": 33,
+      "line": 40,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103404,7 +103404,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeTaskWorkday.tsx",
-      "line": 33,
+      "line": 40,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103412,7 +103412,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeTaskWorkday.tsx",
-      "line": 33,
+      "line": 40,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103420,7 +103420,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeTaskWorkday.tsx",
-      "line": 33,
+      "line": 40,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103428,7 +103428,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeTaskWorkday.tsx",
-      "line": 33,
+      "line": 40,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103436,7 +103436,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeTaskWorkday.tsx",
-      "line": 33,
+      "line": 40,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103444,7 +103444,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeTaskWorkday.tsx",
-      "line": 33,
+      "line": 40,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103636,7 +103636,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 543,
+      "line": 532,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103644,7 +103644,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 589,
+      "line": 578,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103652,7 +103652,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 696,
+      "line": 685,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103660,7 +103660,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 865,
+      "line": 859,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103668,7 +103668,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 870,
+      "line": 864,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103676,7 +103676,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 884,
+      "line": 878,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103684,7 +103684,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 923,
+      "line": 917,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103692,7 +103692,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 956,
+      "line": 950,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103700,7 +103700,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 957,
+      "line": 951,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103708,7 +103708,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 959,
+      "line": 953,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103716,7 +103716,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 964,
+      "line": 958,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103724,7 +103724,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 968,
+      "line": 962,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103732,7 +103732,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 969,
+      "line": 963,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103740,7 +103740,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 971,
+      "line": 965,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103748,7 +103748,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 991,
+      "line": 985,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103756,7 +103756,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 992,
+      "line": 986,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103764,7 +103764,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 996,
+      "line": 990,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103772,7 +103772,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 1001,
+      "line": 995,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103780,7 +103780,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 1058,
+      "line": 1052,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103788,7 +103788,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 1132,
+      "line": 1126,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103796,7 +103796,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 1148,
+      "line": 1142,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103804,7 +103804,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 1208,
+      "line": 1202,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103812,7 +103812,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 1358,
+      "line": 1352,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -103820,7 +103820,15 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 1360,
+      "line": 1354,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
+      "line": 1362,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103836,7 +103844,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 1374,
+      "line": 1388,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103844,7 +103852,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 1394,
+      "line": 1501,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103852,7 +103860,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 1507,
+      "line": 1504,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103860,7 +103868,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 1510,
+      "line": 1505,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103868,7 +103876,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 1511,
+      "line": 1526,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103876,7 +103884,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 1532,
+      "line": 1526,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103884,7 +103892,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 1532,
+      "line": 1621,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103892,7 +103900,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 1627,
+      "line": 1631,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103900,7 +103908,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 1637,
+      "line": 1673,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103908,7 +103916,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 1679,
+      "line": 1673,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103916,7 +103924,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 1679,
+      "line": 1677,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103924,7 +103932,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 1683,
+      "line": 1677,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -103932,15 +103940,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 1683,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/BrandForgeWorkspace.tsx",
-      "line": 1686,
+      "line": 1680,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -107836,7 +107836,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/DeployOpsActionDesk.tsx",
-      "line": 24,
+      "line": 27,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -107844,7 +107844,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/DeployOpsActionDesk.tsx",
-      "line": 24,
+      "line": 27,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -107852,7 +107852,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/DeployOpsActionDesk.tsx",
-      "line": 24,
+      "line": 27,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -107860,7 +107860,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/DeployOpsActionDesk.tsx",
-      "line": 24,
+      "line": 27,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -107868,7 +107868,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/DeployOpsActionDesk.tsx",
-      "line": 24,
+      "line": 27,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -107876,7 +107876,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/DeployOpsActionDesk.tsx",
-      "line": 24,
+      "line": 27,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -108276,7 +108276,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
-      "line": 766,
+      "line": 777,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -108284,7 +108284,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
-      "line": 767,
+      "line": 778,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -108292,23 +108292,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
-      "line": 772,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
-      "line": 784,
-      "term": "disabled",
-      "classification": "reviewed-runtime-language",
-      "status": "APPROVED_PRODUCT_BOUNDARY",
-      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
-      "line": 788,
+      "line": 783,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -108318,13 +108302,13 @@
       "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
       "line": 795,
       "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+      "classification": "reviewed-runtime-language",
+      "status": "APPROVED_PRODUCT_BOUNDARY",
+      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
     },
     {
       "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
-      "line": 804,
+      "line": 799,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -108332,7 +108316,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
-      "line": 805,
+      "line": 806,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -108340,7 +108324,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
-      "line": 805,
+      "line": 815,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -108348,7 +108332,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
-      "line": 813,
+      "line": 816,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -108356,7 +108340,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
-      "line": 832,
+      "line": 816,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -108364,7 +108348,23 @@
     },
     {
       "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
-      "line": 849,
+      "line": 824,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
+      "line": 843,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
+      "line": 860,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -108372,7 +108372,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
-      "line": 849,
+      "line": 860,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -108380,7 +108380,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
-      "line": 850,
+      "line": 861,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -108388,7 +108388,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
-      "line": 856,
+      "line": 867,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -108396,7 +108396,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
-      "line": 856,
+      "line": 867,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -108404,7 +108404,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
-      "line": 856,
+      "line": 867,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -108412,7 +108412,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
-      "line": 856,
+      "line": 867,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -108420,23 +108420,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
-      "line": 856,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
-      "line": 856,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
-      "line": 858,
+      "line": 867,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -108453,6 +108437,22 @@
     {
       "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
       "line": 869,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
+      "line": 878,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/FaultlineLabWorkspace.tsx",
+      "line": 880,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -108716,7 +108716,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjaLaunchKitShell.tsx",
-      "line": 142,
+      "line": 143,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -108724,7 +108724,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjaLaunchKitShell.tsx",
-      "line": 385,
+      "line": 388,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -108732,7 +108732,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjaLaunchKitShell.tsx",
-      "line": 424,
+      "line": 445,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -108740,7 +108740,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjaLaunchKitShell.tsx",
-      "line": 529,
+      "line": 500,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -108748,7 +108748,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjaLaunchKitShell.tsx",
-      "line": 572,
+      "line": 512,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -108756,23 +108756,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjaLaunchKitShell.tsx",
-      "line": 620,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/NinjaLaunchKitShell.tsx",
-      "line": 632,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/NinjaLaunchKitShell.tsx",
-      "line": 635,
+      "line": 515,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -108780,7 +108764,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjaLaunchKitShell.tsx",
-      "line": 644,
+      "line": 524,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -108788,7 +108772,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjaLaunchKitShell.tsx",
-      "line": 719,
+      "line": 598,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -108796,7 +108780,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjaLaunchKitShell.tsx",
-      "line": 759,
+      "line": 638,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -108804,7 +108788,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjaLaunchKitShell.tsx",
-      "line": 808,
+      "line": 687,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -108812,7 +108796,23 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjaLaunchKitShell.tsx",
-      "line": 835,
+      "line": 714,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/NinjaLaunchKitShell.tsx",
+      "line": 749,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/NinjaLaunchKitShell.tsx",
+      "line": 854,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109196,7 +109196,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 316,
+      "line": 320,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109204,7 +109204,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 428,
+      "line": 437,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109212,7 +109212,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 429,
+      "line": 438,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109220,7 +109220,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 584,
+      "line": 593,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -109228,7 +109228,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 687,
+      "line": 696,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109236,7 +109236,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 882,
+      "line": 767,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109244,7 +109244,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 888,
+      "line": 904,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109252,7 +109252,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 894,
+      "line": 911,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109260,7 +109260,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 899,
+      "line": 917,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109268,7 +109268,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 924,
+      "line": 946,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -109276,7 +109276,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 986,
+      "line": 1008,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109284,7 +109284,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 1009,
+      "line": 1014,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109292,7 +109292,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 1088,
+      "line": 1032,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109300,7 +109300,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 1090,
+      "line": 1111,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109308,7 +109308,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 1130,
+      "line": 1113,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109316,7 +109316,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 1206,
+      "line": 1153,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109324,7 +109324,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 1207,
+      "line": 1203,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109332,7 +109332,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 1222,
+      "line": 1209,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109340,7 +109340,39 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 1222,
+      "line": 1269,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
+      "line": 1277,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
+      "line": 1278,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
+      "line": 1294,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
+      "line": 1294,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -109348,7 +109380,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 1228,
+      "line": 1300,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109356,7 +109388,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 1240,
+      "line": 1312,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109364,7 +109396,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 1249,
+      "line": 1321,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109372,7 +109404,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 1264,
+      "line": 1333,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109380,7 +109412,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 1270,
+      "line": 1430,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109388,7 +109420,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 1276,
+      "line": 1511,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109396,7 +109428,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 1304,
+      "line": 1580,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109404,7 +109436,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 1477,
+      "line": 1638,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109412,7 +109444,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 1546,
+      "line": 1660,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109420,7 +109452,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 1604,
+      "line": 1721,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -109428,7 +109460,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 1761,
+      "line": 1795,
       "term": "Disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -109436,7 +109468,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/NinjamationShell.tsx",
-      "line": 1788,
+      "line": 1822,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -112172,7 +112204,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
-      "line": 14,
+      "line": 16,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -112180,7 +112212,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
-      "line": 14,
+      "line": 16,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -112188,7 +112220,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
-      "line": 27,
+      "line": 29,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -112196,15 +112228,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
-      "line": 28,
-      "term": "disabled",
-      "classification": "reviewed-runtime-language",
-      "status": "APPROVED_PRODUCT_BOUNDARY",
-      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
-      "line": 37,
+      "line": 30,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -112214,13 +112238,13 @@
       "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
       "line": 39,
       "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+      "classification": "reviewed-runtime-language",
+      "status": "APPROVED_PRODUCT_BOUNDARY",
+      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
     },
     {
       "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
-      "line": 42,
+      "line": 41,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -112228,7 +112252,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
-      "line": 42,
+      "line": 44,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -112236,15 +112260,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
-      "line": 43,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
-      "line": 43,
+      "line": 44,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -112268,7 +112284,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
-      "line": 47,
+      "line": 48,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -112276,71 +112292,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
-      "line": 47,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
-      "line": 47,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
-      "line": 47,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
-      "line": 47,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
-      "line": 47,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
-      "line": 47,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
-      "line": 47,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
-      "line": 49,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
-      "line": 49,
+      "line": 48,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -112373,6 +112325,86 @@
     {
       "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
       "line": 50,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
+      "line": 50,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
+      "line": 50,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
+      "line": 50,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
+      "line": 50,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
+      "line": 52,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
+      "line": 52,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
+      "line": 53,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
+      "line": 53,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
+      "line": 53,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/ScriptOpsIndependentBatch.tsx",
+      "line": 53,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -112468,7 +112500,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/ScriptOpsReviewedCatalog.tsx",
-      "line": 26,
+      "line": 28,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -112476,7 +112508,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/ScriptOpsReviewedCatalog.tsx",
-      "line": 31,
+      "line": 33,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -112484,7 +112516,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/ScriptOpsReviewedCatalog.tsx",
-      "line": 35,
+      "line": 37,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -122380,7 +122412,7 @@
     },
     {
       "source": "apps/web/src/components/pages/AppsPage.tsx",
-      "line": 17,
+      "line": 20,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -122388,7 +122420,7 @@
     },
     {
       "source": "apps/web/src/components/pages/AppsPage.tsx",
-      "line": 64,
+      "line": 69,
       "term": "Coming soon",
       "classification": "planned-module-boundary",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -122396,7 +122428,7 @@
     },
     {
       "source": "apps/web/src/components/pages/AppsPage.tsx",
-      "line": 65,
+      "line": 70,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -122404,7 +122436,7 @@
     },
     {
       "source": "apps/web/src/components/pages/AppsPage.tsx",
-      "line": 179,
+      "line": 184,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -122412,7 +122444,7 @@
     },
     {
       "source": "apps/web/src/components/pages/AppsPage.tsx",
-      "line": 356,
+      "line": 351,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -122420,11 +122452,27 @@
     },
     {
       "source": "apps/web/src/components/pages/AppsPage.tsx",
-      "line": 362,
+      "line": 357,
       "term": "Coming soon",
       "classification": "planned-module-boundary",
       "status": "APPROVED_PRODUCT_BOUNDARY",
       "rationale": "This label identifies an unavailable future catalog entry and cannot launch or buy it."
+    },
+    {
+      "source": "apps/web/src/components/pages/AppsPage.tsx",
+      "line": 401,
+      "term": "disabled",
+      "classification": "reviewed-runtime-language",
+      "status": "APPROVED_PRODUCT_BOUNDARY",
+      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
+    },
+    {
+      "source": "apps/web/src/components/pages/AppsPage.tsx",
+      "line": 402,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
     },
     {
       "source": "apps/web/src/components/pages/AppsPage.tsx",
@@ -122436,15 +122484,7 @@
     },
     {
       "source": "apps/web/src/components/pages/AppsPage.tsx",
-      "line": 407,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/pages/AppsPage.tsx",
-      "line": 411,
+      "line": 431,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -122452,7 +122492,7 @@
     },
     {
       "source": "apps/web/src/components/pages/AppsPage.tsx",
-      "line": 436,
+      "line": 432,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -122460,15 +122500,7 @@
     },
     {
       "source": "apps/web/src/components/pages/AppsPage.tsx",
-      "line": 437,
-      "term": "disabled",
-      "classification": "reviewed-runtime-language",
-      "status": "APPROVED_PRODUCT_BOUNDARY",
-      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
-    },
-    {
-      "source": "apps/web/src/components/pages/AppsPage.tsx",
-      "line": 491,
+      "line": 486,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -122588,7 +122620,7 @@
     },
     {
       "source": "apps/web/src/components/pages/LoginPage.tsx",
-      "line": 216,
+      "line": 224,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -122596,7 +122628,7 @@
     },
     {
       "source": "apps/web/src/components/pages/LoginPage.tsx",
-      "line": 233,
+      "line": 241,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -122604,7 +122636,7 @@
     },
     {
       "source": "apps/web/src/components/pages/LoginPage.tsx",
-      "line": 252,
+      "line": 260,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -122612,7 +122644,7 @@
     },
     {
       "source": "apps/web/src/components/pages/LoginPage.tsx",
-      "line": 286,
+      "line": 294,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -122660,7 +122692,15 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 501,
+      "line": 457,
+      "term": "placeholder",
+      "classification": "input-guidance",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Form hint text; the control has a real handler or mutation."
+    },
+    {
+      "source": "apps/web/src/components/pages/MyAppsPage.tsx",
+      "line": 519,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -122668,7 +122708,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 501,
+      "line": 519,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -122676,7 +122716,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 501,
+      "line": 519,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -122684,7 +122724,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 522,
+      "line": 540,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -122692,7 +122732,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 541,
+      "line": 559,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -122700,7 +122740,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 546,
+      "line": 564,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -122708,7 +122748,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 557,
+      "line": 575,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -122716,7 +122756,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 560,
+      "line": 578,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -122724,7 +122764,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 586,
+      "line": 604,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -122732,7 +122772,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 605,
+      "line": 623,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -122740,15 +122780,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 624,
-      "term": "disabled",
-      "classification": "reviewed-runtime-language",
-      "status": "APPROVED_PRODUCT_BOUNDARY",
-      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
-    },
-    {
-      "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 643,
+      "line": 642,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -122764,7 +122796,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 781,
+      "line": 679,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -122772,7 +122804,15 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 810,
+      "line": 799,
+      "term": "disabled",
+      "classification": "reviewed-runtime-language",
+      "status": "APPROVED_PRODUCT_BOUNDARY",
+      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
+    },
+    {
+      "source": "apps/web/src/components/pages/MyAppsPage.tsx",
+      "line": 828,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -122780,7 +122820,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 951,
+      "line": 969,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -122788,7 +122828,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 1035,
+      "line": 1053,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -122796,7 +122836,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 1103,
+      "line": 1121,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -122804,7 +122844,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 1382,
+      "line": 1400,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -122812,7 +122852,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 1498,
+      "line": 1516,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -122820,7 +122860,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 1519,
+      "line": 1537,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -123252,7 +123292,7 @@
     },
     {
       "source": "apps/web/src/components/pages/RegisterPage.tsx",
-      "line": 74,
+      "line": 76,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -123260,15 +123300,7 @@
     },
     {
       "source": "apps/web/src/components/pages/RegisterPage.tsx",
-      "line": 80,
-      "term": "placeholder",
-      "classification": "input-guidance",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Form hint text; the control has a real handler or mutation."
-    },
-    {
-      "source": "apps/web/src/components/pages/RegisterPage.tsx",
-      "line": 86,
+      "line": 82,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -123277,6 +123309,14 @@
     {
       "source": "apps/web/src/components/pages/RegisterPage.tsx",
       "line": 88,
+      "term": "placeholder",
+      "classification": "input-guidance",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Form hint text; the control has a real handler or mutation."
+    },
+    {
+      "source": "apps/web/src/components/pages/RegisterPage.tsx",
+      "line": 91,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -123292,7 +123332,7 @@
     },
     {
       "source": "apps/web/src/components/pages/ResetPasswordPage.tsx",
-      "line": 93,
+      "line": 94,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -123300,7 +123340,7 @@
     },
     {
       "source": "apps/web/src/components/pages/ResetPasswordPage.tsx",
-      "line": 109,
+      "line": 110,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -123308,7 +123348,7 @@
     },
     {
       "source": "apps/web/src/components/pages/ResetPasswordPage.tsx",
-      "line": 116,
+      "line": 117,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",

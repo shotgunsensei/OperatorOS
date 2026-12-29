@@ -9,6 +9,7 @@ test('390px BrandForge campaign task workday edits actual next action and reload
  if(req.method()==='GET')return route.fulfill({json:current});
  if(req.method()==='PATCH'){writes++;const body=req.postDataJSON();expect(body).toEqual({expectedVersion:1,title:initial.title,description:'Review campaign claims',status:'blocked',priority:'urgent',dueAt:null});current={...initial,...body,version:2};return route.abort('failed');}throw Error('Unexpected request');});
  await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});await page.getByRole('button',{name:/Draft launch copy/}).click();
+ await expect(page.getByRole('form',{name:'Selected campaign task editor'})).toBeFocused();expect(writes).toBe(0);
  await page.getByLabel('Next action / production brief').fill('Review campaign claims');await page.getByLabel('Priority',{exact:true}).selectOption('urgent');await page.getByLabel('Status',{exact:true}).selectOption('blocked');
  await page.getByRole('button',{name:'Save native task'}).click();await expect(page.getByRole('alert')).toBeVisible();await expect(page.getByRole('button',{name:'Save native task'})).toBeDisabled();await page.getByRole('button',{name:'Reload current saved task'}).click();await expect(page.getByText('Native task version 2')).toBeVisible();await expect(page.getByLabel('Priority',{exact:true})).toHaveValue('urgent');expect(writes).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });
