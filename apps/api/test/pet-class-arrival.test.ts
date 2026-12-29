@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
 import {and,eq,inArray} from 'drizzle-orm';
 import fastify from 'fastify';
@@ -25,7 +26,7 @@ test('signed assigned trainer records exact physical class arrival without chang
   const hour=new Date().getUTCHours(),offset=12-hour,zone=offset===0?'UTC':'Etc/GMT'+(offset<0?'+':'-')+Math.abs(offset);
   const future=new Date(Math.floor(Date.now()/60000)*60000+12*60000),civil=new Date(future.getTime()+offset*3600000).toISOString(),date=civil.slice(0,10),startTime=civil.slice(11,16);
   const qualification=await post('worker_qualification','Assigned trainer',{workerId:trainer.id,effectiveFrom:date,validThrough:date});
-  const series=await post('class_series','Synthetic arrival class',{classLabel:'Synthetic arrival class',startsOn:date,startTime,duration:30,capacity:2,sessions:2,timeZone:zone});
+  const series=await post('class_series','Synthetic arrival class',{classLabel:'Synthetic arrival class',startsOn:date,startTime,duration:30,capacity:3,sessions:2,timeZone:zone});
   check(await req('PATCH',ops+'/'+series.id,manager,{expectedVersion:series.version,status:'published'}),200);
   const cls=check(await req('GET',ops),200).records.find((x:any)=>x.kind==='group_class'&&x.data.seriesId===series.id&&x.data.date===date);
   const key={classId:cls.id,classVersion:cls.version},claim=check(await req('POST',endpoint,manager,{...key,action:'confirm',qualificationId:qualification.id,qualificationVersion:qualification.version}),201);
@@ -57,6 +58,21 @@ test('signed assigned trainer records exact physical class arrival without chang
   assert.doesNotMatch(JSON.stringify(reviewed),/PRIVATE|householdId|membershipId|workerId|qualificationId/);
   const [unchanged]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,seat.id));assert.equal(unchanged.status,'reserved');assert.equal(unchanged.version,seat.version);assert.deepEqual(unchanged.data,seat.data);
   const [classUnchanged]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,cls.id));assert.equal(classUnchanged.status,'open');assert.equal(classUnchanged.version,cls.version);
+  const otherPet=await post('pet_profile','Clover',{householdId:house.id,species:'Dog',handling:'PRIVATE SECOND PET NOTES'}),thirdPet=await post('pet_profile','Fern',{householdId:house.id,species:'Dog',handling:'PRIVATE THIRD PET NOTES'});
+  const secondSeat=await post('class_enrollment','Second reserved seat',{classId:cls.id,petId:otherPet.id}),thirdSeat=await post('class_enrollment','Third reserved seat',{classId:cls.id,petId:thirdPet.id});
+  const cohortPath=endpoint+'/check-in-cohort',cohort={...key,staffingId:claim.staffingId,commandId:randomUUID(),selection:[{reservationId:secondSeat.id,reservationVersion:secondSeat.version},{reservationId:thirdSeat.id,reservationVersion:thirdSeat.version}],confirmed:true};
+  check(await req('POST',cohortPath,manager,cohort),404);check(await req('POST',cohortPath,other,cohort),404);
+  check(await req('POST',cohortPath+'/recover',trainer,cohort),409);
+  check(await req('POST',cohortPath,trainer,{...cohort,selection:[cohort.selection[0],{...cohort.selection[1],reservationVersion:thirdSeat.version+1}]}),409);
+  check(await req('POST',cohortPath,trainer,{...cohort,selection:[cohort.selection[0],{reservationId:seat.id,reservationVersion:seat.version}]}),409);
+  const beforeCohort=check(await req('GET',path,trainer),200);assert.equal(beforeCohort.entries.filter((e:any)=>!!e.arrival).length,1);
+  const cohortRace=await Promise.all([req('POST',cohortPath,trainer,cohort),req('POST',cohortPath,trainer,cohort)]);
+  assert.deepEqual(cohortRace.map(r=>r.statusCode).sort(),[200,201],cohortRace.map(r=>r.body).join('\n'));const receipt=cohortRace[0].json();
+  assert.deepEqual(receipt,cohortRace[1].json());assert.equal(receipt.commandId,cohort.commandId);assert.equal(receipt.entries.filter((e:any)=>!!e.arrival).length,3);
+  assert.deepEqual(check(await req('POST',cohortPath+'/recover',trainer,{...cohort,selection:[...cohort.selection].reverse()}),200),receipt);
+  check(await req('POST',cohortPath+'/recover',other,cohort),404);
+  assert.doesNotMatch(JSON.stringify(receipt),/PRIVATE|householdId|membershipId|workerId|qualificationId/);
+  for(const s of [secondSeat,thirdSeat]){const [retained]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,s.id));assert.equal(retained.status,'reserved');assert.equal(retained.version,s.version);assert.deepEqual(retained.data,s.data);}
   assert.equal(check(await req('GET',ops),200).records.some((x:any)=>x.kind==='private_class_reservation_arrival'),false);
  }finally{
   await app.close();const ids=people.map(p=>p.currentTenantId);if(ids.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));if(moduleId)await db.delete(tenantModules).where(and(inArray(tenantModules.tenantId,ids),eq(tenantModules.moduleId,moduleId)));}
