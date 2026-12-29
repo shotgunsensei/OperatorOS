@@ -16,3 +16,27 @@ test('390px field evidence download compares exact stored identity, size, media 
  await page.evaluate(()=>{(window as any).render('pending');});await expect(button).toBeDisabled();await page.evaluate(()=>{(window as any).render('wrong-job');});await expect(button).toBeDisabled();
  await page.evaluate(()=>{(window as any).render();(window as any).scenario='scope';});await button.click();await expect(page.getByRole('button',{name:'Verifying file...'})).toBeDisabled();await page.evaluate(()=>{(window as any).changeOwner();(window as any).finish();});await expect(button).toBeEnabled();expect(downloads).toBe(1);expect(await page.evaluate(()=>(window as any).calls)).toBe(4);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });
+
+test('390px current private photo preview verifies bytes and fresh stored revision and expires without download',async({page})=>{
+ const origin='https://private-evidence-preview.invalid',id='11111111-1111-4111-8111-111111111111',attachmentId='22222222-2222-4222-8222-222222222222';
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQiFn2HwAD5AIigjVZHAAAAABJRU5ErkJggg==','base64'),sha=createHash('sha256').update(png).digest('hex');
+ const source={id,attachmentId,caseId:'job-a',attachmentSha256:sha,sizeBytes:String(png.length),detectedMimeType:'image/png',originalName:'proof.png',deletedAt:null,scanStatus:'clean',version:3};
+ const bundle=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:`import {createRoot} from 'react-dom/client';import {SnapProofEvidenceDownload} from './src/components/module-shells/SnapProofEvidenceDownload';
+  const root=createRoot(document.getElementById('root')!);const source=${JSON.stringify(source)};window.scenario='exact';window.reads=0;window.bytes=0;
+  const data=Uint8Array.from(atob('${png.toString('base64')}'),x=>x.charCodeAt(0));
+  window.render=(variant='exact')=>root.render(<SnapProofEvidenceDownload file={{...source,...(variant==='pending'?{scanStatus:'pending'}:{})}} jobId="job-a" bindOwner={()=>()=>true} download={async()=>{window.bytes++;return new Blob([data],{type:'image/png'});}} refreshFile={async()=>{window.reads++;return {...source,...(window.scenario==='stale'?{version:4}:{})};}} style={{minHeight:44}}/>);window.render();
+ `},write:false,bundle:true,outfile:'snapproof-photo-preview.js',format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+ await page.route('**/*',async route=>{const u=new URL(route.request().url());if(u.origin===origin&&u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});return route.abort();});
+ await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
+ let downloads=0;page.on('download',()=>downloads++);
+ const preview=page.getByRole('button',{name:'Preview current stored photo'});
+ await preview.click();const region=page.getByRole('region',{name:'Verified private stored image'});
+ await expect(region.getByAltText('Verified stored field evidence photo')).toBeVisible();await expect(page.getByRole('status')).toContainText('Not downloaded or approved');
+ await region.getByRole('button',{name:'Close stored photo preview'}).click();await expect(region).toHaveCount(0);
+ await page.evaluate(()=>{(window as any).scenario='stale';});await preview.click();await expect(page.getByRole('alert')).toContainText('Current evidence or access changed');
+ await expect(region).toHaveCount(0);
+ await page.evaluate(()=>{(window as any).scenario='exact';});await preview.click();await expect(region).toBeVisible();
+ await page.evaluate(()=>window.dispatchEvent(new Event('offline')));await expect(region).toHaveCount(0);
+ await page.evaluate(()=>(window as any).render('pending'));await expect(preview).toHaveCount(0);
+ expect(downloads).toBe(0);expect(await page.evaluate(()=>(window as any).reads)).toBe(3);expect(await page.evaluate(()=>(window as any).bytes)).toBe(3);
+});

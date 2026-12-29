@@ -1228,7 +1228,12 @@ function Capture({
                 Order {item.sortOrder} · {Math.ceil(Number(item.sizeBytes || 0) / 1024)} KB
               </small>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
-                <SnapProofEvidenceDownload file={item} jobId={captureJobId!} bindOwner={()=>bindDownload(captureJobId!)} download={moduleShellApi.snapproofos.downloadJobFile} style={quiet}/>
+                <SnapProofEvidenceDownload file={item} jobId={captureJobId!} bindOwner={()=>bindDownload(captureJobId!)} download={moduleShellApi.snapproofos.downloadJobFile} style={quiet} refreshFile={async(id,signal)=>{
+                  const tenant=getActiveTenantId(),owns=bindDownload(captureJobId!);if(!tenant||!owns())throw Error('Current job changed.');
+                  const response=await fetch('/api/modules/snapproofos/jobs/'+encodeURIComponent(captureJobId!),{signal,cache:'no-store',credentials:'same-origin',redirect:'error',headers:{'X-Tenant-Id':tenant}});
+                  const value=await response.json();if(signal.aborted||!owns()||getActiveTenantId()!==tenant||!response.ok||!response.headers.get('cache-control')?.includes('no-store')||value.job?.id!==captureJobId||!Array.isArray(value.files)||value.files.length>200)throw Error('Current private file could not be verified.');
+                  const exact=value.files.filter((f:Row)=>f.id===id);if(exact.length!==1)throw Error('Current file unavailable.');return exact[0];
+                }}/>
                 {canWrite && <button
                   style={quiet}
                   disabled={saving}
