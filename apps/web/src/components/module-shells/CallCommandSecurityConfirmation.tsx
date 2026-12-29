@@ -58,6 +58,7 @@ function Editor({tenant,lineScope}:{tenant:string;lineScope?:LineScope}){
     </div>{edit&&<p role="status">Editing {edit.name} at {edit.company}. The current code will stop matching after a successful replacement; previously matched call identity may no longer resolve.</p>}<div style={{display:'flex',gap:8,flexWrap:'wrap'}}><button style={{...button,background:'#126a58'}} type="button" disabled={buttonDisabled||!!revoke} onClick={()=>void run('/associations'+(edit?'/'+encodeURIComponent(edit.id):''),edit?'PUT':'POST',{name:draft.name.trim(),email:draft.email.trim(),company:draft.company.trim(),code:draft.code,expectedRevision:edit?.revision??0})}>{edit?'Rotate code and update association':'Save caller association'}</button>{edit&&<button style={button} type="button" onClick={()=>{setEdit(null);setDraft(empty);setVisible(false);}}>Cancel edit</button>}</div>
     <CallerRetirementBatch tenant={tenant} disabled={busy||!!edit||!!revoke||!!lineReview||!!draft.code} onSaved={()=>void run()} existing={data.associations} lines={data.lines}/>
     <CallerEnrollmentBatch tenant={tenant} disabled={busy||!!edit||!!revoke||!!lineReview||!!draft.code} onSaved={()=>void run()} existing={data.associations}/>
+    <CallerRotationBatch tenant={tenant} disabled={busy||!!edit||!!revoke||!!lineReview||!!draft.code} onSaved={()=>void run()} existing={data.associations}/>
     <div style={{display:'grid',gap:6}}><p style={{margin:0}}>{activeCount} active / {data.associations.length} total caller associations</p>
     <label>Find a caller by name, company or email<input style={field} type="search" value={search} onChange={e=>setSearch(e.target.value)}/></label>
     <label>Association status<select style={field} value={statusFilter} onChange={e=>setStatusFilter(e.target.value as typeof statusFilter)}><option value="all">All associations</option><option value="active">Active codes</option><option value="revoked">Revoked codes</option></select></label>
@@ -132,6 +133,41 @@ function CallerEnrollmentBatch({tenant,disabled,onSaved,existing}:{tenant:string
   </section>;
 }
 
+
+function CallerRotationBatch({tenant,disabled,onSaved,existing}:{tenant:string;disabled:boolean;onSaved:()=>void;existing:Association[]}){
+ const [open,setOpen]=useState(false),[company,setCompany]=useState(''),[selected,setSelected]=useState<string[]>([]),[codes,setCodes]=useState<Record<string,string>>({}),[visible,setVisible]=useState<string|null>(null),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const [pending,setPending]=useState<{id:string;identities:Association[]}|null>(null);
+ const control=useRef<AbortController|null>(null);
+ const clearCodes=()=>{setCodes({});setVisible(null);setConfirmed(false);};
+ useEffect(()=>{const hide=()=>{if(document.visibilityState!=='visible')clearCodes();};window.addEventListener('blur',clearCodes);window.addEventListener('storage',clearCodes);document.addEventListener('visibilitychange',hide);return()=>{control.current?.abort();window.removeEventListener('blur',clearCodes);window.removeEventListener('storage',clearCodes);document.removeEventListener('visibilitychange',hide);};},[]);
+ const active=existing.filter(a=>a.status==='active'),picked=active.filter(a=>selected.includes(a.id));
+ const blocked=disabled||busy||!!pending;
+ const ready=picked.length>=2&&picked.length===selected.length&&picked.length<=12&&picked.every(a=>/^\d{6}$/.test(codes[a.id]??''))&&new Set(picked.map(a=>codes[a.id])).size===picked.length;
+ function change(id:string){setSelected(old=>old.includes(id)?old.filter(x=>x!==id):[...old,id]);clearCodes();}
+ async function request(method:'POST'|'GET',basis:NonNullable<typeof pending>,body?:object){
+  if(control.current||disabled||getActiveTenantId()!==tenant)return;
+  const c=new AbortController();control.current=c;setBusy(true);clearCodes();setNote('');
+  try{const r=await fetch(root+'/associations/rotate-batch'+(method==='GET'?'/'+basis.id:''),{method,credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+   if(c.signal.aborted||getActiveTenantId()!==tenant)return;const v=await r.json();
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||v.requestId!==basis.id||!Array.isArray(v.associations)||v.associations.length!==basis.identities.length||!basis.identities.every(a=>v.associations.some((saved:Association)=>saved.id===a.id&&saved.revision===a.revision+1&&saved.status==='active'&&saved.name===a.name&&saved.email===a.email&&saved.company===a.company)))throw Error(v.error??'Exact code rotation unconfirmed.');
+   setPending(null);setSelected([]);setNote('Rotated '+v.associations.length+' codes; previous codes no longer match. Distribute your privately retained replacements only to the corresponding callers.');onSaved();
+  }catch(e){if(!c.signal.aborted)setNote('Original rotation is unconfirmed. Check its exact receipt before sharing any replacement code. '+(e instanceof Error?e.message:''));}
+  finally{if(control.current===c){control.current=null;if(!c.signal.aborted)setBusy(false);}}
+ }
+ function submit(){if(blocked||!ready||!confirmed)return;const basis={id:crypto.randomUUID(),identities:picked};const body={requestId:basis.id,confirmed:true,associations:picked.map(a=>({id:a.id,expectedRevision:a.revision,code:codes[a.id]}))};setPending(basis);void request('POST',basis,body);}
+ if(active.length<2&&!pending)return null;
+ return <section aria-label="Rotate caller verification codes" style={{...cardStyle,display:'grid',gap:8}}>
+  <button type="button" style={button} disabled={blocked} onClick={()=>{setOpen(v=>!v);clearCodes();}}>{open?'Close caller code rotation':'Rotate multiple existing caller codes'}</button>
+  {open&&<><p>Review two to twelve exact active caller associations. Replace only their codes, not their names, email addresses, company, line settings or permissions. Previous codes stop matching together; earlier verified-call identity may no longer resolve. Store replacements in your approved private channel before submission; no message is sent.</p>
+  {!pending&&<><label>Filter active callers by company<input style={field} value={company} disabled={blocked} onChange={e=>setCompany(e.target.value)}/></label>
+   {active.filter(a=>selected.includes(a.id)||a.company.toLowerCase().includes(company.trim().toLowerCase())).map(a=><label key={a.id}><input type="checkbox" checked={selected.includes(a.id)} disabled={blocked||!selected.includes(a.id)&&selected.length>=12} onChange={()=>change(a.id)}/> {a.name} · {a.company} · {a.email}</label>)}
+   {picked.length>=2&&<button type="button" style={button} disabled={blocked} onClick={()=>{const next:Record<string,string>={};const used=new Set<string>();for(const a of picked){let code=randomSupportCode();while(used.has(code))code=randomSupportCode();used.add(code);next[a.id]=code;}setCodes(next);setVisible(null);setConfirmed(false);}}>Generate new unique codes for selected callers</button>}
+   {picked.map(a=><div key={a.id} style={{display:'grid',gap:6}}><label>New code for {a.name}<input style={field} type={visible===a.id?'text':'password'} inputMode="numeric" autoComplete="new-password" maxLength={6} value={codes[a.id]??''} disabled={blocked} onChange={e=>{setCodes(old=>({...old,[a.id]:e.target.value.replace(/\D/g,'').slice(0,6)}));setConfirmed(false);}}/></label><button type="button" style={button} disabled={blocked||!codes[a.id]} onClick={()=>setVisible(v=>v===a.id?null:a.id)}>{visible===a.id?'Hide':'Reveal'} code for {a.name}</button></div>)}
+   <label><input type="checkbox" checked={confirmed} disabled={blocked||!ready} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed every caller, privately retained their replacement codes, and understand the previous codes will stop matching.</label>
+   <button type="button" style={button} disabled={blocked||!ready||!confirmed} onClick={submit}>Rotate {picked.length} reviewed caller codes</button></>}
+  {pending&&<><p>Original rotation reference: {pending.id}. No code is retained here.</p><button type="button" style={button} disabled={disabled||busy} onClick={()=>void request('GET',pending)}>Check original rotation receipt</button><button type="button" style={button} disabled={disabled||busy} onClick={()=>{setPending(null);setSelected([]);clearCodes();setNote('Original result not assumed. Review the current directory before preparing replacements.');onSaved();}}>Clear uncertain review and refresh directory</button></>}
+  </>}{note&&<p role="status">{note}</p>}</section>;
+}
 
 type RetirementCommand={requestId:string;expectedActiveCount:number;confirmed:true;selections:{id:string;expectedRevision:number}[]};
 function CallerRetirementBatch({tenant,disabled,onSaved,existing,lines}:{tenant:string;disabled:boolean;onSaved:()=>void;existing:Association[];lines:Line[]}){
