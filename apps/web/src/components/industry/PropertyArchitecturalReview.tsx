@@ -1,6 +1,7 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
+import PropertyArcRoutingRound from './PropertyArcRoutingRound';
 import PropertyResidentArcIntake from './PropertyResidentArcIntake';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 const root='/api/modules/hoa-property-management/architectural-review';
@@ -11,7 +12,7 @@ const ref=(id:string)=>'/'+encodeURIComponent(id);
 type Choice={id:string;name:string};
 type Outcome='recommended'|'not_recommended'|'more_information';
 type Row={id:string;unitId:string|null;title:string;revision:number;status:'unassigned'|'assigned'|'recused'|'decided';
-  reviewerId?:string|null;summary?:string;digest?:string;outcome?:Outcome;decisionReason?:string;decisionHash?:string;decidedAt?:string};
+  draftId?:string;reviewerId?:string|null;summary?:string;digest?:string;outcome?:Outcome;decisionReason?:string;decisionHash?:string;decidedAt?:string};
 type Details={current:Row;canEdit:boolean;canResubmit?:boolean;canReplaceUnavailable?:boolean;canAssign:boolean;canDecide:boolean;canRecuse:boolean;
   history:Array<{revision:number;outcome:Outcome|null;decisionHash:string|null;decisionReason:string|null;reviewerId?:string|null;amendmentReason?:string|null;recusedAt?:string|null}>};
 type Pending={caseId:string;path:string;body:unknown;action:'draft'|'resubmit'|'assign'|'recuse'|'decide'|'replace-unavailable'};
@@ -86,7 +87,7 @@ function Desk({tenantId,residentIntake}:{tenantId:string;residentIntake:boolean}
       }
       if(signal.aborted)return;
       pending.current=null;setRetry(null);setEditing(false);setDetails(null);
-      const safe={id:receipt.id,unitId:receipt.unitId,title:receipt.title,revision:receipt.revision,status:receipt.status};
+      const safe={id:receipt.id,unitId:receipt.unitId,title:receipt.title,revision:receipt.revision,draftId:receipt.draftId,status:receipt.status};
       setQueue(rows=>rows.some(row=>row.id===receipt.id)?rows.map(row=>row.id===receipt.id?safe:row):[safe,...rows].slice(0,100));
       setNotice(({draft:'Frozen request version saved.',assign:'Reviewer assigned privately.',recuse:'Recusal recorded. Packet review access removed.',
         decide:'Exact internal decision recorded.','replace-unavailable':'Unchanged evidence assigned to an independent replacement in a new revision. Original packet preserved.',resubmit:'Revised proposal saved for a new review. The previous decision is unchanged.'})[draft.action]);
@@ -134,6 +135,7 @@ function Desk({tenantId,residentIntake}:{tenantId:string;residentIntake:boolean}
     <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={refresh}>Refresh architectural queue</button>
     <button type="button" style={buttonStyles.secondary} disabled={locked||!options?.units.length}
       onClick={()=>{setDetails(null);setEditing(true);}}>Create request draft</button>
+    {options&&<PropertyArcRoutingRound tenantId={tenantId} rows={queue} units={options.units} reviewers={options.reviewers} disabled={locked||editing||!!details} refresh={refresh}/>}
     <label style={field}>Open request<select style={{width:'100%',minWidth:0}} value={current?.id??''} disabled={locked}
       onChange={event=>open(event.target.value)}>
       <option value="">Select a request</option>

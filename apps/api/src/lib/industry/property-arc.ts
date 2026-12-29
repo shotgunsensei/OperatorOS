@@ -252,6 +252,33 @@ export function propertyArcService(pool:Pick<Pool,'connect'>){
         return view(c,updated.rows[0],c.author_id===actor.userId);
       });
     },
+    routeRound(actor:PropertyActor,entries:Array<{caseId:string;unitId:string;revision:number;draftId:string;reviewerId:string}>,readOnly=false){
+      return managed(actor,async db=>{
+        if(entries.length<2||entries.length>8||new Set(entries.map(e=>e.caseId)).size!==entries.length)throw conflict();
+        const selected=[];
+        for(const e of [...entries].sort((a,b)=>a.caseId.localeCompare(b.caseId))){
+          const c=await arc(db,actor.tenantId,e.caseId,true);
+          const p=await latest(db,actor.tenantId,e.caseId);
+          if(!p||c.unit_id!==e.unitId||p.revision!==e.revision||p.draft_id!==e.draftId||p.recused_at||p.decided_at)throw conflict();
+          // Only routing metadata is used here; the manager need not see another author's packet.
+          selected.push({e,c,p});
+        }
+        for(const unitId of [...new Set(entries.map(e=>e.unitId))].sort())await unit(db,actor.tenantId,unitId);
+        for(const {e,c,p} of selected){
+          if(actor.userId===e.reviewerId||!(await eligible(db,actor,c,e.reviewerId)))throw conflict();
+          if(readOnly?(p.reviewer_id!==e.reviewerId||p.assigned_by!==actor.userId):p.reviewer_id!==null)throw conflict();
+        }
+        const receipts=[];
+        for(const {e,c,p} of selected){
+          if(!readOnly){
+            const updated=await db.query<Packet>(`UPDATE hoa_arc_packets SET reviewer_id=$4,assigned_by=$5 WHERE tenant_id=$1 AND case_id=$2 AND revision=$3 AND reviewer_id IS NULL RETURNING ${fields}`,[actor.tenantId,e.caseId,e.revision,e.reviewerId,actor.userId]);
+            if(updated.rows.length!==1)throw conflict();
+          }
+          receipts.push({caseId:c.case_id,unitId:c.unit_id,revision:p.revision,draftId:p.draft_id,reviewerId:e.reviewerId,assignedBy:actor.userId});
+        }
+        return {receipts};
+      });
+    },
     replaceUnavailable(actor:PropertyActor,id:string,revision:number,requestId:string,sourceDigest:string,replacementId:string,reason:string){
       return managed(actor,async db=>{
         const c=await arc(db,actor.tenantId,id,true);

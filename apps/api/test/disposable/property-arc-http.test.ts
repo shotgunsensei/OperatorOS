@@ -121,6 +121,29 @@ test('HOA ARC requires a conflict-free assigned reviewer and an exact versioned 
     assert.equal((await draft(randomUUID(),manager,{...body,expectedRevision:2,summary:'Different fictional scope cannot reopen a recommendation.',
       amendmentReason:'Try to change approved internal recommendations.',previousDecisionHash:decisions[0].json().decisionHash})).statusCode,409);
 
+    const roundCases=[randomUUID(),randomUUID()];
+    const roundDrafts=[randomUUID(),randomUUID()];
+    for(let i=0;i<2;i++){const result=await call('PUT','/'+roundCases[i]+'/drafts/'+roundDrafts[i],manager,{...body,title:'Routing round '+(i+1)});assert.equal(result.statusCode,201,result.body);}
+    const entries=roundCases.map((caseId,i)=>({caseId,unitId:unit.id,revision:1,draftId:roundDrafts[i],reviewerId:i?alternate.id:reviewer.id}));
+    const createRound=(list:typeof entries)=>call('PUT','/routing-round',manager,{entries:list,routingOnlyConfirmed:true});
+    const invalidRound=await createRound([entries[0],{...entries[1],reviewerId:resident.id}]);
+    assert.equal(invalidRound.statusCode,409,invalidRound.body);
+    assert.equal((await call('GET','/'+roundCases[0],manager)).json().current.status,'unassigned');
+    const staleRound=await createRound([entries[0],{...entries[1],draftId:randomUUID()}]);
+    assert.equal(staleRound.statusCode,409,staleRound.body);
+    const actualRound=await createRound(entries);
+    assert.equal(actualRound.statusCode,201,actualRound.body);
+    assert.equal(actualRound.json().receipts.length,2);
+    assert.ok(actualRound.json().receipts.every((r:any)=>r.assignedBy===manager.id&&!('summary' in r)));
+    assert.equal((await createRound(entries)).statusCode,409);
+    const verifyRound=await api.inject({method:'POST',url:base+'/routing-round/verify',headers:signed(manager),payload:{entries,routingOnlyConfirmed:true}});
+    assert.equal(verifyRound.statusCode,200,verifyRound.body);
+    assert.deepEqual(verifyRound.json(),actualRound.json());
+    const otherManager=await api.inject({method:'POST',url:base+'/routing-round/verify',headers:signed(alternate),payload:{entries,routingOnlyConfirmed:true}});
+    assert.equal(otherManager.statusCode,409,otherManager.body);
+    assert.equal((await call('GET','/'+roundCases[0],reviewer)).json().current.summary,body.summary);
+    assert.equal((await call('GET','/'+roundCases[0],alternate)).json().current.summary,undefined);
+
     const declinedPath='/'+randomUUID();
     const draftDeclined=(key:string,user:FixtureUser,data:Record<string,unknown>,tenantId=tenant)=>
       call('PUT',declinedPath+'/drafts/'+key,user,data,tenantId);
