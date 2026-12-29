@@ -1,6 +1,6 @@
 'use client';
 import {useRef,useState,type FormEvent} from 'react';
-import {foodRegisterApi as api,getActiveTenantId,type FoodPrepIngredientPlan,type FoodPrepRun,type FoodPrepRunMeasurementInput,type FoodPrepRunMeasurement} from '@/lib/auth';
+import {foodRegisterApi as api,getActiveTenantId,type FoodPrepIngredientPlan,type FoodPrepRun,type FoodPrepRunMeasurementInput,type FoodPrepRunMeasurement,type FoodPrepRunCancelInput} from '@/lib/auth';
 import {buttonStyles,cardStyle} from '@/lib/design-tokens';
 
 const button={...buttonStyles.secondary,minHeight:46,whiteSpace:'normal'} as const;
@@ -12,7 +12,7 @@ function verifiedPlan(run:FoodPrepRun,station:string){
   const p=run.snapshot;
   return !!run&&run.stationId===station&&hash.test(run.basis)&&p?.stationId===station&&p.status==='recorded_balances'&&
     Array.isArray(p.lines)&&p.lines.length>0&&p.lines.length<=12&&p.lines.every(l=>l.status==='covered'&&Array.isArray(l.components)&&l.components.length>0)&&
-    Array.isArray(p.ingredients)&&p.ingredients.length>0&&p.ingredients.length<=300;
+    Array.isArray(p.ingredients)&&p.ingredients.length>0&&p.ingredients.length<=300&&(!run.cancellation||(!run.measurement&&run.cancellation.stationId===station&&run.cancellation.planId===run.id&&run.cancellation.input?.planBasis===run.basis&&run.cancellation.input.notStarted===true));
 }
 function verifiesMeasurement(m:FoodPrepRunMeasurement,run:FoodPrepRun,id:string,input:FoodPrepRunMeasurementInput){
   if(!m||m.id!==id||m.note!==input.note||!Number.isFinite(Date.parse(m.recordedAt))||!Array.isArray(m.outputs)||
@@ -63,7 +63,7 @@ export default function FoodTruckPrepRun({tenant,station,result,disabled}:{tenan
     setRetry(()=>fn);void work(fn);
   }
   function finish(e:FormEvent<HTMLFormElement>){
-    e.preventDefault();const run=selected;if(blocked||!run||run.measurement)return;
+    e.preventDefault();const run=selected;if(blocked||!run||run.measurement||run.cancellation)return;
     if(!run.snapshot.lines.every((_,i)=>validQuantity(outputs[i+1],500))||!run.snapshot.ingredients.every(i=>validQuantity(consumed[i.ingredientId],999999999)))return;
     const note=String(new FormData(e.currentTarget).get('note')??'').trim();
     if(!note)return;
@@ -79,6 +79,14 @@ export default function FoodTruckPrepRun({tenant,station,result,disabled}:{tenan
     };
     setRetry(()=>fn);void work(fn);
   }
+  function cancel(e:FormEvent<HTMLFormElement>){e.preventDefault();const run=selected;if(blocked||!run||run.measurement||run.cancellation)return;
+    const form=new FormData(e.currentTarget),reason=String(form.get('reason')??'').trim();if(reason.length<2||reason.length>160||form.get('notStarted')!=='on')return;
+    const id=crypto.randomUUID(),input:FoodPrepRunCancelInput={planBasis:run.basis,reason,notStarted:true};const fn=async()=>{
+      const saved=await api.cancelPrepRun(tenant,station,run.id,id,input);if(getActiveTenantId()!==tenant)return;
+      if(saved.id!==id||saved.planId!==run.id||saved.stationId!==station||JSON.stringify(saved.input)!==JSON.stringify(input)||!Number.isFinite(Date.parse(saved.recordedAt)))throw Error('Original cancellation not confirmed.');
+      const next={...run,cancellation:saved};setSelected(next);setRuns(prior=>prior?.map(r=>r.id===run.id?next:r)??[next]);setRetry(null);setNotice('Unstarted prep run cancelled. No measured output, stock or cash movement recorded.');
+    };setRetry(()=>fn);void work(fn);
+  }
   const complete=!!selected&&selected.snapshot.lines.every((_,i)=>validQuantity(outputs[i+1],500))&&selected.snapshot.ingredients.every(i=>validQuantity(consumed[i.ingredientId],999999999));
   return <section aria-label="Measured prep runs" style={panel}>
     <h3 style={{margin:0}}>Prep runs and actual yield</h3>
@@ -92,10 +100,10 @@ export default function FoodTruckPrepRun({tenant,station,result,disabled}:{tenan
     </form>}
     <button type="button" style={button} disabled={blocked} onClick={refresh}>Load saved prep runs</button>
     {runs?.length===0&&<p>No saved prep runs yet.</p>}{more&&<p>Showing the most recent 25 runs.</p>}
-    {runs?.map(run=><button key={run.id} type="button" style={button} disabled={blocked} onClick={()=>open(run)}>{run.reference} | {run.measurement?'Measured':'Awaiting actual counts'}</button>)}
+    {runs?.map(run=><button key={run.id} type="button" style={button} disabled={blocked} onClick={()=>open(run)}>{run.reference} | {run.cancellation?'Cancelled before prep':run.measurement?'Measured':'Awaiting actual counts'}</button>)}
     {selected&&<article aria-label="Original prep run" style={panel}>
       <h4 style={{margin:0}}>{selected.reference}</h4><small>Original plan {selected.createdAt} (historical recorded balances)</small>
-      {selected.measurement?<section aria-label="Measured prep run receipt" style={panel}>
+      {selected.cancellation?<section aria-label="Cancelled prep run receipt"><strong>Cancelled before prep started</strong><p>{selected.cancellation.input.reason} | {selected.cancellation.recordedAt}</p><small>No measured output or stock movement was created.</small></section>:selected.measurement?<section aria-label="Measured prep run receipt" style={panel}>
         <p>Recorded {selected.measurement.recordedAt} | {selected.measurement.note}</p>
         {selected.measurement.outputs.map((o,i)=><p key={o.lineNo}>{selected.snapshot.lines[i]?.name} | Planned {o.planned}, measured {o.quantity}, difference {o.variance}</p>)}
         {selected.measurement.ingredients.map(i=><p key={i.ingredientId}>{selected.snapshot.ingredients.find(c=>c.ingredientId===i.ingredientId)?.name} | Expected for measured output {i.expected} {i.unit}, measured use {i.measured}, variance {i.variance}</p>)}
@@ -110,6 +118,7 @@ export default function FoodTruckPrepRun({tenant,station,result,disabled}:{tenan
         <label>Measurement note<input style={field} name="note" required maxLength={160} disabled={blocked}/></label>
         <button type="submit" style={{...buttonStyles.primary,minHeight:46}} disabled={blocked||!complete}>Record measured prep completion</button>
       </form>}
+      {!selected.measurement&&!selected.cancellation&&<details><summary>Cancel unstarted prep run</summary><form aria-label="Cancel unstarted prep run" onSubmit={cancel} style={{display:'grid',gap:8}}><p>Only cancel if no prep began and no ingredients were used. If prep started, record the actual measurements instead.</p><label>Cancellation reason<input style={field} name="reason" required maxLength={160} disabled={blocked}/></label><label><input type="checkbox" name="notStarted" required disabled={blocked}/> Confirm no physical prep began or ingredients were used.</label><button type="submit" style={button} disabled={blocked}>Record unstarted prep cancellation</button></form></details>}
     </article>}
   </section>;
 }

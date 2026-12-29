@@ -3484,7 +3484,9 @@ export type FoodPrepPlanLine={itemId:string;variantId:string;quantity:number;mod
 export type FoodPrepRunMeasurementInput={planBasis:string;outputs:{lineNo:number;quantity:number}[];consumed:{ingredientId:string;unit:FoodStockUnit;quantity:number}[];note:string;measuredOnly:true};
 export type FoodPrepRunMeasurement={id:string;recordedAt:string;actorId:string;note:string;outputs:{lineNo:number;quantity:number;planned:number;variance:number}[];
   ingredients:{ingredientId:string;unit:FoodStockUnit;expected:number;measured:number;variance:number}[]};
-export type FoodPrepRun={id:string;stationId:string;actorId:string;reference:string;basis:string;snapshot:FoodPrepIngredientPlan;createdAt:string;measurement?:FoodPrepRunMeasurement|null};
+export type FoodPrepRunCancelInput={planBasis:string;reason:string;notStarted:true};
+export type FoodPrepRunCancellation={id:string;stationId:string;planId:string;actorId:string;input:FoodPrepRunCancelInput;recordedAt:string};
+export type FoodPrepRun={id:string;stationId:string;actorId:string;reference:string;basis:string;snapshot:FoodPrepIngredientPlan;createdAt:string;measurement?:FoodPrepRunMeasurement|null;cancellation?:FoodPrepRunCancellation};
 export type FoodPrepIngredientPlan={stationId:string;menuId:string;observedAt:string;basis?:string;status:'coverage_unknown'|'balance_unknown'|'recorded_balances';
   lines:(FoodPrepPlanLine & {name:string;variantName:string;recipeId:string|null;recipeRevision:number|null;status:'covered'|'missing_recipe'|'unsupported_modifiers'|'quantity_limit';recipeKind?:'base'|'exact_modifier';components?:{ingredientId:string;unit:FoodStockUnit;quantity:number}[]})[];
   ingredients:{ingredientId:string;name:string;unit:FoodStockUnit;required:number;onHand:number|null;revision:number|null;shortage:number|null}[]};
@@ -3921,6 +3923,7 @@ export const foodRegisterApi = {
   prepRuns:(tenant:string,station:string)=>foodRegisterFetch<{runs:FoodPrepRun[];more:boolean}>(tenant,stockPath(station)+'/prep-runs'),
   savePrepRun:(tenant:string,station:string,id:string,input:{menuId:string;basis:string;reference:string;internalOnly:true;lines:FoodPrepPlanLine[]})=>
     foodRegisterFetch<FoodPrepRun>(tenant,stockPath(station)+'/prep-runs/'+encodeURIComponent(id),'PUT',input),
+  cancelPrepRun:(tenant:string,station:string,runId:string,id:string,input:FoodPrepRunCancelInput)=>foodRegisterFetch<FoodPrepRunCancellation>(tenant,stockPath(station)+'/prep-runs/'+encodeURIComponent(runId)+'/cancellation/'+encodeURIComponent(id),'PUT',input),
   recordPrepRunMeasurement:(tenant:string,station:string,runId:string,id:string,input:FoodPrepRunMeasurementInput)=>
     foodRegisterFetch<FoodPrepRunMeasurement>(tenant,stockPath(station)+'/prep-runs/'+encodeURIComponent(runId)+'/measurement/'+encodeURIComponent(id),'PUT',input),
   prepIngredientPlan:(tenant:string,station:string,menu:string,lines:FoodPrepPlanLine[],signal?:AbortSignal)=>
