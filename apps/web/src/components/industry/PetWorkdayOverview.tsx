@@ -35,7 +35,7 @@ export function PetWorkdayOverview({tenantId,date,records,manager,ready,blocked,
     if(!live())return;const status:Readiness={};
     try{const a=await read('/arrival-exception?'+new URLSearchParams({visitId:v.id,visitVersion:String(v.version)}));
      status.arrival=a.tenantId!==tenantId||a.visitId!==v.id||a.visitVersion!==v.version?'unknown':
-      a.issue===null&&a.review===null&&a.resolution===null?'clear':
+      a.cycleLimitReached===true?'scheduling_review':a.issue===null&&a.review===null&&a.resolution===null?'clear':
       !a.issue||typeof a.issue.id!=='string'?'unknown':a.review===null&&a.resolution===null?'manager_review':
       typeof a.review?.id==='string'&&a.review.decision==='review_scheduling'&&a.resolution===null?'scheduling_review':
       typeof a.review?.id==='string'&&a.review.decision==='retry_when_ready'?(a.resolution===null?'worker_confirmation':a.resolution?.id?'resolved':'unknown'):'unknown';

@@ -5,11 +5,11 @@ import {db} from '../db.js';
 import {moduleWorkflowItems as items} from '../schema.js';
 import {verifyCurrentManager,Refusal} from './pet-owner-report-routes.js';
 import {resolveTenantModuleAccess} from '../lib/tenant-entitlements.js';
-import {arrivalIssueKind,arrivalReviewKind,arrivalResolutionKind,arrivalIssueReason,arrivalReviewDecision,readPetArrivalException} from '../lib/industry/pet-arrival-exception.js';
+import {arrivalIssueKind,arrivalReviewKind,arrivalResolutionKind,arrivalIssueReason,arrivalReviewDecision,readPetArrivalException,maxArrivalCycles} from '../lib/industry/pet-arrival-exception.js';
 import type {TenantContext} from '../lib/tenant-auth.js';
 const slug='pet-service-manager',id=z.string().uuid(),ver=z.number().int().min(1).max(2147483646);
 const key=z.object({visitId:id,visitVersion:ver}).strict(),query=key.extend({visitVersion:z.coerce.number().int().min(1).max(2147483646)}).strict();
-const command=z.discriminatedUnion('action',[key.extend({action:z.literal('report'),reason:arrivalIssueReason,confirmed:z.literal(true)}).strict(),key.extend({action:z.literal('review'),issueId:id,decision:arrivalReviewDecision,confirmed:z.literal(true)}).strict(),key.extend({action:z.literal('resolve'),issueId:id,reviewId:id,confirmed:z.literal(true)}).strict()]);
+const command=z.discriminatedUnion('action',[key.extend({action:z.literal('report'),reason:arrivalIssueReason,confirmed:z.literal(true)}).strict(),key.extend({action:z.literal('reopen'),previousIssueId:id,previousResolutionId:id,reason:arrivalIssueReason,confirmed:z.literal(true)}).strict(),key.extend({action:z.literal('review'),issueId:id,decision:arrivalReviewDecision,confirmed:z.literal(true)}).strict(),key.extend({action:z.literal('resolve'),issueId:id,reviewId:id,confirmed:z.literal(true)}).strict()]);
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 const scope=(t:string,k:string)=>and(eq(items.tenantId,t),eq(items.moduleSlug,slug),eq(items.itemType,'industry_v1:'+k),isNull(items.deletedAt));
 const missing=()=>new Refusal(404,'Exact assigned visit and pre-service exception unavailable.'),changed=()=>new Refusal(409,'Current visit or pre-service exception changed. Review again.');
@@ -38,19 +38,28 @@ export function registerPetArrivalException(app:FastifyInstance,path:string,guar
    if(state&&(state.issue.workerId!==worker||state.issue.membershipId!==pins.membershipId))throw changed();
    if('action' in p){
     if(p.action==='report'){
-     if(actorId!==worker)throw missing();if(state){if(state.issue.reason!==p.reason)throw changed();}
+     if(actorId!==worker)throw missing();if(state){if(state.cycleCount!==1||state.issue.reason!==p.reason)throw changed();}
      else await tx.insert(items).values({tenantId:t,moduleSlug:slug,itemType:arrivalIssueKind,status:'recorded',title:'Internal pre-service exception',createdByUserId:actorId,data:{...pins,reason:p.reason,recordedAt:now.toISOString()}});
+    }else if(p.action==='reopen'){
+     if(actorId!==worker||!state)throw missing();
+     // Lost response replay is bound to the exact previous resolution and new reason.
+     if(state.issue.previousIssueId===p.previousIssueId&&state.issue.previousResolutionId===p.previousResolutionId){if(state.issue.reason!==p.reason)throw changed();}
+     else{
+      if(state.issue.id!==p.previousIssueId||state.resolution?.id!==p.previousResolutionId||state.cycleCount>=maxArrivalCycles)throw changed();
+      await tx.insert(items).values({tenantId:t,moduleSlug:slug,itemType:arrivalIssueKind,status:'recorded',title:'Internal repeated pre-service exception',createdByUserId:actorId,data:{...pins,reason:p.reason,previousIssueId:p.previousIssueId,previousResolutionId:p.previousResolutionId,recordedAt:now.toISOString()}});
+     }
     }else if(p.action==='review'){
      if(!manager||actorId===worker||!state||state.issue.id!==p.issueId)throw missing();
+     if(state.cycleCount>=maxArrivalCycles&&p.decision!=='review_scheduling')throw changed();
      if(state.review){if(state.review.decision!==p.decision)throw changed();}
      else await tx.insert(items).values({tenantId:t,moduleSlug:slug,itemType:arrivalReviewKind,status:'recorded',title:'Independent pre-service exception direction',createdByUserId:actorId,data:{...pins,issueId:p.issueId,decision:p.decision,recordedAt:now.toISOString()}});
     }else{
-     if(actorId!==worker||!state?.review||state.issue.id!==p.issueId||state.review.id!==p.reviewId||state.review.decision!=='retry_when_ready')throw missing();
+     if(actorId!==worker||!state?.review||state.issue.id!==p.issueId||state.review.id!==p.reviewId||state.review.decision!=='retry_when_ready'||state.cycleCount>=maxArrivalCycles)throw missing();
      if(!state.resolution)await tx.insert(items).values({tenantId:t,moduleSlug:slug,itemType:arrivalResolutionKind,status:'recorded',title:'Assigned worker confirmed service access',createdByUserId:actorId,data:{...pins,issueId:p.issueId,reviewId:p.reviewId,recordedAt:now.toISOString()}});
     }
     state=await readPetArrivalException(tx,t,visit);
    }
-   return {tenantId:t,visitId:visit.id,visitVersion:visit.version,issue:state?{id:state.issue.id,reason:state.issue.reason,recordedAt:state.issue.recordedAt}:null,review:state?.review?{id:state.review.id,decision:state.review.decision,recordedAt:state.review.recordedAt}:null,resolution:state?.resolution?{id:state.resolution.id,recordedAt:state.resolution.recordedAt}:null,canReport:!state&&actorId===worker,canReview:!!state&&!state.review&&manager&&actorId!==worker,canResolve:!!state?.review&&!state.resolution&&state.review.decision==='retry_when_ready'&&actorId===worker};
+   return {tenantId:t,visitId:visit.id,visitVersion:visit.version,issue:state?{id:state.issue.id,reason:state.issue.reason,recordedAt:state.issue.recordedAt,...(state.issue.previousIssueId?{previousIssueId:state.issue.previousIssueId,previousResolutionId:state.issue.previousResolutionId}:{})}:null,review:state?.review?{id:state.review.id,decision:state.review.decision,recordedAt:state.review.recordedAt}:null,resolution:state?.resolution?{id:state.resolution.id,recordedAt:state.resolution.recordedAt}:null,cycleCount:state?.cycleCount??0,cycleLimitReached:(state?.cycleCount??0)>=maxArrivalCycles,canReopen:!!state?.resolution&&state.cycleCount<maxArrivalCycles&&actorId===worker,canReport:!state&&actorId===worker,canReview:!!state&&!state.review&&manager&&actorId!==worker,canResolve:!!state?.review&&!state.resolution&&state.review.decision==='retry_when_ready'&&state.cycleCount<maxArrivalCycles&&actorId===worker};
   });
  }
  const fail=(reply:FastifyReply,e:unknown)=>e instanceof Refusal?reply.code(e.status).send({error:e.message}):e instanceof z.ZodError?reply.code(400).send({error:'Choose exact booked visit, action and confirmation.'}):reply.code(409).send({error:'Exact pre-service exception unavailable. Read back before another write.'});
