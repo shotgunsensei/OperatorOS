@@ -1,3 +1,4 @@
+import {registerTradeFlowKitMyWork} from './tradeflowkit-my-work-routes.js';
 import {registerTradeFlowKitDispatchDay} from './tradeflowkit-dispatch-day.js';
 import {registerTradeFlowKitFollowupOutcomeRoutes} from './tradeflowkit-followup-outcome-routes.js';
 import {registerTradeFlowKitQuoteFollowupRoutes} from './tradeflowkit-quote-followup-routes.js';
@@ -487,6 +488,7 @@ export async function registerTradeFlowKitRoutes(app: FastifyInstance): Promise<
   registerTradeFlowKitCloseoutRoutes(app);
   registerTradeFlowKitQuoteFollowupRoutes(app);
   registerTradeFlowKitFollowupOutcomeRoutes(app);
+  registerTradeFlowKitMyWork(app);
   app.get('/v1/modules/tradeflowkit/operations', { preHandler: [...readGuards] }, async (request, reply) => {
     let query;
     try { query = pageQuery(request.query); } catch (error) { if (inputFailure(reply, error)) return; throw error; }

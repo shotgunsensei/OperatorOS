@@ -195,3 +195,21 @@ test('native exact sent quote follow-up creates one internal self-assigned task 
  const taskDetail=await app.inject({method:'GET',url:base+'/tasks/'+receipt.taskId,headers:headers(ownerA,tenant)});assert.equal(taskDetail.json().status,'completed');assert.equal(taskDetail.json().version,3);
 
 });
+
+test('native assigned work board starts blocks and completes exact tasks only after prerequisite work',async()=>{
+ const tenant=ownerA.currentTenantId,customer=await createCustomer(ownerA,tenant,'My Work Client'),base='/v1/modules/tradeflowkit';
+ const create=await app.inject({method:'POST',url:base+'/jobs',headers:headers(ownerA,tenant),payload:{customerId:customer.id,title:'Assigned field work',priority:'normal'}});assert.equal(create.statusCode,201,create.body);const job=create.json();
+ const makeTask=async(title:string,user=ownerA)=>{const r=await app.inject({method:'POST',url:base+'/jobs/'+job.id+'/tasks',headers:headers(ownerA,tenant),payload:{title,assignedToUserId:user.id,priority:'high'}});assert.equal(r.statusCode,201,r.body);return r.json();};
+ const pre=await makeTask('Prerequisite'),task=await makeTask('Actual field service'),otherTask=await makeTask('Colleague task',ownerB);
+ const dep=await app.inject({method:'POST',url:base+'/tasks/'+task.id+'/dependencies',headers:headers(ownerA,tenant),payload:{dependsOnTaskId:pre.id}});assert.equal(dep.statusCode,201,dep.body);
+ const board=async(actor=ownerA,scope=tenant)=>app.inject({method:'GET',url:base+'/my-work',headers:headers(actor,scope)}),path=base+'/tasks/'+task.id+'/my-work-action';
+ const d=(await board()).json();assert.ok(d.rows.some((r:any)=>r.id===task.id&&!r.dependenciesReady));assert.ok(!d.rows.some((r:any)=>r.id===otherTask.id));assert.ok((await board(ownerB,tenant)).json().rows.some((r:any)=>r.id===otherTask.id));
+ const actionId='00000000-0000-4000-8000-000000005101',command={requestId:actionId,taskVersion:1,taskStatus:'todo',jobId:job.id,jobVersion:job.version,customerId:customer.id,action:'begin',observation:'Physically reviewed assigned task progress.',reviewed:true};
+ const post=(payload:object,actor=ownerA,scope=tenant)=>app.inject({method:'POST',url:path,headers:headers(actor,scope),payload});assert.equal((await post(command)).statusCode,409);assert.equal((await post(command,ownerB,tenant)).statusCode,404);assert.equal((await post(command,viewer)).statusCode,403);
+ const blocked=await post({...command,action:'block'});assert.equal(blocked.statusCode,201,blocked.body);assert.equal(blocked.json().status,'blocked');
+ const prerequisite=await app.inject({method:'PATCH',url:base+'/tasks/'+pre.id,headers:headers(ownerA,tenant),payload:{expectedVersion:1,status:'completed'}});assert.equal(prerequisite.statusCode,200,prerequisite.body);
+ const start={...command,requestId:'00000000-0000-4000-8000-000000005102',taskVersion:2,taskStatus:'blocked'};const started=await post(start);assert.equal(started.statusCode,201,started.body);assert.equal(started.json().status,'in_progress');
+ const done={...command,requestId:'00000000-0000-4000-8000-000000005103',taskVersion:3,taskStatus:'in_progress',action:'complete'};const completed=await post(done);assert.equal(completed.statusCode,201,completed.body);assert.equal(completed.json().newVersion,4);assert.equal(completed.json().status,'completed');assert.deepEqual((await post(done)).json(),completed.json());
+ const recovered=await app.inject({method:'GET',url:path+'?requestId='+done.requestId,headers:headers(ownerA,tenant)});assert.deepEqual(recovered.json(),completed.json());assert.ok(!(await board()).json().rows.some((r:any)=>r.id===task.id));
+ const native=await app.inject({method:'GET',url:base+'/tasks/'+task.id,headers:headers(ownerA,tenant)});assert.equal(native.json().status,'completed');assert.ok(native.json().completedAt);
+});
