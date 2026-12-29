@@ -2652,6 +2652,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       check(await call('PUT',desk,cashier,{...orderInput,expectedMenuId:rm}),201);
       const paid=check(await call('POST',desk+'/cash',cashier,{operationId:'reviewed-pickup-removal-fixture',expectedVersion:1,receivedCents:700}),200).receiptId;
       const display=spot+'/pickup-display',code=check(await call('PUT',display+'/receipts/'+paid,cashier,{}),201).code;
+      const closePath='/drawers/'+rd+'/close',closeReview=check(await call('GET',closePath+'/review',cashier),200);assert.equal(closeReview.ready,false);assert.deepEqual(closeReview.pendingPickupCodes,[code]);assert.equal(check(await call('PUT',closePath,cashier,{countedCents:1700}),409).code,'REGISTER_DRAWER_PICKUPS_PENDING');check(await call('GET',closePath+'/review',coworker),404);
       const command=randomUUID(),path=display+'/entries/'+code+'/reviewed-removal/'+command;
       const input={expectedActorId:cashier.id,expectedState:'ready',reason:'customer_no_show',confirmedNotHandedOff:true};
       const verifyPath=path+'?'+new URLSearchParams({expectedActorId:cashier.id,expectedState:'ready'});
@@ -2669,6 +2670,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.deepEqual(check(await call('GET',display+'/board',cashier),200),{ready:[]});
       const row=check(await call('GET',display+'/staff-queue',manager),200).entries.find((v:any)=>v.code===code);
       assert.equal(row.state,'dismissed');assert.equal(row.removalReason,'customer_no_show');
+      const readyClose=check(await call('GET',closePath+'/review',cashier),200);assert.equal(readyClose.ready,true);assert.equal(readyClose.pendingPickupCodes,undefined);assert.notEqual(readyClose.basis,closeReview.basis);assert.equal(check(await call('PUT',closePath,cashier,{countedCents:1700,reviewBasis:closeReview.basis}),409).code,'REGISTER_DRAWER_CLOSE_REVIEW_CHANGED');const actualClose=check(await call('PUT',closePath,cashier,{countedCents:1567,reviewBasis:readyClose.basis}),201);assert.equal(actualClose.varianceCents,0);
       const ledger=await db.execute(sql`SELECT (SELECT count(*)::int FROM food_register_cash_postings WHERE tenant_id=${t} AND drawer_id=${rd}) AS sales,
        (SELECT count(*)::int FROM food_register_cash_refunds WHERE tenant_id=${t} AND drawer_id=${rd}) AS refunds`);assert.deepEqual(ledger.rows[0],{sales:1,refunds:0});
     }
