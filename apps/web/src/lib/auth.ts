@@ -4037,6 +4037,7 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodCashRefundRequest>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refund-request/'+encodeURIComponent(id),'PUT',input),
   decideCashRefundRequest:(tenant:string,drawer:string,receipt:string,id:string,input:FoodCashRefundDecisionInput)=>
     foodRegisterFetch<FoodCashRefundRequest>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refund-request/'+encodeURIComponent(id)+'/decision','PUT',input),
+  savedReceiptRefund:(tenant:string,drawer:string,receipt:string,id:string)=>foodRegisterFetch<FoodRegisterRefund>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refunds/'+encodeURIComponent(id)),
   recordReceiptRefund:(tenant:string,drawer:string,receipt:string,id:string,command:FoodRegisterRefundInput)=>
     foodRegisterFetch<FoodRegisterRefund>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refunds/'+encodeURIComponent(id),'PUT',command),
   receipts: (tenant: string, drawer: string, after?: string) =>

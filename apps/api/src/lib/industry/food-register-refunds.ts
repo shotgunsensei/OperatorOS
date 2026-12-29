@@ -93,6 +93,20 @@ export async function recordRegisterCashRefund(s:Scope,receiptId:string,id:strin
   return db.transaction(tx=>recordRegisterCashRefundInTx(tx,s,receiptId,id,input));
 }
 
+// Read-only recovery of the manager's own exact returned-cash receipt, including after closing the drawer.
+export async function readOwnRegisterCashRefund(s:Scope,receiptId:string,id:string){
+  if(!s.manager)throw new RegisterRefundError('REGISTER_REFUND_MANAGER_REQUIRED');
+  const result=await db.execute<Refund>(sql`SELECT ${columns} FROM food_register_cash_refunds r
+    JOIN food_register_drawers d ON d.tenant_id=r.tenant_id AND d.id=r.drawer_id AND d.station_id IS NOT NULL
+    JOIN tenant_users m ON m.tenant_id=d.tenant_id AND m.user_id=${s.actor}
+    JOIN users u ON u.id=m.user_id AND u.status='active' AND u.deleted_at IS NULL
+    WHERE r.tenant_id=${s.tenant} AND r.drawer_id=${s.drawer} AND r.receipt_id=${receiptId} AND r.operation_id=${id}::uuid AND r.actor_id=${s.actor}
+      AND (m.role IN ('owner','admin') OR (m.role='member' AND EXISTS(SELECT 1 FROM tenant_user_module_access a
+      JOIN modules mod ON mod.id=a.module_id AND mod.slug='food-truck-ops' AND mod.archived_at IS NULL
+      WHERE a.tenant_id=d.tenant_id AND a.user_id=${s.actor} AND a.access_level IN ('manager','module_admin'))))`);
+  if(result.rows.length!==1)throw new RegisterRefundError('REGISTER_REFUND_NOT_FOUND');return serialize(result.rows[0]);
+}
+
 export async function listRegisterCashRefunds(s:Scope,receiptId:string,after?:string) {
   const cursor=after??null;
   const result=await db.execute<(Refund | { id:null }) & {totalRefunded:string;totalCents:number;open:boolean;cursorOk:boolean}>(sql`

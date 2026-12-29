@@ -1260,6 +1260,10 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(refund.recordedBy,manager.id);
     assert.equal(refund.amountCents,200);
     assert.equal(refund.reason,refundInput.reason);
+    assert.deepEqual(check(await call('GET',refundUrl,manager),200),refund);
+    check(await call('GET',refundUrl,cashier),403);check(await call('GET',refundUrl,coworker),403);
+    check(await call('GET',refundUrl,outsider,undefined,outsider.currentTenantId),404);check(await call('GET',refundUrl.replace(refundId,randomUUID()),manager),404);
+
     check(await call('PUT',refundUrl,manager,{...refundInput,reason:'Changed reason'}),409);
     assert.equal(check(await call('PUT',refundPath+'/'+randomUUID(),manager,{...refundInput,amountCents:368}),409).code,
       'REGISTER_REFUND_EXCEEDS_RECEIPT');
@@ -1306,6 +1310,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.deepEqual(check(await call('PUT',refundUrl,manager,refundInput),200),refund);
     assert.equal(check(await call('PUT',refundPath+'/'+randomUUID(),manager,refundInput),409).code,'REGISTER_DRAWER_CLOSED');
     assert.deepEqual(check(await call('GET',refundPath,manager),200),{...refunds,splitEvidenceAvailable:true});
+    assert.deepEqual(check(await call('GET',refundUrl,manager),200),refund);
     assert.deepEqual(check(await call('PUT',payInPath,cashier,payIn),200),sameMove);
     assert.equal(check(await call('PUT',movements+'/'+randomUUID(),cashier,payIn),409).code,'REGISTER_DRAWER_CLOSED');
     check(await call('PUT',closePath,cashier,{countedCents:5551}),409);
