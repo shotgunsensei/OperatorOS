@@ -68,7 +68,50 @@ export function UnusedRouteCleanup({canAdmin,disabled,onRefresh}:{canAdmin:boole
  return <details style={panel}><summary>Clean up unused receptionists and workflows</summary><section aria-label="Unused configuration cleanup" style={{display:'grid',gap:9,minWidth:0}}><p style={{margin:0}}>Choose only verified unused settings. Archived entries are removed from answering choices, not deleted from past calls or tickets. Assigned lines, unfinished setup and unfinished calls remain protected.</p><button type="button" style={button} disabled={disabled||busy} onClick={()=>void run()}>Review saved configurations for cleanup</button>
  {rows&&<>{!rows.some(r=>r.status!=='archived')&&<p>No remaining configurations.</p>}{rows.filter(r=>r.status!=='archived').map(row=><label key={key(row)} style={{border:'1px solid #315579',padding:9,borderRadius:8,minHeight:44,overflowWrap:'anywhere'}}><input type="checkbox" checked={selected.includes(key(row))} disabled={disabled||busy||!row.available||selected.length>=20&&!selected.includes(key(row))} onChange={e=>{setSelected(prev=>e.target.checked?[...prev,key(row)]:prev.filter(k=>k!==key(row)));setConfirmed(false);}}/> <strong>{row.name}</strong><br/>{row.kind==='profile'?'Receptionist':'Workflow'} / {row.status}{row.kind==='flow'&&row.activeVersion?' / revision '+row.activeVersion:''}<br/><small>{row.available?'Available to archive':cleanupReasons[row.blocker??'']??'Unavailable'}{row.legacyFallbackDefault?' / Legacy provisioning default will be cleared if archived.':''}</small></label>)}
  <label><input type="checkbox" checked={confirmed} disabled={disabled||busy||!chosen.length} onChange={e=>setConfirmed(e.target.checked)}/> Archive only the {chosen.length} selected unused configurations. Do not delete their history.</label><button type="button" style={button} disabled={disabled||busy||!confirmed||!chosen.length} onClick={()=>void run(true)}>Archive selected unused configurations</button>
- {rows.some(r=>r.status==='archived')&&<details><summary>Archived history ({rows.filter(r=>r.status==='archived').length})</summary><ul>{rows.filter(r=>r.status==='archived').map(row=><li key={key(row)}>{row.name} - {row.kind==='profile'?'Receptionist':'Workflow'} (retained)</li>)}</ul></details>}</>}{note&&<p role="status">{note}</p>}</section></details>;
+ {rows.some(r=>r.status==='archived')&&<details><summary>Archived history ({rows.filter(r=>r.status==='archived').length})</summary><ul>{rows.filter(r=>r.status==='archived').map(row=><li key={key(row)}>{row.name} - {row.kind==='profile'?'Receptionist':'Workflow'} (retained){row.kind==='flow'&&<ArchivedWorkflowDraftCopy key={tenant+':'+row.id} tenant={tenant} row={row} disabled={disabled||busy} onRefresh={onRefresh}/>}</li>)}</ul></details>}</>}{note&&<p role="status">{note}</p>}</section></details>;
+}
+
+type ArchivedDraftReview={sourceId:string;sourceName:string;sourceVersion:number;eligible:boolean;taskTitle:string|null;digest:string};
+type ArchivedDraftCommand={name:string;digest:string;requestId:string;confirmed:true};
+function ArchivedWorkflowDraftCopy({tenant,row,disabled,onRefresh}:{tenant:string;row:CleanupRow;disabled:boolean;onRefresh:()=>Promise<unknown>}){
+ const [review,setReview]=useState<ArchivedDraftReview|null>(null),[name,setName]=useState(''),[checked,setChecked]=useState(false);
+ const [pending,setPending]=useState<ArchivedDraftCommand|null>(null),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const controller=useRef<AbortController|null>(null);
+ useEffect(()=>()=>controller.current?.abort(),[]);
+ const path='/api/modules/callcommand-ai/product/ticket-routing/archived-workflows/'+encodeURIComponent(row.id)+'/copy-draft';
+ async function run(command?:ArchivedDraftCommand){
+   if(disabled||controller.current||getActiveTenantId()!==tenant)return;
+   const c=new AbortController();controller.current=c;setBusy(true);setNote('');
+   try{
+    const r=await fetch(path,{method:command?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,
+      headers:{'X-Tenant-Id':tenant,...(command?{'Content-Type':'application/json'}:{})},...(command?{body:JSON.stringify(command)}:{})});
+    const v=await r.json();if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+    if(!r.ok||!r.headers.get('cache-control')?.includes('no-store'))throw Error(v.error??'Archived workflow review unavailable.');
+    if(command){
+      if(!review||v.sourceId!==row.id||v.sourceVersion!==review.sourceVersion||v.requestId!==command.requestId||
+         typeof v.flow?.id!=='string'||v.flow.id===row.id||v.flow.name!==command.name||v.flow.status!=='draft'||v.flow.version!==1)throw Error('Original draft copy unconfirmed.');
+      setPending(null);setReview(null);setChecked(false);setNote('Created separate draft '+v.flow.name+'. Open Workflows to review and publish it if appropriate; the archived original and its history are unchanged.');
+      try{await onRefresh();}catch{/* the exact draft creation is already verified */}
+    }else{
+      if(v.sourceId!==row.id||typeof v.sourceName!=='string'||!Number.isSafeInteger(v.sourceVersion)||typeof v.eligible!=='boolean'||!/^[a-f0-9]{64}$/.test(v.digest)||
+         v.eligible&&typeof v.taskTitle!=='string')throw Error('Exact archived workflow review unavailable.');
+      setReview(v);setName((v.sourceName+' - recovered draft').slice(0,160));setChecked(false);
+    }
+   }catch(e){if(!c.signal.aborted)setNote(e instanceof Error?e.message:'Original draft copy unconfirmed.');}
+   finally{if(controller.current===c){controller.current=null;setBusy(false);}}
+ }
+ return <details style={{...cardStyle,padding:8,minWidth:0}}>
+  <summary>Recover as a separate draft</summary>
+  <p>Copy a basic retained internal follow-up workflow without reactivating the original or copying its ticket destination, number assignment, caller codes or automation.</p>
+  <button type="button" style={button} disabled={disabled||busy||!!pending} onClick={()=>void run()}>Review archived workflow for new draft</button>
+  {review&&<><p>{review.sourceName} - retained revision {review.sourceVersion}. {review.eligible?'Internal follow-up task: '+review.taskTitle:'Custom or unavailable workflow graph. Create and review a new workflow manually instead.'}</p>
+   {review.eligible&&!pending&&<><label>New workflow draft name<input style={field} value={name} maxLength={160} disabled={disabled||busy} onChange={e=>{setName(e.target.value);setChecked(false);}}/></label>
+    <label><input type="checkbox" checked={checked} disabled={disabled||busy} onChange={e=>setChecked(e.target.checked)}/> Create only a separate unpublished draft and retain the original history.</label>
+    <button type="button" style={button} disabled={disabled||busy||!checked||!name.trim()} onClick={()=>{const command={name:name.trim(),digest:review.digest,requestId:crypto.randomUUID(),confirmed:true as const};setPending(command);void run(command);}}>Create recovered workflow draft</button></>}
+  </>}
+  {pending&&<><p>Original copy awaits exact verification. No new request is needed.</p><button type="button" style={button} disabled={disabled||busy} onClick={()=>void run(pending)}>Check or retry original draft copy</button><button type="button" style={button} disabled={busy} onClick={()=>{setPending(null);setReview(null);setChecked(false);void onRefresh();}}>Clear uncertain copy and refresh workflows</button></>}
+  {note&&<p role="status">{note}</p>}
+ </details>;
 }
 
 const evidenceApi='/api/modules/callcommand-ai/product/ticket-routing/lines/';
