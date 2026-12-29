@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sql } from 'drizzle-orm';
+import {z} from 'zod';
 import { db } from '../db.js';
 import { archiveGeneralCallCommandRoute, archiveGeneralCallCommandCleanup, reviewGeneralCallCommandCleanup, withCallCommandRoutingLock } from '../lib/callcommand-routing-controls.js';
 import { requireTenantAdmin, requireTenantModuleAccess, requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
@@ -685,6 +686,33 @@ async function processCall(input: { tenantId: string; userId: string; callId: st
 }
 
 export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
+  app.get(`${base}/call-history`, {preHandler:reads}, async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    const parsed=z.object({line:z.string().uuid().optional(),direction:z.enum(['inbound','outbound']).optional(),
+      outcome:z.enum(['failed','completed','unfinished']).optional(),search:z.string().trim().max(100).optional(),after:z.string().uuid().optional()}).strict().safeParse(request.query);
+    if(!parsed.success)return reply.code(400).send({error:'Invalid call history filters.'});
+    const q=parsed.data,tenantId=tenant(request);
+    // Restrict the source to actual general-mode provider records before search and pagination.
+    // The client receives just list fields; transcript, raw phone, provider SID and credentials are never selected.
+    const result=await db.execute(sql`WITH eligible AS (
+      SELECT c.id,c.channel_id,c.created_at,c.direction,c.status,c.phone_masked,c.subject_name,left(c.summary,300) AS summary,
+        c.realtime_status,c.realtime_connected_at,c.terminal_reconciled_at,c.provider_outcome
+      FROM callcommand_calls c JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
+      WHERE c.tenant_id=${tenantId} AND c.provider='twilio' AND c.direction IN ('inbound','outbound') AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL
+      AND ch.deleted_at IS NULL AND ch.product_mode='general' AND ch.routing_mode<>'msp'
+      AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts ctx WHERE ctx.tenant_id=c.tenant_id AND ctx.call_id=c.id)
+      AND (${q.line??null}::varchar IS NULL OR c.channel_id=${q.line??null})
+      AND (${q.direction??null}::text IS NULL OR c.direction=${q.direction??null})
+      AND (${q.outcome??null}::text IS NULL OR CASE ${q.outcome??null}::text WHEN 'failed' THEN c.status='failed' OR c.realtime_status='failed'
+          WHEN 'completed' THEN c.status='completed' WHEN 'unfinished' THEN c.status IN ('queued','ringing','in_progress') ELSE FALSE END)
+      AND (${q.search??''}='' OR strpos(lower(concat_ws(' ',c.subject_name,c.phone_masked,c.summary,c.status,c.realtime_status)),lower(${q.search??''}))>0)
+    ), anchor AS (SELECT created_at,id FROM eligible WHERE id=${q.after??null}), page AS (
+      SELECT * FROM eligible WHERE (${q.after??null}::varchar IS NULL OR (created_at,id)<(SELECT created_at,id FROM anchor))
+      ORDER BY created_at DESC,id DESC LIMIT 51)
+    SELECT * FROM page ORDER BY created_at DESC,id DESC`);
+    const page=result.rows.slice(0,50).map(row=>camel(row as Row));
+    return {calls:page,nextCursor:result.rows.length>50?page.at(-1)?.id??null:null};
+  });
   app.get(`${base}/workspace`, { preHandler: reads }, async request => {
     const tenantId = tenant(request); const modId = await moduleId();
     // Customer history must filter native provider-backed inbound and outbound records before
