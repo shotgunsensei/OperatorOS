@@ -223,6 +223,15 @@ test('Pet household independently receives and acknowledges approved practice an
   expect((await sameOrigin(customer,tenant,feedbackPath,'POST',{...sameChoice,choice:'practiced'})).status).toBe(409);
   expect((await sameOrigin(neighbor,tenant,feedbackPath+feedbackQuery)).status).toBe(404);
   expect((await sameOrigin(customer,tenant,feedbackReviewPath+feedbackQuery)).status).toBe(403);
+  await daily.getByLabel("Correct today's practice experience").selectOption('practiced');
+  await expect(daily.getByRole('button',{name:"Correct today's practice entry"})).toBeDisabled();
+  await daily.getByLabel(/I confirm the corrected choice/).check();await daily.getByRole('button',{name:"Correct today's practice entry"}).click();
+  await expect(daily.getByRole('status')).toContainText('Exact daily practice correction recorded');
+  await expect(daily.getByText('Corrected from: Need help with the practice')).toBeVisible();
+  const corrected=(await sameOrigin(customer,tenant,feedbackPath+feedbackQuery)).body.entries[0];
+  expect(corrected.id).toBe(feedbackEntry.id);expect(corrected.choice).toBe('practiced');expect(corrected.correction.originalChoice).toBe('need_help');
+  const staleReview={...feedbackPin,feedbackId:corrected.id,feedbackDay:corrected.day,disposition:'reviewed',confirmed:true};
+  expect((await sameOrigin(page,tenant,feedbackReviewPath,'POST',staleReview)).status).toBe(409);
 
   expect(await customer.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   expect(await snapshot()).toEqual(original);
@@ -232,7 +241,7 @@ test('Pet household independently receives and acknowledges approved practice an
   await managerProgress.getByRole('button',{name:'Check approved progress'}).click();await expect(managerProgress.getByText(/Household acknowledged on/)).toBeVisible();
   const dailyReview=managerPractice.getByRole('region',{name:'Daily household practice review',exact:true});
   await dailyReview.getByRole('button',{name:'Check practice log'}).click();
-  await expect(dailyReview.getByText(/Need help with the practice/)).toBeVisible();
+  await expect(dailyReview.getByText(/Corrected from: Need help with the practice/)).toBeVisible();await expect(dailyReview.getByText(/Practice attempted/)).toBeVisible();
   await dailyReview.getByRole('radio').check();await dailyReview.getByLabel('Review disposition').selectOption('follow_up_needed');
   await dailyReview.getByRole('checkbox').check();await dailyReview.getByRole('button',{name:'Save exact practice review'}).click();
   await expect(dailyReview.getByRole('status')).toContainText('Exact daily practice review recorded');
