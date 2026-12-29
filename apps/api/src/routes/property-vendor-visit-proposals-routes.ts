@@ -50,6 +50,18 @@ export function registerPropertyVisitProposalRoutes(app:FastifyInstance,enabled=
   catch(error){return sendError(reply,request,error);}
  });
  if(ackEnabled){
+  const decline=z.object({proposalHash:hash,revision:z.number().int().positive(),reason:z.string().trim().min(8).max(500),requestId:uuid,internalOnlyConfirmed:z.literal(true)}).strict();
+  app.put(base+'/:jobId/vendor-window/decline',write,async(request,reply)=>{
+   try{empty.parse(request.query);const {internalOnlyConfirmed,...input}=decline.parse(request.body);
+    const result=await service.vendorDecline(actor(request),path.parse(request.params).jobId,input);
+    return reply.code(result.created?201:200).send(result.receipt);
+   }catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/:jobId/vendor-window/decline/recover',write,async(request,reply)=>{
+   try{empty.parse(request.query);const {internalOnlyConfirmed,...input}=decline.parse(request.body);
+    return (await service.vendorDecline(actor(request),path.parse(request.params).jobId,input,true)).receipt;
+   }catch(error){return sendError(reply,request,error);}
+  });
   app.get(base+'/vendor-window-access',read,async(request,reply)=>{
    try{
     empty.parse(request.query);

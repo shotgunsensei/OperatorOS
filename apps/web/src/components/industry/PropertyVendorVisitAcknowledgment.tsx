@@ -23,6 +23,8 @@ export default function PropertyVendorVisitAcknowledgment({tenantId,jobId}:{tena
  const base='/api/modules/hoa-property-management/vendor-visit-proposals/'+encodeURIComponent(jobId)+'/vendor-window';
  const [detail,setDetail]=useState<Detail|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const [receiptSource,setReceiptSource]=useState<'this'|'other'|'existing'>('existing');
+ const [declinePending,setDeclinePending]=useState<{proposalHash:string;revision:number;reason:string;requestId:string;internalOnlyConfirmed:true}|null>(null);
+ const [declined,setDeclined]=useState(false);
  const active=useRef<AbortController|null>(null);
  const retry=useRef<{id:string;window:Window}|null>(null);
  useEffect(()=>()=>active.current?.abort(),[]);
@@ -92,16 +94,48 @@ export default function PropertyVendorVisitAcknowledgment({tenantId,jobId}:{tena
     cause===401||cause===404||cause===403?'No scoped visit window is available.':'Could not confirm the window. Load the current proposal before retrying. No visit was booked.');
   }finally{if(active.current===c){active.current=null;if(!c.signal.aborted)setBusy(false);}}
  }
+ async function decline(event?:FormEvent<HTMLFormElement>){
+  event?.preventDefault();if(active.current)return;
+  const window=detail?.current;
+  const form=event?new FormData(event.currentTarget):null;
+  const reason=String(form?.get('reason')??'').trim();
+  if(event&&(!window||reason.length<8||reason.length>500||form?.get('declineInternal')!=='on'))return;
+  const input=event&&window?{proposalHash:window.proposalHash,revision:window.revision,reason,requestId:crypto.randomUUID(),internalOnlyConfirmed:true as const}:declinePending;
+  if(!input)return;
+  const c=new AbortController();active.current=c;setBusy(true);setError('');setDeclined(false);setDeclinePending(input);
+  try{
+   if(getActiveTenantId()!==tenantId)throw 403;
+   const r=await fetch(base+'/decline'+(event?'':'/recover'),{method:event?'PUT':'POST',cache:'no-store',credentials:'same-origin',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'},body:JSON.stringify(input)});
+   if(getActiveTenantId()!==tenantId)throw 403;
+   if(!r.ok)throw r.status;
+   const saved=await r.json();
+   if(getActiveTenantId()!==tenantId||saved.jobId!==jobId||saved.requestId!==input.requestId||saved.proposalHash!==input.proposalHash||saved.revision!==input.revision||saved.reason!==input.reason||saved.vendorDeclined!==true)throw new Error('Reply did not match');
+   if(c.signal.aborted)return;
+   setDeclinePending(null);setDetail({current:null,acknowledgment:null});setDeclined(true);retry.current=null;
+  }catch(cause){
+   if(c.signal.aborted)return;
+   if(typeof cause==='number'&&[400,401,403,404,409].includes(cause)){setDeclinePending(null);setDetail(null);}
+   setError(typeof cause==='number'&&[400,401,403,404,409].includes(cause)?'This exact decline was not confirmed. Load the current proposal before taking another action.':'Reply not confirmed. Check the exact saved decline without submitting it again.');
+  }finally{if(active.current===c){active.current=null;if(!c.signal.aborted)setBusy(false);}}
+ }
  return <section aria-label="My proposed visit window" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
-  <div><button type="button" disabled={busy} onClick={()=>void run()}>Load proposed visit window</button></div>
-  {busy&&!detail&&<p role="status">Checking the current proposed window…</p>}
+  <div><button type="button" disabled={busy||!!declinePending} onClick={()=>{setDeclined(false);void run();}}>Load proposed visit window</button></div>
+  {busy&&!detail&&<p role="status">Checking the current proposed windowâ€¦</p>}
   {error&&<p role="alert">{error}</p>}{detail&&!detail.current&&<p>No current future visit window is available.</p>}
   {detail?.current&&<p>Version {detail.current.revision}: {detail.current.localStart} to {detail.current.localEnd} ({detail.current.zone}). Internal coordination only.</p>}
-  {detail?.current&&!detail.acknowledgment&&<form key={detail.current.proposalHash} onSubmit={event=>void run(event)}>
+  {detail?.current&&!detail.acknowledgment&&!declinePending&&<form key={detail.current.proposalHash} onSubmit={event=>void run(event)}>
    <label><input type="checkbox" name="internal" required/> I acknowledge this exact proposed window. This does not book the visit.</label>
    <div><button type="submit" disabled={busy}>Acknowledge visit window</button></div>
   </form>}
   {detail?.acknowledgment&&<p role="status">{receiptSource==='other'?'This exact window was acknowledged from another request.':receiptSource==='this'?'Visit window acknowledgment saved.':'Existing acknowledgment verified.'}{' '}
    No visit was booked. Receipt {detail.acknowledgment.receiptHash}.</p>}
+  {detail?.current&&!declinePending&&<details><summary>Cannot make this proposed window?</summary>
+   <form key={detail.current.proposalHash} onSubmit={event=>void decline(event)} style={{display:'grid',gap:8,minWidth:0}}>
+    <label>Reason for unavailable window<textarea name="reason" required minLength={8} maxLength={500} rows={3} style={{width:'100%',boxSizing:'border-box'}}/></label>
+    <label><input name="declineInternal" type="checkbox" required/> Decline this exact window only. My accepted work assignment remains active.</label>
+    <button disabled={busy} type="submit">Decline proposed window</button>
+   </form></details>}
+  {declinePending&&<button disabled={busy} type="button" onClick={()=>void decline()}>Check saved window decline</button>}
+  {declined&&<p role="status">Window declined. Your work assignment remains active; no visit was booked or notice sent.</p>}
  </section>;
 }
