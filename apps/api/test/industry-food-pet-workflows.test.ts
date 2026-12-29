@@ -420,6 +420,24 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     assert.deepEqual([achievement.data.goalVersion,achievement.data.visitId,achievement.data.visitVersion],
       [achievedGoal.version,shared.id,shared.version]);
     assert.equal(check(await list(pet),200).records.some((r:{id:string})=>r.id===achievement.id),false);
+    const successorPath=endpoint(pet)+'/training-goal-successor';
+    const successorCommand={goalId:wrongGoal.id,goalVersion:wrongGoal.version,terms:{goalLabel:'Calm doorway with visitors',targetPercent:90,minimumTrials:8},commandId:'9a13e0b9-560b-4c78-8025-b3520ef2935c',confirmed:true};
+    const replaceGoal=(payload:typeof successorCommand,u=owner)=>app.inject({method:'POST',url:successorPath,headers:headers(u),payload});
+    check(await replaceGoal(successorCommand,staff),404);
+    check(await replaceGoal(successorCommand,other),404);
+    check(await replaceGoal({...successorCommand,goalVersion:wrongGoal.version+1}),409);
+    check(await replaceGoal({...successorCommand,goalId:goal.id,goalVersion:achievedGoal.version}),409);
+    const revised=check(await replaceGoal(successorCommand),200).receipt;
+    assert.equal(check(await replaceGoal(successorCommand),200).receipt.successorId,revised.successorId);
+    check(await replaceGoal({...successorCommand,terms:{...successorCommand.terms,targetPercent:95}}),409);
+    const revisionRead=check(await app.inject({method:'GET',url:successorPath+'/receipt?commandId='+successorCommand.commandId,headers:headers(owner)}),200);
+    assert.equal(revisionRead.receipt.successorId,revised.successorId);
+    const goalRecords=check(await list(pet),200).records;
+    assert.equal(goalRecords.find((r:{id:string})=>r.id===wrongGoal.id).status,'retired');
+    assert.equal(goalRecords.find((r:{id:string})=>r.id===revised.successorId).status,'working');
+    assert.equal(goalRecords.find((r:{id:string})=>r.id===revised.successorId).data.targetPercent,90);
+    assert.equal(goalRecords.find((r:{id:string})=>r.id===shared.id).data.trainingGoalId,goal.id);
+
 
     const backupAccount=await createTestUser(); users.push(backupAccount);
     await db.update(userAccounts).set({name:'Backup Jules'}).where(eq(userAccounts.id,backupAccount.id));

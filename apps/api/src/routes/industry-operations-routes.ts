@@ -1,3 +1,4 @@
+import {registerPetGoalSuccessor} from './pet-goal-successor-routes.js';
 import {registerPropertyAssetIntake} from './property-asset-intake-routes.js';
 import {registerConsignmentUnpaidHoldBatch} from '../lib/industry/consignment-unpaid-hold-batch.js';
 import {registerConsignmentOwnedMissing} from '../lib/industry/consignment-owned-missing.js';
@@ -468,6 +469,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
     if(slug==='hoa-property-management'){registerPropertyInternalMaintenance(app,path+'/internal-maintenance',writeGuards,hasManagerAccess);registerNativeVendorCloseout(app,path+'/native-vendor-closeout',writeGuards,hasManagerAccess);registerPropertyAssetIntake(app,path+'/asset-intake',writeGuards,hasManagerAccess);}
     if (slug === 'pet-service-manager') {
       registerPetTrainingFollowup(app,path+'/training-followup',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetGoalSuccessor(app,path+'/training-goal-successor',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetFreezeReplacement(app,path+'/freeze-replacement',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next,current)=>{
           try{
