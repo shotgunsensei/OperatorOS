@@ -4,7 +4,7 @@ import {useEffect,useRef,useState} from 'react';
 import {Bot,GitBranch,PhoneCall,ShieldCheck,CheckCircle2,FileText} from 'lucide-react';
 import {getActiveTenantId} from '@/lib/auth';
 import {cardStyle,semantic} from '@/lib/design-tokens';
-import {AssignmentEditor,IncomingLineEvidence,assignableLine,lineLabel,lineRoutingSummary} from './CallCommandRoutingControls';
+import {AssignmentEditor,ConfigurationLabel,IncomingLineEvidence,assignableLine,lineLabel,lineRoutingSummary} from './CallCommandRoutingControls';
 import {TicketRouteEditor} from './CallCommandTicketRouting';
 import {CallCommandSecurityConfirmation} from './CallCommandSecurityConfirmation';
 import TransferTargetAvailability from './CallCommandTransferTargetAvailability';
@@ -81,6 +81,7 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
       <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,160px),1fr))',gap:8}}><div><small>Preferred ticket destination</small><div><strong>{savedRouting.destination}</strong></div></div><div><small>Caller identity matching</small><div><strong>{savedRouting.callerStatus}</strong></div></div></div>
       {stage==='assignment'&&canAdmin&&<div key={line.id+':'+line.version+':'+line.profileId+':'+line.activeFlowId+':'+(requestedAssignment?.id??'')} style={{display:'grid',gap:8}}>
         <p style={{margin:0}}>Changing the assigned workflow can require reviewing its existing Security Confirmation policy again before callers can reach the receptionist. After saving, review caller identity codes for this exact number; a prior enabled policy is never silently skipped.</p>
+        <ConfigurationLabel key={tenant+':'+line.id+':'+line.version} kind="line" item={line} disabled={disabled||!current} onRefresh={onRefresh}/>
         <AssignmentEditor line={line} profiles={profiles} flows={flows} canAdmin={current&&canAdmin&&(!requestedAssignment||!!requestedItem)} busy={disabled} onSave={onSave} onRefresh={onRefresh} requestedProfileId={requestedItem&&requestedAssignment?.kind==='profile'?String(requestedItem.id):undefined} requestedFlowId={requestedItem&&requestedAssignment?.kind==='flow'?String(requestedItem.id):undefined}/>
         {(!line.profileId||!line.activeFlowId)&&<StarterDefaults key={tenant+':'+line.id+':'+line.version+':starter'} tenant={tenant} line={line} disabled={disabled} onRefresh={onRefresh}/>}
 

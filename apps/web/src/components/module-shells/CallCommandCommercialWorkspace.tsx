@@ -1,7 +1,7 @@
 'use client';
 
 import {TicketRoutingSettings,TicketRouteChoice,CallTicketReviewWorkday,ExternalTicketDeliveryWorkday,NativeTicketResolutionWorkday,type TicketDestination} from './CallCommandTicketRouting';
-import {UnusedRouteCleanup,RoutingAssignments,ArchiveRouteButton,PublishBasicDraft,ArchivedWorkflowDraftCopy,IncomingLineEvidence,assignedLines,lineLabel,assignableLine,lineRoutingSummary} from './CallCommandRoutingControls';
+import {UnusedRouteCleanup,RoutingAssignments,ConfigurationLabel,ArchiveRouteButton,PublishBasicDraft,ArchivedWorkflowDraftCopy,IncomingLineEvidence,assignedLines,lineLabel,assignableLine,lineRoutingSummary} from './CallCommandRoutingControls';
 import {CallCommandSecurityConfirmation} from './CallCommandSecurityConfirmation';
 import {isLiveProviderCall,aiHistoryOutcome,carrierHistoryOutcome,hasRecordedCarrierTerminal,aiHistoryConnected,safeRealtimeFailureReference,safeHistoryLineMask,transferHistoryOutcome} from './callcommand-live-history';
 import {callCommandRealtimeHealth} from './callcommand-realtime-health';
@@ -804,6 +804,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
           <div style={{flex:'1 1 200px',minWidth:0,overflowWrap:'anywhere'}}><strong>{item.name}</strong><div style={{color:semantic.textMuted,fontSize:12}}>{item.status==='active'?`Published revision ${item.activeVersion??item.version}`:'Draft'} · {attached.length} assigned number(s)</div>{attached.map(number=>{const health=displayedNumbers.find(x=>x.id===number.id)??number;return <div key={number.id} style={{color:semantic.textMuted,fontSize:12,marginTop:4}}>{lineLabel(number)}: {savedInboundRouteReady(health)?'Assigned; saved line checks ready':'Assigned; line checks not ready'}</div>;})}{!attached.length&&<small>Unassigned — no incoming number uses this workflow</small>}</div>
           <Badge tone={attached.length?'good':'neutral'}>{attached.length?'Assigned default':item.status==='active'?'Published / available':words(item.status)}</Badge>
           {item.status==='active'&&Number.isSafeInteger(item.activeVersion)&&item.activeVersion>0&&canAdmin&&!commercialUnavailable&&generalChannels.some(assignableLine)&&<a style={quiet} href={hrefFor('/setup')+'?'+new URLSearchParams({stage:'assignment',assignment:'flow',configuration:String(item.id)})}>Assign this workflow</a>}
+          {item.status==='active'&&canAdmin&&!commercialUnavailable&&<ConfigurationLabel key={String(item.id)+':label:'+String(item.version)} kind="workflow" item={item} disabled={!!busy} onRefresh={refreshVisibleWorkspace}/>}
           <ArchiveRouteButton kind="workflow" item={item} canAdmin={canAdmin&&!commercialUnavailable} busy={!!busy} bound={attached.length>0} onArchive={()=>archiveRoute('flow',item)}/>
           {item.status==='active'&&canAdmin&&!commercialUnavailable&&<ArchivedWorkflowDraftCopy key={String(item.id)+':alternate:'+String(item.activeVersion??item.version)} tenant={getActiveTenantId()??''} row={{id:String(item.id)}} published disabled={!!busy} onRefresh={refreshVisibleWorkspace}/>}
           {item.status==='draft'&&!attached.length&&canAdmin&&!commercialUnavailable&&<PublishBasicDraft key={String(item.id)+':draft:'+String(item.version)} item={item} disabled={!!busy} onRefresh={refreshVisibleWorkspace}/>}

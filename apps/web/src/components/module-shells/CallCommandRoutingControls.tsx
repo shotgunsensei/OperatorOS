@@ -79,6 +79,27 @@ export function AssignmentEditor({line,profiles,flows,canAdmin,busy,onSave,onRef
   {note&&<p role="status">{note}</p>}
  </div>;
 }
+type ConfigurationLabelView={kind:'line'|'workflow';id:string;name:string;version:number;activeVersion:number|null;affectedLines:{id:string;name:string;version:number}[];digest:string};
+export function ConfigurationLabel({kind,item,disabled,onRefresh}:{kind:'line'|'workflow';item:Row;disabled:boolean;onRefresh?:()=>Promise<unknown>}){
+ const tenant=getActiveTenantId()??'',active=useRef<AbortController|null>(null),[view,setView]=useState<ConfigurationLabelView|null>(null),[name,setName]=useState(''),[confirmed,setConfirmed]=useState(false),[loading,setLoading]=useState(false),[note,setNote]=useState('');
+ useEffect(()=>{const clear=()=>{active.current?.abort();active.current=null;setView(null);setName('');setConfirmed(false);setLoading(false);setNote('');};const hidden=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hidden);
+ return()=>{active.current?.abort();window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hidden);};},[tenant,item.id,item.version,item.name]);
+ const ready=!!view&&confirmed&&name.trim()!==view.name&&name.trim().length>0&&name.trim().length<=(kind==='line'?120:160);
+ async function act(save=false){if(disabled||active.current||!tenant||getActiveTenantId()!==tenant||!navigator.onLine||document.visibilityState!=='visible'||save&&!ready)return;
+  const c=new AbortController();active.current=c;setLoading(true);setConfirmed(false);setNote('');
+  try{const r=await fetch('/api/modules/callcommand-ai/product/ticket-routing/configuration-label/'+kind+'/'+encodeURIComponent(String(item.id)),{method:save?'PATCH':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,...(save?{'Content-Type':'application/json'}:{})},...(save?{body:JSON.stringify({digest:view!.digest,name:name.trim(),confirmed:true})}:{})}),v=await r.json() as ConfigurationLabelView;
+   if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||v.kind!==kind||v.id!==item.id||!Number.isSafeInteger(v.version)||typeof v.name!=='string'||v.name!==(save?name.trim():item.name)||v.version!==Number(item.version)+(save&&kind==='line'?1:0)||v.activeVersion!==(kind==='line'?null:item.activeVersion)||!Array.isArray(v.affectedLines)||v.affectedLines.length>100||v.affectedLines.some(l=>!l||!/^[a-f0-9-]{36}$/i.test(l.id)||typeof l.name!=='string'||!Number.isSafeInteger(l.version))||!/^[a-f0-9]{64}$/.test(v.digest))throw Error('Exact saved label unavailable or changed. Refresh before another request.');
+   if(save){setView(null);setNote('Saved the recognizable label. No assignment, workflow revision or provider settings changed.');await onRefresh?.();}
+   else {setView(v);setName(v.name);}
+  }catch(e){if(!c.signal.aborted){setView(null);setNote(e instanceof Error?e.message:'Saved label unconfirmed.');}}
+  finally{if(active.current===c){active.current=null;setLoading(false);}}
+ }
+ return <details style={{maxWidth:'100%'}}><summary>{kind==='line'?'Rename this business number label':'Rename published workflow label'}</summary><p>Only the OperatorOS display label changes. Existing assignments and history are retained.</p><button style={button} type="button" disabled={disabled||loading} onClick={()=>void act()}>Review current saved label</button>
+ {view&&<div style={{display:'grid',gap:6}}><label>New saved label<input style={field} maxLength={kind==='line'?120:160} value={name} disabled={disabled||loading} onChange={e=>{setName(e.target.value);setConfirmed(false);}}/></label>
+   <p>{view.affectedLines.length?view.affectedLines.map(l=>l.name).join(', '):'No saved number currently uses this workflow.'}</p><label><input type="checkbox" checked={confirmed} disabled={disabled||loading} onChange={e=>setConfirmed(e.target.checked)}/> Save this exact display label only.</label>
+   <button style={button} type="button" disabled={disabled||loading||!ready} onClick={()=>void act(true)}>Save reviewed display label</button></div>}{note&&<p role="status">{note}</p>}</details>;
+}
 export function ArchiveRouteButton({kind,item,canAdmin,busy,bound,onArchive}:{kind:'receptionist'|'workflow';item:Row;canAdmin:boolean;busy:boolean;bound:boolean;onArchive:()=>Promise<unknown>}){
  const [confirm,setConfirm]=useState(false);
  if(!canAdmin)return null;
