@@ -380,6 +380,25 @@ test('HOA insufficient evidence leads to one exact new internal reinspection and
     assert.deepEqual((await call('POST',reviewPath+'/recover',reviewer,reviewRound)).json(),settled[0].json());
     for(const [i,path] of roundPaths.entries()){const result=(await call('GET',path,reviewer)).json();assert.equal(result.current.outcome,reviewedEntries[i].outcome);assert.equal(result.current.evidence.length,1);}
 
+    const unavailablePath='/'+randomUUID();
+    assert.equal((await call('PUT',unavailablePath,manager,body)).statusCode,201);
+    assert.equal((await call('PUT',unavailablePath+'/route',manager,route)).statusCode,200);
+    assert.equal((await call('PUT',unavailablePath+'/evidence/'+randomUUID(),alternate,evidence)).statusCode,201);
+    const unavailableBasis=(await call('GET',unavailablePath,manager)).json().current;
+    const reviewerChange={revision:unavailableBasis.revision,digest:unavailableBasis.digest,oldReviewerId:reviewer.id,newReviewerId:replacement.id,reason:'Original reviewer no longer holds current officer eligibility.',confirmed:true};
+    assert.equal((await call('PUT',unavailablePath+'/replace-unavailable-reviewer',manager,reviewerChange)).statusCode,409);
+    await databasePool.query("UPDATE tenant_users SET role='member' WHERE tenant_id=$1 AND user_id=$2",[tenant,reviewer.id]);
+    assert.equal((await call('GET',unavailablePath,manager)).json().canReplaceReviewer,true);
+    assert.equal((await call('PUT',unavailablePath+'/replace-unavailable-reviewer',manager,{...reviewerChange,newReviewerId:alternate.id})).statusCode,409);
+    assert.equal((await call('PUT',unavailablePath+'/replace-unavailable-reviewer',manager,{...reviewerChange,digest:'0'.repeat(64)})).statusCode,409);
+    const reviewerChanged=await Promise.all([1,2].map(()=>call('PUT',unavailablePath+'/replace-unavailable-reviewer',manager,reviewerChange)));
+    assert.ok(reviewerChanged.every(r=>r.statusCode===200),reviewerChanged.map(r=>r.body).join('\n'));assert.deepEqual(reviewerChanged[0].json(),reviewerChanged[1].json());
+    await databasePool.query("UPDATE tenant_users SET role='admin' WHERE tenant_id=$1 AND user_id=$2",[tenant,reviewer.id]);
+    const replacementReview=(await call('GET',unavailablePath,replacement)).json();assert.equal(replacementReview.canResolve,true);assert.deepEqual(replacementReview.current.evidence,unavailableBasis.evidence);assert.equal(replacementReview.current.investigatorId,alternate.id);
+    assert.equal((await call('GET',unavailablePath,reviewer)).json().current.evidence,undefined);
+    const replacementResolution={revision:replacementReview.current.revision,digest:replacementReview.current.digest,outcome:'insufficient_evidence',reason:'New independent reviewer examined current retained evidence.',internalOnlyConfirmed:true};
+    assert.equal((await call('PUT',unavailablePath+'/resolve',reviewer,replacementResolution)).statusCode,404);
+    assert.equal((await call('PUT',unavailablePath+'/resolve',replacement,replacementResolution)).statusCode,200);
     await databasePool.query("UPDATE module_workflow_items SET status='archived' WHERE tenant_id=$1 AND id=$2",[tenant,unit.id]);
     assert.equal((await call('PUT',command,manager,plan)).statusCode,404);
     const inactive=(await call('GET',active,alternate)).json();
