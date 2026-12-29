@@ -10,6 +10,7 @@ const kind='construction_field_punch_v1';
 const decisionType='construction_punch_review_v1';
 const handoffType='construction_punch_handoff_v1';
 const blockerType='construction_punch_blocker_v1';
+const scheduleType='construction_punch_work_schedule_v1';
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Scope={tenantId:string;projectId:string;actorId:string;manager:boolean};
 type Row=typeof items.$inferSelect;
@@ -247,6 +248,9 @@ async function changePunchLocked(tx:Tx,s:Scope,id:string,c:Action){
       }else{
         Object.assign(data,{acceptance:reviewNote,acceptedBy:s.actorId,acceptedAt:reviewedAt});
       }
+    }
+    if(c.action==='reassign'||c.action==='reopen'||c.action==='return'){
+      for(const key of ['workPlanId','workDueOn','workPriority','workPlanNote','workPlanResponse','workPlanResponseNote','workPlanResponseId'])delete data[key];
     }
     const status=c.action==='reassign'||c.action==='report_blocker'||c.action==='resolve_blocker'?row.status:c.action==='submit'?'ready':c.action==='return'||c.action==='reopen'?'rework':'accepted';
     const [updated]=await tx.update(items).set({status,data,version:row.version+1,updatedAt:new Date()}).where(and(privatePunch(s),
@@ -685,18 +689,18 @@ export async function applyPunchWalkthrough(s:Scope,input:WalkInput,requestId:st
 
 // Cross-job daily desk: same native punch rows, with no unassigned worker visibility.
 type AgendaScope=Omit<Scope,'projectId'>;
-type AgendaRow={id:string;projectId:string;jobTitle:string;title:string;version:number;status:string;location:string;trade:string;assigneeId:string;instructions:string;beforeReference:string;afterReference:string|null;reviewNote:string|null;submittedBy:string|null;openBlockerId:string|null;blockerReason:string|null;blockerReportedBy:string|null};
+type AgendaRow={id:string;projectId:string;jobTitle:string;title:string;version:number;status:string;location:string;trade:string;assigneeId:string;instructions:string;beforeReference:string;afterReference:string|null;reviewNote:string|null;submittedBy:string|null;openBlockerId:string|null;blockerReason:string|null;blockerReportedBy:string|null;workDueOn:string|null;workPriority:string|null;workPlanResponse:string|null};
 export async function listPunchAgenda(s:AgendaScope){
   const result=await db.execute<AgendaRow>(sql`
     SELECT punch.id,job.id AS "projectId",job.title AS "jobTitle",punch.title,punch.version,punch.status,
       punch.data->>'location' AS location,punch.data->>'trade' AS trade,punch.data->>'assigneeId' AS "assigneeId",
       punch.data->>'instructions' AS instructions,punch.data->>'beforeReference' AS "beforeReference",
-      punch.data->>'afterReference' AS "afterReference",punch.data->>'reviewNote' AS "reviewNote",punch.data->>'submittedBy' AS "submittedBy",punch.data->>'openBlockerId' AS "openBlockerId",punch.data->>'blockerReason' AS "blockerReason",punch.data->>'blockerReportedBy' AS "blockerReportedBy"
+      punch.data->>'afterReference' AS "afterReference",punch.data->>'reviewNote' AS "reviewNote",punch.data->>'submittedBy' AS "submittedBy",punch.data->>'openBlockerId' AS "openBlockerId",punch.data->>'blockerReason' AS "blockerReason",punch.data->>'blockerReportedBy' AS "blockerReportedBy",punch.data->>'workDueOn' AS "workDueOn",punch.data->>'workPriority' AS "workPriority",punch.data->>'workPlanResponse' AS "workPlanResponse"
     FROM module_workflow_items punch JOIN module_workflow_items job ON job.id::text=punch.data->>'projectId'
     WHERE punch.tenant_id=${s.tenantId} AND punch.module_slug=${slug} AND punch.item_type=${kind} AND punch.deleted_at IS NULL
       AND job.tenant_id=punch.tenant_id AND job.module_slug=punch.module_slug AND job.item_type='industry_v1:project' AND job.deleted_at IS NULL
       AND punch.status IN ('open','rework','ready') AND (${s.manager} OR punch.data->>'assigneeId'=${s.actorId})
-    ORDER BY CASE WHEN punch.data->>'openBlockerId' IS NOT NULL THEN 0 WHEN punch.status='rework' THEN 1 WHEN punch.status='ready' THEN 2 ELSE 3 END,punch.created_at,punch.id LIMIT 201`);
+    ORDER BY CASE WHEN punch.data->>'openBlockerId' IS NOT NULL THEN 0 WHEN punch.status='rework' THEN 1 WHEN punch.status='ready' THEN 2 ELSE 3 END,CASE WHEN punch.data->>'workPriority'='urgent' THEN 0 ELSE 1 END,nullif(punch.data->>'workDueOn','') NULLS LAST,punch.created_at,punch.id LIMIT 201`);
   const rows=result.rows.slice(0,200).map(({submittedBy,blockerReportedBy,...r})=>({...r,ownAssignment:r.assigneeId===s.actorId,canSubmit:r.assigneeId===s.actorId&&['open','rework'].includes(r.status)&&!r.openBlockerId,
     canResolveBlocker:s.manager&&!!r.openBlockerId&&r.assigneeId!==s.actorId&&blockerReportedBy!==s.actorId,
     canReview:s.manager&&r.status==='ready'&&r.assigneeId!==s.actorId&&submittedBy!==s.actorId}));
@@ -733,3 +737,49 @@ export async function listPunchAgendaProof(s:Scope,id:string,version:number){
     return {id,version,proofs:result.rows.slice(0,100),truncated:result.rows.length>100};
   });
 }
+
+// Internal punch due-date coordination: no official inspection date, external
+// reminder, acceptance or change to recorded before/after evidence.
+type PunchScheduleCommand={requestId:string;expectedVersion:number;expectedPlanId:string|null}&(
+ {action:'plan';dueOn:string;priority:'routine'|'urgent';note:string;confirmedInternal:true}|
+ {action:'respond';decision:'can_meet'|'needs_coordination';note:string;confirmedInternal:true});
+type ScheduleFact={projectId:string;punchId:string;actorId:string;assigneeId:string;command:PunchScheduleCommand;nativeVersion:number};
+const scheduleRows=(s:Scope,id:string)=>and(privateRows(s),eq(items.itemType,scheduleType),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'punchId'=${id}`);
+const validScheduleDay=(v:string)=>/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+async function scheduleContext(tx:Tx,s:Scope,id:string){
+ const access=await resolveTenantModuleAccess(s.actorId,s.tenantId,slug,{requireTenantGrants:true});if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw missing();
+ const [m]=await tx.select({role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(tenantUsers.userId,users.id)).where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,s.actorId),eq(users.status,'active'),eq(users.platformRole,'user'),isNull(users.deletedAt))).limit(1).for('share');if(!m||m.role==='viewer'||s.manager&&!(access.accessLevel==='manager'||['owner','admin'].includes(m.role)))throw missing();
+ await tx.execute(sql`SELECT a.id FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id WHERE a.tenant_id=${s.tenantId} AND a.user_id=${s.actorId} AND m.slug=${slug} FOR SHARE OF a`);
+ const [job]=await tx.select().from(items).where(and(privateRows(s),eq(items.id,s.projectId),eq(items.itemType,'industry_v1:project'))).limit(1);
+ const [row]=await tx.select().from(items).where(and(privatePunch(s),eq(items.id,id))).limit(1);if(!row||!job||!s.manager&&row.data.assigneeId!==s.actorId)throw missing();
+ const events=await tx.select().from(items).where(scheduleRows(s,id)).orderBy(items.createdAt,items.id).limit(81);if(events.length>80)throw blocked('Punch schedule history limit reached.');
+ const history=events.map(r=>{const p=r.data.payload;if(typeof p!=='string'||createHash('sha256').update(p).digest('hex')!==r.data.sha256||r.version!==1)throw blocked('Stored due-date history invalid.');let f:ScheduleFact;try{f=JSON.parse(p);}catch{throw blocked('Stored due-date history invalid.');}
+  if(f?.projectId!==s.projectId||f.punchId!==id||r.createdByUserId!==f.actorId||f.command?.requestId!==r.data.requestId||r.status!==f.command.action||f.nativeVersion!==f.command.expectedVersion+1||f.command.confirmedInternal!==true||f.command.action==='respond'&&f.assigneeId!==f.actorId||f.command.action==='plan'&&!validScheduleDay(f.command.dueOn))throw blocked('Stored due-date history invalid.');return {id:r.id,at:r.createdAt.toISOString(),f};});
+ if(new Set(history.map(e=>e.f.command.requestId)).size!==history.length)throw blocked('Stored due-date requests invalid.');
+ const currentId=row.data.workPlanId??null,plan=currentId===null?undefined:history.find(e=>e.id===currentId),responseId=row.data.workPlanResponseId??null,response=responseId===null?undefined:history.find(e=>e.id===responseId);
+ if(currentId!==null&&(!plan||plan.f.command.action!=='plan'||plan.f.assigneeId!==row.data.assigneeId||plan.f.command.dueOn!==row.data.workDueOn||plan.f.command.priority!==row.data.workPriority||plan.f.command.note!==row.data.workPlanNote)||
+ responseId!==null&&(!response||response.f.command.action!=='respond'||response.f.command.expectedPlanId!==currentId||response.f.assigneeId!==row.data.assigneeId||response.f.command.decision!==row.data.workPlanResponse||response.f.command.note!==row.data.workPlanResponseNote))throw blocked('Current native due-date plan could not be verified.');
+ const open=job.status==='active'&&['open','rework'].includes(row.status);
+ let workerAvailable=false;if(s.manager&&open&&typeof row.data.assigneeId==='string'){
+  const [worker]=await tx.select({role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(tenantUsers.userId,users.id)).where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,row.data.assigneeId),eq(users.status,'active'),eq(users.platformRole,'user'),isNull(users.deletedAt))).limit(1).for('share');
+  if(worker&&worker.role!=='viewer'){await tx.execute(sql`SELECT a.id FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id WHERE a.tenant_id=${s.tenantId} AND a.user_id=${row.data.assigneeId} AND m.slug=${slug} FOR SHARE OF a`);const a=await resolveTenantModuleAccess(row.data.assigneeId,s.tenantId,slug,{requireTenantGrants:true});workerAvailable=a.hasAccess&&!a.viaPlatformRole&&['user','manager'].includes(a.accessLevel);}
+ }
+ const canPlan=s.manager&&open&&workerAvailable,canRespond=!!plan&&open&&row.data.assigneeId===s.actorId&&!response;
+ return {job,row,history,currentId,canPlan,canRespond};
+}
+function scheduleView(s:Scope,id:string,b:Awaited<ReturnType<typeof scheduleContext>>){return {projectId:s.projectId,punchId:id,title:b.row.title,version:b.row.version,status:b.row.status,targetDate:b.job.data.targetDate,planId:b.currentId,dueOn:b.row.data.workDueOn??null,priority:b.row.data.workPriority??null,planNote:b.row.data.workPlanNote??null,response:b.row.data.workPlanResponse??null,responseNote:b.row.data.workPlanResponseNote??null,canPlan:b.canPlan,canRespond:b.canRespond,history:b.history.filter(e=>s.manager||e.f.assigneeId===s.actorId).map(e=>({id:e.id,at:e.at,own:e.f.actorId===s.actorId,nativeVersion:e.f.nativeVersion,command:{...e.f.command,requestId:e.f.actorId===s.actorId?e.f.command.requestId:null}}))};}
+export function readPunchSchedule(s:Scope,id:string){return db.transaction(async tx=>{await lock(tx,s);return scheduleView(s,id,await scheduleContext(tx,s,id));});}
+export function writePunchSchedule(s:Scope,id:string,c:PunchScheduleCommand){return db.transaction(async tx=>{await lock(tx,s);const b=await scheduleContext(tx,s,id),prior=b.history.find(e=>e.f.command.requestId===c.requestId);
+ if(prior){if(prior.f.actorId!==s.actorId||hash(prior.f.command)!==hash(c))throw blocked('Original schedule request differs.');return scheduleView(s,id,b);}
+ if(b.row.version!==c.expectedVersion||c.expectedPlanId!==b.currentId||b.history.length>=80||!(c.action==='plan'?b.canPlan:b.canRespond))throw blocked('Current punch assignment or date plan changed. Reload first.');
+ if(c.action==='plan'){
+  const target=String(b.job.data.targetDate??'');if(!validScheduleDay(c.dueOn)||c.dueOn<new Date().toISOString().slice(0,10)||validScheduleDay(target)&&c.dueOn>target)throw blocked('Choose an actual internal date from today through the recorded project target (if present).');
+  if(b.row.data.workDueOn===c.dueOn&&b.row.data.workPriority===c.priority&&b.row.data.workPlanNote===c.note)throw blocked('No actual scheduling change was entered.');
+ }
+ const fact:ScheduleFact={projectId:s.projectId,punchId:id,actorId:s.actorId,assigneeId:String(b.row.data.assigneeId),command:c,nativeVersion:b.row.version+1},payload=JSON.stringify(fact);
+ const [event]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:scheduleType,title:'Internal punch work date coordination',status:c.action,createdByUserId:s.actorId,data:{projectId:s.projectId,punchId:id,requestId:c.requestId,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning({id:items.id});
+ const data={...b.row.data};if(c.action==='plan'){Object.assign(data,{workPlanId:event.id,workDueOn:c.dueOn,workPriority:c.priority,workPlanNote:c.note});delete data.workPlanResponse;delete data.workPlanResponseNote;delete data.workPlanResponseId;}
+ else Object.assign(data,{workPlanResponseId:event.id,workPlanResponse:c.decision,workPlanResponseNote:c.note});
+ const [saved]=await tx.update(items).set({data,version:b.row.version+1,updatedAt:new Date()}).where(and(privatePunch(s),eq(items.id,id),eq(items.version,b.row.version),eq(items.status,b.row.status))).returning();if(!saved)throw blocked('Native punch work changed.');
+ await audit(tx,s,saved,'schedule_'+c.action);return scheduleView(s,id,await scheduleContext(tx,s,id));
+});}
