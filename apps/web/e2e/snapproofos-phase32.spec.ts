@@ -145,7 +145,8 @@ test.describe('Phase 32 SnapProofOS field product contract',()=>{
     const capture=await showWorkspace(page,'capture');
     await capture.getByLabel('Job',{exact:true}).selectOption(created.job.id);
     await capture.getByText('What to capture for this job',{exact:true}).click();
-    await expect(capture.getByText('Reported fault',{exact:true})).toBeVisible();
+    await expect(capture.getByTestId('snapproof-capture-guide').getByRole('region',{name:'Capture step evidence'}).getByText('Reported fault',{exact:true})).toBeVisible();
+    await expect(capture.getByTestId('snapproof-capture-guide').getByRole('button',{name:'Capture for Reported fault',exact:true})).toBeVisible();
 
     await page.goto(target('/work'));
     const work=await showWorkspace(page,'work');
