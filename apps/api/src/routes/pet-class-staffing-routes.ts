@@ -44,12 +44,7 @@ const conflict=(message:string)=>new CoverageConflict(message);
 
 export function registerPetClassStaffing(app:FastifyInstance,path:string,guards:preHandlerHookHandler[],
     canManage:(request:unknown)=>boolean,lock:(tx:Tx,tenantId:string)=>Promise<void>){
-  const run=async(request:FastifyRequest,input:z.infer<typeof query>|z.infer<typeof command>)=>{
-    const r=request as FastifyRequest&{tenantContext?:{tenantId:string;membershipRole?:string};user?:{id:string}};
-    if(!canManage(request)||!r.tenantContext?.membershipRole||!r.user?.id)return {status:404,body:missing};
-    const {tenantId}=r.tenantContext, actorId=r.user.id;
-    return db.transaction(async tx=>{
-      await lock(tx,tenantId);await verifyCurrentManager(tx,tenantId,actorId);
+  async function runInTransaction(tx:Tx,tenantId:string,actorId:string,input:z.infer<typeof query>|z.infer<typeof command>,preview=false){
       const [cls]=await tx.select({id:rows.id,status:rows.status,data:rows.data,version:rows.version}).from(rows)
         .where(and(petClassScope(tenantId,'industry_v1:group_class'),eq(rows.id,input.classId))).limit(1);
       if(!cls)return {status:404,body:missing};
@@ -130,6 +125,7 @@ export function registerPetClassStaffing(app:FastifyInstance,path:string,guards:
         if(slot.start<=Date.now())throw conflict('A class that has already started cannot gain a new staffing confirmation.');
         // Always leave capacity for a later explicit release.
         if(history.length>=(replacement?38:39))return {status:409,body:stale};
+        if(preview)return {status:200,body:out('replacement_verified',current.id,String(qualification))};
         const recordedAt=new Date().toISOString();
         const [saved]=await tx.insert(rows).values({tenantId,moduleSlug:'pet-service-manager',itemType:petClassStaffingKind,status:'confirmed',
           title:'Internal class trainer staffing',createdByUserId:actorId,data:{classId:input.classId,classVersion:cls.version,
@@ -146,8 +142,81 @@ export function registerPetClassStaffing(app:FastifyInstance,path:string,guards:
         if(!(error instanceof CoverageConflict))throw error;
         return write?{status:409,body:{error:error.message}}:{status:200,body:out('needs_review',current.id,String(qualification))};
       }
+  }
+  const run=async(request:FastifyRequest,input:z.infer<typeof query>|z.infer<typeof command>)=>{
+    const r=request as FastifyRequest&{tenantContext?:{tenantId:string;membershipRole?:string};user?:{id:string}};
+    if(!canManage(request)||!r.tenantContext?.membershipRole||!r.user?.id)return {status:404,body:missing};
+    const {tenantId}=r.tenantContext, actorId=r.user.id;
+    return db.transaction(async tx=>{
+      await lock(tx,tenantId);await verifyCurrentManager(tx,tenantId,actorId);
+      return runInTransaction(tx,tenantId,actorId,input);
     });
   };
+  const replacementBatchPin=z.object({date:day,sourceQualificationId:id,replacementQualificationId:id,replacementQualificationVersion:version,reason:replacementReason}).strict();
+  const selectedClass=z.object({classId:id,classVersion:version,staffingId:id}).strict();
+  const replacementBatchCommand=replacementBatchPin.extend({commandId:id,selection:z.array(selectedClass).min(2).max(12),confirmed:z.literal(true)}).strict();
+  const replacementEntry=selectedClass.extend({replacementStaffingId:id}).strict();
+  const batchReceiptKind='industry_v1:private_class_staffing_day_replacement';
+  const batchStored=replacementBatchPin.extend({commandId:id,entriesJson:z.string().max(5000),recordedAt:z.string().datetime()}).strict();
+  type BatchPin=z.infer<typeof replacementBatchPin>;type BatchCommand=z.infer<typeof replacementBatchCommand>;
+  function managerActor(request:FastifyRequest){const r=request as FastifyRequest&{tenantContext?:{tenantId:string;membershipRole?:string;status?:string;viaPlatformRole?:boolean};user?:{id:string};authTokenFingerprint?:string;authSession?:{sessionType:string;moduleId?:string}};const c=r.tenantContext;
+    if(!canManage(request)||!c||c.status!=='active'||c.viaPlatformRole||!['owner','admin','member'].includes(String(c.membershipRole))||!r.user||!id.safeParse(r.user.id).success||!r.authTokenFingerprint||(r.authSession?.sessionType!=='platform'&&(r.authSession?.sessionType!=='module'||r.authSession.moduleId!=='pet-service-manager')))return null;return {tenantId:c.tenantId,actorId:r.user.id};}
+  async function batchReceipt(tx:Tx,t:string,actor:string,key:string,expected?:BatchCommand){
+    const all=await tx.select().from(rows).where(and(eq(rows.tenantId,t),eq(rows.moduleSlug,'pet-service-manager'),eq(rows.itemType,batchReceiptKind),sql`${rows.data}->>'commandId'=${key}`)).limit(2);
+    if(!all.length)return null;const r=all[0],parsed=batchStored.safeParse(r.data);
+    if(all.length!==1||r.deletedAt||r.status!=='recorded'||r.version!==1||r.createdByUserId!==actor||!parsed.success)throw conflict('Exact actor-bound staffing cohort receipt unavailable.');
+    const {entriesJson,...facts}=parsed.data,entries=z.array(replacementEntry).min(2).max(12).parse(JSON.parse(entriesJson));
+    if(new Set(entries.map(e=>e.classId)).size!==entries.length||new Set(entries.map(e=>e.replacementStaffingId)).size!==entries.length||expected&&(Object.entries(expected).some(([k,v])=>k!=='selection'&&k!=='confirmed'&&facts[k as keyof typeof facts]!==v)||JSON.stringify(entries.map(({classId,classVersion,staffingId})=>({classId,classVersion,staffingId})))!==JSON.stringify(expected.selection)))throw conflict('Exact staffing cohort command changed.');
+    for(const e of entries){
+      const claims=await tx.select().from(rows).where(and(eq(rows.tenantId,t),eq(rows.moduleSlug,'pet-service-manager'),eq(rows.itemType,petClassStaffingKind),inArray(rows.id,[e.staffingId,e.replacementStaffingId]))).limit(3);
+      const first=claims.find(x=>x.id===e.staffingId),next=claims.find(x=>x.id===e.replacementStaffingId);
+      const release=await tx.select().from(rows).where(and(eq(rows.tenantId,t),eq(rows.moduleSlug,'pet-service-manager'),eq(rows.itemType,petClassStaffingReleaseKind),sql`${rows.data}->>'staffingId'=${e.staffingId}`)).limit(2);
+      if(claims.length!==2||claims.some(x=>x.deletedAt||x.status!=='confirmed'||x.version!==1||x.data.classId!==e.classId||x.data.classVersion!==e.classVersion)||!first||!next||first.data.qualificationId!==facts.sourceQualificationId||next.createdByUserId!==actor||next.data.qualificationId!==facts.replacementQualificationId||next.data.qualificationVersion!==facts.replacementQualificationVersion||next.data.replacesStaffingId!==first.id||next.data.replacementReason!==facts.reason||release.length!==1||release[0].deletedAt||release[0].version!==1||release[0].status!=='released'||release[0].createdByUserId!==actor||release[0].data.replacementStaffingId!==next.id||release[0].data.replacementReason!==facts.reason)throw conflict('Original or replacement staffing history no longer verifies.');
+    }
+    return {...facts,receiptId:r.id,entries};
+  }
+  async function inspectReplacementDay(tx:Tx,t:string,actor:string,p:BatchPin){
+    if(p.sourceQualificationId===p.replacementQualificationId)throw conflict('Choose a different trainer qualification.');
+    const matches=await tx.execute<{classId:string;classVersion:number;staffingId:string;title:string;data:Record<string,unknown>}>(sql`
+      select cls.id::text as "classId",cls.version as "classVersion",claim.id::text as "staffingId",cls.title,cls.data
+      from module_workflow_items claim join module_workflow_items cls on cls.tenant_id=claim.tenant_id and cls.module_slug=claim.module_slug and cls.id::text=claim.data->>'classId'
+      where claim.tenant_id=${t} and claim.module_slug='pet-service-manager' and claim.item_type=${petClassStaffingKind} and claim.status='confirmed' and claim.deleted_at is null
+      and claim.data->>'qualificationId'=${p.sourceQualificationId} and cls.item_type='industry_v1:group_class' and cls.status='open' and cls.deleted_at is null and cls.data->>'date'=${p.date}
+      and not exists(select 1 from module_workflow_items rel where rel.tenant_id=claim.tenant_id and rel.module_slug=claim.module_slug and rel.item_type=${petClassStaffingReleaseKind} and rel.status='released' and rel.deleted_at is null and rel.data->>'staffingId'=claim.id::text)
+      order by cls.data->>'startTime',cls.id limit 41`);
+    if(matches.rows.length>40||new Set(matches.rows.map(x=>x.classId)).size!==matches.rows.length)throw conflict('Day staffing evidence is ambiguous or exceeds bounded desk.');
+    const entries:{classId:string;classVersion:number;staffingId:string;title:string;localTime:string;timeZone:string;duration:number;verified:boolean}[]=[];
+    for(const x of matches.rows){
+      const slot=exactStaffingClass(x.data);if(!slot||slot.start<=Date.now())continue;
+      const result=await runInTransaction(tx,t,actor,{action:'replace',classId:x.classId,classVersion:x.classVersion,staffingId:x.staffingId,qualificationId:p.replacementQualificationId,qualificationVersion:p.replacementQualificationVersion,reason:p.reason},true);
+      entries.push({classId:x.classId,classVersion:x.classVersion,staffingId:x.staffingId,title:x.title,localTime:slot.localTime,timeZone:slot.timeZone,duration:slot.duration,verified:result.status===200&&'state' in result.body&&result.body.state==='replacement_verified'});
+    }
+    return entries;
+  }
+  app.post(path+'/replace-day/preview',{preHandler:guards,bodyLimit:4096},async(req,reply)=>{
+    reply.header('Cache-Control','private, no-store');const a=managerActor(req),p=replacementBatchPin.safeParse(req.body);if(!a)return reply.code(404).send(missing);if(!p.success)return reply.code(400).send(stale);
+    try{return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.actorId);return {tenantId:a.tenantId,...p.data,entries:await inspectReplacementDay(tx,a.tenantId,a.actorId,p.data)};});}catch(e){return reply.code(409).send(e instanceof CoverageConflict?{error:e.message}:stale);}
+  });
+  app.post(path+'/replace-day',{preHandler:guards,bodyLimit:8192},async(req,reply)=>{
+    reply.header('Cache-Control','private, no-store');const a=managerActor(req),parsed=replacementBatchCommand.safeParse(req.body);if(!a)return reply.code(404).send(missing);if(!parsed.success)return reply.code(400).send(stale);
+    try{return await db.transaction(async tx=>{
+      await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.actorId);const p=parsed.data,{commandId,selection,confirmed,...pin}=p;void confirmed;
+      const prior=await batchReceipt(tx,a.tenantId,a.actorId,commandId,p);if(prior)return {tenantId:a.tenantId,receipt:prior};
+      if(new Set(selection.map(x=>x.classId)).size!==selection.length||new Set(selection.map(x=>x.staffingId)).size!==selection.length)throw conflict('Choose distinct exact class assignments.');
+      const candidates=await inspectReplacementDay(tx,a.tenantId,a.actorId,pin);
+      if(selection.some(x=>!candidates.some(c=>c.verified&&c.classId===x.classId&&c.classVersion===x.classVersion&&c.staffingId===x.staffingId)))throw conflict('The exact selected class assignments or replacement schedule changed.');
+      const entries:z.infer<typeof replacementEntry>[]=[];
+      for(const x of selection){const result=await runInTransaction(tx,a.tenantId,a.actorId,{...x,action:'replace',qualificationId:p.replacementQualificationId,qualificationVersion:p.replacementQualificationVersion,reason:p.reason});
+        if(result.status!==201||!('staffingId' in result.body)||!id.safeParse(result.body.staffingId).success)throw conflict('Combined replacement conflicts; no assignments were changed.');
+        entries.push({...x,replacementStaffingId:String(result.body.staffingId)});}
+      await tx.insert(rows).values({tenantId:a.tenantId,moduleSlug:'pet-service-manager',itemType:batchReceiptKind,status:'recorded',title:'Private day trainer replacement receipt',createdByUserId:a.actorId,data:batchStored.parse({...pin,commandId,entriesJson:JSON.stringify(entries),recordedAt:new Date().toISOString()})});
+      const receipt=await batchReceipt(tx,a.tenantId,a.actorId,commandId,p);if(!receipt)throw conflict('Exact staffing receipt unavailable.');return {tenantId:a.tenantId,receipt};
+    });}catch(e){return reply.code(409).send(e instanceof CoverageConflict?{error:e.message}:stale);}
+  });
+  app.get(path+'/replace-day/receipt',{preHandler:guards},async(req,reply)=>{
+    reply.header('Cache-Control','private, no-store');const a=managerActor(req),p=z.object({commandId:id}).strict().safeParse(req.query);if(!a)return reply.code(404).send(missing);if(!p.success)return reply.code(400).send(stale);
+    try{return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.actorId);return {tenantId:a.tenantId,receipt:await batchReceipt(tx,a.tenantId,a.actorId,p.data.commandId)};});}catch(e){return reply.code(409).send(e instanceof CoverageConflict?{error:e.message}:stale);}
+  });
   // A trainer sees their own upcoming and in-progress occurrences; no roster or household data.
   async function mine(request:FastifyRequest,input:{date:string}|z.infer<typeof responseCommand>|z.infer<typeof responseBatch>){
     const r=request as FastifyRequest&{tenantContext?:{tenantId:string;membershipRole?:string;status?:string;viaPlatformRole?:boolean};user?:{id:string};authTokenFingerprint?:string;authSession?:{sessionType:string;moduleId?:string}};
