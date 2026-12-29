@@ -362,6 +362,7 @@ try {
       'e2e/consignment-location-correction.spec.ts',
       'e2e/permit-exception-followthrough-mobile.spec.ts',
       'e2e/property-board-completion-cohort-component.spec.ts',
+      'e2e/property-arc-condition-desk.spec.ts',
       'e2e/consignment-receipt-copy.spec.ts',
       'e2e/permit-preinspection-planning-work-mobile.spec.ts',
       'e2e/consignment-receiving-location.spec.ts',
