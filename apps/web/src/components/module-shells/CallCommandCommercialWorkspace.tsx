@@ -1061,7 +1061,7 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
 
           <div style={{ borderTop: '1px solid rgba(94,234,212,.14)', marginTop: 18, paddingTop: 18 }}>
             <Heading icon={<ArrowRight/>} title="Put this call to work" subtitle="Choose the ticket destination. Every native or external action requires explicit review before anything is created or sent."/>
-            <TicketRouteChoice key={callId} callId={callId} canWrite={handoffReady} summary={String(call.summary??'')} onChoice={choose}/>
+            <TicketRouteChoice key={callId} callId={callId} canWrite={handoffReady} canAdmin={canAdmin} summary={String(call.summary??'')} onChoice={choose}/>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,310px),1fr))', gap: 12 }}>
               {(choice==='all'||choice==='lead')&&<OutcomeWorkflowAction
                 workflowKey="callcommand.analysis_to_tradeflowkit"
