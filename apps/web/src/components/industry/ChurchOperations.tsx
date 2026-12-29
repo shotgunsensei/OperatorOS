@@ -7,6 +7,7 @@ import ChurchGivingCountCheck from './ChurchGivingCountCheck';
 import ChurchPrivateCare from './ChurchPrivateCare';
 import { ChurchGivingLedgerEntry } from './ChurchGivingLedger';
 import ChurchRosterDuplicateReview from './ChurchRosterDuplicateReview';
+import ChurchRosterTeamChange from './ChurchRosterTeamChange';
 import ChurchCoverageReview from './ChurchCoverageReview';
 
 import { useEffect,useMemo,useState, type FormEvent } from 'react';
@@ -300,6 +301,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         {canWrite&&canManage&&<ChurchQualificationRenewal key={tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error} reload={reload}/>}
         {canWrite&&canManage&&<ChurchVolunteerQualifications records={records} disabled={disabled||!!error} create={create} update={update} run={handle}/>}
         {canWrite&&canManage&&<ChurchRosterDuplicateReview key={tenantId+':roster-duplicates'} tenantId={tenantId} roster={volunteers} disabled={disabled||!!error}/>}
+        {canWrite&&canManage&&<ChurchRosterTeamChange key={tenantId+':roster-team-change'} tenantId={tenantId} roster={volunteers} disabled={disabled||!!error} onChanged={reload}/>}
         <ChurchRosterImport key={tenantId+':roster-import'} tenantId={tenantId} canManage={canWrite && canManage}
           disabled={disabled || !!error} onComplete={reload}/>
         {volunteers.length === 0 ? <p>No volunteers added yet.</p> : <ul>
