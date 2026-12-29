@@ -420,6 +420,28 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
           ...(r.requester_id===actor.userId&&r.state==='withdrawn'&&events.rows.some(e=>e.to_state==='closed')?{canDownloadRecallReceipt:true as const}:{})};
       });
     },
+    boardPreparationPacket(actor:PropertyActor,entries:{requestId:string;expectedVersion:number;documentDigest:string;closedEventId:string}[]){
+      return managed(actor,async db=>{
+        if(entries.length<2||entries.length>5||new Set(entries.map(e=>e.requestId)).size!==entries.length)throw conflict();
+        const records=[];
+        const documents=new Set<string>();
+        // Lock each selected request in a stable order so a recall cannot interleave with packet assembly.
+        for(const e of [...entries].sort((a,b)=>a.requestId.localeCompare(b.requestId))){
+          const r=await getReq(db,actor.tenantId,e.requestId);
+          if(!r||r.requester_id!==actor.userId)throw missing();
+          if(r.state!=='closed'||r.version!==e.expectedVersion||r.requested_digest!==e.documentDigest||
+             !r.officer_id||r.officer_id===actor.userId||documents.has(r.document_id))throw conflict();
+          const {original}=await verifiedRequestSource(db,actor.tenantId,r);
+          const closed=await retainedClosed(db,actor.tenantId,r,r.version);
+          if(closed.event_id!==e.closedEventId)throw conflict();
+          documents.add(r.document_id);
+          records.push({requestId:r.request_id,requestVersion:r.version,documentId:r.document_id,
+            documentRevision:original.revision,documentDigest:r.requested_digest,closedEventId:closed.event_id,closedAt:closed.occurred_at.toISOString()});
+        }
+        const packetDigest=createHash('sha256').update(JSON.stringify(['hoa-internal-board-preparation-v1',actor.tenantId,actor.userId,records])).digest('hex');
+        return {schemaVersion:1,state:'internal-board-preparation-index' as const,packetDigest,records};
+      });
+    },
     preparationReceipt(actor:PropertyActor,id:string,expectedVersion:number){
       return managed(actor,async db=>{
         const r=await getReq(db,actor.tenantId,id);
