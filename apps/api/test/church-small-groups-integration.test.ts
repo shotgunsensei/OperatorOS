@@ -214,6 +214,25 @@ test('Assigned adult small-group leader can close attendance and correct only th
     assert.ok(finalRoll.history.some((r:any)=>r.id===oldMark.id));
     assert.ok(finalRoll.history.some((r:any)=>r.memberId===cMember.id&&r.state==='absent'));
     assert.ok(!finalRoll.history.some((r:any)=>r.memberId===dMember.id));
+    assert.deepEqual(finalRoll.lateObservationEligibleIds,[dMember.id]);
+    const late={groupId:primary.id,meetingId:duplicate.id,meetingVersion:finalRoll.meeting.version,requestId:randomUUID(),action:'late-mark',memberId:dMember.id,state:'present',reason:'observed-outcome-omitted',confirmed:true};
+    check(await api(b,'/record',late),404);
+    check(await api(a,'/record',{...late,memberId:aMember.id}),409);
+    check(await api(a,'/record',{...late,meetingVersion:duplicate.version}),409);
+    // An adult enrolled only after close cannot receive retrospective attendance.
+    const newAdult=check(await post('volunteer','Synthetic later enrollee',{team:'Fixture',roleNotes:''}),201);
+    const newMember=check(await enroll(primary.id,newAdult.id),201);
+    check(await api(a,'/record',{...late,memberId:newMember.id,requestId:randomUUID()}),409);
+    const lateRace=await Promise.all([api(a,'/record',late),api(a,'/record',{...late,requestId:randomUUID()})]);
+    assert.deepEqual(lateRace.map(r=>r.statusCode).sort(),[200,409]);
+    const final=check(await api(a,rollPath),200);
+    assert.equal(final.meeting.status,'closed');assert.deepEqual(final.lateObservationEligibleIds,[]);
+    const observation=final.history.find((r:any)=>r.memberId===dMember.id);
+    assert.equal(observation.state,'present');assert.equal(observation.lateObservation,true);
+    assert.equal(observation.previousId,null);assert.equal(observation.reason,'observed-outcome-omitted');
+    assert.deepEqual(check(await api(a,'/close-roll-call',roll),200),close); // immutable original totals.
+    check(await patch(newMember,'removed'),200);
+
     check(await patch(cMember,'removed'),200);
     check(await patch(dMember,'removed'),200);
     check(await patch(aMember,'removed'),200);
