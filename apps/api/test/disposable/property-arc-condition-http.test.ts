@@ -69,7 +69,7 @@ test('ARC condition follow-through preserves exact approved unit and immutable r
       authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
       'x-tenant-id':tenantId,
     });
-    const call=(method:'GET'|'PUT',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
+    const call=(method:'GET'|'PUT'|'POST',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
       api.inject({method,url:base+path,payload,headers:signed(user,tenantId)});
     const restricted=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/private-cases/portal-only/'+vendor.id,headers:signed(manager),payload:{}});
     assert.equal(restricted.statusCode,200,restricted.body);
@@ -140,7 +140,21 @@ test('ARC condition follow-through preserves exact approved unit and immutable r
     assert.equal((await inspect(randomUUID(),alternate,evidence)).statusCode,409);
     const next=(await call('GET',path,alternate)).json();
     assert.equal(next.condition.nextDue,day(9));
-    const final={...evidence,expectedCount:1,snapshotDigest:next.condition.digest,outcome:'satisfied_internally',nextDue:null,
+    const dateRevisionPath=path+'/reinspection-date/'+randomUUID();
+    const dateCommand={expectedCount:1,attemptId:firstCheck.json().id,attemptHash:firstCheck.json().receiptHash,snapshotDigest:next.condition.digest,
+      oldDueOn:day(9),newDueOn:day(12),reason:'Verified separate internal officer scheduling constraint.',internalOnlyConfirmed:true};
+    assert.equal((await call('GET',path,manager)).json().canReschedule,true);
+    assert.equal((await call('PUT',dateRevisionPath,alternate,dateCommand)).statusCode,404);
+    assert.equal((await call('PUT',dateRevisionPath,manager,{...dateCommand,snapshotDigest:'f'.repeat(64)})).statusCode,409);
+    assert.equal((await call('POST',dateRevisionPath+'/recover',manager,dateCommand)).statusCode,409);
+    const datePair=await Promise.all([1,2].map(()=>call('PUT',dateRevisionPath,manager,dateCommand)));
+    assert.deepEqual(datePair.map(r=>r.statusCode).sort(),[200,201],datePair.map(r=>r.body).join(' '));
+    assert.deepEqual(datePair[0].json(),datePair[1].json());
+    const updatedDue=(await call('GET',path,alternate)).json();
+    assert.equal(updatedDue.condition.nextDue,day(12));assert.deepEqual(updatedDue.attempts[0],firstCheck.json());
+    assert.equal(updatedDue.dateRevisionHistory,undefined);
+    assert.equal((await inspect(randomUUID(),alternate,{...evidence,expectedCount:1,snapshotDigest:next.condition.digest,outcome:'satisfied_internally',nextDue:null})).statusCode,409);
+    const final={...evidence,expectedCount:1,snapshotDigest:updatedDue.condition.digest,outcome:'satisfied_internally',nextDue:null,
       referenceCode:'SYNTHETIC-FINDING-2',finding:'Fictional internal reinspection complete.'};
     const checkedTwice=await Promise.all([1,2].map(()=>inspect(randomUUID(),alternate,final)));
     assert.deepEqual(checkedTwice.map(r=>r.statusCode).sort(),[201,409],checkedTwice.map(r=>r.body).join('\n'));
@@ -148,6 +162,12 @@ test('ARC condition follow-through preserves exact approved unit and immutable r
     assert.equal(archive.condition.state,'satisfied');
     assert.equal(archive.canInspect,false);
     assert.deepEqual(archive.attempts[1],firstCheck.json());
+    assert.equal(archive.attempts[0].scheduledDue,day(12));
+    assert.equal(archive.dateRevisionHistory.length,1);assert.equal(archive.dateRevisionHistory[0].oldDueOn,day(9));
+    assert.equal(archive.canReschedule,undefined);
+    assert.deepEqual((await call('POST',dateRevisionPath+'/recover',manager,dateCommand)).json(),datePair[0].json());
+    assert.equal((await call('PUT',path+'/reinspection-date/'+randomUUID(),manager,dateCommand)).statusCode,409);
+
     assert.deepEqual((await call('GET','',alternate)).json().dueQueue.map((row:{id:string})=>row.id),[dueToday]);
     const planPath='/plans/'+randomUUID();
     const conditions=[{title:'Fictional railing inspection',directive:'Review the independent railing condition.',inspectorId:alternate.id,dueOn:day(2)},
