@@ -88,6 +88,17 @@ export function registerConsignmentCashShift(app:FastifyInstance,lock:(tx:Tx,ten
     },{isolationLevel:'repeatable read',accessMode:'read only'});
     return result;
   });
+  // The cashier can locate older seals without knowing an opaque shift ID.
+  // Only own closed metadata is enumerated; the exact sealed-close reader
+  // still recomputes all retained cash evidence before any handoff.
+  app.get(path+'/history',{preHandler:guards},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');const actor=actorFor(request),q=request.query as Record<string,unknown>;
+    if(!q||Object.keys(q).sort().join(',')!=='from,through'||!validDay(q.from)||!validDay(q.through)||q.from>q.through||q.through>day(new Date())||Date.parse(q.through)-Date.parse(q.from)>30*86400000)return reply.code(400).send({error:'Choose a completed or current UTC drawer history interval of up to 31 days.'});
+    const from=q.from,through=q.through;
+    const rows=await db.select({id:items.id,data:items.data,version:items.version}).from(items).where(and(...owned(actor),eq(items.itemType,closeType),eq(items.status,'closed'),sql`${items.data}->>'shiftOn' >= ${from} AND ${items.data}->>'shiftOn' <= ${through}`)).orderBy(desc(sql`${items.data}->>'shiftOn'`),desc(items.createdAt),desc(items.id)).limit(101);
+    const bounded=rows.slice(0,100),reviewable=bounded.filter(r=>r.version===1&&isId(r.id)&&isId(r.data.shiftId)&&validDay(r.data.shiftOn)&&validDay(r.data.closedOn)&&r.data.closedOn>=r.data.shiftOn);
+    return {from,through,rows:reviewable.map(r=>({closeId:r.id,shiftId:r.data.shiftId,shiftOn:r.data.shiftOn,closedOn:r.data.closedOn})),truncated:rows.length>100,unverifiedCount:bounded.length-reviewable.length};
+  });
   app.post(path+'/open',{preHandler:guards,bodyLimit:2048},async(request,reply)=>{
     reply.header('Cache-Control','no-store');
     const input=parseConsignmentCashOpen(request.body);
