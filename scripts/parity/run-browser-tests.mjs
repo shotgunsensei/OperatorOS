@@ -434,6 +434,7 @@ try {
       'e2e/snapproof-share-controls-component.spec.ts',
       'e2e/pulsedesk-supply-followthrough.spec.ts',
       'e2e/brandforge-task-workday-component.spec.ts',
+      'e2e/brandforge-template-workbench-component.spec.ts',
       'e2e/torqueshed-diagnostic-closeout-component.spec.ts',
       'e2e/studyforge-recall-desk-component.spec.ts',
       'e2e/pulsedesk-knowledge-desk.spec.ts',
