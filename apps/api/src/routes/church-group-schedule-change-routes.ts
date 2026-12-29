@@ -349,8 +349,13 @@ export function registerChurchGroupScheduleChangeRoutes(app:FastifyInstance,hasM
      if(!confirmed||new Set(dates).size!==dates.length)throw stale();
      const basis=JSON.stringify({...plan,dates:[...dates].sort()});
      const known=await tx.select().from(items).where(and(...churchScope(actor.tenantId,seriesKind),eq(items.createdByUserId,actor.userId),eq(field('requestId'),requestId))).limit(2);
-     if(known.length){if(known.length!==1||known[0].data.membershipId!==memberId||known[0].data.basis!==basis)throw stale();
-       return {requestId,groupId:input.groupId,meetings:known[0].data.meetings};}
+     if(known.length){if(known.length!==1||known[0].data.membershipId!==memberId||known[0].data.basis!==basis||known[0].data.groupId!==input.groupId)throw stale();
+       let stored:unknown=known[0].data.meetings;
+       try{if(typeof known[0].data.meetingsJson==='string')stored=JSON.parse(known[0].data.meetingsJson);}catch{throw stale();}
+       const parsed=z.array(z.object({id,version,date:day,time:clock}).strict()).min(2).max(12).safeParse(stored);
+       if(!parsed.success||new Set(parsed.data.map(m=>m.id)).size!==parsed.data.length||
+         JSON.stringify(parsed.data.map(m=>m.date))!==JSON.stringify([...dates].sort())||parsed.data.some(m=>m.time!==input.time))throw stale();
+       return {requestId,groupId:input.groupId,meetings:parsed.data};}
      const review=await seriesView(tx,actor,plan);
      if(dates.some(date=>!review.occurrences.some(o=>o.date===date&&!o.issue)))throw new Refusal(409,'A selected meeting occurrence is no longer available. Review the dates again.');
      const meetings=[];
@@ -361,7 +366,7 @@ export function registerChurchGroupScheduleChangeRoutes(app:FastifyInstance,hasM
        meetings.push({...meeting,date,time:input.time});
      }
      await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,createdByUserId:actor.userId,
-       itemType:'industry_v1:'+seriesKind,title:'Private group meeting series',status:'recorded',data:{requestId,membershipId:memberId,basis,meetings,groupId:input.groupId}});
+       itemType:'industry_v1:'+seriesKind,title:'Private group meeting series',status:'recorded',data:{requestId,membershipId:memberId,basis,meetingsJson:JSON.stringify(meetings),groupId:input.groupId}});
      return {requestId,groupId:input.groupId,meetings};
    });}catch(e){return fail(reply,e);}
  });
