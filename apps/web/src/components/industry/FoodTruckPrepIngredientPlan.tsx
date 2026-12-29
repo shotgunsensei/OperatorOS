@@ -30,10 +30,12 @@ function validPlan(result:FoodPrepIngredientPlan,station:string,menu:string,line
   return (result.status==='balance_unknown')===result.ingredients.some(i=>i.onHand===null);
 }
 
-export default function FoodTruckPrepIngredientPlan({tenant,station,disabled,onAvailabilityReview,onCountReview}:{tenant:string;station:string;disabled:boolean;onAvailabilityReview?:(handoff:FoodPrepAvailabilityHandoff)=>void;onCountReview?:(ingredient:FoodPrepIngredientPlan['ingredients'][number])=>void}){
+export default function FoodTruckPrepIngredientPlan({tenant,station,disabled,onAvailabilityReview,onCountReview}:{tenant:string;station:string;disabled:boolean;onAvailabilityReview?:(handoff:FoodPrepAvailabilityHandoff)=>void;onCountReview?:(ingredients:FoodPrepIngredientPlan['ingredients'])=>void}){
   const [menu,setMenu]=useState<FoodRegisterMenu|null>(null),[pick,setPick]=useState(''),[amount,setAmount]=useState('');
   const [lines,setLines]=useState<FoodPrepPlanLine[]>([]),[result,setResult]=useState<FoodPrepIngredientPlan|null>(null);
   const [chosen,setChosen]=useState<string[]>([]),[noOptions,setNoOptions]=useState(false);
+  const [countSelection,setCountSelection]=useState<string[]>([]);
+  useEffect(()=>setCountSelection([]),[result]);
   const [busy,setBusy]=useState(false),[problem,setProblem]=useState('');
   const request=useRef<AbortController|null>(null),locked=useRef(false);
   useEffect(()=>()=>{request.current?.abort();request.current=null;},[tenant,station]);
@@ -102,8 +104,20 @@ export default function FoodTruckPrepIngredientPlan({tenant,station,disabled,onA
         {result.ingredients.map(item=><article key={item.ingredientId} style={panel}>
           <strong>{item.name}</strong><span>Need {item.required} {item.unit}</span><span>Recorded balance {item.onHand===null?'unknown':item.onHand+' '+item.unit}</span>
           {item.shortage===null?<span>Shortage unknown · physical count needed</span>:item.shortage>0?<strong>Recorded shortfall {item.shortage} {item.unit}</strong>:<span>No shortfall on recorded balance</span>}
-          {onCountReview&&<button type="button" style={button} disabled={disabled||busy} onClick={()=>{if(getActiveTenantId()===tenant)onCountReview(item);}}>Physically recount {item.name}</button>}
+          {onCountReview&&<button type="button" style={button} disabled={disabled||busy} onClick={()=>{if(getActiveTenantId()===tenant)onCountReview([item]);}}>Physically recount {item.name}</button>}
+          {onCountReview&&<label><input type="checkbox" checked={countSelection.includes(item.ingredientId)}
+            disabled={disabled||busy||(!countSelection.includes(item.ingredientId)&&countSelection.length>=12)}
+            onChange={e=>{const checked=e.target.checked;setCountSelection(old=>checked?[...old,item.ingredientId]:old.filter(id=>id!==item.ingredientId));}}/> Include {item.name} in physical recount run</label>}
         </article>)}
+        {onCountReview&&<div style={panel}>
+          <strong>{countSelection.length}/12 ingredients selected for physical recount</strong>
+          <button type="button" style={button} disabled={disabled||busy||!result.ingredients.some(i=>i.shortage===null||i.shortage>0)||result.ingredients.filter(i=>i.shortage===null||i.shortage>0).length>12}
+            onClick={()=>setCountSelection(result.ingredients.filter(i=>i.shortage===null||i.shortage>0).map(i=>i.ingredientId))}>Select ingredients with recorded shortfall or unknown count</button>
+          {result.ingredients.filter(i=>i.shortage===null||i.shortage>0).length>12&&<p>More than 12 need attention. Select the ingredients you can physically measure in this run.</p>}
+          <button type="button" style={primary} disabled={disabled||busy||countSelection.length<2||countSelection.length>12}
+            onClick={()=>{if(getActiveTenantId()!==tenant)return;const exact=countSelection.flatMap(id=>result.ingredients.filter(i=>i.ingredientId===id));if(exact.length===countSelection.length)onCountReview(exact);}}>Review selected physical recount run</button>
+          <button type="button" style={button} disabled={disabled||busy||!countSelection.length} onClick={()=>setCountSelection([])}>Clear recount selection</button>
+        </div>}
       </>}
     </section>}
     {candidates&&onAvailabilityReview&&<section aria-label="Prep shortfall service decision" style={panel}>
