@@ -471,8 +471,31 @@ test('signed REFER dials only the preauthorized tenant target and no-answer reco
    VALUES(${owner.currentTenantId},${owner.id},'callcommand-ticket-routing-private','ticket_route_v1','recorded','Preferred reviewed ticket route',
     ${JSON.stringify({flowId,flowVersion:1,destination:'techdeck',email:null,endpointId:null,endpointVersion:null})}::jsonb)`);
   const review=await app.inject({method:'GET',url:callerPath,headers});assert.equal(review.statusCode,200,review.body);
-  const view=review.json();assert.equal(view.nativeRoute.destination,'techdeck');
-  const handoff={action:'route-native',taskId:callerTask.id,expectedUpdatedAt:reclaimed.json().tasks[0].updatedAt,expectedSourceVersion:view.sourceVersion,destination:'techdeck',routeDigest:view.nativeRoute.digest,confirmed:true,operationsOnlyApproved:false};
+  assert.equal(review.json().nativeRoute.matchedIdentity,null);
+  // Persist an isolated synthetic successful Security Confirmation result
+  // matching the signed inbound call. No keypad code or digest is exposed to
+  // the ticket workflow; the association's exact current revision must match.
+  const ccIdentityLane='callcommand-security-confirmation-private';
+  const identity=(await db.execute(sql`INSERT INTO module_workflow_items(tenant_id,created_by_user_id,module_slug,item_type,status,title,data)
+   VALUES (${owner.currentTenantId},${owner.id},${ccIdentityLane},'security_confirmation_association_v1','active','Caller association',
+   ${JSON.stringify({name:'Synthetic matched caller',company:'Synthetic business',email:'matched@example.invalid',codeDigest:'synthetic-private-code-fingerprint'})}::jsonb) RETURNING id,version`)).rows[0];
+  const channel=(await db.execute(sql`SELECT channel_id FROM callcommand_calls WHERE tenant_id=${owner.currentTenantId} AND id=${call.id}`)).rows[0];
+  const session=(await db.execute(sql`INSERT INTO module_workflow_items(tenant_id,created_by_user_id,module_slug,item_type,status,title,data)
+   VALUES (${owner.currentTenantId},${owner.id},${ccIdentityLane},'security_confirmation_session_v1','recorded','Security Confirmation result',
+   ${JSON.stringify({callId:call.id,channelId:channel.channel_id,providerSid:sid,flowId,flowVersion:1,attempt:1,outcome:'code_matched',associationId:identity.id,associationVersion:identity.version})}::jsonb) RETURNING id`)).rows[0];
+  const currentIdentityReview=await app.inject({method:'GET',url:callerPath,headers});assert.equal(currentIdentityReview.statusCode,200,currentIdentityReview.body);
+  const originalIdentity=currentIdentityReview.json().nativeRoute.matchedIdentity;assert.equal(originalIdentity.email,'matched@example.invalid');assert.doesNotMatch(JSON.stringify(originalIdentity),/synthetic-private-code-fingerprint|providerSid/);
+  // Rotation after review must prevent copying the old contact.
+  await db.execute(sql`UPDATE module_workflow_items SET version=version+1 WHERE tenant_id=${owner.currentTenantId} AND id=${identity.id}`);
+  const identityStale=await action({action:'route-native',taskId:callerTask.id,expectedUpdatedAt:reclaimed.json().tasks[0].updatedAt,expectedSourceVersion:currentIdentityReview.json().sourceVersion,destination:'techdeck',routeDigest:currentIdentityReview.json().nativeRoute.digest,matchedIdentityDigest:originalIdentity.digest,confirmed:true,operationsOnlyApproved:false});
+  assert.equal(identityStale.statusCode,409,identityStale.body);assert.equal((await db.execute(sql`SELECT count(*)::int n FROM techdeck_tickets WHERE tenant_id=${owner.currentTenantId}`)).rows[0].n,0);
+  assert.equal((await app.inject({method:'GET',url:callerPath,headers})).json().nativeRoute.matchedIdentity,null);
+  // Model a new current exact signed result as fixture evidence, not a
+  // reversal of the directory rotation or a live identity operation.
+  await db.execute(sql`UPDATE module_workflow_items SET data=jsonb_set(data,'{associationVersion}',to_jsonb(${Number(identity.version)+1}::int)),version=version+1 WHERE tenant_id=${owner.currentTenantId} AND id=${session.id}`);
+  const view=(await app.inject({method:'GET',url:callerPath,headers})).json();assert.equal(view.nativeRoute.destination,'techdeck');
+  assert.equal(view.nativeRoute.matchedIdentity.name,'Synthetic matched caller');assert.notEqual(view.nativeRoute.matchedIdentity.digest,originalIdentity.digest);
+  const handoff={action:'route-native',taskId:callerTask.id,expectedUpdatedAt:reclaimed.json().tasks[0].updatedAt,expectedSourceVersion:view.sourceVersion,destination:'techdeck',routeDigest:view.nativeRoute.digest,matchedIdentityDigest:view.nativeRoute.matchedIdentity.digest,confirmed:true,operationsOnlyApproved:false};
   const wrong=await action({...handoff,destination:'pulsedesk'});assert.equal(wrong.statusCode,409,wrong.body);
   const old=await action({...handoff,routeDigest:'a'.repeat(64)});assert.equal(old.statusCode,409,old.body);
   const raced=await Promise.all([action(handoff),action(handoff)]);assert.deepEqual(raced.map(r=>r.statusCode).sort(),[200,409]);
@@ -481,7 +504,7 @@ test('signed REFER dials only the preauthorized tenant target and no-answer reco
   assert.equal(result.nativeReceipt.destination,'techdeck');assert.match(result.nativeReceipt.path,/^\/modules\/techdeck\/tickets\/[a-f0-9-]{36}$/);
   const ticketId=result.nativeReceipt.path.split('/').at(-1);
   const ticket=(await db.execute(sql`SELECT title,description FROM techdeck_tickets WHERE tenant_id=${owner.currentTenantId} AND id=${ticketId}`)).rows[0];
-  assert.equal(ticket.title,'Caller requested human follow-up');assert.match(String(ticket.description),/No caller identity/);
+  assert.equal(ticket.title,'Caller requested human follow-up');assert.match(String(ticket.description),/Code matched|code matched/);assert.match(String(ticket.description),/Synthetic business/);assert.match(String(ticket.description),/matched@example\.invalid/);assert.doesNotMatch(String(ticket.description),/synthetic-private-code-fingerprint/);
   assert.equal((await db.execute(sql`SELECT count(*)::int AS n FROM techdeck_tickets WHERE tenant_id=${owner.currentTenantId}`)).rows[0].n,1);
   const reopened=await app.inject({method:'GET',url:callerPath,headers});assert.deepEqual(reopened.json().tasks[0].nativeReceipt,result.nativeReceipt);
   assert.equal(result.nativeReceipt.currentStatus,'open');assert.equal(result.nativeReceipt.reviewDigest,null);

@@ -1,6 +1,7 @@
 import type {FastifyInstance,FastifyReply} from 'fastify';
 import {createHash} from 'node:crypto';
 import {resolveTenantModuleAccess} from '../lib/tenant-entitlements.js';
+import {securityIdentityForCall,securityIdentityText} from '../lib/callcommand-security-confirmation-service.js';
 import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
 import {z} from 'zod';
 import {db} from '../db.js';
@@ -151,6 +152,29 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
  type NativeDestination=z.infer<typeof nativeDestination>;
  const nativeAccess=async(a:Actor,destination:NativeDestination)=>{const cache=a.nativeAccessCache??(a.nativeAccessCache=new Map());if(cache.has(destination))return cache.get(destination)===true;const access=await resolveTenantModuleAccess(a.userId,a.tenantId,destination,{requireTenantGrants:true});const allowed=access.hasAccess&&!access.viaPlatformRole&&(access.accessLevel==='manager'||access.accessLevel==='user'&&a.tenantManager===true);cache.set(destination,allowed);return allowed;};
  const nativeKind={techdeck:{table:'techdeck_tickets',removed:'deleted_at',path:'tickets'},pulsedesk:{table:'pulsedesk_requests',removed:'archived_at',path:'tickets'},tradeflowkit:{table:'tradeflowkit_leads',removed:'deleted_at',path:'leads'}} as const;
+ // A current code match can optionally accompany the actual signed caller
+ // request. The original match revision and active association are both
+ // locked for the reviewed copy; never rely on a caller-supplied identity.
+ async function matchedRoutingIdentity(tx:Tx,a:Actor,callId:string,routeDigest:string,write=false){
+  const matches=await tx.execute(sql`SELECT s.id AS session_id,s.version AS session_version,d.id AS association_id,d.version AS association_version
+    FROM module_workflow_items s JOIN callcommand_calls c ON c.tenant_id=s.tenant_id AND c.id=${callId}
+      AND c.direction='inbound' AND c.provider='twilio' AND c.provider_call_sid=s.data->>'providerSid' AND c.channel_id=s.data->>'channelId'
+    JOIN module_workflow_items d ON d.tenant_id=s.tenant_id AND d.module_slug='callcommand-security-confirmation-private'
+      AND d.item_type='security_confirmation_association_v1' AND d.id=s.data->>'associationId' AND d.version::text=s.data->>'associationVersion'
+      AND d.status='active' AND d.deleted_at IS NULL
+    WHERE s.tenant_id=${a.tenantId} AND s.module_slug='callcommand-security-confirmation-private' AND s.item_type='security_confirmation_session_v1'
+      AND s.deleted_at IS NULL AND s.data->>'callId'=${callId} AND s.data->>'outcome'='code_matched'
+      AND EXISTS(SELECT 1 FROM callcommand_tasks task JOIN callcommand_action_runs run ON run.tenant_id=task.tenant_id AND run.call_id=task.call_id AND run.id=task.action_run_id
+        WHERE task.tenant_id=c.tenant_id AND task.call_id=c.id AND task.status='in_progress' AND task.assigned_user_id=${a.userId}
+          AND run.provider='operatoros' AND run.action_type='task' AND run.status='completed' AND run.reservation_status='completed'
+          AND run.safe_result->>'callerRequestedFollowup'='true' AND run.idempotency_key LIKE task.call_id::text||':%:caller-requested-transfer-fallback:v1')
+    LIMIT 2 ${write?sql`FOR SHARE OF s,d`:sql``}`);
+  if(matches.rows.length!==1)return null;
+  const identity=await securityIdentityForCall(tx,a.tenantId,callId);
+  if(identity?.outcome!=='code_matched'||typeof identity.name!=='string'||typeof identity.company!=='string'||typeof identity.email!=='string')return null;
+  const facts={name:identity.name,company:identity.company,email:identity.email};
+  return {...facts,digest:createHash('sha256').update(JSON.stringify([a.tenantId,a.userId,callId,routeDigest,matches.rows[0],facts])).digest('hex')};
+ }
  async function nativeRoute(tx:Tx,a:Actor,callId:string){
   const r=await tx.execute(sql`SELECT ch.id AS line_id,ch.version AS line_version,f.id AS flow_id,f.active_version AS flow_version,i.id AS route_id,i.version AS route_version,i.data->>'destination' AS destination
    FROM callcommand_calls c JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
@@ -162,7 +186,8 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
    AND ch.product_mode='general' AND ch.routing_mode<>'msp' LIMIT 2 FOR SHARE OF ch,f,i`);
   if(r.rows.length!==1)return null;const row=r.rows[0],dest=nativeDestination.safeParse(row.destination);
   if(!dest.success||!await nativeAccess(a,dest.data))return null;
-  return {destination:dest.data,digest:createHash('sha256').update(JSON.stringify([a.tenantId,callId,row.line_id,row.line_version,row.flow_id,row.flow_version,row.route_id,row.route_version,dest.data])).digest('hex')};
+  const routeDigest=createHash('sha256').update(JSON.stringify([a.tenantId,callId,row.line_id,row.line_version,row.flow_id,row.flow_version,row.route_id,row.route_version,dest.data])).digest('hex');
+  return {destination:dest.data,digest:routeDigest,matchedIdentity:await matchedRoutingIdentity(tx,a,callId,routeDigest)};
  }
  const nativeStatuses:Record<NativeDestination,readonly string[]>={techdeck:['open','in_progress','waiting_on_client','resolved','closed'],
   pulsedesk:['new','triage','assigned','waiting_department','waiting_vendor','in_progress','escalated','resolved','closed'],
@@ -191,7 +216,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
   z.object({action:z.literal('claim'),taskId:id,expectedUpdatedAt:sourceVersion,confirmed:z.literal(true)}).strict(),
   z.object({action:z.literal('release'),taskId:id,expectedUpdatedAt:sourceVersion,confirmed:z.literal(true)}).strict(),
   z.object({action:z.literal('complete'),taskId:id,expectedUpdatedAt:sourceVersion,outcome:z.enum(['no-further-action','operator-reported-handled']),confirmed:z.literal(true)}).strict(),
-  z.object({action:z.literal('route-native'),taskId:id,expectedUpdatedAt:sourceVersion,expectedSourceVersion:sourceVersion,destination:nativeDestination,routeDigest:z.string().regex(/^[a-f0-9]{64}$/),confirmed:z.literal(true),operationsOnlyApproved:z.boolean()}).strict(),
+  z.object({action:z.literal('route-native'),taskId:id,expectedUpdatedAt:sourceVersion,expectedSourceVersion:sourceVersion,destination:nativeDestination,routeDigest:z.string().regex(/^[a-f0-9]{64}$/),confirmed:z.literal(true),operationsOnlyApproved:z.boolean(),matchedIdentityDigest:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict(),
   z.object({action:z.literal('review-native'),taskId:id,expectedUpdatedAt:sourceVersion,reviewDigest:z.string().regex(/^[a-f0-9]{64}$/),confirmed:z.literal(true)}).strict()
  ]);
  async function callerTasks(tx:Tx,a:Actor,callId:string){
@@ -294,12 +319,15 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
        AND l.relationship IN ('call_generated_ticket','call_generated_lead','call_generated_job') LIMIT 1`);
     if(prior.rows.length)throw new Refusal(409,'An original native call handoff already exists. Open it instead of creating duplicate work.');
     const title='Caller requested human follow-up';
-    const description='Recorded caller requested human follow-up after an unsuccessful transfer. No caller identity, requested issue, AI summary, or completed contact is asserted. Original CallCommand call: '+callId;
+    const matched=input.matchedIdentityDigest?await matchedRoutingIdentity(tx,a,callId,route.digest,true):null;
+    if(input.matchedIdentityDigest&&matched?.digest!==input.matchedIdentityDigest)throw new Refusal(409,'The current matched caller association changed. Reload and review before including identity.');
+    const identityNote=matched?securityIdentityText({outcome:'code_matched',name:matched.name,company:matched.company,email:matched.email}):'No caller identity is asserted.';
+    const description='Recorded caller requested human follow-up after an unsuccessful transfer. No requested issue, AI summary, or completed contact is asserted. Original CallCommand call: '+callId+'\n\n'+identityNote;
     const destination=input.destination;
     let recordId:string;
     if(destination==='tradeflowkit'){
-     const inserted=await tx.execute(sql`INSERT INTO tradeflowkit_leads(tenant_id,created_by_user_id,source,status,name,service_type,description,urgency,source_id)
-      VALUES(${a.tenantId},${a.userId},'phone','new','Unverified inbound caller','Human follow-up',${description},'normal',${'caller-request:'+callId}) RETURNING id`);
+     const inserted=await tx.execute(sql`INSERT INTO tradeflowkit_leads(tenant_id,created_by_user_id,source,status,name,email,service_type,description,urgency,source_id)
+      VALUES(${a.tenantId},${a.userId},'phone','new',${matched?.name??'Unverified inbound caller'},${matched?.email??null},'Human follow-up',${description},'normal',${'caller-request:'+callId}) RETURNING id`);
      recordId=String(inserted.rows[0]?.id);
     }else if(destination==='techdeck'){
      const seq=await tx.execute(sql`INSERT INTO techdeck_ticket_sequences(tenant_id,last_number) VALUES(${a.tenantId},1)
@@ -315,9 +343,9 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
      recordId=String(inserted.rows[0]?.id);
     }
     if(!id.safeParse(recordId).success)throw stale();
-    await tx.execute(sql`UPDATE callcommand_action_runs SET safe_result=safe_result||${JSON.stringify({callerReviewOutcome:'native-request-created',callerNativeDestination:destination,callerNativeRecordId:recordId,callerNativeRouteDigest:route.digest,operationsOnlyApproved:destination==='pulsedesk'})}::jsonb,updated_at=NOW()
+    await tx.execute(sql`UPDATE callcommand_action_runs SET safe_result=safe_result||${JSON.stringify({callerReviewOutcome:'native-request-created',callerNativeDestination:destination,callerNativeRecordId:recordId,callerNativeRouteDigest:route.digest,operationsOnlyApproved:destination==='pulsedesk',matchedRoutingIdentityIncluded:!!matched})}::jsonb,updated_at=NOW()
       WHERE tenant_id=${a.tenantId} AND id=${String(row.run_id)}`);
-    await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'callcommand.caller_request.native_handoff',entityType:destination==='tradeflowkit'?'tradeflowkit_lead':destination==='pulsedesk'?'pulsedesk_request':'techdeck_ticket',entityId:recordId,metadata:{moduleSlug:slug,callId,taskId:input.taskId}});
+    await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'callcommand.caller_request.native_handoff',entityType:destination==='tradeflowkit'?'tradeflowkit_lead':destination==='pulsedesk'?'pulsedesk_request':'techdeck_ticket',entityId:recordId,metadata:{moduleSlug:slug,callId,taskId:input.taskId,matchedRoutingIdentityIncluded:!!matched}});
    }
    const saved=(await tx.execute(sql`UPDATE callcommand_tasks SET status=${next},assigned_user_id=${input.action==='release'?null:a.userId},updated_at=NOW()
       WHERE tenant_id=${a.tenantId} AND id=${input.taskId} AND status=${expected} RETURNING id`)).rows[0];
