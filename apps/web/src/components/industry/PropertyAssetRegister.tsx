@@ -5,6 +5,7 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import type {useIndustryRecords,IndustryRecord,IndustryData} from './useIndustryRecords';
 import PropertyAssetIntake from './PropertyAssetIntake';
 import PropertyAssetInspection from './PropertyAssetInspection';
+import PropertyAssetReplacement from './PropertyAssetReplacement';
 import {confirmsNewMaintenanceOrder} from './property-maintenance-exact';
 
 type Ops=ReturnType<typeof useIndustryRecords>;
@@ -124,6 +125,7 @@ export default function PropertyAssetRegister({tenantId,ops,canEdit,onOpenOrder}
         <button type="submit" style={buttonStyles.primary} disabled={!allowed||!units.length}>Save asset</button>
       </form>
     </div>
+    <PropertyAssetReplacement tenantId={tenantId} asset={asset} unit={units.find(row=>row.id===asset?.data.unitId)} openWork={openLinked.length>0} allowed={allowed&&!ops.working&&!ops.refreshRequired} onChanged={ops.reload} onOpen={setSelected}/>
     {asset&&<section aria-label="Registered asset details" key={asset.id+':'+asset.version} style={card}>
       <h3 style={wrap}>{asset.title} · {String(asset.data.assetTag)}</h3>
       <div style={wrap}>{location(asset.data.unitId)} · {String(asset.data.locationDetail)}</div>
