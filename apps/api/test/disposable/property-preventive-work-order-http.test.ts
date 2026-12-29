@@ -11,7 +11,7 @@ import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSch
 
 import {applyPropertyPreventiveExceptionsSchema,verifyPropertyPreventiveExceptionsSchema} from '../../src/lib/industry/property-preventive-exceptions.js';
 import {registerPropertyPreventiveExceptionRoutes} from '../../src/routes/property-preventive-exception-routes.js';
-import {applyPropertyPreventiveWorkOrderSchema} from '../../src/lib/industry/property-preventive-work-order.js';
+import {applyPropertyPreventiveWorkOrderSchema,propertyPreventiveWorkOrderService} from '../../src/lib/industry/property-preventive-work-order.js';
 import {mountPropertyPreventiveWorkOrderIfEnabled} from '../../src/routes/property-preventive-work-order-routes.js';
 const slug='hoa-property-management';
 const base='/v1/modules/'+slug+'/preventive-maintenance';
@@ -74,7 +74,7 @@ test('signed preventive action creates one ordinary internal work order with exa
     const {registerIndustryOperationsRoutes}=await import('../../src/routes/industry-operations-routes.js');
     await registerIndustryOperationsRoutes(app);
     assert.equal(await mountPropertyPreventiveWorkOrderIfEnabled(app,{}),'disabled');
-    assert.equal(await mountPropertyPreventiveWorkOrderIfEnabled(app,{OPERATOROS_HOA_PREVENTIVE_WORK_ORDER_ENABLED:'1'}),'registered');
+    assert.equal(await mountPropertyPreventiveWorkOrderIfEnabled(app,{OPERATOROS_HOA_PREVENTIVE_WORK_ORDER_ENABLED:'1',OPERATOROS_HOA_PREVENTIVE_AUTO_ORDER_ENABLED:'1'}),'registered');
     await app.ready();
     const api=app;
     const signed=(user:FixtureUser,tenantId=tenant)=>({
@@ -349,6 +349,194 @@ test('signed preventive action creates one ordinary internal work order with exa
     assert.equal(retiredCorrection.workState,'work-order-unavailable');
     assert.equal((await correction('PUT',manager,corrective)).statusCode,409);
     await databasePool.query('UPDATE module_workflow_items SET deleted_at=NULL WHERE tenant_id=$1 AND id=$2',[tenant,unit.id]);
+    const physicalPlan=randomUUID(),physicalDue=days(-2);
+    const [physicalAsset]=await db.insert(moduleWorkflowItems).values({
+      tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:property_asset',title:'Synthetic registered gate',status:'active',
+      data:{unitId:unit.id,assetTag:'PHYSICAL-GATE',locationKind:'unit',locationDetail:'Gate',category:'other',manufacturer:null,model:null,serialNumber:null,installedOn:null,condition:'good',conditionNote:null,retiredReason:null,sourceConfirmed:true}
+    }).returning();
+    const boundRoot='/v1/modules/'+slug+'/preventive-work-orders',atomicPlan=randomUUID();
+    const setupCall=(method:'GET'|'PUT'|'POST',path:string,who:FixtureUser,payload?:Record<string,unknown>)=>api.inject({method,url:boundRoot+path,headers:signed(who),payload});
+    const options=await setupCall('GET','/bound-plan-options?unitId='+unit.id,manager);
+    assert.equal(options.statusCode,200,options.body);assert.ok(options.json().assets.some((a:any)=>a.id===physicalAsset.id&&a.version===physicalAsset.version));
+    const setup={unitId:unit.id,assetId:physicalAsset.id,assetVersion:physicalAsset.version,assetLabel:'Independent gate scope',checkScope:'Inspect the synthetic gate hinge manually.',intervalDays:7,firstDue:days(0),confirmed:true};
+    assert.equal((await setupCall('PUT','/bound-plans/'+atomicPlan,vendor,setup)).statusCode,403);
+    assert.equal((await setupCall('PUT','/bound-plans/'+atomicPlan,manager,{...setup,assetVersion:physicalAsset.version+1})).statusCode,409);
+    const absentSetup=await databasePool.query('SELECT 1 FROM hoa_preventive_plans WHERE tenant_id=$1 AND plan_id=$2',[tenant,atomicPlan]);assert.equal(absentSetup.rows.length,0);
+    const atomic=await Promise.all([1,2].map(()=>setupCall('PUT','/bound-plans/'+atomicPlan,manager,setup)));
+    assert.deepEqual(atomic.map(r=>r.statusCode).sort(),[200,201],atomic.map(r=>r.body).join(' '));assert.deepEqual(atomic[0].json(),atomic[1].json());
+    const atomicBinding=(await setupCall('GET','/'+atomicPlan+'/asset-binding',manager)).json().binding;
+    assert.equal(atomicBinding.assetId,physicalAsset.id);assert.equal(atomicBinding.planDigest,atomic[0].json().bindingDigest);
+    assert.equal((await setupCall('PUT','/bound-plans/'+randomUUID(),manager,setup)).statusCode,409);
+    assert.equal((await setupCall('PUT','/bound-plans/'+atomicPlan,reviewer,setup)).statusCode,409);
+    assert.equal((await setupCall('PUT','/bound-plans/'+atomicPlan,manager,{...setup,checkScope:'Changed inspection scope.'})).statusCode,409);
+    assert.equal((await databasePool.query('SELECT 1 FROM hoa_preventive_work_order_receipts WHERE tenant_id=$1 AND plan_id=$2',[tenant,atomicPlan])).rows.length,0);
+    assert.equal((await setupCall('GET','/'+atomicPlan+'/cadence-successor',manager)).statusCode,409);
+    const cadencePlanId=randomUUID(),cadenceSetup={...setup,assetLabel:'Existing planned hinge inspection',checkScope:'Inspect hinge mount and lubricant condition.',intervalDays:21,firstDue:days(10)};
+    assert.equal((await setupCall('PUT','/bound-plans/'+cadencePlanId,manager,cadenceSetup)).statusCode,201);
+    const cadencePath='/'+cadencePlanId+'/cadence-successor';
+    assert.equal((await setupCall('GET',cadencePath,vendor)).statusCode,403);
+    const cadencePreview=await setupCall('GET',cadencePath,manager);assert.equal(cadencePreview.statusCode,200,cadencePreview.body);
+    assert.equal(cadencePreview.json().candidate.nextDue,cadenceSetup.firstDue);
+    const cadenceCommand={newPlanId:randomUUID(),sourceDigest:cadencePreview.json().sourceDigest,assetVersion:physicalAsset.version,
+      assetLabel:'Revised scheduled hinge inspection',checkScope:'Inspect all hinge mounts and verified lubricant condition.',intervalDays:14,
+      reason:'Verified physical equipment now requires closer inspection cadence.',confirmed:true};
+    assert.equal((await setupCall('PUT',cadencePath,manager,{...cadenceCommand,sourceDigest:'e'.repeat(64)})).statusCode,409);
+    assert.equal((await setupCall('PUT',cadencePath,manager,{...cadenceCommand,checkScope:cadenceSetup.checkScope,intervalDays:cadenceSetup.intervalDays})).statusCode,409);
+    const cadencePair=await Promise.all([1,2].map(()=>setupCall('PUT',cadencePath,manager,cadenceCommand)));
+    assert.deepEqual(cadencePair.map(r=>r.statusCode).sort(),[200,201],cadencePair.map(r=>r.body).join(' '));
+    const cadenceReceipt=cadencePair[0].json().receipt;assert.deepEqual(cadenceReceipt,cadencePair[1].json().receipt);
+    assert.equal(cadenceReceipt.firstDue,cadenceSetup.firstDue);assert.equal(cadenceReceipt.assetId,physicalAsset.id);
+    const cadenceRead=await api.inject({method:'POST',url:boundRoot+cadencePath+'/recover',headers:signed(manager),payload:cadenceCommand});
+    assert.equal(cadenceRead.statusCode,200,cadenceRead.body);assert.deepEqual(cadenceRead.json().receipt,cadenceReceipt);
+    const oldCadenceOccurrence=await setupCall('GET','/'+cadencePlanId+'/occurrences/'+cadenceSetup.firstDue,manager);
+    assert.equal(oldCadenceOccurrence.json().canCreate,false);assert.equal(oldCadenceOccurrence.json().status,'occurrence-changed');
+    assert.equal((await call('PUT','/'+cadencePlanId+'/completions/'+cadenceSetup.firstDue,manager,{observation:'Cannot complete a superseded scheduled occurrence.'})).statusCode,409);
+    const cadenceRows=(await call('GET','',manager)).json().plans;
+    assert.equal(cadenceRows.find((p:any)=>p.id===cadencePlanId).superseded,true);
+    assert.equal(cadenceRows.find((p:any)=>p.id===cadenceCommand.newPlanId).nextDue,cadenceSetup.firstDue);
+    const cadenceNewBinding=(await setupCall('GET','/'+cadenceCommand.newPlanId+'/asset-binding',manager)).json().binding;
+    assert.equal(cadenceNewBinding.assetId,physicalAsset.id);assert.equal(cadenceNewBinding.planDigest,cadenceReceipt.bindingDigest);
+    assert.equal((await setupCall('GET','/'+cadencePlanId+'/auto-order',reviewer)).json().canAuthorize,false);
+
+    assert.equal((await call('PUT','/'+physicalPlan,manager,{...seed,assetLabel:'Registered gate',firstDue:physicalDue,intervalDays:1})).statusCode,201);
+    const binder='/v1/modules/'+slug+'/preventive-work-orders/'+physicalPlan+'/asset-binding';
+    const bind=(method:'GET'|'PUT',who:FixtureUser,payload?:Record<string,unknown>,target=tenant)=>api.inject({method,url:binder,headers:signed(who,target),payload});
+    const candidates=await bind('GET',manager);assert.equal(candidates.statusCode,200,candidates.body);
+    assert.ok(candidates.json().assets.some((a:{id:string})=>a.id===physicalAsset.id));
+    const binding={assetId:physicalAsset.id,assetVersion:physicalAsset.version,planDigest:candidates.json().planDigest,confirmed:true};
+    assert.equal((await bind('PUT',manager,{...binding,assetVersion:physicalAsset.version+1})).statusCode,409);
+    assert.equal((await bind('PUT',vendor,binding)).statusCode,403);
+    assert.equal((await bind('GET',outsider,undefined,outsider.currentTenantId)).statusCode,404);
+    const boundAsset=await bind('PUT',manager,binding);assert.equal(boundAsset.statusCode,201,boundAsset.body);
+    assert.deepEqual((await bind('GET',manager)).json().binding,boundAsset.json());
+    assert.equal((await bind('PUT',manager,binding)).statusCode,200);
+    const linked=(method:'GET'|'PUT',day:string,payload?:Record<string,unknown>)=>api.inject({method,url:'/v1/modules/'+slug+'/preventive-work-orders/'+physicalPlan+'/occurrences/'+day,headers:signed(manager),payload});
+    const exact=(await linked('GET',physicalDue)).json();
+    await databasePool.query('UPDATE module_workflow_items SET version=version+1 WHERE tenant_id=$1 AND id=$2',[tenant,physicalAsset.id]);
+    assert.equal((await linked('PUT',physicalDue,{sourceDigest:exact.sourceDigest,internalOrderConfirmed:true})).statusCode,409);
+    const current=(await linked('GET',physicalDue)).json();
+    const exactCommand={sourceDigest:current.sourceDigest,internalOrderConfirmed:true};
+    const paired=await Promise.all([linked('PUT',physicalDue,exactCommand),linked('PUT',physicalDue,exactCommand)]);
+    assert.deepEqual(paired.map(r=>r.statusCode).sort(),[200,201],paired.map(r=>r.body).join(' '));
+    const native=(await databasePool.query('SELECT data FROM module_workflow_items WHERE tenant_id=$1 AND id=$2',[tenant,paired[0].json().workOrderId])).rows[0].data;
+    assert.equal(native.assetId,physicalAsset.id);assert.equal(native.assetVersion,physicalAsset.version+1);
+    assert.equal((await call('PUT','/'+physicalPlan+'/completions/'+physicalDue,manager,{observation:'Performed synthetic registered gate inspection.'})).statusCode,201);
+    const subsequent=(await linked('GET',days(-1))).json();assert.equal(subsequent.canCreate,true);
+    const autoPath='/v1/modules/'+slug+'/preventive-work-orders/'+physicalPlan+'/auto-order';
+    const auto=(method:'GET'|'PUT',who:FixtureUser,payload?:Record<string,unknown>)=>api.inject({method,url:autoPath,headers:signed(who),payload});
+    const automatic=propertyPreventiveWorkOrderService(databasePool);
+    assert.equal((await automatic.runAutomaticCycle()).created,0);
+    const settings=await auto('GET',reviewer);assert.equal(settings.statusCode,200,settings.body);
+    const configure={expectedVersion:0,planDigest:settings.json().planDigest,assetVersion:settings.json().assetVersion,confirmed:true,enabled:true};
+    assert.equal((await auto('PUT',manager,configure)).statusCode,403);
+    assert.equal((await auto('PUT',vendor,configure)).statusCode,403);
+    const enabled=await auto('PUT',reviewer,configure);assert.equal(enabled.statusCode,200,enabled.body);
+    assert.equal(enabled.json().enabled,true);
+    assert.equal((await auto('PUT',reviewer,configure)).statusCode,409);
+    const cycles=await Promise.all([automatic.runAutomaticCycle(),automatic.runAutomaticCycle()]);
+    assert.equal(cycles.reduce((sum,cycle)=>sum+cycle.created,0),1);
+    const autoReceipt=(await linked('GET',days(-1))).json().receipt;assert.ok(autoReceipt);
+    const nativeAuto=(await databasePool.query('SELECT data,created_by_user_id FROM module_workflow_items WHERE tenant_id=$1 AND id=$2',[tenant,autoReceipt.workOrderId])).rows[0];
+    assert.equal(nativeAuto.data.assetId,physicalAsset.id);assert.equal(nativeAuto.data.assignee,null);assert.equal(nativeAuto.created_by_user_id,reviewer.id);
+    assert.equal((await call('PUT','/'+physicalPlan+'/completions/'+days(-1),manager,{observation:'Performed the subsequent synthetic inspection.'})).statusCode,201);
+    await databasePool.query('UPDATE module_workflow_items SET version=version+1 WHERE tenant_id=$1 AND id=$2',[tenant,physicalAsset.id]);
+    assert.equal((await automatic.runAutomaticCycle()).created,0);
+    const renewed=(await auto('GET',reviewer)).json(),renew={...configure,expectedVersion:renewed.config.version,planDigest:renewed.planDigest,assetVersion:renewed.assetVersion};
+    assert.equal((await auto('PUT',reviewer,renew)).statusCode,200);
+    await databasePool.query("UPDATE tenant_user_module_access SET access_level='viewer' WHERE tenant_id=$1 AND user_id=$2 AND module_id=$3",[tenant,reviewer.id,module.id]);
+    assert.equal((await automatic.runAutomaticCycle()).created,0);
+    await databasePool.query("UPDATE tenant_user_module_access SET access_level='user' WHERE tenant_id=$1 AND user_id=$2 AND module_id=$3",[tenant,reviewer.id,module.id]);
+    const currentAuto=(await auto('GET',reviewer)).json(),disable={...renew,expectedVersion:currentAuto.config.version,planDigest:currentAuto.planDigest,enabled:false};
+    assert.equal((await auto('PUT',reviewer,disable)).statusCode,200);
+    assert.equal((await automatic.runAutomaticCycle()).created,0);
+    await databasePool.query("UPDATE module_workflow_items SET status='retired' WHERE tenant_id=$1 AND id=$2",[tenant,physicalAsset.id]);
+    assert.equal((await linked('GET',days(0))).json().status,'asset-unavailable');
+    assert.equal((await linked('PUT',days(0),{sourceDigest:subsequent.sourceDigest,internalOrderConfirmed:true})).statusCode,409);
+    assert.equal((await linked('GET',physicalDue)).json().receipt.workOrderId,paired[0].json().workOrderId);
+    {
+    // A physically replaced asset gets a separate explicitly reviewed schedule;
+    // the original overdue cadence is neither completed nor rebound.
+    const [priorAsset]=await db.insert(moduleWorkflowItems).values({tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:property_asset',title:'Synthetic prior fan',status:'active',
+      data:{unitId:unit.id,assetTag:'PRIOR-FAN',locationKind:'unit',locationDetail:'Fan',category:'other',manufacturer:null,model:null,serialNumber:null,installedOn:null,condition:'good',conditionNote:null,retiredReason:null,sourceConfirmed:true}}).returning();
+    const priorPlan=randomUUID(),priorDue=days(-1);assert.equal((await call('PUT','/'+priorPlan,manager,{...seed,assetLabel:'Prior fan',firstDue:priorDue,intervalDays:7})).statusCode,201);
+    const basePath='/v1/modules/'+slug+'/preventive-work-orders/'+priorPlan;
+    const scopedCall=(method:'GET'|'PUT'|'POST',path:string,who:FixtureUser,payload?:Record<string,unknown>)=>api.inject({method,url:basePath+path,headers:signed(who),payload});
+    const pBind=(await scopedCall('GET','/asset-binding',reviewer)).json();
+    assert.equal((await scopedCall('PUT','/asset-binding',reviewer,{assetId:priorAsset.id,assetVersion:priorAsset.version,planDigest:pBind.planDigest,confirmed:true})).statusCode,201);
+    assert.equal((await scopedCall('GET','/replacement-plan',reviewer)).statusCode,409);
+    const physicalReplacementResponse=await api.inject({method:'POST',url:'/v1/modules/'+slug+'/industry-operations/asset-intake/replacement',headers:signed(reviewer),payload:{requestId:randomUUID(),unitId:unit.id,unitVersion:unit.version,oldAssetId:priorAsset.id,oldVersion:priorAsset.version,reason:'Verified original fan was physically replaced.',replacementConfirmed:true,replacement:{title:'Synthetic replacement fan',assetTag:'NEW-FAN',manufacturer:null,model:null,serialNumber:null,installedOn:null,condition:'good',conditionNote:'Physically verified equipment.'}}});
+    assert.equal(physicalReplacementResponse.statusCode,201,physicalReplacementResponse.body);
+    const review=await scopedCall('GET','/replacement-plan',reviewer);assert.equal(review.statusCode,200,review.body);
+    const candidate=review.json().replacement;assert.equal(candidate.id,physicalReplacementResponse.json().receipt.newAssetId);assert.equal(candidate.oldNextDue,priorDue);
+    const cmd={newPlanId:randomUUID(),sourceDigest:review.json().sourceDigest,replacementAssetId:candidate.id,replacementAssetVersion:candidate.version,assetLabel:'Replacement fan',firstDue:days(0),confirmed:true};
+    assert.equal((await scopedCall('PUT','/replacement-plan',vendor,cmd)).statusCode,403);
+    assert.equal((await scopedCall('PUT','/replacement-plan',reviewer,{...cmd,replacementAssetVersion:candidate.version+1})).statusCode,409);
+    assert.equal((await scopedCall('POST','/replacement-plan/recover',reviewer,cmd)).statusCode,409);
+    const createdPair=await Promise.all([scopedCall('PUT','/replacement-plan',reviewer,cmd),scopedCall('PUT','/replacement-plan',reviewer,cmd)]);
+    assert.deepEqual(createdPair.map(r=>r.statusCode).sort(),[200,201],createdPair.map(r=>r.body).join(' '));assert.deepEqual(createdPair[0].json().receipt,createdPair[1].json().receipt);
+    assert.equal((await scopedCall('POST','/replacement-plan/recover',reviewer,cmd)).json().receipt.newPlanId,cmd.newPlanId);
+    assert.equal((await scopedCall('PUT','/replacement-plan',reviewer,{...cmd,newPlanId:randomUUID()})).statusCode,409);
+    const nativeQueue=(await call('GET','',manager)).json().plans;
+    assert.equal(nativeQueue.find((p:any)=>p.id===priorPlan).nextDue,priorDue);assert.equal(nativeQueue.find((p:any)=>p.id===priorPlan).superseded,true);
+    assert.equal(nativeQueue.find((p:any)=>p.id===cmd.newPlanId).nextDue,days(0));
+    assert.equal((await call('PUT','/'+priorPlan+'/completions/'+priorDue,manager,{observation:'This must not complete retired equipment.'})).statusCode,409);
+    const newBase='/v1/modules/'+slug+'/preventive-work-orders/'+cmd.newPlanId;
+    const replacementOccurrenceDue=await api.inject({method:'GET',url:newBase+'/occurrences/'+days(0),headers:signed(reviewer)});assert.equal(replacementOccurrenceDue.statusCode,200,replacementOccurrenceDue.body);assert.equal(replacementOccurrenceDue.json().canCreate,true);
+    const newOrder=await api.inject({method:'PUT',url:newBase+'/occurrences/'+days(0),headers:signed(reviewer),payload:{sourceDigest:replacementOccurrenceDue.json().sourceDigest,internalOrderConfirmed:true}});assert.equal(newOrder.statusCode,201,newOrder.body);
+    const actualNew=(await databasePool.query('SELECT data FROM module_workflow_items WHERE tenant_id=$1 AND id=$2',[tenant,newOrder.json().workOrderId])).rows[0].data;assert.equal(actualNew.assetId,candidate.id);assert.equal(actualNew.assetVersion,candidate.version);
+    }
+    {
+    const [retiringAsset]=await db.insert(moduleWorkflowItems).values({tenantId:tenant,createdByUserId:reviewer.id,moduleSlug:slug,itemType:'industry_v1:property_asset',title:'Decommissioned synthetic alarm',status:'active',data:{unitId:unit.id,assetTag:'DECOMMISSIONED-ALARM',locationKind:'unit',locationDetail:'Fixture alarm',category:'other',manufacturer:null,model:null,serialNumber:null,installedOn:null,condition:'good',conditionNote:null,retiredReason:null,sourceConfirmed:true}}).returning();
+    const retiringPlan=randomUUID(),retiringDue=days(-1);assert.equal((await call('PUT','/'+retiringPlan,manager,{...seed,assetLabel:'Standalone alarm',firstDue:retiringDue,intervalDays:7})).statusCode,201);
+    const retiringBase='/v1/modules/'+slug+'/preventive-work-orders/'+retiringPlan;
+    const retiringCall=(method:'GET'|'PUT'|'POST',path:string,who:FixtureUser,payload?:Record<string,unknown>)=>api.inject({method,url:retiringBase+path,headers:signed(who),payload});
+    const retiringBinding=(await retiringCall('GET','/asset-binding',reviewer)).json();
+    assert.equal((await retiringCall('PUT','/asset-binding',reviewer,{assetId:retiringAsset.id,assetVersion:retiringAsset.version,planDigest:retiringBinding.planDigest,confirmed:true})).statusCode,201);
+    assert.equal((await retiringCall('GET','/retirement',reviewer)).statusCode,409);
+    const assetRetirement=await api.inject({method:'PATCH',url:'/v1/modules/'+slug+'/industry-operations/'+retiringAsset.id,headers:signed(reviewer),payload:{expectedVersion:retiringAsset.version,status:'retired',data:{retiredReason:'Verified fixture alarm permanently decommissioned.'}}});assert.equal(assetRetirement.statusCode,200,assetRetirement.body);
+    const retirementReviewResponse=await retiringCall('GET','/retirement',reviewer);assert.equal(retirementReviewResponse.statusCode,200,retirementReviewResponse.body);
+    const retirementCommand={sourceDigest:retirementReviewResponse.json().sourceDigest,assetVersion:assetRetirement.json().version,reason:'Inspection no longer applies to the retired fixture.',confirmed:true};
+    assert.equal((await retiringCall('PUT','/retirement',vendor,retirementCommand)).statusCode,403);
+    assert.equal((await retiringCall('PUT','/retirement',reviewer,{...retirementCommand,assetVersion:retirementCommand.assetVersion+1})).statusCode,409);
+    const retiredPair=await Promise.all([1,2].map(()=>retiringCall('PUT','/retirement',reviewer,retirementCommand)));assert.deepEqual(retiredPair.map(r=>r.statusCode).sort(),[200,201],retiredPair.map(r=>r.body).join('\n'));assert.deepEqual(retiredPair[0].json().receipt,retiredPair[1].json().receipt);
+    assert.deepEqual((await retiringCall('POST','/retirement/recover',reviewer,retirementCommand)).json().receipt,retiredPair[0].json().receipt);
+    const retiredSchedule=(await call('GET','',manager)).json().plans.find((r:any)=>r.id===retiringPlan);assert.equal(retiredSchedule.retired,true);assert.equal(retiredSchedule.timing,'blocked');assert.equal(retiredSchedule.nextDue,retiringDue);
+    assert.equal((await call('PUT','/'+retiringPlan+'/completions/'+retiringDue,manager,{observation:'Retired schedule cannot be completed.'})).statusCode,409);
+    assert.equal((await retiringCall('GET','/occurrences/'+retiringDue,reviewer)).json().canCreate,false);
+    const equipmentBatch=await db.insert(moduleWorkflowItems).values(['A','B'].map(label=>({tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:property_asset',title:'Synthetic batch equipment '+label,status:'active',data:{unitId:unit.id,assetTag:'BOUND-BATCH-'+label,locationKind:'unit',locationDetail:'Synthetic current equipment location',category:'other',manufacturer:null,model:null,serialNumber:null,installedOn:null,condition:'good',conditionNote:null,retiredReason:null,sourceConfirmed:true}}))).returning();
+    const boundBatchPath='/bound-plan-batches/'+randomUUID(),boundBatch={unitId:unit.id,checkScope:'Inspect the verified batch equipment hardware for observed condition.',intervalDays:14,firstDue:days(0),confirmed:true,
+      assets:equipmentBatch.map(a=>({planId:randomUUID(),assetId:a.id,assetVersion:a.version,assetLabel:a.title}))};
+    assert.equal((await setupCall('PUT',boundBatchPath,vendor,boundBatch)).statusCode,403);
+    assert.equal((await setupCall('POST',boundBatchPath+'/recover',manager,boundBatch)).statusCode,409);
+    assert.equal((await setupCall('PUT',boundBatchPath,manager,{...boundBatch,assets:[boundBatch.assets[0],{...boundBatch.assets[1],assetVersion:boundBatch.assets[1].assetVersion+1}]})).statusCode,409);
+    assert.equal((await databasePool.query('SELECT 1 FROM hoa_preventive_plans WHERE tenant_id=$1 AND plan_id=ANY($2::uuid[])',[tenant,boundBatch.assets.map(a=>a.planId)])).rowCount,0);
+    const boundBatchRace=await Promise.all([setupCall('PUT',boundBatchPath,manager,boundBatch),setupCall('PUT',boundBatchPath,manager,boundBatch)]);
+    assert.deepEqual(boundBatchRace.map(r=>r.statusCode).sort(),[200,201],boundBatchRace.map(r=>r.body).join('\n'));assert.deepEqual(boundBatchRace[0].json(),boundBatchRace[1].json());
+    const boundBatchProof=boundBatchRace[0].json();assert.equal(boundBatchProof.receipts.length,2);
+    for(const entry of boundBatch.assets){const binding=(await setupCall('GET','/'+entry.planId+'/asset-binding',manager)).json().binding,receipt=boundBatchProof.receipts.find((r:{planId:string})=>r.planId===entry.planId);assert.equal(binding.planDigest,receipt.bindingDigest);assert.equal(binding.assetId,entry.assetId);assert.equal(binding.assetVersion,entry.assetVersion);}
+    assert.equal((await databasePool.query('SELECT 1 FROM hoa_preventive_work_order_receipts WHERE tenant_id=$1 AND plan_id=ANY($2::uuid[])',[tenant,boundBatch.assets.map(a=>a.planId)])).rowCount,0);
+    assert.equal((await setupCall('PUT','/bound-plan-batches/'+randomUUID(),manager,{...boundBatch,assets:boundBatch.assets.map(a=>({...a,planId:randomUUID()}))})).statusCode,409);
+    assert.equal((await setupCall('PUT',boundBatchPath,manager,{...boundBatch,checkScope:'Different scope must not overwrite exact batch.'})).statusCode,409);
+    assert.equal((await call('PUT','/'+boundBatch.assets[0].planId+'/completions/'+boundBatch.firstDue,manager,{observation:'Actual synthetic inspection of first batch asset was performed.'})).statusCode,201);
+    assert.deepEqual((await setupCall('POST',boundBatchPath+'/recover',manager,{...boundBatch,assets:[...boundBatch.assets].reverse()})).json(),boundBatchProof);
+    assert.equal((await setupCall('POST',boundBatchPath+'/recover',reviewer,boundBatch)).statusCode,409);
+    const [multiPlanUnit]=await db.insert(moduleWorkflowItems).values({tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:unit',title:'Synthetic second plan location',status:'active',data:{propertyName:'Synthetic property',unitCode:'TEST-2'}}).returning();
+    const multiPlanAssets=await db.insert(moduleWorkflowItems).values([unit,multiPlanUnit].map((u,i)=>({tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:property_asset',title:'Synthetic multi-plan equipment '+i,status:'active',data:{unitId:u.id,assetTag:'MULTI-PLAN-'+i,locationKind:'unit',locationDetail:'Fictional equipment',category:'other',manufacturer:null,model:null,serialNumber:null,installedOn:null,condition:'good',conditionNote:null,retiredReason:null,sourceConfirmed:true}}))).returning();
+    const multiPlanPath='/multi-location-bound-batches/'+randomUUID(),multiPlanCommand={checkScope:'Inspect actual fictional equipment at two locations.',intervalDays:30,firstDue:days(0),confirmed:true,assets:multiPlanAssets.map((a,i)=>({planId:randomUUID(),assetId:a.id,assetVersion:a.version,assetLabel:a.title,unitId:[unit,multiPlanUnit][i].id,unitVersion:[unit,multiPlanUnit][i].version}))};
+    assert.equal((await setupCall('GET','/multi-location-bound-options',vendor)).statusCode,403);
+    const multiPlanOptions=await setupCall('GET','/multi-location-bound-options',manager);assert.equal(multiPlanOptions.statusCode,200,multiPlanOptions.body);
+    assert.ok(multiPlanCommand.assets.every(a=>multiPlanOptions.json().assets.some((r:any)=>r.id===a.assetId&&r.unitId===a.unitId&&r.unitVersion===a.unitVersion)));
+    assert.equal((await setupCall('PUT',multiPlanPath,manager,{...multiPlanCommand,assets:[multiPlanCommand.assets[0],{...multiPlanCommand.assets[1],unitVersion:99}]})).statusCode,409);
+    assert.equal((await databasePool.query('SELECT 1 FROM hoa_preventive_plans WHERE tenant_id=$1 AND plan_id=ANY($2::uuid[])',[tenant,multiPlanCommand.assets.map(a=>a.planId)])).rowCount,0);
+    const multiPlanProof=await setupCall('PUT',multiPlanPath,manager,multiPlanCommand);assert.equal(multiPlanProof.statusCode,201,multiPlanProof.body);
+    for(const e of multiPlanCommand.assets){const r=multiPlanProof.json().receipts.find((x:any)=>x.planId===e.planId);assert.equal(r.unitId,e.unitId);assert.equal(r.unitVersion,e.unitVersion);assert.equal(r.assetId,e.assetId);}
+    assert.deepEqual((await setupCall('POST',multiPlanPath+'/recover',manager,multiPlanCommand)).json(),multiPlanProof.json());
+    assert.equal((await setupCall('POST',multiPlanPath+'/recover',reviewer,multiPlanCommand)).statusCode,409);
+
+
+
+    }
+
   } finally {
     await app?.close();
     if(tenants.length){

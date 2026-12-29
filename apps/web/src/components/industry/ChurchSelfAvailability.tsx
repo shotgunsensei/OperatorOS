@@ -7,12 +7,15 @@ type Block={id:string;version:number;from:string;through:string;canWithdraw:bool
 type Impact={id:string;title:string;service:string;date:string;status:string};
 type Review={from:string;through:string;digest:string;conflicts:Impact[];requestId:string};
 type Withdrawal={row:Block;requestId:string};
+type WithdrawalBatch={requestId:string;confirmed:true;entries:{blockId:string;expectedVersion:number;from:string;through:string}[]};
 type Receipt={id:string;action:'block'|'withdraw';blockId:string;blockVersion:number};
 const base='/api/modules/church-ops/industry-operations/volunteer-self/availability';
 export default function ChurchSelfAvailability({disabled}:{disabled:boolean}){
   const [blocks,setBlocks]=useState<Block[]|null>(null),[review,setReview]=useState<Review|null>(null);
   const [withdrawal,setWithdrawal]=useState<Withdrawal|null>(null),[checked,setChecked]=useState(false);
   const [batchOpen,setBatchOpen]=useState(false);
+  const [withdrawOpen,setWithdrawOpen]=useState(false),[withdrawSelected,setWithdrawSelected]=useState<string[]>([]),[withdrawPending,setWithdrawPending]=useState<WithdrawalBatch|null>(null);
+  function clearWithdrawBatch(){setWithdrawOpen(false);setWithdrawSelected([]);setWithdrawPending(null);}
   const [replacement,setReplacement]=useState<Block|null>(null);
   const [replacementReview,setReplacementReview]=useState<{facts:{blockId:string;expectedVersion:number;oldFrom:string;oldThrough:string;from:string;through:string;conflicts:Impact[]};digest:string}|null>(null);
   const [replacementCommand,setReplacementCommand]=useState<{blockId:string;expectedVersion:number;from:string;through:string;digest:string;requestId:string;confirmed:true}|null>(null);
@@ -23,7 +26,7 @@ export default function ChurchSelfAvailability({disabled}:{disabled:boolean}){
   useEffect(()=>{
     const changed=(event:StorageEvent)=>{
       if(event.key!=='activeTenantId')return;
-      scope.current=null;setBlocks(null);setReview(null);setWithdrawal(null);setBatchOpen(false);clearReplacement();setNotice('');setError('');
+      scope.current=null;setBlocks(null);setReview(null);setWithdrawal(null);setBatchOpen(false);clearWithdrawBatch();clearReplacement();setNotice('');setError('');
     };
     window.addEventListener('storage',changed);
     return ()=>window.removeEventListener('storage',changed);
@@ -78,28 +81,53 @@ export default function ChurchSelfAvailability({disabled}:{disabled:boolean}){
     if(current.some(row=>row.id===withdrawal.row.id))throw new Error('Could not verify the exact withdrawal. Reload your active dates.');
     setBlocks(current);setWithdrawal(null);setNotice('My date block withdrawn · Receipt '+receipt.id);
   }
+  async function saveWithdrawalBatch(command:WithdrawalBatch){
+    const r=await api<{requestId:string;entries:(WithdrawalBatch['entries'][number]&{blockVersion:number;receiptId:string})[]}>('/withdraw-batch',command);
+    if(r.requestId!==command.requestId||!Array.isArray(r.entries)||r.entries.length!==command.entries.length||
+      command.entries.some(e=>!r.entries.some(v=>v.blockId===e.blockId&&v.expectedVersion===e.expectedVersion&&v.from===e.from&&v.through===e.through&&v.blockVersion===e.expectedVersion+1&&v.receiptId)))throw Error('Exact withdrawal batch not verified. Retry the same request.');
+    const current=await readBlocks();
+    if(current.some(b=>command.entries.some(e=>e.blockId===b.id)))throw Error('One original block is still active. Reload and verify the original request.');
+    setBlocks(current);clearWithdrawBatch();setNotice('Withdrawn '+command.entries.length+' individually selected date blocks. Existing assignments are unchanged.');
+  }
+  function confirmWithdrawalBatch(){
+    if(!blocks||disabled||working||withdrawPending||withdrawSelected.length<2)return;
+    const command:WithdrawalBatch={requestId:crypto.randomUUID(),confirmed:true,entries:blocks.filter(b=>b.canReplace&&withdrawSelected.includes(b.id)).map(b=>({blockId:b.id,expectedVersion:b.version,from:b.from,through:b.through}))};
+    if(command.entries.length!==withdrawSelected.length||command.entries.length>12)return;
+    setWithdrawPending(command);void run(()=>saveWithdrawalBatch(command));
+  }
   return <details>
     <summary>My private unavailable dates</summary>
     <p>Date ranges include both days. Recording dates does not cancel any existing assignment and does not send a message.</p>
-    <button type="button" disabled={disabled||working||batchOpen||!!replacement} onClick={()=>void run(async()=>{
+    <button type="button" disabled={disabled||working||batchOpen||withdrawOpen||!!replacement} onClick={()=>void run(async()=>{
       scope.current=getActiveTenantId()??null;clearReplacement();setBlocks(null);setReview(null);setWithdrawal(null);setChecked(false);await fetchBlocks();
     })}>Load my unavailable dates</button>
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {blocks&&<>
       <ul aria-label="My active date blocks">{blocks.map(block=><li key={block.id}>
         {block.from} through {block.through}{' · '}{block.canWithdraw?
-          <button type="button" disabled={disabled||working||!!review||!!withdrawal||batchOpen||!!replacement} onClick={()=>setWithdrawal({row:block,requestId:crypto.randomUUID()})}>
+          <button type="button" disabled={disabled||working||!!review||!!withdrawal||batchOpen||withdrawOpen||!!replacement} onClick={()=>setWithdrawal({row:block,requestId:crypto.randomUUID()})}>
             Review withdrawal of my block</button>:'Managed by your roster coordinator'}
-        {block.canReplace&&<button type="button" disabled={disabled||working||!!review||!!withdrawal||batchOpen||!!replacement} onClick={()=>{clearReplacement();setReplacement(block);}}>Change my exact unavailable dates</button>}
+        {block.canReplace&&<button type="button" disabled={disabled||working||!!review||!!withdrawal||batchOpen||withdrawOpen||!!replacement} onClick={()=>{clearReplacement();setReplacement(block);}}>Change my exact unavailable dates</button>}
       </li>)}</ul>
       {blocks.length===0&&<p>No active date blocks are recorded for you.</p>}
-      {!review&&!withdrawal&&!batchOpen&&!replacement&&<form aria-label="Review my unavailable dates" onSubmit={prepare}>
+      {!review&&!withdrawal&&!batchOpen&&!replacement&&blocks.filter(b=>b.canReplace).length>=2&&!withdrawOpen&&
+        <button type="button" disabled={disabled||working} onClick={()=>setWithdrawOpen(true)}>Review several of my unavailable date blocks</button>}
+      {withdrawOpen&&<section aria-label="Withdraw several private date blocks" style={{display:'grid',gap:8,minWidth:0}}>
+        <p>Changed availability? Select 2 to 12 dates you originally recorded with your current account. No coordinator-owned block, existing assignment or qualification is changed.</p>
+        {!withdrawPending&&<>{blocks.filter(b=>b.canReplace).map(b=><label key={b.id} style={{display:'block',minHeight:44}}>
+          <input type="checkbox" disabled={disabled||working||(!withdrawSelected.includes(b.id)&&withdrawSelected.length>=12)} checked={withdrawSelected.includes(b.id)}
+            onChange={e=>setWithdrawSelected(old=>e.target.checked?[...old,b.id]:old.filter(id=>id!==b.id))}/> {b.from} through {b.through}</label>)}
+          <button type="button" disabled={disabled||working||withdrawSelected.length<2} onClick={confirmWithdrawalBatch}>Withdraw {withdrawSelected.length} individually selected date blocks</button>
+          <button type="button" disabled={working} onClick={clearWithdrawBatch}>Keep my date blocks</button></>}
+        {withdrawPending&&<><p>Original withdrawal request awaits verification.</p><button type="button" disabled={disabled||working} onClick={()=>void run(()=>saveWithdrawalBatch(withdrawPending))}>Check or retry original withdrawal batch</button></>}
+      </section>}
+      {!review&&!withdrawal&&!batchOpen&&!withdrawOpen&&!replacement&&<form aria-label="Review my unavailable dates" onSubmit={prepare}>
         <label>Unavailable from <input type="date" name="from" required/></label>
         <label>Unavailable through <input type="date" name="through" required/></label>
         <button type="submit" disabled={disabled||working}>Check dates and my assignments</button>
       </form>}
     </>}
-    {blocks&&!review&&!withdrawal&&!replacement&&<><button type="button" disabled={disabled||working||batchOpen} onClick={()=>setBatchOpen(true)}>Plan repeated unavailable weekdays</button>
+    {blocks&&!review&&!withdrawal&&!withdrawOpen&&!replacement&&<><button type="button" disabled={disabled||working||batchOpen} onClick={()=>setBatchOpen(true)}>Plan repeated unavailable weekdays</button>
       {batchOpen&&scope.current&&<RepeatedAvailability tenantId={scope.current} disabled={disabled||working}
         onClose={()=>{setBatchOpen(false);void run(fetchBlocks);}}
         onSaved={message=>{setBatchOpen(false);void run(async()=>{await fetchBlocks();setNotice(message);});}}/>}</>}

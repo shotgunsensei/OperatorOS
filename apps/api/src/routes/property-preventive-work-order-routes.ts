@@ -8,7 +8,7 @@ import {databasePool} from '../db.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from '../lib/industry/property-cases.js';
-import {propertyPreventiveWorkOrderService,verifyPropertyPreventiveWorkOrderSchema,acceptedInspectionInput} from '../lib/industry/property-preventive-work-order.js';
+import {propertyPreventiveWorkOrderService,verifyPropertyPreventiveWorkOrderSchema,acceptedInspectionInput,preventiveAssetBindingInput,preventiveAutoConfigInput,preventiveSuccessorInput,preventiveRetirementInput,preventiveBoundPlanInput,preventiveBoundPlanBatchInput,preventiveMultiLocationBoundPlanInput,preventiveCadenceInput} from '../lib/industry/property-preventive-work-order.js';
 
 const base='/v1/modules/'+slug+'/preventive-work-orders';
 const uuid=z.string().uuid().transform(id=>id.toLowerCase());
@@ -67,6 +67,57 @@ export async function mountPropertyPreventiveWorkOrderIfEnabled(app:FastifyInsta
   try{empty.parse(request.query);return await service.history(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId);}
   catch(error){return sendError(reply,request,error);}
  });
+ if(environment.OPERATOROS_HOA_PREVENTIVE_AUTO_ORDER_ENABLED==='1'){
+  const autoPath=base+'/:planId/auto-order';
+  app.get(autoPath,read,async(request,reply)=>{
+   try{empty.parse(request.query);return await service.autoConfiguration(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId);}
+   catch(error){return sendError(reply,request,error);}
+  });
+  app.put(autoPath,{...read,bodyLimit:2048,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]},async(request,reply)=>{
+   try{empty.parse(request.query);return await service.configureAutomatic(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId,preventiveAutoConfigInput.parse(request.body));}
+   catch(error){return sendError(reply,request,error);}
+  });
+  let timer:ReturnType<typeof setInterval>|undefined,running=false;
+  app.addHook('onReady',async()=>{timer=setInterval(()=>{
+   if(running)return;running=true;void service.runAutomaticCycle().catch(()=>app.log.warn('HOA preventive auto-order cycle could not complete.')).finally(()=>{running=false;});
+  },60_000);timer.unref?.();});
+  app.addHook('onClose',async()=>{if(timer)clearInterval(timer);});
+ }
+ app.get(base+'/bound-plan-options',read,async(request,reply)=>{
+  try{return await service.boundPlanOptions(actor(request),z.object({unitId:uuid}).strict().parse(request.query).unitId);}
+  catch(error){return sendError(reply,request,error);}
+ });
+ app.get(base+'/multi-location-bound-options',read,async(request,reply)=>{try{empty.parse(request.query);return await service.multiLocationBoundOptions(actor(request));}catch(error){return sendError(reply,request,error);}});
+ app.put(base+'/multi-location-bound-batches/:batchId',{...read,bodyLimit:16384,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]},async(request,reply)=>{try{empty.parse(request.query);const {batchId}=z.object({batchId:uuid}).strict().parse(request.params),{created,...result}=await service.createMultiLocationBoundPlans(actor(request),batchId,preventiveMultiLocationBoundPlanInput.parse(request.body));return reply.code(created?201:200).send(result);}catch(error){return sendError(reply,request,error);}});
+ app.post(base+'/multi-location-bound-batches/:batchId/recover',{...read,bodyLimit:16384},async(request,reply)=>{try{empty.parse(request.query);const {batchId}=z.object({batchId:uuid}).strict().parse(request.params),{created,...result}=await service.createMultiLocationBoundPlans(actor(request),batchId,preventiveMultiLocationBoundPlanInput.parse(request.body),true);return result;}catch(error){return sendError(reply,request,error);}});
+ app.put(base+'/bound-plan-batches/:batchId',{...read,bodyLimit:16384,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]},async(request,reply)=>{try{empty.parse(request.query);const {batchId}=z.object({batchId:uuid}).strict().parse(request.params),{created,...result}=await service.createBoundPlanBatch(actor(request),batchId,preventiveBoundPlanBatchInput.parse(request.body));return reply.code(created?201:200).send(result);}catch(error){return sendError(reply,request,error);}});
+ app.post(base+'/bound-plan-batches/:batchId/recover',{...read,bodyLimit:16384},async(request,reply)=>{try{empty.parse(request.query);const {batchId}=z.object({batchId:uuid}).strict().parse(request.params),{created,...result}=await service.createBoundPlanBatch(actor(request),batchId,preventiveBoundPlanBatchInput.parse(request.body),true);return result;}catch(error){return sendError(reply,request,error);}});
+ app.put(base+'/bound-plans/:planId',{...read,bodyLimit:4096,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]},async(request,reply)=>{
+  try{empty.parse(request.query);const result=await service.createBoundPlan(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId,preventiveBoundPlanInput.parse(request.body));return reply.code(result.created?201:200).send(result.receipt);}
+  catch(error){return sendError(reply,request,error);}
+ });
+ const bindingPath=base+'/:planId/asset-binding';
+ app.get(bindingPath,read,async(request,reply)=>{
+  try{empty.parse(request.query);return await service.assetBinding(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId);}
+  catch(error){return sendError(reply,request,error);}
+ });
+ app.put(bindingPath,{...read,bodyLimit:2048,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]},async(request,reply)=>{
+  try{empty.parse(request.query);const result=await service.bindAsset(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId,preventiveAssetBindingInput.parse(request.body));return reply.code(result.created?201:200).send(result.binding);}
+  catch(error){return sendError(reply,request,error);}
+ });
+ const replacementPath=base+'/:planId/replacement-plan';
+ app.get(replacementPath,read,async(request,reply)=>{try{empty.parse(request.query);return await service.reviewReplacementPlan(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId);}catch(error){return sendError(reply,request,error);}});
+ const replacementWrite={...read,bodyLimit:4096,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]};
+ app.put(replacementPath,replacementWrite,async(request,reply)=>{try{empty.parse(request.query);const result=await service.createReplacementPlan(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId,preventiveSuccessorInput.parse(request.body));return reply.code(result.created?201:200).send(result);}catch(error){return sendError(reply,request,error);}});
+ app.post(replacementPath+'/recover',replacementWrite,async(request,reply)=>{try{empty.parse(request.query);return await service.createReplacementPlan(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId,preventiveSuccessorInput.parse(request.body),true);}catch(error){return sendError(reply,request,error);}});
+ const cadencePath=base+'/:planId/cadence-successor';
+ app.get(cadencePath,read,async(request,reply)=>{try{empty.parse(request.query);return await service.reviewCadence(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId);}catch(error){return sendError(reply,request,error);}});
+ app.put(cadencePath,replacementWrite,async(request,reply)=>{try{empty.parse(request.query);const result=await service.createCadenceSuccessor(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId,preventiveCadenceInput.parse(request.body));return reply.code(result.created?201:200).send(result);}catch(error){return sendError(reply,request,error);}});
+ app.post(cadencePath+'/recover',replacementWrite,async(request,reply)=>{try{empty.parse(request.query);return await service.createCadenceSuccessor(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId,preventiveCadenceInput.parse(request.body),true);}catch(error){return sendError(reply,request,error);}});
+ const retirementPath=base+'/:planId/retirement';
+ app.get(retirementPath,read,async(request,reply)=>{try{empty.parse(request.query);return await service.reviewRetirement(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId);}catch(error){return sendError(reply,request,error);}});
+ app.put(retirementPath,replacementWrite,async(request,reply)=>{try{empty.parse(request.query);const result=await service.retirePlan(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId,preventiveRetirementInput.parse(request.body));return reply.code(result.created?201:200).send(result);}catch(error){return sendError(reply,request,error);}});
+ app.post(retirementPath+'/recover',replacementWrite,async(request,reply)=>{try{empty.parse(request.query);return await service.retirePlan(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId,preventiveRetirementInput.parse(request.body),true);}catch(error){return sendError(reply,request,error);}});
  const exact=base+'/:planId/occurrences/:dueOn';
  const accepted=exact+'/accepted-inspection';
  app.get(accepted,read,async(request,reply)=>{

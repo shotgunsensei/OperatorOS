@@ -199,37 +199,38 @@ export async function changeKitchenTicket(s:KitchenScope,station:string,lane:Pre
 }
 const batchKind='private_food_kitchen_ready_batch_v1',id=z.string().uuid();
 const batchEntry=z.object({drawerId:id,orderId:id,commandId:id,revision:z.number().int().min(0).max(2147483646),physicallyChecked:z.literal(true)}).strict();
-export const kitchenReadyBatchInput=z.object({expectedActorId:id,entries:z.array(batchEntry).min(2).max(12)}).strict().refine(v=>
+export const kitchenReadyBatchInput=z.object({expectedActorId:id,action:z.literal('recall').optional(),entries:z.array(batchEntry).min(2).max(12)}).strict().refine(v=>
   new Set(v.entries.map(e=>e.drawerId+':'+e.orderId)).size===v.entries.length&&new Set(v.entries.map(e=>e.commandId)).size===v.entries.length);
-const batchRecord=z.object({stationId:id,lane:z.enum(['hot','cold']),actorId:id,entries:z.array(batchEntry).min(2).max(12),
-  results:z.array(z.object({drawerId:id,orderId:id,commandId:id,revision:z.number().int().min(1),readyAt:z.string().datetime()}).strict()).min(2).max(12)}).strict();
+const batchRecord=z.object({stationId:id,lane:z.enum(['hot','cold']),actorId:id,action:z.literal('recall').optional(),entries:z.array(batchEntry).min(2).max(12),
+  results:z.array(z.object({drawerId:id,orderId:id,commandId:id,revision:z.number().int().min(1),readyAt:z.string().datetime().nullable()}).strict()).min(2).max(12)}).strict();
 type BatchRow={id:string;actorId:string;status:string;version:number;data:unknown};
 function parseReadyBatch(row:BatchRow){
   const v=batchRecord.safeParse(row.data);
   if(!v.success||row.actorId!==v.data.actorId||row.status!=='recorded'||row.version!==1||v.data.results.length!==v.data.entries.length||
-    v.data.entries.some(e=>!v.data.results.some(r=>r.drawerId===e.drawerId&&r.orderId===e.orderId&&r.commandId===e.commandId&&r.revision===e.revision+1)))throw conflict();
+    v.data.entries.some(e=>!v.data.results.some(r=>r.drawerId===e.drawerId&&r.orderId===e.orderId&&r.commandId===e.commandId&&r.revision===e.revision+1&&((r.readyAt===null)===(v.data.action==='recall')))))throw conflict();
   return {id:row.id,...v.data};
 }
 /** Assigned prep worker confirms individually checked native active tickets.
- * No offline disposition, recall, expo assembly or pickup collection is inferred. */
+ * Recall is an explicit alternative using the same native single-ticket collection fence. No offline disposition, expo assembly or collection is inferred. */
 export async function changeKitchenReadyBatch(s:KitchenScope,station:string,lane:PrepLane,commandId:string,input:z.infer<typeof kitchenReadyBatchInput>){
   return db.transaction(async tx=>{
     if(s.actorId!==input.expectedActorId||input.entries.some(e=>e.commandId===commandId))throw new KitchenAccessError('KITCHEN_LANE_NOT_FOUND');
+    const action=input.action??'ready';
     const entries=[...input.entries].sort((a,b)=>a.drawerId.localeCompare(b.drawerId)||a.orderId.localeCompare(b.orderId));
     const scoped=[];
     // Existing station/assignment and ticket locks; acquire all before changes.
     for(const e of entries)scoped.push(await scopedTicket(tx,s,station,lane,e.drawerId,e.orderId,true));
     const prior=(await tx.execute<BatchRow>(sql`SELECT id,created_by_user_id AS "actorId",status,version,data FROM module_workflow_items
       WHERE tenant_id=${s.tenantId} AND module_slug='food-truck-ops' AND item_type=${batchKind} AND deleted_at IS NULL AND id=${commandId}`)).rows[0];
-    if(prior){const r=parseReadyBatch(prior);if(r.actorId!==s.actorId||r.stationId!==station||r.lane!==lane||JSON.stringify(r.entries)!==JSON.stringify(entries))throw conflict();return {created:false,value:r};}
-    if(scoped.some((r,i)=>r.ticket.recoveryState!==null||r.ticket.readyAt!==null||r.ticket.revision!==entries[i].revision))throw changed();
+    if(prior){const r=parseReadyBatch(prior);if(r.actorId!==s.actorId||r.stationId!==station||r.lane!==lane||(r.action??'ready')!==action||JSON.stringify(r.entries)!==JSON.stringify(entries))throw conflict();return {created:false,value:r};}
+    if(scoped.some((r,i)=>r.ticket.recoveryState!==null||(r.ticket.readyAt!==null)!==(action==='recall')||r.ticket.revision!==entries[i].revision))throw changed();
     const results=[];
     for(const e of entries){
-      const saved=await changeKitchenTicketInTx(tx,s,station,lane,e.drawerId,e.orderId,{action:'ready',revision:e.revision,commandId:e.commandId,expectedActorId:s.actorId});
-      if(!saved.readyAt||saved.revision!==e.revision+1)throw changed();
+      const saved=await changeKitchenTicketInTx(tx,s,station,lane,e.drawerId,e.orderId,{action,revision:e.revision,commandId:e.commandId,expectedActorId:s.actorId});
+      if((saved.readyAt===null)!==(action==='recall')||saved.revision!==e.revision+1)throw changed();
       results.push({drawerId:e.drawerId,orderId:e.orderId,commandId:e.commandId,...saved});
     }
-    const data={stationId:station,lane,actorId:s.actorId,entries,results};
+    const data={stationId:station,lane,actorId:s.actorId,...(input.action?{action:input.action}:{}),entries,results};
     const row=(await tx.execute<BatchRow>(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
       VALUES(${commandId},${s.tenantId},${s.actorId},'food-truck-ops',${batchKind},'Private kitchen ready batch','recorded',${JSON.stringify(data)}::jsonb,1)
       ON CONFLICT DO NOTHING RETURNING id,created_by_user_id AS "actorId",status,version,data`)).rows[0];

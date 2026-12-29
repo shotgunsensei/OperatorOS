@@ -1,5 +1,6 @@
 'use client';
 import Link from 'next/link';
+import { CalendarDays, Users, ClipboardCheck, DoorOpen, ListMusic, Box, RefreshCw, ArrowRight, HeartHandshake } from 'lucide-react';
 import ChurchStaffingCloseout from './ChurchStaffingCloseout';
 import ChurchServiceDay,{serviceDayTarget} from './ChurchServiceDay';
 import ChurchRoleTemplate from './ChurchRoleTemplate';
@@ -33,6 +34,7 @@ import ChurchCoverageShortlist from './ChurchCoverageShortlist';
 import ChurchCoverageReconciliation from './ChurchCoverageReconciliation';
 import ChurchFutureRoleRelease from './ChurchFutureRoleRelease';
 import ChurchCueBatch from './ChurchCueBatch';
+import ChurchCueRetime from './ChurchCueRetime';
 import { ChurchProducerCoordinator } from './ChurchProducer';
 import {ChurchProducerResourceManager} from './ChurchProducerResources';
 import ChurchVolunteerQualifications from './ChurchVolunteerQualifications';
@@ -41,6 +43,8 @@ import { churchVolunteerWindow } from '@operatoros/sdk/church-volunteer-window';
 import { ChurchNewcomerCoordinator } from './ChurchNewcomerFollowup';
 import { ChurchServiceFollowupCoordinator,ChurchServiceFollowupQueue } from './ChurchServiceFollowup';
 import ChurchAdultAttendance from './ChurchAdultAttendance';
+import ChurchAdultAttendanceBatch from './ChurchAdultAttendanceBatch';
+import ChurchServicePrintPacket from './ChurchServicePrintPacket';
 import ChurchCommunicationDrafts from './ChurchCommunicationDrafts';
 import { ChurchFreeEventCoordinator,type ChurchCapacityReceipt } from './ChurchFreeEvents';
 import { ChurchSmallGroupCoordinator } from './ChurchSmallGroups';
@@ -67,6 +71,8 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const [mode, setMode] = useState<'upcoming' | 'attention' | 'all'>('upcoming');
   const [serviceLocation,setServiceLocation]=useState('');
   const [serviceId, setServiceId] = useState('');
+  const [serviceSearch,setServiceSearch]=useState('');
+  useEffect(()=>setServiceSearch(''),[tenantId]);
   const [roleWorklist,setRoleWorklist]=useState<{tenantId:string;serviceId:string;mode:CoverageWorklist}>({tenantId:'',serviceId:'',mode:'all'});
   const [blockerJump,setBlockerJump]=useState<ChurchBlockerTarget|null>(null);
   const [replacementJump,setReplacementJump]=useState<{tenantId:string;roleId:string;roleVersion:number;serviceVersion:number;requestId:string;reviewedVacancy?:true;candidate?:{id:string;version:number}}|null>(null);
@@ -136,6 +142,18 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const selected = visibleServices.find(r => r.id === serviceId)
     ?? visibleServices.find(r => r.status === 'planned' && String(r.data.date) >= today)
     ?? visibleServices.find(r => r.status === 'planned') ?? visibleServices[0];
+  const scopedServices=services.filter(row=>row.tenantId===tenantId);
+  const todayServices=scopedServices.filter(row=>row.status==='planned'&&row.data.date===today);
+  const nextService=scopedServices.find(row=>row.status==='planned'&&String(row.data.date)>today);
+  const coverageNext=scopedServices.find(row=>row.status==='planned'&&String(row.data.date)>=today&&needsCoverage(row.id));
+  const folded=(value:string)=>value.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase();
+  const searchTerms=folded(serviceSearch.trim()).split(/\s+/).filter(Boolean);
+  const matchedServices=searchTerms.length?scopedServices.filter(row=>searchTerms.every(term=>folded([row.title,row.data.date,row.data.time,row.data.location,row.status].join(' ')).includes(term))):[];
+  function selectWorkday(id:string){
+    const exact=scopedServices.find(row=>row.id===id);
+    if(!currentDesk||!exact)return;
+    setMode('all');setServiceLocation('');setServiceId(exact.id);setReplacementJump(null);setBlockerJump(null);setServiceSearch('');
+  }
   const template = showCreate ? services.find(entry => entry.id === templateId) : undefined;
   const templates = records.filter(row => row.kind === 'service_template' && row.status === 'active')
     .sort((a,b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
@@ -206,6 +224,30 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const activeView=(view==='giving'&&!givingAllowed||view==='care'&&!canWrite)?'services':view;
   const ready = slots.length > 0 && confirmed === slots.length && conflictedSlots.length===0 && !disabled && !error;
 
+  // This workday navigates to the exact already-authorized operating desk.
+  // It never changes a role, closes a service or attests physical readiness.
+  const currentDesk=!disabled&&!error&&getActiveTenantId()===tenantId;
+  const openBlockers=selected?records.filter(row=>row.tenantId===tenantId&&row.kind==='service_blocker'&&row.data.serviceId===selected.id&&row.status==='open').length:0;
+  const waitingCues=cues.filter(c=>c.status==='waiting').length;
+  const focusStage=selected?.status==='completed'?'after-action':openBlockers?'readiness':roleAttention||!slots.length?'coverage':waitingCues?'cues':'readiness';
+  function focusWorkday(stage:'readiness'|'coverage'|'arrival'|'cues'|'after-action'|'service'){
+    if(!currentDesk||!selected||selected.tenantId!==tenantId||stage==='arrival'&&(!canManage||!canWrite)||stage==='after-action'&&(!canManage||!canWrite||selected.status!=='completed'))return;
+    const id=stage==='service'?'church-selected-service-'+selected.id:serviceDayTarget(selected.id,stage);
+    const target=document.getElementById(id);if(!target)return;
+    const first=target.querySelector('details');if(stage!=='service'&&first instanceof HTMLDetailsElement)first.open=true;
+    target.focus({preventScroll:true});target.scrollIntoView({block:'start'});
+  }
+  function openRosterDesk(id:'church-free-event-desk'|'church-small-group-desk'){
+    if(!canWrite||!canManage||!currentDesk)return;
+    setView('roster');setShowCreate(false);
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      if(getActiveTenantId()!==tenantId)return;
+      const target=document.getElementById(id);if(!target)return;
+      const details=target.querySelector('details');if(details instanceof HTMLDetailsElement)details.open=true;
+      target.focus({preventScroll:true});target.scrollIntoView({block:'start'});
+    }));
+  }
+
   async function handle(action: () => Promise<unknown>, success?: () => void) {
     setLocalError('');
     try { await action(); success?.(); }
@@ -262,26 +304,72 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   }
 
   return <section aria-label="Church Operations" style={{ display: 'grid', gap: space.md }}>
-    <header style={{ ...pane, borderLeft: '4px solid var(--industry-accent, #a78bfa)' }}>
-      <p style={muted}>CHURCH OPERATIONS</p>
-      <h2>Service Planning & Volunteer Coverage</h2>
+    <header style={{ ...pane, borderLeft: '4px solid var(--industry-accent, #a78bfa)',minWidth:0,overflowWrap:'anywhere' }}>
+      <div style={{display:'flex',alignItems:'center',gap:10}}><span aria-hidden="true" style={{width:46,height:46,flexShrink:0,background:'center / contain no-repeat url(/app-brand/church-ops-mark.svg)'}}/><div><p style={{...muted,margin:0,fontSize:12,letterSpacing:'.09em',fontWeight:800}}>CHURCH OPERATIONS</p><h2 style={{margin:'3px 0'}}>Service Planning & Volunteer Coverage</h2></div></div>
       <p>Plan each service, fill its roles from your roster, and confirm coverage before the day-of handoff.</p>
-      <nav aria-label="Church workspaces" style={line}>
-          <Link href="/church-work">My Church work</Link>
-        <button type="button" aria-pressed={activeView === 'services'} style={activeView === 'services' ? buttonStyles.primary : buttonStyles.secondary} onClick={() => { setView('services'); setShowCreate(false); }}>Service plan</button>
-        <button type="button" aria-pressed={activeView === 'roster'} style={activeView === 'roster' ? buttonStyles.primary : buttonStyles.secondary} onClick={() => { setView('roster'); setShowCreate(false); }}>Volunteer roster ({activeVolunteers.length})</button>
-        <button type="button" aria-pressed={activeView==='resources'} style={activeView==='resources'?buttonStyles.primary:buttonStyles.secondary}
-          onClick={()=>{setView('resources');setShowCreate(false);}}>Rooms and equipment</button>
+      <nav aria-label="Church workspaces" style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,158px),1fr))',gap:8}}>
+          <Link href="/church-work" style={{...buttonStyles.primary,minHeight:44,display:'flex',alignItems:'center',gap:8,textDecoration:'none'}}><HeartHandshake aria-hidden="true" size={19}/>My Church work</Link>
+        <button type="button" aria-pressed={activeView === 'services'} style={{...(activeView === 'services' ? buttonStyles.primary : buttonStyles.secondary),minHeight:44}} onClick={() => { setView('services'); setShowCreate(false); }}><CalendarDays aria-hidden="true" size={17}/>Service plan</button>
+        <button type="button" aria-pressed={activeView === 'roster'} style={{...(activeView === 'roster' ? buttonStyles.primary : buttonStyles.secondary),minHeight:44}} onClick={() => { setView('roster'); setShowCreate(false); }}><Users aria-hidden="true" size={17}/>Volunteer roster ({activeVolunteers.length})</button>
+        <button type="button" aria-pressed={activeView==='resources'} style={{...(activeView==='resources'?buttonStyles.primary:buttonStyles.secondary),minHeight:44}}
+          onClick={()=>{setView('resources');setShowCreate(false);}}><Box aria-hidden="true" size={17}/>Rooms and equipment</button>
         {canWrite&&<button type="button" aria-pressed={activeView==='care'} style={activeView==='care'?buttonStyles.primary:buttonStyles.secondary}
           onClick={()=>{setView('care');setShowCreate(false);}}>Private care</button>}
         {givingAllowed&&<button type="button" aria-pressed={activeView==='giving'} style={activeView==='giving'?buttonStyles.primary:buttonStyles.secondary}
           onClick={()=>{setView('giving');setShowCreate(false);}}>Check a giving deposit</button>}
-        <button type="button" style={buttonStyles.secondary} disabled={working || loading} onClick={() => { setLocalError('');setCueNotice(null); void reload(); }}>Refresh</button>
+        <button type="button" style={buttonStyles.secondary} disabled={working || loading} onClick={() => { setLocalError('');setCueNotice(null); void reload(); }}><RefreshCw aria-hidden="true" size={16}/>Refresh</button>
       </nav>
     </header>
     {activeView==='giving'&&canWrite&&!disabled&&!error&&getActiveTenantId()===tenantId&&<ChurchGivingLedgerEntry key={tenantId+':finance-ledger'} tenantId={tenantId}/>}
     {(error || localError) && <p role="alert">{localError || error}</p>}
     {loading && <p role="status">Loading church records…</p>}
+    {activeView==='services'&&<section aria-label="Service operations workday" style={{...pane,padding:0,overflow:'hidden',minWidth:0,overflowWrap:'anywhere'}}>
+      <div style={{padding:'clamp(14px,3vw,24px)',color:'#fff',backgroundImage:'linear-gradient(90deg,rgba(31,21,59,.97),rgba(46,29,80,.78) 66%,rgba(27,20,49,.58)),url(/app-brand/church-ops-hero.webp)',backgroundSize:'cover',backgroundPosition:'center'}}>
+        <small style={{letterSpacing:'.12em',fontWeight:800}}>SERVICE WORKDAY / SELECTED PLAN</small>
+        <h3 style={{margin:'7px 0',fontSize:'clamp(21px,3vw,28px)'}}>{selected?.title??'Choose or plan the next service'}</h3>
+        {selected?<p style={{margin:'4px 0'}}>{String(selected.data.date)} · {String(selected.data.time)} local · {String(selected.data.location)}</p>:<p>Plan, staff and hand off the actual service. Each team retains its own permission and responsibilities.</p>}
+        {selected&&<strong>{selected.status==='completed'?'Recorded held':selected.status==='cancelled'?'Cancelled':'Open service plan'}</strong>}
+      </div>
+      <div style={{padding:14,display:'grid',gap:12}}>
+       {!currentDesk&&<p role="status" style={muted}>Current service records require a refresh. No new review is opened from this desk.</p>}
+       {scopedServices.length>0&&<>
+        <div aria-label="Quick service selection" style={{display:'grid',gap:8,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,168px),1fr))'}}>
+         {todayServices.slice(0,6).map(row=><button key={row.id} type="button" aria-pressed={selected?.id===row.id} style={{...(selected?.id===row.id?buttonStyles.primary:buttonStyles.secondary),minHeight:52,whiteSpace:'normal',textAlign:'left'}} disabled={!currentDesk} onClick={()=>selectWorkday(row.id)}><strong>Today · {String(row.data.time)}</strong><br/>{row.title} · {String(row.data.location)}</button>)}
+         {nextService&&<button type="button" style={{...buttonStyles.secondary,minHeight:52,whiteSpace:'normal',textAlign:'left'}} disabled={!currentDesk} onClick={()=>selectWorkday(nextService.id)}><strong>Next scheduled service</strong><br/>{String(nextService.data.date)} · {nextService.title}</button>}
+         {coverageNext&&<button type="button" style={{...buttonStyles.secondary,minHeight:52,whiteSpace:'normal',textAlign:'left'}} disabled={!currentDesk} onClick={()=>selectWorkday(coverageNext.id)}><strong>Next service needing coverage</strong><br/>{String(coverageNext.data.date)} · {coverageNext.title}</button>}
+        </div>
+        {todayServices.length>6&&<small>{todayServices.length-6} additional planned services today. Find them below.</small>}
+        <label style={{display:'grid',gap:5,fontWeight:700}}>Find a loaded service by name, location, date or time
+         <input type="search" value={serviceSearch} maxLength={100} autoComplete="off" placeholder="Sanctuary, Sunday, 2026-12-29…" disabled={!currentDesk} onChange={e=>setServiceSearch(e.target.value)} style={{width:'100%',minWidth:0,minHeight:44,boxSizing:'border-box'}}/>
+        </label>
+        {searchTerms.length>0&&<section aria-label="Matching loaded service plans" style={{display:'grid',gap:6}}>
+         <p role="status" style={{margin:0}}>{matchedServices.length} matching loaded service{matchedServices.length===1?'':'s'}. {matchedServices.length>8?'Showing the first eight; refine the search.':''}</p>
+         {matchedServices.slice(0,8).map(row=><button key={row.id} type="button" aria-pressed={selected?.id===row.id} style={{...buttonStyles.secondary,minHeight:44,textAlign:'left',whiteSpace:'normal'}} disabled={!currentDesk} onClick={()=>selectWorkday(row.id)}>{String(row.data.date)} · {String(row.data.time)} · {row.title} · {String(row.data.location)} ({row.status})</button>)}
+        </section>}
+        <label style={{display:'grid',gap:5,fontWeight:700}}>Choose service for workday<select style={{width:'100%',minWidth:0,minHeight:44}} disabled={!currentDesk}
+         value={selected?.id??''} onChange={e=>selectWorkday(e.target.value)}>
+         <option value="">Choose a service</option>{scopedServices.map(row=><option key={row.id} value={row.id}>{String(row.data.date)} · {String(row.data.time)} · {row.title} ({row.status})</option>)}</select></label>
+       </>}
+       {selected&&<>
+        <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,135px),1fr))',gap:8}}>
+         {([{heading:'Open blockers',value:openBlockers,icon:ClipboardCheck},{heading:'Confirmed roles',value:confirmed+' / '+slots.length,icon:Users},{heading:'Waiting run-sheet cues',value:waitingCues,icon:ListMusic}]).map(item=><article key={item.heading} style={{border:'1px solid rgba(167,139,250,.35)',borderRadius:10,padding:12,display:'grid',gap:4,minWidth:0}}>
+           <item.icon aria-hidden="true" size={19} color="#b8a0f2"/><strong style={{fontSize:23}}>{currentDesk?item.value:'—'}</strong><small style={muted}>{item.heading}</small></article>)}
+        </div>
+        <p style={{margin:0,...muted}}>Recorded service records only. These counts do not establish attendance, readiness in the building or safeguarding clearance.</p>
+        <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,180px),1fr))',gap:8}}>
+         {selected.status==='planned'&&<button type="button" style={{...buttonStyles.primary,minHeight:44,whiteSpace:'normal'}} disabled={!currentDesk} onClick={()=>focusWorkday(focusStage)}>
+           <ArrowRight aria-hidden="true" size={18}/>{focusStage==='readiness'?'Review current service readiness':focusStage==='coverage'?'Review selected service staffing':'Open selected run of show'}</button>}
+         <button type="button" style={{...buttonStyles.secondary,minHeight:44,whiteSpace:'normal'}} disabled={!currentDesk} onClick={()=>focusWorkday('service')}>Open selected service desk</button>
+         {canWrite&&canManage&&selected.status==='planned'&&<button type="button" style={{...buttonStyles.secondary,minHeight:44,whiteSpace:'normal'}} disabled={!currentDesk} onClick={()=>focusWorkday('arrival')}><DoorOpen aria-hidden="true" size={17}/>Open adult arrival desk</button>}
+         {canWrite&&canManage&&selected.status==='completed'&&<button type="button" style={{...buttonStyles.primary,minHeight:44}} disabled={!currentDesk} onClick={()=>focusWorkday('after-action')}>Open selected service closeout</button>}
+        </div>
+       </>}
+       {canWrite&&canManage&&currentDesk&&<div style={{display:'flex',flexWrap:'wrap',gap:8,borderTop:'1px solid rgba(167,139,250,.35)',paddingTop:10}}>
+        <div style={{flex:'1 1 180px',minWidth:0}}><strong>Free event coordination</strong><p style={{margin:'4px 0',...muted}}>{records.filter(row=>row.tenantId===tenantId&&row.kind==='church_free_event'&&row.status==='open').length} free events open for registration in the loaded workspace</p><button type="button" style={{...buttonStyles.secondary,minHeight:44}} onClick={()=>openRosterDesk('church-free-event-desk')}>Open event coordination</button></div>
+        <button type="button" style={{...buttonStyles.secondary,minHeight:44}} onClick={()=>openRosterDesk('church-small-group-desk')}>Open small-group coordination</button>
+       </div>}
+      </div>
+    </section>}
     {activeView==='care' ? <ChurchPrivateCare key={tenantId} tenantId={tenantId}/> : activeView==='giving' ? <ChurchGivingCountCheck key={tenantId} tenantId={tenantId}/> : activeView === 'roster' ? <div style={tiles}>
       <section style={pane}>
         <h3>Teams & volunteers</h3>
@@ -291,11 +379,11 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
           create={create} update={update} run={handle}/>}
         {confirmedCapacity&&<p role="status">Registration limit increased to {confirmedCapacity.capacity} ·
           {' '}{confirmedCapacity.promotedCount} promoted from the waitlist · Receipt {confirmedCapacity.receiptId}.</p>}
-        {canWrite&&canManage&&<ChurchFreeEventCoordinator key={tenantId+':free-events'} tenantId={tenantId} records={records} disabled={disabled||!!error}
+        {canWrite&&canManage&&<div id="church-free-event-desk" tabIndex={-1} style={{scrollMarginTop:16,minWidth:0}}><ChurchFreeEventCoordinator key={tenantId+':free-events'} tenantId={tenantId} records={records} disabled={disabled||!!error}
           create={create} update={update} run={handle} reload={reload}
-          onCapacityReceipt={receipt=>setCapacityReceipt({...receipt,tenantId})}/>}
-        {canWrite&&canManage&&<ChurchSmallGroupCoordinator key={tenantId+':small-groups'} records={records} disabled={disabled||!!error}
-          create={create} update={update} run={handle} onScheduleChanged={reload}/>}
+          onCapacityReceipt={receipt=>setCapacityReceipt({...receipt,tenantId})}/></div>}
+        {canWrite&&canManage&&<div id="church-small-group-desk" tabIndex={-1} style={{scrollMarginTop:16,minWidth:0}}><ChurchSmallGroupCoordinator key={tenantId+':small-groups'} records={records} disabled={disabled||!!error}
+          create={create} update={update} run={handle} onScheduleChanged={reload}/></div>}
         {canWrite&&canManage&&<ChurchNewcomerCoordinator key={tenantId+':newcomer'} tenantId={tenantId} records={records} disabled={disabled||!!error}
           create={create} run={handle} receiptId={newcomerReceipt?.tenantId===tenantId?newcomerReceipt.id:undefined}
           onReassigned={id=>{setNewcomerReceipt({tenantId,id});reload();}} onOptOut={reload} onDueChanged={reload}/>}
@@ -482,12 +570,13 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             })()}</p>}
           </article>)}
         </section>
-        {selected && <section style={pane} aria-label="Coverage and handoff" key={selected.id}>
+        {selected && <section id={'church-selected-service-'+selected.id} tabIndex={-1} style={{...pane,scrollMarginTop:16,minWidth:0}} aria-label="Coverage and handoff" key={selected.id}>
           <div className={bench.serviceBanner}><span className={bench.eyebrow}>SERVICE RUN SHEET</span><h3>{selected.title}: Coverage & handoff</h3>
             <time dateTime={String(selected.data.date)}>{String(selected.data.date)} · {String(selected.data.time)} local · {String(selected.data.location)}</time>
             <p>{selected.data.durationMinutes?String(selected.data.durationMinutes)+' minute staffing window':'Start only; no duration recorded'}</p>
             <div className={bench.meter} aria-hidden="true"><span style={{ width: (slots.length ? 100 * confirmed / slots.length : 0) + '%' }}/></div>
             <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error} onClick={() => downloadFieldReport('service-handoff', selected.id, churchReadiness(selected, records, new Date().toISOString(),assessment?.reasons))}>Download dated readiness summary</button>
+            {canManage&&selected.status==='planned'&&<ChurchServicePrintPacket key={tenantId+':print:'+selected.id+':'+selected.version} service={selected} records={records} disabled={disabled||!!error}/>}
           </div>
           <p><strong>{selected.status === 'cancelled' ? 'Service cancelled' : selected.status === 'completed' ? 'Service held' : ready ? 'Coverage confirmed' : 'Coverage still needed'}</strong> · {open} open · {assigned} awaiting confirmation · {confirmed} confirmed</p>
           {canWrite && selected.status!=='cancelled' && <button type="button" style={buttonStyles.secondary} onClick={()=>{
@@ -509,6 +598,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
           <div id={serviceDayTarget(selected.id,'arrival')} tabIndex={-1} style={{scrollMarginTop:16}}>
           {canWrite&&canManage&&<ChurchAdultAttendance key={selected.id} service={selected} records={records}
             disabled={disabled||!!error} create={create} run={handle}/>}
+          {canWrite&&canManage&&<ChurchAdultAttendanceBatch key={tenantId+':adult-arrivals:'+selected.id} service={selected} records={records} disabled={disabled||!!error} onSaved={reload}/>}
           {canWrite&&canManage&&<ChurchAdultServiceDoor key={tenantId+'-'+selected.id} tenantId={tenantId} serviceId={selected.id}
             disabled={disabled||!!error}/>}</div>
           <div id={serviceDayTarget(selected.id,'after-action')} tabIndex={-1} style={{scrollMarginTop:16}}>
@@ -565,6 +655,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
               {canWrite && selected.status === 'planned' && c.status!=='skipped' && <button type="button" style={buttonStyles.secondary} disabled={disabled||!!error} onClick={()=>changeCue(selected,c,c.status==='done'?'waiting':'done')}>{c.status === 'done' ? 'Reopen cue' : 'Complete cue'}</button>}
             </li>)}</ol> : <p>No cues scheduled.</p>}
             {canManage&&canWrite&&<ChurchCueBatch key={tenantId+':'+selected.id+':'+selected.version} service={selected} records={records} disabled={disabled||!!error||refreshRequired} onSaved={()=>void reload()}/>}
+            {canManage&&canWrite&&<ChurchCueRetime key={tenantId+':retime:'+selected.id+':'+selected.version} service={selected} records={records} disabled={disabled||!!error||refreshRequired} onSaved={()=>void reload()}/>}
             {canWrite && selected.status === 'planned' && <form style={form} onSubmit={e=>createCue(e,selected)}>
               <label>Cue <input name="title" required minLength={2} maxLength={160} placeholder="Welcome team opens west doors" /></label>
               <label>Local time <input name="time" type="time" required /></label>

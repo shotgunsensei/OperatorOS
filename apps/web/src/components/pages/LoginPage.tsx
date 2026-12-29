@@ -54,7 +54,7 @@ export default function LoginPage({ onSwitch }: LoginPageProps) {
     <main className="operatoros-auth-shell">
       <style>{`
         .operatoros-auth-shell {
-          min-height: 100vh;
+          min-height: 100dvh;
           display: grid;
           grid-template-columns: minmax(0, 1.08fr) minmax(440px, .92fr);
           background: ${brand.bgPrimary};
@@ -66,7 +66,7 @@ export default function LoginPage({ onSwitch }: LoginPageProps) {
           display: flex;
           flex-direction: column;
           justify-content: space-between;
-          min-height: 100vh;
+          min-height: 100dvh;
           padding: clamp(32px, 5vw, 72px);
           box-sizing: border-box;
           isolation: isolate;
@@ -90,7 +90,7 @@ export default function LoginPage({ onSwitch }: LoginPageProps) {
           background: radial-gradient(circle at 28% 36%, rgba(0,229,255,.17), transparent 34%);
         }
         .operatoros-auth-panel {
-          min-height: 100vh;
+          min-height: 100dvh;
           display: flex;
           align-items: center;
           justify-content: center;
@@ -99,7 +99,10 @@ export default function LoginPage({ onSwitch }: LoginPageProps) {
           background: linear-gradient(180deg, rgba(13,17,23,.98), rgba(8,11,18,1));
           border-left: 1px solid ${brand.borderSoft};
         }
-        .operatoros-auth-form { width: 100%; max-width: 440px; }
+        .operatoros-auth-form { width: 100%; max-width: 440px; min-width: 0; }
+        .operatoros-auth-link { min-height: 44px; padding: 8px 4px !important; }
+        .operatoros-auth-step { display: flex; align-items: center; gap: 8px; margin: 0 0 16px; font-size: 12px; color: ${brand.textSecondary}; flex-wrap: wrap; }
+        .operatoros-auth-step-current { color: ${brand.accentCyan}; font-weight: 800; border: 1px solid ${brand.borderStrong}; border-radius: 999px; padding: 5px 9px; }
         .operatoros-auth-input {
           width: 100%;
           min-height: 48px;
@@ -122,14 +125,15 @@ export default function LoginPage({ onSwitch }: LoginPageProps) {
         .operatoros-auth-primary:focus-visible,
         .operatoros-auth-link:focus-visible { outline: 2px solid ${brand.accentCyan}; outline-offset: 3px; }
         @media (max-width: 940px) {
-          .operatoros-auth-shell { grid-template-columns: 1fr; overflow: visible; }
-          .operatoros-auth-story { min-height: auto; padding-bottom: 44px; }
-          .operatoros-auth-story-copy { margin-top: 88px !important; }
-          .operatoros-auth-panel { min-height: auto; border-left: 0; border-top: 1px solid ${brand.borderSoft}; }
+          .operatoros-auth-shell { grid-template-columns: minmax(0,1fr); grid-template-rows: auto 1fr; overflow: visible; }
+          .operatoros-auth-story { min-height: auto; padding: 20px 24px; }
+          .operatoros-auth-story-copy { display: none; }
+          .operatoros-auth-panel { min-height: auto; align-items: flex-start; padding: 30px 24px 48px; border-left: 0; border-top: 1px solid ${brand.borderSoft}; }
         }
         @media (max-width: 560px) {
-          .operatoros-auth-benefits { grid-template-columns: 1fr !important; }
-          .operatoros-auth-story-copy { margin-top: 56px !important; }
+          .operatoros-auth-story { padding: 18px 18px; }
+          .operatoros-auth-panel { padding: 26px 18px 40px; }
+          .operatoros-auth-input { font-size: 16px; }
         }
         @media (prefers-reduced-motion: reduce) {
           .operatoros-auth-primary { transition: none !important; }
@@ -148,12 +152,12 @@ export default function LoginPage({ onSwitch }: LoginPageProps) {
           }}>
             <CheckCircle2 size={13} /> Your ecosystem, ready
           </span>
-          <h1 style={{
+          <h2 style={{
             margin: '18px 0 14px', maxWidth: 720, fontFamily: brand.fontDisplay,
             fontSize: 'clamp(42px, 5.5vw, 76px)', lineHeight: .98, letterSpacing: '-.05em',
           }}>
             One secure entry to your entire operation.
-          </h1>
+          </h2>
           <p style={{ margin: 0, maxWidth: 620, color: brand.textSecondary, fontSize: 17, lineHeight: 1.65 }}>
             Open every approved app with the right organization, role, and access already in place.
           </p>
@@ -177,17 +181,21 @@ export default function LoginPage({ onSwitch }: LoginPageProps) {
 
       <section className="operatoros-auth-panel" aria-label="Sign in">
         <div className="operatoros-auth-form">
-          <div style={{ marginBottom: 30 }}>
+          <div style={{ marginBottom: 24 }}>
+            <div className="operatoros-auth-step" role="group" aria-label="Sign-in progress">
+              <span className={!mfaRequired ? 'operatoros-auth-step-current' : undefined} aria-current={!mfaRequired ? 'step' : undefined}>{mfaRequired ? '✓ Credentials' : '1 · Credentials'}</span>
+              {mfaRequired && <span className="operatoros-auth-step-current" aria-current="step">2 · Identity verification</span>}
+            </div>
             <div style={{ color: brand.accentCyan, fontSize: 12, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '.08em' }}>
               {mfaRequired ? 'Identity verification' : 'Welcome back'}
             </div>
-            <h2 style={{ margin: '9px 0 8px', fontFamily: brand.fontDisplay, fontSize: 34, letterSpacing: '-.04em' }}>
+            <h1 style={{ margin: '9px 0 8px', fontFamily: brand.fontDisplay, fontSize: 'clamp(28px,4vw,34px)', letterSpacing: '-.04em' }}>
               {mfaRequired ? 'Confirm it is really you.' : 'Enter your command center.'}
-            </h2>
+            </h1>
             <p style={{ margin: 0, color: brand.textSecondary, fontSize: 14, lineHeight: 1.6 }}>
               {mfaRequired
                 ? 'Enter the current six-digit authenticator code or one unused recovery code.'
-                : 'Your app access and active organization will be restored automatically.'}
+                : 'Sign in with your existing account to continue to your authorized apps.'}
             </p>
           </div>
 
@@ -199,7 +207,7 @@ export default function LoginPage({ onSwitch }: LoginPageProps) {
             }}>{error}</div>
           )}
 
-          <form onSubmit={handleSubmit}>
+          <form onSubmit={handleSubmit} aria-busy={loading}>
             {!mfaRequired && <div style={{ marginBottom: 17 }}>
               <label htmlFor="operatoros-email" style={{ display: 'block', fontSize: 13, fontWeight: 700, marginBottom: 7 }}>
                 Work email
@@ -253,7 +261,7 @@ export default function LoginPage({ onSwitch }: LoginPageProps) {
               />
             </div>}
 
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, marginBottom: 22 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8, marginBottom: 14 }}>
               {mfaRequired && <button
                 type="button"
                 className="operatoros-auth-link"
@@ -299,7 +307,7 @@ export default function LoginPage({ onSwitch }: LoginPageProps) {
           </form>
 
           {!mfaRequired && <div style={{ marginTop: 24, paddingTop: 22, borderTop: `1px solid ${brand.borderSoft}`, textAlign: 'center', fontSize: 13, color: brand.textSecondary }}>
-            New to the ecosystem?{' '}
+            New to OperatorOS?{' '}
             <button
               className="operatoros-auth-link"
               data-testid="link-register"

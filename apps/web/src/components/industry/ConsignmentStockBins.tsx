@@ -6,6 +6,7 @@ import {getActiveTenantId} from '@/lib/auth';
 import {currentBinMoveStock,type BinMovePin} from './consignment-bin-selection';
 import {consignmentBinCode as binCode,matchesConsignmentMovementHistory,type BinHistoryDirection} from './consignment-bin-history';
 import {confirmRetainedMove,matchesMovement,type ReviewedMove} from './consignment-bin-receipt';
+import ConsignmentMixedBinMovement from './ConsignmentMixedBinMovement';
 import ConsignmentBinBatch from './ConsignmentBinBatch';
 import ConsignmentBinCorrection from './ConsignmentBinCorrection';
 import type {useIndustryRecords} from './useIndustryRecords';
@@ -119,6 +120,7 @@ export default function ConsignmentStockBins({tenantId,ops,canEdit,notice,onNoti
       <label><input type="checkbox" name="reviewed" required/> I verified the source and placed the item in the destination bin.</label>
       <button disabled={locked} style={buttonStyles.primary}>Record reviewed bin move</button>
     </form>}
+    <ConsignmentMixedBinMovement key={'mixed-bin:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={!locked&&ops.canManage} onRecorded={ops.reload}/>
     <ConsignmentBinBatch key={tenantId} tenantId={tenantId} stock={ops.records.filter(r=>r.tenantId===tenantId&&['stock_item','owned_stock_item'].includes(r.kind))} canEdit={!locked&&ops.canManage} onRecorded={ops.reload}/>
     <section aria-label="Stock movement history" style={{display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere'}}>
       <h3>Stock movement history</h3>

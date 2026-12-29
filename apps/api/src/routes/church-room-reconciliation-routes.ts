@@ -15,6 +15,7 @@ const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations/room-reco
 const id=z.string().uuid(),version=z.number().int().positive().max(2147483646),digest=z.string().regex(/^[a-f0-9]{64}$/);
 const selection=z.object({serviceId:id,serviceVersion:version,roomId:id.nullable(),roomVersion:version.nullable()}).strict().refine(v=>(v.roomId===null)===(v.roomVersion===null));
 const draft=z.object({selections:z.array(selection).min(1).max(8).refine(v=>new Set(v.map(x=>x.serviceId)).size===v.length),setupMinutes:z.number().int().min(0).max(120),resetMinutes:z.number().int().min(0).max(120)}).strict();
+const optionInput=z.object({serviceId:id,serviceVersion:version,setupMinutes:z.number().int().min(0).max(120),resetMinutes:z.number().int().min(0).max(120),rooms:z.array(z.object({roomId:id,roomVersion:version}).strict()).min(1).max(8).refine(v=>new Set(v.map(x=>x.roomId)).size===v.length)}).strict();
 const confirm=draft.extend({requestId:id,digest,selectedServiceIds:z.array(id).min(1).max(8).refine(v=>new Set(v).size===v.length),confirmed:z.literal(true)}).strict();
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];type Row=typeof items.$inferSelect;type Data=Row['data'];type Actor={tenantId:string;userId:string};type Draft=z.infer<typeof draft>;
 class Refusal extends Error{constructor(readonly status:number,message:string){super(message);}}
@@ -88,6 +89,16 @@ export function registerChurchRoomReconciliationRoutes(app:FastifyInstance,hasMa
  function manager(req:unknown):Actor{const {tenantContext,user,authTokenFingerprint}=req as {tenantContext:{tenantId:string;viaPlatformRole?:boolean;membershipRole?:string|null;status:string};user:{id:string};authTokenFingerprint?:string};if(!authTokenFingerprint||!hasManagerAccess(req)||tenantContext.viaPlatformRole||tenantContext.status!=='active'||!['owner','admin','member'].includes(tenantContext.membershipRole??''))throw missing();return {tenantId:tenantContext.tenantId,userId:user.id};}
  function fail(r:FastifyReply,e:unknown){if(e instanceof Refusal)return r.code(e.status).send({error:e.message});if(e instanceof z.ZodError)return r.code(400).send({error:'Choose up to eight exact services and room versions, and 0-120 minute buffers.'});return r.code(503).send({error:'Room reconciliation unconfirmed. Check the original receipt before retrying.'});}
  app.post(base+'/review',opts,async(req,r)=>{try{const a=manager(req),d=draft.parse(req.body);return await db.transaction(async tx=>{await lock(tx,a.tenantId);const v=await review(tx,a,d);return {review:{...v.facts,digest:v.digest}};});}catch(e){return fail(r,e);}});
+ app.post(base+'/options',opts,async(req,r)=>{try{const a=manager(req),p=optionInput.parse(req.body);return await db.transaction(async tx=>{
+  await lock(tx,a.tenantId);const options=[];
+  for(const room of p.rooms){
+   const d=draft.parse({selections:[{serviceId:p.serviceId,serviceVersion:p.serviceVersion,...room}],setupMinutes:p.setupMinutes,resetMinutes:p.resetMinutes});
+   const v=await review(tx,a,d);const entry=v.facts.entries[0];
+   options.push({roomId:room.roomId,roomVersion:room.roomVersion,room:entry.room,zone:entry.zone,campus:entry.campus,window:entry.window,
+    available:entry.reason===null&&!!entry.window,reason:entry.reason});
+  }
+  return {tenantId:a.tenantId,serviceId:p.serviceId,serviceVersion:p.serviceVersion,setupMinutes:p.setupMinutes,resetMinutes:p.resetMinutes,options};
+ });}catch(e){return fail(r,e);}});
  app.post(base+'/confirm',opts,async(req,r)=>{try{const a=manager(req),p=confirm.parse(req.body);return await db.transaction(async tx=>{await lock(tx,a.tenantId);
   const commandHash=hash([order(p.selections),p.setupMinutes,p.resetMinutes,[...p.selectedServiceIds].sort()]);const prior=await find(tx,a.tenantId,p.requestId);if(prior){const saved=await receiptView(tx,a.tenantId,prior);if(saved.actorId!==a.userId||saved.digest!==p.digest||saved.commandHash!==commandHash||saved.entries.map(e=>e.serviceId).sort().join()!==[...p.selectedServiceIds].sort().join())throw stale();return {receipt:saved};}
   const d=draft.parse({selections:p.selections,setupMinutes:p.setupMinutes,resetMinutes:p.resetMinutes}),v=await review(tx,a,d);

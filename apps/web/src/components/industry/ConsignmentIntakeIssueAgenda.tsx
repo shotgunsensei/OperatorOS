@@ -2,9 +2,10 @@
 import {useEffect,useId,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,space} from '@/lib/design-tokens';
-import type {useIndustryRecords} from './useIndustryRecords';
+import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 import {buildIntakeIssueAgenda} from './consignment-intake-issue-agenda';
 import ConsignmentIntakeFloorResolution from './ConsignmentIntakeFloorResolution';
+import ConsignmentIntakeResolutionCohort,{type IntakeExceptionPin} from './ConsignmentIntakeResolutionCohort';
 const labels={damaged:'Damaged at handoff',tag_mismatch:'Tag mismatch',not_located:'Not located',condition_review:'Condition review needed'};
 type FindingFilter='all'|keyof typeof labels;
 const limit=25;
@@ -13,6 +14,7 @@ export default function ConsignmentIntakeIssueAgenda({tenantId,ops,canEdit}:{
 }){
  const [selected,setSelected]=useState(''),[offset,setOffset]=useState(0),[filter,setFilter]=useState('all');
  const [tag,setTag]=useState('');
+ const [scan,setScan]=useState(''),[cohortKeys,setCohortKeys]=useState<string[]>([]),[cohortError,setCohortError]=useState(''),[cohortOpened,setCohortOpened]=useState(false),[cohortBusy,setCohortBusy]=useState(false),[cohortSource,setCohortSource]=useState<{batch:IndustryRecord;review:IndustryRecord;pins:IntakeExceptionPin[]}|null>(null);
  const [batchScope,setBatchScope]=useState('');
  const [finding,setFinding]=useState<FindingFilter>('all');
  const search=useRef<HTMLInputElement>(null);
@@ -29,6 +31,20 @@ export default function ConsignmentIntakeIssueAgenda({tenantId,ops,canEdit}:{
  const batches=new Map(issues.map(issue=>[batchKey(issue),issue.batch]));
  const visible=issues.filter(issue=>(!batchScope||batchKey(issue)===batchScope)&&(filter==='all'||issue.retained===(filter==='retained'))&&
    (finding==='all'||issue.finding===finding)&&(!exactTag||issue.line.sku.trim().toUpperCase()===exactTag));
+ const cohortIssues=cohortKeys.map(key=>issues.find(issue=>issue.key===key));
+ const cohortCurrent=cohortIssues.every((issue):issue is (typeof issues)[number]=>!!issue);
+ const cohortFirst=cohortIssues[0];
+ const cohortPins: IntakeExceptionPin[]=cohortCurrent?cohortIssues.map(issue=>({stockId:issue!.stock.id,stockVersion:issue!.stock.version,expectedFinding:issue!.finding,sku:issue!.line.sku,title:issue!.stock.title})):[];
+ const cohortReady=scoped&&canEdit&&!ops.working&&!cohortBusy&&!cohortOpened&&!selected;
+ function addCohortTag(){
+   if(!cohortReady||cohortKeys.length>=8)return;
+   const key=scan.trim().toUpperCase(),matches=issues.filter(issue=>issue.line.sku.trim().toUpperCase()===key);
+   const item=matches[0],physical=ops.records.filter(r=>r.tenantId===tenantId&&['stock_item','owned_stock_item'].includes(r.kind)&&typeof r.data.sku==='string'&&r.data.sku.trim().toUpperCase()===key);
+   if(!key||matches.length!==1||physical.length!==1||physical[0].id!==item.stock.id||cohortKeys.includes(item.key)||cohortFirst&&(item.batch.id!==cohortFirst.batch.id||item.batch.version!==cohortFirst.batch.version||item.review.id!==cohortFirst.review.id||item.review.version!==cohortFirst.review.version)){
+     setCohortError('Scan a unique unresolved tag from the same original intake handoff. Process another intake batch separately.');return;
+   }
+   setCohortKeys(v=>[...v,item.key]);setScan('');setCohortError('');
+ }
  const exact=visible.find(issue=>issue.key===selected);
  const selectedEvidence=exact?.key;
  useEffect(()=>{
@@ -41,7 +57,7 @@ export default function ConsignmentIntakeIssueAgenda({tenantId,ops,canEdit}:{
    }
  },[selectedEvidence]);
  function openIssue(key:string,trigger:HTMLButtonElement|null){
-   if(getActiveTenantId()!==tenantId)return;
+   if(getActiveTenantId()!==tenantId||cohortOpened)return;
    reviewTrigger.current=trigger;
    setSelected(key);
  }
@@ -51,6 +67,18 @@ export default function ConsignmentIntakeIssueAgenda({tenantId,ops,canEdit}:{
    <summary>Review open receiving issues</summary>
    <section aria-label="Receiving issue agenda" style={{display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere'}}>
    <p>Open a current physical issue across signed batch handoffs. This does not change receiving or floor stock until the existing review is explicitly confirmed.</p>
+   {(scoped||cohortOpened)&&<section aria-label="Scan original intake exception group" style={{display:'grid',gap:space.sm,minWidth:0}}>
+     <h3>Resolve a physically retrieved intake group</h3>
+     <p>Scan two to eight original exception tags from one intake handoff, then complete each independent inspection decision together.</p>
+     <label>Physical receiving exception tag<input value={scan} onChange={e=>setScan(e.target.value)} maxLength={48} autoComplete="off" disabled={!cohortReady} onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing){e.preventDefault();addCohortTag();}}} style={{width:'100%',minHeight:44,boxSizing:'border-box'}}/></label>
+     <button type="button" style={buttonStyles.secondary} disabled={!cohortReady||!scan.trim()||cohortKeys.length>=8} onClick={addCohortTag}>Add physical exception tag</button>
+     {cohortKeys.map((key,i)=><div key={key}>{cohortIssues[i]?.line.sku??'Original tag changed'} <button type="button" disabled={!cohortReady} onClick={()=>setCohortKeys(v=>v.filter(k=>k!==key))}>Remove</button></div>)}
+     {!cohortCurrent&&<p role="alert">Original receiving evidence changed. Remove and rescan the affected tags before starting a new review.</p>}
+     {cohortError&&<p role="alert">{cohortError}</p>}
+     {!cohortOpened&&<button type="button" style={buttonStyles.primary} disabled={!cohortReady||!cohortCurrent||cohortKeys.length<2} onClick={()=>{if(!cohortFirst||!cohortCurrent)return;setCohortSource({batch:cohortFirst.batch,review:cohortFirst.review,pins:cohortPins});setCohortOpened(true);}}>Start exact physical exception group review</button>}
+     {cohortOpened&&cohortSource&&<ConsignmentIntakeResolutionCohort key={cohortKeys.join('|')} batch={cohortSource.batch} review={cohortSource.review} records={ops.records} canEdit={scoped&&canEdit&&!ops.working&&cohortCurrent} initialPins={cohortSource.pins} onBusy={setCohortBusy} onRecorded={()=>{setCohortOpened(false);setCohortSource(null);setCohortKeys([]);setCohortBusy(false);ops.reload();}}/>}
+     {cohortOpened&&<button type="button" style={buttonStyles.secondary} disabled={cohortBusy} onClick={()=>{setCohortOpened(false);setCohortSource(null);}}>Close group review without recording</button>}
+   </section>}
    {!scoped?<p role="status">Refresh or reselect the shop before opening a receiving issue.</p>:<>
      <label style={{display:'grid',gap:space.xs}}>Filter by exact receiving tag
        <input ref={search} type="search" aria-describedby={scanHint} value={tag} maxLength={64} autoComplete="off" autoCapitalize="none"
@@ -96,7 +124,7 @@ export default function ConsignmentIntakeIssueAgenda({tenantId,ops,canEdit}:{
          }}>Clear receiving issue filters</button>}
      {visible.length>0&&<p role="status">{visible.length} matching receiving issue{visible.length===1?'':'s'} in loaded records.</p>}
      {first&&<button type="button" style={{...buttonStyles.secondary,minHeight:44,justifySelf:'start'}}
-       disabled={!canEdit||ops.working||!!exact} onClick={event=>{
+       disabled={!canEdit||ops.working||!!exact||cohortOpened} onClick={event=>{
          if(getActiveTenantId()!==tenantId)return;
          setOffset(0);openIssue(first.key,event.currentTarget);
        }}>Review first matching issue · {first.line.sku}</button>}
@@ -105,7 +133,7 @@ export default function ConsignmentIntakeIssueAgenda({tenantId,ops,canEdit}:{
      <ul aria-label="Current receiving issues">{visible.slice(start,start+limit).map(issue=><li key={issue.key}>
        <p>{issue.line.sku} · {labels[issue.finding]} · Batch {String(issue.batch.data.reference??'Original receipt')}
        {issue.retained?' · Retained in receiving':''}</p>
-       <button type="button" style={buttonStyles.secondary} disabled={!canEdit||ops.working}
+       <button type="button" style={buttonStyles.secondary} disabled={!canEdit||ops.working||cohortOpened}
          onClick={event=>openIssue(issue.key,event.currentTarget)}>Open exact receiving issue {issue.line.sku}</button>
      </li>)}</ul>
      {start>0&&<button type="button" style={buttonStyles.secondary} onClick={()=>{setOffset(start-limit);setSelected('');}}>Previous receiving issues</button>}

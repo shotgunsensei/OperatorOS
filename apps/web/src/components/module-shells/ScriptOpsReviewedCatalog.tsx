@@ -1,7 +1,9 @@
 'use client';
 import {useState,useRef} from 'react';
 import {getActiveTenantId,moduleShellApi} from '@/lib/auth';
-import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import {buttonStyles} from '@/lib/design-tokens';
+import {ShieldCheck, FileCode2} from 'lucide-react';
+import workflow from './ScriptOpsWorkflow.module.css';
 type Entry={name:string;path:string;commit:string;contentSha256:string;license:string;reviewReference:string;manifestDigest:string;adoptionState?:'available'|'adopted'|'conflict';adoptedScriptId?:string};
 const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 export function ScriptOpsReviewedCatalog({canAdopt,onAdopted,onOpen}:{canAdopt:boolean;onAdopted:()=>void;onOpen?:(id:string)=>void}){
@@ -21,11 +23,11 @@ export function ScriptOpsReviewedCatalog({canAdopt,onAdopted,onOpen}:{canAdopt:b
   }catch{if(getActiveTenantId()===tenant)setNotice('Adoption could not be confirmed. Retry the same exact edition; existing scripts will not be replaced.');}
   finally{operation.current=false;setBusy(false);}}
  const visible=rows?.tenantId===getActiveTenantId()?rows:null;
- return <section style={{...cardStyle,display:'grid',gap:12}} aria-label="Platform-reviewed AutomationPacks">
-  <h3 style={{margin:0}}>Platform-reviewed AutomationPacks</h3><p style={{margin:0,color:semantic.textMuted}}>Reviewed first-party editions can be adopted by an organization administrator without repeating the submission queue. Nothing runs on your devices.</p>
-  <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={busy} onClick={()=>void load()}>Load reviewed editions</button>
+ return <section className={workflow.catalogDesk} aria-label="Platform-reviewed AutomationPacks">
+  <div className={workflow.libraryTitle}><span className={workflow.titleMark}><ShieldCheck size={23} aria-hidden="true"/></span><div><span className={workflow.kicker}>First-party reviewed catalog</span><h3>Platform-reviewed AutomationPacks</h3><p>Approved first-party editions can be adopted by an organization administrator without repeating the submission queue. Nothing runs on your devices.</p></div></div>
+  <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={busy} onClick={()=>void load()}><FileCode2 size={16} aria-hidden="true"/>Load reviewed editions</button>
   {visible?.entries.length===0&&<p>No platform-reviewed editions are available.</p>}
-  {visible?.entries.map(entry=><article key={entry.manifestDigest} style={{...cardStyle,overflowWrap:'anywhere'}}><strong>{entry.name}</strong><p>{entry.path}</p>
+  {visible?.entries.map(entry=><article key={entry.manifestDigest} className={workflow.catalogEntry} data-state={entry.adoptionState??'available'}><span className={workflow.catalogBadge}>{entry.adoptionState==='adopted'?'Ready in organization':entry.adoptionState==='conflict'?'Current edition needs review':'Reviewed first-party source'}</span><strong>{entry.name}</strong><p>{entry.path}</p>
    <p>License: {entry.license} · Review: {entry.reviewReference}</p><details><summary>Exact edition evidence</summary><p>Commit: {entry.commit}</p><p>SHA-256: {entry.contentSha256}</p></details>
    {entry.adoptionState==='adopted'&&uuid(entry.adoptedScriptId)?<><p><strong>Ready in this organization</strong> — no additional review needed to access the approved edition.</p>
     {onOpen?<button type="button" style={{...buttonStyles.primary,minHeight:44}} disabled={busy} onClick={()=>{if(getActiveTenantId()===visible?.tenantId&&uuid(entry.adoptedScriptId))onOpen(entry.adoptedScriptId);}}>Open reviewed script</button>:

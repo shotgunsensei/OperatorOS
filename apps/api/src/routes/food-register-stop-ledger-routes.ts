@@ -61,7 +61,7 @@ export async function registerFoodRegisterStopLedgerRoutes(app:FastifyInstance){
     const input=stopComparisonInput.safeParse(request.query);
     if(!input.success)return reply.code(400).send({code:'REGISTER_STOP_COMPARISON_FILTER',
       error:'Use one station, a maximum 31-date period, and two to eight distinct closed stops.'});
-    try{return await compareFoodStops(s,input.data);}
+    try{return await compareFoodStops({...s,includeRefundCategories},input.data);}
     catch(error){return fail(request,reply,error);}
   });
   app.get('/v1/modules/'+slug+'/register/station-pair-comparison',guards,async(request,reply)=>{
@@ -69,7 +69,7 @@ export async function registerFoodRegisterStopLedgerRoutes(app:FastifyInstance){
     const input=stationPairInput.safeParse(request.query);
     if(!input.success)return reply.code(400).send({code:'REGISTER_STOP_COMPARISON_FILTER',
       error:'Choose two distinct stations, one 31-date window and one to four different stops per station.'});
-    try{return await compareFoodStationPair(s,input.data);}
+    try{return await compareFoodStationPair({...s,includeRefundCategories},input.data);}
     catch(error){return fail(request,reply,error);}
   });
   app.get(root,guards,async(request,reply)=>{

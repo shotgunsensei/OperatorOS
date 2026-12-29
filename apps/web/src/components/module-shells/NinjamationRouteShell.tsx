@@ -1,6 +1,8 @@
 'use client';
 
 import dynamic from 'next/dynamic';
+import Image from 'next/image';
+import styles from './NinjamationWorkdesk.module.css';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import React, { useCallback, useMemo } from 'react';
@@ -68,81 +70,21 @@ const theme: ModuleThemeTokens = {
 };
 
 const nav: readonly ModuleRouteManifestGroup[] = [
-  {
-    id: 'automate',
-    label: 'Reviewed automation',
-    items: [
-      {
-        id: 'overview',
-        canonicalPath: '/dashboard',
-        label: 'Dashboard',
-        icon: LayoutDashboard,
-        activeMatch: { kind: 'exact' },
-      },
-      {
-        id: 'library',
-        canonicalPath: '/library',
-        label: 'Script library',
-        icon: FileCode2,
-        activeMatch: { kind: 'prefix' },
-      },
-      {
-        id: 'sources',
-        canonicalPath: '/sources',
-        label: 'Library updates',
-        icon: GitBranch,
-        activeMatch: { kind: 'prefix' },
-      },
-      {
-        id: 'generate',
-        canonicalPath: '/generate',
-        label: 'AI drafting',
-        icon: Bot,
-        activeMatch: { kind: 'prefix' },
-      },
-      {
-        id: 'review',
-        canonicalPath: '/review',
-        label: 'Review',
-        icon: ShieldCheck,
-        activeMatch: { kind: 'prefix' },
-      },
-      {
-        id: 'runs',
-        canonicalPath: '/runs',
-        label: 'Downloads',
-        icon: Download,
-        activeMatch: { kind: 'prefix' },
-      },
-      {
-        id: 'versions',
-        canonicalPath: '/versions',
-        label: 'Versions',
-        icon: History,
-        activeMatch: { kind: 'prefix' },
-      },
-    ],
-  },
-  {
-    id: 'control',
-    label: 'Control',
-    items: [
-      {
-        id: 'settings',
-        canonicalPath: '/settings',
-        label: 'Settings',
-        icon: Settings,
-        activeMatch: { kind: 'prefix' },
-      },
-      {
-        id: 'admin',
-        canonicalPath: '/admin',
-        label: 'Administration',
-        icon: ShieldCheck,
-        activeMatch: { kind: 'prefix' },
-      },
-    ],
-  },
+  {id:'daily',label:'Daily script work',items:[
+    {id:'overview',canonicalPath:'/dashboard',label:'Dashboard',mobileLabel:'Desk',icon:LayoutDashboard,activeMatch:{kind:'exact'}},
+    {id:'library',canonicalPath:'/library',label:'Script library',mobileLabel:'Library',icon:FileCode2,activeMatch:{kind:'prefix'}},
+    {id:'review',canonicalPath:'/review',label:'Review queue',mobileLabel:'Review',icon:ShieldCheck,activeMatch:{kind:'prefix'}},
+    {id:'runs',canonicalPath:'/runs',label:'Downloads',mobileLabel:'Downloads',icon:Download,activeMatch:{kind:'prefix'}},
+  ]},
+  {id:'maintain',label:'Create & maintain',items:[
+    {id:'generate',canonicalPath:'/generate',label:'AI drafting',icon:Bot,activeMatch:{kind:'prefix'}},
+    {id:'sources',canonicalPath:'/sources',label:'Library updates',icon:GitBranch,activeMatch:{kind:'prefix'}},
+    {id:'versions',canonicalPath:'/versions',label:'Versions',icon:History,activeMatch:{kind:'prefix'}},
+  ]},
+  {id:'control',label:'Workspace settings',items:[
+    {id:'settings',canonicalPath:'/settings',label:'Settings',icon:Settings,activeMatch:{kind:'prefix'}},
+    {id:'admin',canonicalPath:'/admin',label:'Administration',icon:ShieldCheck,activeMatch:{kind:'prefix'}},
+  ]},
 ];
 
 const copy: Record<string, { eyebrow: string; title: string; subtitle: string }> = {
@@ -172,17 +114,17 @@ const copy: Record<string, { eyebrow: string; title: string; subtitle: string }>
   review: {
     eyebrow: 'Approve the version people will use',
     title: 'Review queue',
-    subtitle: 'Review, approve, reject, or retire scripts. Script Ops does not run them from the web app.',
+    subtitle: 'Start with scripts currently awaiting review. Existing approval controls stay tied to each exact source edition.',
   },
   runs: {
     eyebrow: 'Know which version was delivered',
     title: 'Download history',
-    subtitle: 'Review who downloaded each approved version and when. Execution happens outside Script Ops.',
+    subtitle: 'Choose the exact script to inspect retained file names, hashes and download dates. Execution happens outside Script Ops.',
   },
   versions: {
     eyebrow: 'Follow every approved change',
     title: 'Versions',
-    subtitle: 'Compare script versions, safety findings, library updates, and the file-verification details for each download.',
+    subtitle: 'Open a retained script to inspect its revisions, safety findings and original source evidence.',
   },
   settings: {
     eyebrow: 'Shape the review workflow',
@@ -257,11 +199,9 @@ export default function NinjamationRouteShell({
       currentPath={hrefFor(current === 'overview' ? '/dashboard' : `/${current}`)}
       navigation={navigation}
       brand={
-        <Link
-          href={hrefFor('/dashboard')}
-          style={{ color: '#e8f4ff', textDecoration: 'none', fontWeight: 950 }}
-        >
-          SCRIPT <span style={{ color: '#7dd3fc' }}>OPS</span>
+        <Link href={hrefFor('/dashboard')} className={styles.brand} aria-label="Script Ops dashboard">
+          <Image src="/app-logos/ninjamation.png" alt="" width={42} height={42} priority/>
+          <span><strong>SCRIPT <b>OPS</b></strong><small>Reviewed automation</small></span>
         </Link>
       }
       organization={{
@@ -287,38 +227,22 @@ export default function NinjamationRouteShell({
       page={copy[current]}
       state={authLoading || tenantLoading ? 'loading' : !tenantId ? 'empty' : 'ready'}
       stateMessage={!tenantId ? 'Choose an organization before opening Script Ops.' : undefined}
-      mobileNavigation="drawer"
+      mobileNavigation="bottom"
+      collapsibleNavigation
+      mobileItemIds={['overview','library','review','runs']}
       testId="ninjamation-module-shell"
       pageHeaderTestId="ninjamation-module-header"
+      dataAttributes={{'data-scriptops-area':current}}
+      primaryContent={tenantId?(
+        <div className={styles.primaryWork}>
+          <aside data-testid="notice-ninjamation-no-execution" className={styles.safety}>
+            <ShieldCheck size={19} aria-hidden="true"/><div><strong>Review &amp; deliver only</strong><span>Script Ops never executes script source in the browser, web server, or API process.</span></div>
+          </aside>
+          <Workspace key={`${tenantId}-${current}-${routePath ?? ''}`} routePath={routePath||`/${current}`}
+            embedded view={current} hrefFor={hrefFor} canWrite={canWriteModule} canManage={canManageModule}/>
+        </div>
+      ):undefined}
     >
-      <aside
-        data-testid="notice-ninjamation-no-execution"
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 9,
-          marginBottom: 16,
-          border: '1px solid rgba(139,92,246,.4)',
-          borderRadius: 10,
-          background: 'rgba(49,46,129,.16)',
-          color: '#ddd6fe',
-          padding: '10px 12px',
-          fontSize: 13,
-        }}
-      >
-        <ShieldCheck size={16} /> Script Ops never executes script source in the browser, web server, or API process.
-      </aside>
-      {tenantId && (
-        <Workspace
-          key={`${tenantId}-${current}-${routePath ?? ''}`}
-          routePath={routePath || `/${current}`}
-          embedded
-          view={current}
-          hrefFor={hrefFor}
-          canWrite={canWriteModule}
-          canManage={canManageModule}
-        />
-      )}
     </ModuleApplicationShell>
   );
 }

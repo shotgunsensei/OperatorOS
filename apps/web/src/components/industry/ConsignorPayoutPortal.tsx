@@ -93,8 +93,8 @@ function usePayoutAccess(entry:boolean){
    if(result&&!req.signal.aborted){setSaved({value:result,current,expires:Date.now()+15000});expiry=window.setTimeout(()=>setSaved(null),15000);timer=window.setTimeout(()=>void read(),10000);}else setSaved(null);
   }
   const visible=()=>{if(document.visibilityState==='visible')void read();else clear();};const focus=()=>void read();
-  window.addEventListener('offline',clear);window.addEventListener('storage',clear);window.addEventListener('focus',focus);window.addEventListener('online',focus);document.addEventListener('visibilitychange',visible);void read();
-  return ()=>{stopped=true;ctl?.abort();if(timer!==undefined)window.clearTimeout(timer);if(expiry!==undefined)window.clearTimeout(expiry);window.removeEventListener('offline',clear);window.removeEventListener('storage',clear);window.removeEventListener('focus',focus);window.removeEventListener('online',focus);document.removeEventListener('visibilitychange',visible);};
+  const accessChanged=()=>{clear();void read();};window.addEventListener('consignor-access-changed',accessChanged);window.addEventListener('offline',clear);window.addEventListener('storage',clear);window.addEventListener('focus',focus);window.addEventListener('online',focus);document.addEventListener('visibilitychange',visible);void read();
+  return ()=>{stopped=true;ctl?.abort();if(timer!==undefined)window.clearTimeout(timer);if(expiry!==undefined)window.clearTimeout(expiry);window.removeEventListener('consignor-access-changed',accessChanged);window.removeEventListener('offline',clear);window.removeEventListener('storage',clear);window.removeEventListener('focus',focus);window.removeEventListener('online',focus);document.removeEventListener('visibilitychange',visible);};
  },[entry,key,tenant,user,captureIdentity,eligible]);
  return eligible&&saved?.current()&&Date.now()<saved.expires?saved.value:null;
 }

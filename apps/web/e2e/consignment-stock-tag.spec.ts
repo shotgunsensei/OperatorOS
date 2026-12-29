@@ -1,5 +1,5 @@
 import {test,expect,type Page} from '@playwright/test';
-import {createRequire} from 'node:module';import {dirname,resolve} from 'node:path';
+import {createRequire} from 'node:module';import {createHash} from 'node:crypto';import {dirname,resolve} from 'node:path';
 const web=resolve(import.meta.dirname,'..'), req=createRequire(resolve(web,'package.json'));
 let js='',css='';
 test.beforeAll(async()=>{
@@ -13,6 +13,17 @@ test.beforeAll(async()=>{
 });
 type Row={id:string;kind:string;title:string;status:string;data:Record<string,unknown>;tenantId:string;updatedAt:string;version:number};
 const row=(id:string,kind:string,title:string,status:string,data:Record<string,unknown>):Row=>({id,kind,title,status,data,tenantId:'tenant-fixture',version:1,updatedAt:'2026-12-06T08:00:00Z'});
+const posSourceId='b1111111-1111-4111-8111-111111111111',posReturnId='b2222222-2222-4222-8222-222222222222',posRefundLinkId='b3333333-3333-4333-8333-333333333333',posSnapshotId='b4444444-4444-4444-8444-444444444444';
+function posReconciliationFixture(rows:Row[]){
+ const source=rows.find(r=>r.id===posSourceId)!;
+ const link=rows.find(r=>r.id===posRefundLinkId&&r.kind==='pos_refund_association'&&r.data.sourceId===source.id);
+ const linked=!!link,sourceSha256=String(source.data.sourceSha256);
+ const records=[{row:2,basis:2001,state:'unmatched',linkId:null},{row:3,basis:-2001,state:linked?'linked':'unmatched',linkId:link?.id??null}];
+ const totals={sourceRows:2,linkedCount:linked?1:0,linkedSalesCents:0,linkedRefundCents:linked?2001:0,unmatchedCount:linked?1:2,excludedCount:0,sourceSalesCents:2001,sourceRefundCents:2001};
+ const digest=createHash('sha256').update(JSON.stringify({tenant:source.tenantId,sourceId:source.id,sourceVersion:source.version,sourceSha256,records,totals})).digest('hex');
+ return {state:'ready',tenantId:source.tenantId,sourceId:source.id,sourceVersion:source.version,sourceSha256,writeEnabled:true,digest,totals,records};
+}
+
 const closeTotals=(month:string)=>{const end=new Date(month+'-01T00:00:00Z');end.setUTCMonth(end.getUTCMonth()+1);end.setUTCDate(0);
   return {periodStart:month+'-01',periodThrough:end.toISOString().slice(0,10),openingCents:600,salePayableCents:3000,
     recordedPaidCents:600,recordedReturnCents:1800,closingCents:1200,saleCount:2,paidCount:1,refundCount:1,adjustmentCents:0,adjustmentCount:0};};
@@ -25,8 +36,9 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
  await page.route('**/*',async r=>{
   const u=new URL(r.request().url());if(u.hostname!=='desk.invalid')return r.abort();
   if(u.pathname==='/'+path)return r.fulfill({contentType:'text/html',body:'<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:12px;font:16px system-ui;background:#172026;color:white"><div id="root"></div></body></html>'});
-  if(path==='pos-reconciliation-phone'&&u.pathname.endsWith('/pos-reconciliation/pos-file-synthetic')){
-    const linked=rows.some(r=>r.kind==='pos_refund_association');return r.fulfill({json:{state:'ready',tenantId:'tenant-fixture',sourceId:'pos-file-synthetic',sourceVersion:1,sourceSha256:'e'.repeat(64),writeEnabled:true,digest:'f'.repeat(64),totals:{sourceRows:2,linkedCount:linked?1:0,linkedSalesCents:0,linkedRefundCents:linked?2001:0,unmatchedCount:linked?1:2,excludedCount:0,sourceSalesCents:2001,sourceRefundCents:2001},records:[{row:2,basis:2001,state:'unmatched',linkId:null},{row:3,basis:-2001,state:linked?'linked':'unmatched',linkId:linked?'refund-link-synthetic':null}]}});
+  if(path==='pos-reconciliation-phone'&&u.pathname.endsWith('/pos-reconciliation/'+posSourceId)){
+    expect(r.request().method()).toBe('GET');expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
+    return r.fulfill({json:posReconciliationFixture(rows)});
   }
   if(path==='location-phone'&&u.pathname.endsWith('/location-count-preview')){
     expect(Object.fromEntries(u.searchParams)).toEqual({bin:'RECV/A1',stage:'received'});
@@ -313,10 +325,12 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
       return r.fulfill({status:201,json:receipt});
     }
     if(d.kind==='pos_refund_association'){
-      expect(d.data).toMatchObject({sourceId:'pos-file-synthetic',rowNumber:3,returnId:'return-synthetic',sourceSku:'POS-RET',refundReference:'POS-REFUND',originalReference:'POS-SALE',reviewed:true});const link=row('refund-link-synthetic','pos_refund_association','Native refund association','recorded',{...d.data,basisCents:-2001});rows.push(link);return r.fulfill({status:201,json:link});
+      expect(d.data).toMatchObject({sourceId:posSourceId,rowNumber:3,returnId:posReturnId,sourceSku:'POS-RET',refundReference:'POS-REFUND',originalReference:'POS-SALE',reviewed:true});const link=row(posRefundLinkId,'pos_refund_association','Native refund association','recorded',{...d.data,basisCents:-2001});rows.push(link);return r.fulfill({status:201,json:link});
     }
     if(d.kind==='pos_reconciliation_receipt'){
-      expect(d.data).toMatchObject({sourceId:'pos-file-synthetic',reference:'POS-RECON-01',digest:'f'.repeat(64),reviewed:true});const receipt=row('snapshot-synthetic','pos_reconciliation_receipt','Native reconciliation snapshot','recorded',{...d.data,linkedCount:1,unmatchedCount:1,excludedCount:0,linkedSalesCents:0,linkedRefundCents:2001,recordedOn:'2026-12-28'});rows.push(receipt);return r.fulfill({status:201,json:receipt});
+      const proof=posReconciliationFixture(rows);expect(d.data).toMatchObject({sourceId:posSourceId,sourceSha256:proof.sourceSha256,sourceVersion:proof.sourceVersion,reference:'POS-RECON-01',digest:proof.digest,reviewed:true});
+      expect(proof.totals).toMatchObject({linkedCount:1,unmatchedCount:1,excludedCount:0,linkedSalesCents:0,linkedRefundCents:2001});
+      const receipt=row(posSnapshotId,'pos_reconciliation_receipt','Native reconciliation snapshot','recorded',{...d.data,...proof.totals,linkedRowPins:JSON.stringify(proof.records.filter(r=>r.state==='linked').map(r=>[r.row,r.basis,r.linkId])),recordedOn:'2026-12-28'});rows.push(receipt);return r.fulfill({status:201,json:receipt});
     }
     if(d.kind==='location_cycle_count'){
       expect(d.data).toMatchObject({reference:'LOC-PHONE-01',cohortDigest:'a'.repeat(64),bin:'RECV/A1',stage:'received',verified:true});
@@ -3182,9 +3196,9 @@ test('manager scans complete signed location cohort and seals a misplaced tag on
 
 test('manager associates existing negative POS row and retains file reconciliation on phone',async({page})=>{
  await page.setViewportSize({width:390,height:844});
- const rows=[row('return-synthetic','checkout_line_return','Synthetic refund','recorded',{sku:'POS-RET',returnDate:'2026-12-10',refundedItemCents:2001}),row('pos-file-synthetic','pos_evidence_review','Saved refund POS file','recorded',{sourceSha256:'e'.repeat(64),mappingVersion:'normalized-pos-v1',evidenceA:'M+'+(2001).toString(36).padStart(6,'0')+'M-'+(2001).toString(36).padStart(6,'0'),evidenceB:'',evidenceC:'',evidenceD:'',totalRows:2,reviewed:2,duplicates:0,conflicts:0,invalid:0,unresolved:0,saleBasisCents:2001,refundBasisCents:2001})];
+ const rows=[row(posReturnId,'checkout_line_return','Synthetic refund','recorded',{sku:'POS-RET',returnDate:'2026-12-10',refundedItemCents:2001}),row(posSourceId,'pos_evidence_review','Saved refund POS file','recorded',{sourceSha256:'e'.repeat(64),mappingVersion:'normalized-pos-v1',evidenceA:'M+'+(2001).toString(36).padStart(6,'0')+'M-'+(2001).toString(36).padStart(6,'0'),evidenceB:'',evidenceC:'',evidenceD:'',totalRows:2,reviewed:2,duplicates:0,conflicts:0,invalid:0,unresolved:0,saleBasisCents:2001,refundBasisCents:2001})];
  await start(page,'pos-reconciliation-phone',rows);await page.getByRole('button',{name:'POS review',exact:true}).click();await page.getByText(/Saved refund POS file.*2\/2 matched/).click();await page.getByLabel('Saved row filter').selectOption('reviewed');await page.getByText('Associate an existing checkout refund',{exact:true}).click();
- await page.getByLabel('Existing native return').selectOption('return-synthetic');await page.getByLabel('Original source SKU').fill('POS-RET');await page.getByLabel('Original source refund date').fill('2026-12-10');await page.getByLabel('Original external refund reference').fill('POS-REFUND');await page.getByLabel('Original external sale reference').fill('POS-SALE');await page.getByLabel('Why the refund matches').fill('Verified exact original refund evidence');await page.getByRole('checkbox',{name:/compared this row/}).check();await page.getByRole('button',{name:'Record reviewed refund association'}).click();
+ await page.getByLabel('Existing native return').selectOption(posReturnId);await page.getByLabel('Original source SKU').fill('POS-RET');await page.getByLabel('Original source refund date').fill('2026-12-10');await page.getByLabel('Original external refund reference').fill('POS-REFUND');await page.getByLabel('Original external sale reference').fill('POS-SALE');await page.getByLabel('Why the refund matches').fill('Verified exact original refund evidence');await page.getByRole('checkbox',{name:/compared this row/}).check();await page.getByRole('button',{name:'Record reviewed refund association'}).click();
  await page.getByText(/Saved refund POS file.*2\/2 matched/).click();
  const desk=page.getByRole('region',{name:'Native POS import reconciliation'});await desk.getByRole('button',{name:'Compare saved source with native records'}).click();await expect(desk.getByText('1 linked · 1 unmatched · 0 excluded')).toBeVisible();await desk.getByLabel('Reconciliation receipt reference').fill('POS-RECON-01');await desk.getByRole('checkbox',{name:/reviewed the linked/}).check();await desk.getByRole('button',{name:'Save reviewed import reconciliation'}).click();
  await page.getByText(/Saved refund POS file.*2\/2 matched/).click();await expect(desk.getByText(/POS-RECON-01 ·/)).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);

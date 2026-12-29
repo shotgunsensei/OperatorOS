@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { foodRegisterApi as api, getActiveTenantId, type FoodRegisterAvailabilityCommand, type FoodRegisterMenu } from '@/lib/auth';
 import FoodTruckAvailabilityBatch from './FoodTruckAvailabilityBatch';
+import type {FoodPrepAvailabilityHandoff} from './food-prep-availability-handoff';
 import { buttonStyles } from '@/lib/design-tokens';
 
 const searchText=(value:string)=>value.normalize('NFD').replace(/\p{M}/gu,'').toLocaleLowerCase();
@@ -22,10 +23,11 @@ function confirmsCount(menu:FoodRegisterMenu,{itemId,command}:Pending){
 }
 
 
-export default function FoodTruckAvailability({tenant,station,epoch,updated}:{
-  tenant:string;station:string;epoch:number;updated:()=>void;
+export default function FoodTruckAvailability({tenant,station,epoch,updated,prepHandoff,onClearPrepHandoff}:{
+  tenant:string;station:string;epoch:number;updated:()=>void;prepHandoff?:FoodPrepAvailabilityHandoff;onClearPrepHandoff?:()=>void;
 }) {
   const [expanded,setExpanded]=useState(false);
+  const detailsRef=useRef<HTMLDetailsElement>(null);
   const [view,setView]=useState<{key:string;menu?:FoodRegisterMenu;error?:string}>();
   const [reload,setReload]=useState(0);
   const [pending,setPending]=useState<Pending|null>(null);
@@ -59,6 +61,9 @@ export default function FoodTruckAvailability({tenant,station,epoch,updated}:{
   },[expanded,tenant,station,key]);
 
   const refresh=()=>setReload(value=>value+1);
+  useEffect(()=>{if(prepHandoff?.stationId!==station)return;if(detailsRef.current)detailsRef.current.open=true;setExpanded(true);setQuery('');setSoldOnly(false);setReload(n=>n+1);},[prepHandoff?.requestId,station]);
+  const currentPrep=prepHandoff&&menu&&prepHandoff.stationId===station&&menu.id===prepHandoff.menuId&&prepHandoff.items.every(i=>menu.definition.items.some(m=>m.id===i.itemId&&m.name===i.name))?prepHandoff:undefined;
+
   async function checkCount(next:Pending,viewKey:string,direct=false){
     const ctl=new AbortController();readback.current=ctl;
     try{
@@ -112,9 +117,9 @@ export default function FoodTruckAvailability({tenant,station,epoch,updated}:{
     if(soldOnly&&statuses.get(item.id)?.soldOut!==true)return false;
     const name=searchText(item.name);
     return words.every(word=>name.includes(word));
-  });
+  })?.sort((a,b)=>Number(!!currentPrep?.items.some(i=>i.itemId===b.id))-Number(!!currentPrep?.items.some(i=>i.itemId===a.id)));
 
-  return <details onToggle={event=>{
+  return <details ref={detailsRef} id={'prep-availability-'+station} tabIndex={-1} onToggle={event=>{
     const open=event.currentTarget.open;
     setExpanded(open);
     if(open)refresh();
@@ -140,7 +145,12 @@ export default function FoodTruckAvailability({tenant,station,epoch,updated}:{
         {query&&<button type="button" style={button} onClick={()=>{setQuery('');search.current?.focus();}}>Clear menu item search</button>}
         <button type="button" style={button} aria-pressed={soldOnly} onClick={()=>setSoldOnly(value=>!value)}>Show sold-out items only</button>
       </div>
-      <FoodTruckAvailabilityBatch tenant={tenant} station={station} menu={menu} disabled={busy||!!pending||loading} onBusy={setBatchBlocked} refresh={()=>{refresh();updated();}}/>
+      {prepHandoff&&<article style={{display:'grid',gap:8,padding:12,border:'1px solid #ba8840',borderRadius:8}}>
+        <strong>Review recorded prep shortfall</strong>
+        {!currentPrep?<p>{loading?'Checking the exact active menu…':'The original planned menu or items changed. Review a new prep plan before using these candidates.'}</p>:<><p>Recorded snapshot {new Date(currentPrep.observedAt).toLocaleString()}. A shortfall in this planned quantity is not proof of no sellable portions. Check every size and option physically before changing an item-level status.</p>{currentPrep.items.map(i=><p key={i.itemId} style={{margin:0}}>{i.name} · {statuses.get(i.itemId)?.soldOut?'Already sold out':'Available for new tickets at last read'} · Review {i.ingredients.join(', ')}</p>)}</>}
+        <button type="button" style={button} disabled={busy||!!pending||batchBlocked} onClick={onClearPrepHandoff}>Clear prep shortage review</button>
+      </article>}
+      <FoodTruckAvailabilityBatch prepHandoff={currentPrep} tenant={tenant} station={station} menu={menu} disabled={busy||!!pending||loading} onBusy={setBatchBlocked} refresh={()=>{refresh();updated();}}/>
       {visible?.length===0&&<p role="status">{soldOnly?(words.length?'No sold-out items match this search.':'No items are currently marked sold out.'):
         (words.length?'No menu items match this search.':'This menu has no items.')}</p>}
       {menu&&visible?.map(item=>{

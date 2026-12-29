@@ -4,6 +4,7 @@ import {foodRegisterApi as api,getActiveTenantId,type FoodPrepIngredientPlan,typ
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import FoodTruckPrepCostSources from './FoodTruckPrepCostSources';
 import FoodTruckPrepRun from './FoodTruckPrepRun';
+import {prepAvailabilityCandidates,type FoodPrepAvailabilityHandoff} from './food-prep-availability-handoff';
 
 const panel={...cardStyle,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'} satisfies CSSProperties;
 const control={width:'100%',boxSizing:'border-box',minHeight:44,padding:8,borderRadius:6,background:semantic.bg,color:semantic.text,border:'1px solid '+semantic.border} satisfies CSSProperties;
@@ -29,10 +30,12 @@ function validPlan(result:FoodPrepIngredientPlan,station:string,menu:string,line
   return (result.status==='balance_unknown')===result.ingredients.some(i=>i.onHand===null);
 }
 
-export default function FoodTruckPrepIngredientPlan({tenant,station,disabled}:{tenant:string;station:string;disabled:boolean}){
+export default function FoodTruckPrepIngredientPlan({tenant,station,disabled,onAvailabilityReview,onCountReview,onReorderReview}:{tenant:string;station:string;disabled:boolean;onAvailabilityReview?:(handoff:FoodPrepAvailabilityHandoff)=>void;onCountReview?:(ingredients:FoodPrepIngredientPlan['ingredients'])=>void;onReorderReview?:(ingredient:FoodPrepIngredientPlan['ingredients'][number])=>void}){
   const [menu,setMenu]=useState<FoodRegisterMenu|null>(null),[pick,setPick]=useState(''),[amount,setAmount]=useState('');
   const [lines,setLines]=useState<FoodPrepPlanLine[]>([]),[result,setResult]=useState<FoodPrepIngredientPlan|null>(null);
   const [chosen,setChosen]=useState<string[]>([]),[noOptions,setNoOptions]=useState(false);
+  const [countSelection,setCountSelection]=useState<string[]>([]);
+  useEffect(()=>setCountSelection([]),[result]);
   const [busy,setBusy]=useState(false),[problem,setProblem]=useState('');
   const request=useRef<AbortController|null>(null),locked=useRef(false);
   useEffect(()=>()=>{request.current?.abort();request.current=null;},[tenant,station]);
@@ -60,6 +63,7 @@ export default function FoodTruckPrepIngredientPlan({tenant,station,disabled}:{t
     if(signal.aborted||getActiveTenantId()!==tenant)return;
     if(!validPlan(data,station,menu.id,lines))throw new Error('Unverified prep plan');setResult(data);
   });};
+  const candidates=result?prepAvailabilityCandidates(result):null;
   return <section aria-label="Ingredient prep plan" style={panel}>
     <h3 style={{margin:0}}>Plan ingredients for prep</h3>
     <p style={{margin:0}}>Combine planned portions across up to 12 menu configurations, including separately published exact modifier choices. This is an internal estimate against the latest recorded balances, not physical availability, stock reservation, purchase or deduction. Recheck after any delivery, count, sale or recipe change.</p>
@@ -100,8 +104,28 @@ export default function FoodTruckPrepIngredientPlan({tenant,station,disabled}:{t
         {result.ingredients.map(item=><article key={item.ingredientId} style={panel}>
           <strong>{item.name}</strong><span>Need {item.required} {item.unit}</span><span>Recorded balance {item.onHand===null?'unknown':item.onHand+' '+item.unit}</span>
           {item.shortage===null?<span>Shortage unknown · physical count needed</span>:item.shortage>0?<strong>Recorded shortfall {item.shortage} {item.unit}</strong>:<span>No shortfall on recorded balance</span>}
+          {onReorderReview&&item.shortage!==null&&item.shortage>0&&<button type="button" style={button} disabled={disabled||busy}
+            onClick={()=>{if(getActiveTenantId()===tenant)onReorderReview(item);}}>Review replenishment for {item.name}</button>}
+          {onCountReview&&<button type="button" style={button} disabled={disabled||busy} onClick={()=>{if(getActiveTenantId()===tenant)onCountReview([item]);}}>Physically recount {item.name}</button>}
+          {onCountReview&&<label><input type="checkbox" checked={countSelection.includes(item.ingredientId)}
+            disabled={disabled||busy||(!countSelection.includes(item.ingredientId)&&countSelection.length>=12)}
+            onChange={e=>{const checked=e.target.checked;setCountSelection(old=>checked?[...old,item.ingredientId]:old.filter(id=>id!==item.ingredientId));}}/> Include {item.name} in physical recount run</label>}
         </article>)}
+        {onCountReview&&<div style={panel}>
+          <strong>{countSelection.length}/12 ingredients selected for physical recount</strong>
+          <button type="button" style={button} disabled={disabled||busy||!result.ingredients.some(i=>i.shortage===null||i.shortage>0)||result.ingredients.filter(i=>i.shortage===null||i.shortage>0).length>12}
+            onClick={()=>setCountSelection(result.ingredients.filter(i=>i.shortage===null||i.shortage>0).map(i=>i.ingredientId))}>Select ingredients with recorded shortfall or unknown count</button>
+          {result.ingredients.filter(i=>i.shortage===null||i.shortage>0).length>12&&<p>More than 12 need attention. Select the ingredients you can physically measure in this run.</p>}
+          <button type="button" style={primary} disabled={disabled||busy||countSelection.length<2||countSelection.length>12}
+            onClick={()=>{if(getActiveTenantId()!==tenant)return;const exact=countSelection.flatMap(id=>result.ingredients.filter(i=>i.ingredientId===id));if(exact.length===countSelection.length)onCountReview(exact);}}>Review selected physical recount run</button>
+          <button type="button" style={button} disabled={disabled||busy||!countSelection.length} onClick={()=>setCountSelection([])}>Clear recount selection</button>
+        </div>}
       </>}
+    </section>}
+    {candidates&&onAvailabilityReview&&<section aria-label="Prep shortfall service decision" style={panel}>
+      <h4 style={{margin:0}}>Review menu service after the recorded shortage</h4><p>These planned configurations used an ingredient with a combined recorded shortfall. It does not prove that any item or size is physically sold out. Check remaining portions, other sizes and choices before deciding.</p>
+      {candidates.items.map(i=><p key={i.itemId} style={{margin:0}}>{i.name}: {i.ingredients.join(', ')}</p>)}
+      <button type="button" style={button} disabled={disabled||busy} onClick={()=>{if(getActiveTenantId()===tenant)onAvailabilityReview({...candidates,requestId:crypto.randomUUID()});}}>Review affected items in register availability</button>
     </section>}
     {result?.basis&&result.status!=='coverage_unknown'&&<FoodTruckPrepCostSources key={tenant+':'+station+':'+result.basis+':'+result.observedAt} tenant={tenant} station={station} plan={result} lines={lines} disabled={disabled||busy}/>}
     <FoodTruckPrepRun key={tenant+':'+station} tenant={tenant} station={station} result={result} disabled={disabled||busy}/>

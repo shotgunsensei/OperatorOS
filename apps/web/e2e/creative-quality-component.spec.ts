@@ -188,7 +188,7 @@ test.beforeAll(async () => {
   }, null, 2) + '\n');
 });
 
-async function mount(page: Page, module: string, route = '/dashboard', fail = false, viewer = false, populated = false, calendarFixture: unknown[] = []) {
+async function mount(page: Page, module: string, route = '/dashboard', fail = false, viewer = false, populated = false, calendarFixture: unknown[] = [], campaignFixture: unknown[] = []) {
   const launchInput = { businessName: 'Northstar Support', businessType: 'Technical support', targetCustomer: 'Local business owners', offer: 'A support planning appointment', tone: 'professional' as const, painPoint: 'Unclear support priorities', desiredAction: 'Request an appointment' };
   const content = generateDeterministicKit(launchInput);
   const launchFixture = { kit: { id: 'kit-a', title: 'Support planning campaign', status: 'draft', version: 1, content, visualPromos: generateVisualPromos(launchInput, content, 'agency'), input: launchInput }, capabilities: { ownedByCurrentUser: true, canManage: true }, access: { plan: 'agency', source: 'application_stack', limits: NINJA_LAUNCH_PLAN_LIMITS.agency } };
@@ -201,7 +201,7 @@ async function mount(page: Page, module: string, route = '/dashboard', fail = fa
     return response.fulfill({ contentType: 'text/html', body: '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0"><div id="root"></div></body></html>' });
   });
   await page.goto('http://localhost:55497/');
-  await page.evaluate(({ module, route, fail, viewer, populated, launchFixture, calendarFixture }) => {
+  await page.evaluate(({ module, route, fail, viewer, populated, launchFixture, calendarFixture, campaignFixture }) => {
     const state = window as any;
     state.fixture = { module, route, fail, viewer, populated, navigation: [], calls: [], folders: [], delayedCase: null };
     const studySet = { id: 'study-set-a', title: 'Network fundamentals', course: 'NET-201', difficulty: 'medium', status: 'active', version: 1, qualityScore: 90, summary: 'Private synthetic notes about switches and local networks.', keyTerms: [{ term: 'Switch', definition: 'Connects devices within a local network.' }], cards: [{ id: 'card-a', question: 'What connects devices in a local network?', answer: 'A network switch.', sourceExcerpt: 'A switch connects devices within a local network.', state: 'new' }], questions: [{ id: 'question-a', question: 'Which device connects a local network?', choices: ['Switch', 'Printer', 'Keyboard', 'Monitor'], correctIndex: 0, explanation: 'The notes identify a switch.', sourceExcerpt: 'A switch connects devices within a local network.' }], shortAnswers: [{ id: 'answer-a', question: 'Describe a switch.', answer: 'It connects devices in a local network.' }], studyPlan: [{ id: 'plan-a', title: 'Review switching', focus: 'Recall the role of a local network switch.', position: 0, estimatedMinutes: 15, completedAt: null }], reviewSheet: { sections: [{ heading: 'Local networks', bullets: ['A switch connects local devices.'] }], cramSection: ['Recall the switch.'] }, attempts: [], generationProvenance: { effectiveMode: 'deterministic' } };
@@ -212,7 +212,7 @@ async function mount(page: Page, module: string, route = '/dashboard', fail = fa
       if (state.fixture.fail) throw new Error('Temporary workspace failure');
       if (namespace === 'brandforgeos') {
         if (method === 'dashboard') return { counts: { brands: 0, personas: 0, campaigns: 0, copy_assets: 0, calendar_items: 0, generations: 0 } };
-        if (method === 'listCampaigns') return { campaigns: [] };
+        if (method === 'listCampaigns') return { campaigns: campaignFixture };
         if (method === 'listCalendar') return { calendarItems: calendarFixture };
         if (method === 'listBrands') return { brands: [] };
         if (method === 'listPersonas') return { personas: [] };
@@ -273,7 +273,7 @@ async function mount(page: Page, module: string, route = '/dashboard', fail = fa
       }
       return {};
     };
-  }, { module, route, fail, viewer, populated, launchFixture, calendarFixture });
+  }, { module, route, fail, viewer, populated, launchFixture, calendarFixture, campaignFixture });
   await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: bundle });
 }
@@ -399,6 +399,35 @@ for (const [module, route, marker, blockedAction] of readOnlyRoutes) test(`${mod
   expect(errors).toEqual([]);
   expect(await page.evaluate(() => (window as any).fixture.calls.some((call: any) => /^(create|update|generate|approve|retire|sync)/i.test(call.method)))).toBe(false);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+});
+
+test('BrandForge workday uses stored campaign stages and exact original production and calendar navigation',async({page})=>{
+  test.skip(phase==='before','Native workday added in the visual refresh.');
+  await page.setViewportSize({width:390,height:844});
+  await page.clock.setFixedTime(new Date('2026-12-15T12:00:00Z'));
+  const reviewId='11111111-1111-4111-8111-111111111111',archivedId='22222222-2222-4222-8222-222222222222';
+  const campaign={brandId:null,personaId:null,objective:'Review the proposal',targetAudience:'Customers',coreMessage:'Read the proposal',offer:'Planning review',channels:['Email'],startAt:null,endAt:null,budgetCents:null,notes:null,version:1,createdAt:'2026-12-01T09:00:00Z',updatedAt:'2026-12-10T09:00:00Z'};
+  const item={brandId:null,campaignId:reviewId,copyAssetId:null,description:null,itemType:'post',channel:'Email',version:1,createdAt:campaign.createdAt,updatedAt:campaign.updatedAt};
+  await mount(page,'brandforgeos','/dashboard',false,false,true,[
+    {...item,id:'old-plan',title:'Late planned content',status:'review',scheduledAt:'2026-11-30T12:00:00Z'},
+    {...item,id:'next-plan',title:'Future planned content',status:'scheduled',scheduledAt:'2026-12-20T12:00:00Z'},
+    {...item,id:'past-published',title:'History already marked published',status:'published',scheduledAt:'2026-11-29T12:00:00Z'}
+  ],[{...campaign,id:reviewId,name:'Review-ready campaign',status:'review'},{...campaign,id:archivedId,name:'Archived campaign',status:'archived'}]);
+  const active=page.getByRole('region',{name:'Current campaign production'});
+  await expect(active.getByText('Awaiting review',{exact:true})).toBeVisible();
+  await expect(active.getByRole('button',{name:'Open production: Review-ready campaign'})).toBeVisible();
+  await expect(active.getByRole('button',{name:'Open production: Archived campaign'})).toHaveCount(0);
+  const content=page.getByRole('region',{name:'Calendar review and upcoming content'});
+  await expect(content.getByText('Past planned time / review needed')).toBeVisible();
+  await expect(content.getByText('Late planned content',{exact:true})).toBeVisible();
+  await expect(content.getByText('Future planned content',{exact:true})).toBeVisible();
+  await expect(content.getByText('History already marked published',{exact:true})).toHaveCount(0);
+  await active.getByRole('button',{name:'Open production: Review-ready campaign'}).click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).fixture.navigation)).toContain('/modules/brandforgeos/campaigns/'+reviewId);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+  await content.locator('article').filter({hasText:'Late planned content'}).getByRole('button',{name:'Review scheduled item'}).click();
+  await expect(page.getByLabel('Calendar month')).toHaveValue('2026-11');
+  expect(await page.evaluate(()=>(window as any).fixture.calls.some((call:any)=>/^(create|update|generate|approve|retire|sync)/i.test(call.method)))).toBe(false);
 });
 
 test('BrandForge brand form has a visible keyboard focus and comfortable mobile targets', async ({ page }) => {

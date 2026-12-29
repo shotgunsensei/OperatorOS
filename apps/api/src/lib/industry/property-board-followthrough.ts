@@ -16,6 +16,18 @@ type Row={follow_id:string;meeting_id:string;source_revision:number;item_id:stri
 type New={meetingId:string;revision:number;itemId:string;sourceDigest:string;officerId:string;dueOn:string;directive:string};
 type Handoff={meetingId:string;revision:number;items:Array<{followId:string;itemId:string;sourceDigest:string}>};
 type ReviewPin={followId:string;sourceDigest:string;evidenceDigest:string};
+const officerTransferKind='private_hoa_board_officer_transfer_v1';
+type OfficerTransfer={sourceDigest:string;basis:string;previousOfficerId:string|null;officerId:string;requestId:string;reason:string;acknowledgmentDigest?:string};
+const priorAckData=z.object({notes:z.string().min(5).max(600),acknowledgedAt:z.string().datetime(),digest:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+const directionKind='private_hoa_board_checkpoint_direction_v1';
+const directionData=z.object({followId:z.string().uuid(),sourceDigest:z.string().regex(/^[a-f0-9]{64}$/),checkpointDigest:z.string().regex(/^[a-f0-9]{64}$/),requestId:z.string().uuid(),nextAction:z.string().min(5).max(600),recordedAt:z.string().datetime(),digest:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+type Direction=z.infer<typeof directionData>;
+type DirectionInput=Pick<Direction,'sourceDigest'|'checkpointDigest'|'requestId'|'nextAction'>;
+const trackingKind='private_hoa_board_tracking_target_v1';
+const trackingData=z.object({followId:z.string().uuid(),sourceDigest:z.string().regex(/^[a-f0-9]{64}$/),acknowledgmentDigest:z.string().regex(/^[a-f0-9]{64}$/),checkpointDigest:z.string().regex(/^[a-f0-9]{64}$/),directionDigest:z.string().regex(/^[a-f0-9]{64}$/),requestId:z.string().uuid(),sequence:z.number().int().min(1).max(20),previousDigest:z.string().regex(/^[a-f0-9]{64}$/).nullable(),priorDueOn:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),targetDueOn:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),reason:z.string().min(5).max(600),recordedAt:z.string().datetime(),digest:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+type Tracking=z.infer<typeof trackingData>;
+type TrackingInput=Pick<Tracking,'sourceDigest'|'checkpointDigest'|'directionDigest'|'requestId'|'previousDigest'|'priorDueOn'|'targetDueOn'|'reason'>;
+const trackingDigest=(tenant:string,manager:string|null,d:Omit<Tracking,'digest'>)=>hash(['hoa-board-tracking-target-v1',tenant,manager,d.followId,d.sourceDigest,d.acknowledgmentDigest,d.checkpointDigest,d.directionDigest,d.requestId,d.sequence,d.previousDigest,d.priorDueOn,d.targetDueOn,d.reason,d.recordedAt]);
 const progressKind='private_hoa_board_action_progress_v1';
 const progressData=z.object({followId:z.string().uuid(),sourceDigest:z.string().regex(/^[a-f0-9]{64}$/),acknowledgmentDigest:z.string().regex(/^[a-f0-9]{64}$/),requestId:z.string().uuid(),sequence:z.number().int().min(1).max(20),previousDigest:z.string().regex(/^[a-f0-9]{64}$/).nullable(),stage:z.enum(['working','blocked','awaiting_input']),note:z.string().min(5).max(600),forecastOn:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),recordedAt:z.string().datetime(),digest:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
 type Progress=z.infer<typeof progressData>;
@@ -131,6 +143,66 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
     const selected=current?.items.find(item=>item.id===r.item_id);
     return Boolean(current&&selected&&current.revision===r.source_revision&&origin(current,selected)?.sourceDigest===r.source_digest);
   }
+  async function transferHistory(db:Query,actor:PropertyActor,followId:string){
+    return (await db.query<{data:Record<string,unknown>;created_by_user_id:string}>(`SELECT data,created_by_user_id FROM module_workflow_items WHERE tenant_id=$1 AND module_slug='hoa-property-management' AND item_type=$2 AND status='recorded' AND deleted_at IS NULL AND data->>'followId'=$3 ORDER BY (data->>'sequence')::integer,id LIMIT 11 FOR SHARE`,[actor.tenantId,officerTransferKind,followId])).rows;
+  }
+  function transferBasis(actor:PropertyActor,follow:Row,history:Awaited<ReturnType<typeof transferHistory>>){
+    const base=['hoa-board-officer-transfer-basis-v1',actor.tenantId,actor.userId,follow.follow_id,follow.source_digest,follow.officer_id,follow.due_on,follow.directive,follow.created_at.toISOString(),history.map(r=>r.data.commandDigest)];
+    const ack=boardAcknowledgmentDigest(follow);return hash(ack?[...base,ack]:base);
+  }
+  function transferDigest(actor:PropertyActor,id:string,input:{sourceDigest:unknown;basis:unknown;previousOfficerId:unknown;officerId:unknown;requestId:unknown;reason:unknown;acknowledgmentDigest?:unknown}){
+    const base=['hoa-board-officer-transfer-v1',actor.tenantId,actor.userId,id,input.sourceDigest,input.basis,input.previousOfficerId,input.officerId,input.requestId,input.reason];
+    return hash(input.acknowledgmentDigest?[...base,input.acknowledgmentDigest]:base);
+  }
+  function validPriorAck(follow:Row,d:Record<string,unknown>){
+    if(d.acknowledgmentDigest===undefined)return d.previousAcknowledgment===undefined;
+    const prior=priorAckData.safeParse(d.previousAcknowledgment);
+    return typeof d.previousOfficerId==='string'&&prior.success&&prior.data.digest===d.acknowledgmentDigest&&
+      boardAcknowledgmentDigest({...follow,officer_id:String(d.previousOfficerId),ack:prior.data.notes,ack_at:new Date(prior.data.acknowledgedAt)})===prior.data.digest;
+  }
+  async function hasTransferProgress(db:Query,actor:PropertyActor,follow:Row){
+    const result=await db.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND module_slug='hoa-property-management' AND item_type=ANY($2::text[])
+      AND data->>'followId'=$3 LIMIT 1 FOR SHARE`,[actor.tenantId,[progressKind,directionKind],follow.follow_id]);
+    return result.rows.length>0;
+  }
+  async function priorAcknowledgments(db:Query,actor:PropertyActor,follow:Row){
+    if(follow.assigned_by!==actor.userId)return [];
+    const history=await transferHistory(db,actor,follow.follow_id);
+    return history.flatMap(entry=>{
+      const d=entry.data,p=priorAckData.safeParse(d.previousAcknowledgment);
+      return entry.created_by_user_id===actor.userId&&p.success&&validPriorAck(follow,d)&&d.commandDigest===transferDigest(actor,follow.follow_id,d as Parameters<typeof transferDigest>[2])?
+        [{officerId:d.previousOfficerId,notes:p.data.notes,acknowledgedAt:p.data.acknowledgedAt}]:[];
+    });
+  }
+  async function transferScope(db:Query,actor:PropertyActor,id:string){
+    const follow=await row(db,actor.tenantId,id,true);
+    if(!follow||follow.assigned_by!==actor.userId)throw missing();
+    if(!await officer(db,actor.tenantId,actor.userId)||!await currentSource(db,actor.tenantId,follow))throw conflict();
+    const history=await transferHistory(db,actor,id);
+    if(history.length>10||history.some((r,i)=>{const d=r.data;
+      return r.created_by_user_id!==actor.userId||d.followId!==id||d.sourceDigest!==follow.source_digest||d.sequence!==i+1||
+        typeof d.basis!=='string'||typeof d.officerId!=='string'||typeof d.requestId!=='string'||typeof d.reason!=='string'||
+        (i>0&&d.previousOfficerId!==history[i-1].data.officerId)||!validPriorAck(follow,d)||d.commandDigest!==transferDigest(actor,id,d as Parameters<typeof transferDigest>[2]);
+    })||(history.length&&history.at(-1)?.data.officerId!==follow.officer_id))throw conflict();
+    return {follow,history,basis:transferBasis(actor,follow,history)};
+  }
+  async function ensureTransferAvailable(db:Query,actor:PropertyActor,follow:Row,history:Awaited<ReturnType<typeof transferHistory>>){
+    const ackDigest=boardAcknowledgmentDigest(follow);
+    if(history.length>=10||follow.officer_id&&await officer(db,actor.tenantId,follow.officer_id)||
+      Boolean(follow.ack||follow.ack_at)!==Boolean(ackDigest)||ackDigest&&!follow.officer_id)throw conflict();
+    const prior=boardCompletionState(actor.tenantId,follow,await boardCompletionRows(db,actor.tenantId,[follow.follow_id]));
+    if(prior.stored||await hasTransferProgress(db,actor,follow))throw conflict();
+    return ackDigest;
+  }
+  async function transferReceipt(db:Query,actor:PropertyActor,id:string,requestId:string){
+    const {follow,history}=await transferScope(db,actor,id);
+    const match=history.filter(r=>r.data.requestId===requestId);
+    if(match.length!==1)throw missing();if(history.at(-1)!==match[0])throw conflict();
+    const d=match[0].data;
+    if(d.officerId!==follow.officer_id||!follow.officer_id||!await officer(db,actor.tenantId,follow.officer_id)||typeof d.basis!=='string'||typeof d.reason!=='string'||
+      d.commandDigest!==transferDigest(actor,id,d as Parameters<typeof transferDigest>[2]))throw conflict();
+    return {followId:id,requestId,sourceDigest:follow.source_digest,previousOfficerId:d.previousOfficerId,officerId:follow.officer_id,commandDigest:d.commandDigest,...(d.acknowledgmentDigest?{acknowledgedTransfer:true as const}: {})};
+  }
   async function progressHistory(db:Query,actor:PropertyActor,follow:Row){
     const ack=boardAcknowledgmentDigest(follow);if(!ack||!follow.officer_id)throw conflict();
     const result=await db.query<{data:unknown;created_by_user_id:string;status:string}>(`SELECT data,created_by_user_id,status FROM module_workflow_items WHERE tenant_id=$1 AND module_slug='hoa-property-management' AND item_type=$2 AND data->>'followId'=$3 AND deleted_at IS NULL ORDER BY (data->>'sequence')::integer LIMIT 21`,[actor.tenantId,progressKind,follow.follow_id]);
@@ -144,7 +216,29 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
     if(!await currentSource(db,actor.tenantId,follow))throw conflict();
     const {stored,proof}=boardCompletionState(actor.tenantId,follow,await boardCompletionRows(db,actor.tenantId,[followId]));
     const history=await progressHistory(db,actor,follow),canRecord=follow.officer_id===actor.userId&&(!stored||proof?.status==='returned')&&history.length<20;
-    return {follow,history,canRecord};
+    return {follow,history,canRecord,open:!stored||proof?.status==='returned'};
+  }
+  const directionDigest=(actor:PropertyActor,follow:Row,d:Omit<Direction,'digest'>)=>hash(['hoa-board-checkpoint-direction-v1',actor.tenantId,follow.assigned_by,follow.officer_id,d.followId,d.sourceDigest,d.checkpointDigest,d.requestId,d.nextAction,d.recordedAt]);
+  async function directions(db:Query,actor:PropertyActor,follow:Row,history:Progress[]){
+    const rows=await db.query<{data:unknown;created_by_user_id:string;status:string}>(`SELECT data,created_by_user_id,status FROM module_workflow_items WHERE tenant_id=$1 AND module_slug='hoa-property-management' AND item_type=$2 AND data->>'followId'=$3 AND deleted_at IS NULL LIMIT 21`,[actor.tenantId,directionKind,follow.follow_id]);
+    const result:Direction[]=[];
+    for(const row of rows.rows){const parsed=directionData.safeParse(row.data);if(!parsed.success)throw conflict();const d=parsed.data;if(row.status!=='recorded'||row.created_by_user_id!==follow.assigned_by||follow.assigned_by===follow.officer_id||d.followId!==follow.follow_id||d.sourceDigest!==follow.source_digest||!history.some(p=>p.digest===d.checkpointDigest&&p.stage!=='working')||result.some(r=>r.checkpointDigest===d.checkpointDigest||r.requestId===d.requestId)||d.digest!==directionDigest(actor,follow,d))throw conflict();result.push(d);}
+    if(result.length>20)throw conflict();return result;
+  }
+  async function trackingHistory(db:Query,actor:PropertyActor,follow:Row){
+    const rows=(await db.query<{data:unknown;created_by_user_id:string;status:string}>(`SELECT data,created_by_user_id,status FROM module_workflow_items WHERE tenant_id=$1 AND module_slug='hoa-property-management' AND item_type=$2 AND data->>'followId'=$3 AND deleted_at IS NULL ORDER BY (data->>'sequence')::integer LIMIT 21`,[actor.tenantId,trackingKind,follow.follow_id])).rows;
+    if(rows.length>20)throw conflict();const result:Tracking[]=[];if(!rows.length)return result;
+    const ack=boardAcknowledgmentDigest(follow),progress=await progressHistory(db,actor,follow),managerDirections=await directions(db,actor,follow,progress);
+    for(const row of rows){const parsed=trackingData.safeParse(row.data);if(!parsed.success)throw conflict();const d=parsed.data,prior=result.at(-1);
+      if(row.status!=='recorded'||row.created_by_user_id!==follow.assigned_by||!ack||d.acknowledgmentDigest!==ack||d.followId!==follow.follow_id||d.sourceDigest!==follow.source_digest||d.sequence!==result.length+1||d.previousDigest!==(prior?.digest??null)||d.priorDueOn!==(prior?.targetDueOn??follow.due_on)||d.targetDueOn===d.priorDueOn||d.digest!==trackingDigest(actor.tenantId,follow.assigned_by,d)||result.some(r=>r.checkpointDigest===d.checkpointDigest||r.requestId===d.requestId)||!managerDirections.some(direction=>direction.digest===d.directionDigest&&direction.checkpointDigest===d.checkpointDigest))throw conflict();
+      result.push(d);
+    }
+    return result;
+  }
+  async function directionScope(db:Query,actor:PropertyActor,followId:string){
+    const scope=await progressScope(db,actor,followId,true),records=await directions(db,actor,scope.follow,scope.history),latest=scope.history.at(-1);
+    const canDirect=Boolean(scope.open&&latest&&latest.stage!=='working'&&scope.follow.assigned_by===actor.userId&&scope.follow.officer_id!==actor.userId&&await officer(db,actor.tenantId,actor.userId)&&!records.some(d=>d.checkpointDigest===latest.digest));
+    return {...scope,records,latest,canDirect};
   }
   async function signedHandoff(db:Query,actor:PropertyActor,input:Handoff,readOnly:boolean){
     if(input.items.length<2||input.items.length>8||new Set(input.items.map(i=>i.itemId)).size!==input.items.length||
@@ -222,7 +316,21 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
     return {created:true,receipts};
   }
   return{
-    readProgress(actor:PropertyActor,followId:string){return managed(actor,async db=>{const {follow,history,canRecord}=await progressScope(db,actor,followId,false);return {followId,sourceDigest:follow.source_digest,canRecord,history};});},
+    readProgress(actor:PropertyActor,followId:string){return managed(actor,async db=>{const {follow,history,canRecord,records,canDirect,open,latest}=await directionScope(db,actor,followId);const tracking=await trackingHistory(db,actor,follow),direction=records.find(d=>d.checkpointDigest===latest?.digest);
+      const canReviseTarget=!!(open&&latest&&latest.stage!=='working'&&direction&&follow.assigned_by===actor.userId&&follow.officer_id!==actor.userId&&await officer(db,actor.tenantId,actor.userId)&&tracking.length<20&&!tracking.some(t=>t.checkpointDigest===latest.digest));
+      return {followId,sourceDigest:follow.source_digest,canRecord,history,directions:records,canDirect,tracking,originalTrackingDueOn:follow.due_on,canReviseTarget};});},
+    recordTrackingTarget(actor:PropertyActor,followId:string,input:TrackingInput,recover=false){return managed(actor,async db=>{
+      const {follow,latest,open,records}=await directionScope(db,actor,followId);
+      if(follow.assigned_by!==actor.userId||follow.officer_id===actor.userId||!await officer(db,actor.tenantId,actor.userId)||input.sourceDigest!==follow.source_digest)throw missing();
+      const history=await trackingHistory(db,actor,follow),prior=history.find(d=>d.requestId===input.requestId);
+      if(prior){if(prior.checkpointDigest!==input.checkpointDigest||prior.directionDigest!==input.directionDigest||prior.previousDigest!==input.previousDigest||prior.priorDueOn!==input.priorDueOn||prior.targetDueOn!==input.targetDueOn||prior.reason!==input.reason)throw conflict();return {created:false,event:prior};}
+      const current=history.at(-1),clock=await db.query<{today:string}>(`SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS today`);
+      if(recover||!open||history.length>=20||!latest||latest.stage==='working'||latest.digest!==input.checkpointDigest||!records.some(d=>d.digest===input.directionDigest&&d.checkpointDigest===latest.digest)||history.some(d=>d.checkpointDigest===latest.digest)||input.previousDigest!==(current?.digest??null)||input.priorDueOn!==(current?.targetDueOn??follow.due_on)||input.targetDueOn<=clock.rows[0].today||input.targetDueOn===input.priorDueOn)throw conflict();
+      const data={followId,...input,sequence:history.length+1,acknowledgmentDigest:boardAcknowledgmentDigest(follow)!,recordedAt:new Date().toISOString()};
+      const event=trackingData.parse({...data,digest:trackingDigest(actor.tenantId,follow.assigned_by,data)});
+      await db.query(`INSERT INTO module_workflow_items(tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,'hoa-property-management',$3,'Private board operational tracking target','recorded',$4::jsonb)`,[actor.tenantId,actor.userId,trackingKind,JSON.stringify(event)]);
+      return {created:true,event};
+    });},
     recordProgress(actor:PropertyActor,followId:string,input:ProgressInput){return managed(actor,async db=>{
       const {follow,history,canRecord}=await progressScope(db,actor,followId,true);
       if(follow.officer_id!==actor.userId||follow.source_digest!==input.sourceDigest)throw missing();
@@ -232,6 +340,16 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
       const ack=boardAcknowledgmentDigest(follow);if(!ack)throw conflict();const recordedAt=new Date().toISOString(),sequence=history.length+1;
       const event=progressData.parse({followId,sourceDigest:input.sourceDigest,acknowledgmentDigest:ack,requestId:input.requestId,sequence,previousDigest:input.previousDigest,stage:input.stage,note:input.note,forecastOn:input.forecastOn,recordedAt,digest:hash(['hoa-board-action-progress-v1',actor.tenantId,actor.userId,followId,input.sourceDigest,ack,input.requestId,sequence,input.previousDigest,input.stage,input.note,input.forecastOn,recordedAt])});
       await db.query(`INSERT INTO module_workflow_items(tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,'hoa-property-management',$3,'Private board action work checkpoint','recorded',$4::jsonb)`,[actor.tenantId,actor.userId,progressKind,JSON.stringify(event)]);
+      return {created:true,event};
+    });},
+    recordDirection(actor:PropertyActor,followId:string,input:DirectionInput){return managed(actor,async db=>{
+      const {follow,records,latest,canDirect}=await directionScope(db,actor,followId);
+      if(follow.assigned_by!==actor.userId||follow.officer_id===actor.userId||!await officer(db,actor.tenantId,actor.userId)||input.sourceDigest!==follow.source_digest)throw missing();
+      const prior=records.find(d=>d.requestId===input.requestId);
+      if(prior){if(prior.checkpointDigest!==input.checkpointDigest||prior.nextAction!==input.nextAction)throw conflict();return {created:false,event:prior};}
+      if(!canDirect||latest?.digest!==input.checkpointDigest)throw conflict();
+      const data={followId,...input,recordedAt:new Date().toISOString()},event=directionData.parse({...data,digest:directionDigest(actor,follow,data)});
+      await db.query(`INSERT INTO module_workflow_items(tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,'hoa-property-management',$3,'Private board checkpoint manager direction','recorded',$4::jsonb)`,[actor.tenantId,actor.userId,directionKind,JSON.stringify(event)]);
       return {created:true,event};
     });},
     reviewCompletionCohort(actor:PropertyActor,pins:ReviewPin[]){return managed(actor,db=>reviewCohort(db,actor,pins,false));},
@@ -255,14 +373,19 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
           SELECT ${fields} FROM hoa_board_followthrough f WHERE f.tenant_id=$1
             AND (f.meeting_id,f.source_revision) IN (SELECT * FROM unnest($2::uuid[],$3::integer[]))
         `,[actor.tenantId,meetings,revisions]);
+        const trackingTargets=new Map<string,string>();
+        const targeted=await db.query<{follow_id:string}>(`SELECT DISTINCT data->>'followId' AS follow_id FROM module_workflow_items WHERE tenant_id=$1 AND module_slug='hoa-property-management' AND item_type=$2 AND deleted_at IS NULL AND data->>'followId'=ANY($3::text[])`,[actor.tenantId,trackingKind,unique.rows.map(follow=>follow.follow_id)]);
+        const targetedIds=new Set(targeted.rows.map(r=>r.follow_id));
+        for(const follow of unique.rows){if(!targetedIds.has(follow.follow_id))continue;const history=await trackingHistory(db,actor,follow);const target=history.at(-1);if(target)trackingTargets.set(follow.follow_id,target.targetDueOn);}
         const current=latestSigned.rows.flatMap(s=>s.items.flatMap(i=>{
           const source=origin(s,i);if(!source)return [];
           const row=unique.rows.find(r=>r.meeting_id===s.meeting_id&&r.source_revision===s.revision&&r.item_id===i.id);
-          const due=row?.due_on??source.sourceDueOn;
+          const trackingDueOn=row?trackingTargets.get(row.follow_id):undefined;
+          const due=trackingDueOn??row?.due_on??source.sourceDueOn;
           const dueTiming=due<today?'overdue':due===today?'due':'upcoming';
           return [{...source,followthrough:row?view(row):null,canAcknowledge:Boolean(row&&row.officer_id===actor.userId&&!row.ack_at),
-            dueTiming,timing:row?.ack_at?'acknowledged':dueTiming}];
-        })).sort((a,b)=>((a.followthrough?.dueOn??a.sourceDueOn).localeCompare(b.followthrough?.dueOn??b.sourceDueOn)));
+            dueTiming,...(trackingDueOn?{trackingDueOn}:{}),timing:row?.ack_at?'acknowledged':dueTiming}];
+        })).sort((a,b)=>((a.trackingDueOn??a.followthrough?.dueOn??a.sourceDueOn).localeCompare(b.trackingDueOn??b.followthrough?.dueOn??b.sourceDueOn)));
         const history=await db.query<Row>(`
           SELECT ${fields} FROM hoa_board_followthrough f WHERE f.tenant_id=$1 AND f.meeting_id=ANY($2::uuid[])
             AND (f.meeting_id,f.source_revision) NOT IN (SELECT * FROM unnest($2::uuid[],$3::integer[]))
@@ -285,8 +408,12 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
           const action={...row,canAcknowledge:row.canAcknowledge&&roles.has(actor.userId)};
           const follow=row.followthrough?byId.get(row.followthrough.id):undefined;
           if(!follow||follow.source_digest!==row.sourceDigest)return action;
+          const previousAcknowledgments=await priorAcknowledgments(db,actor,follow);
           const acknowledgmentDigest=boardAcknowledgmentDigest(follow);
-          if(!acknowledgmentDigest)return action;
+          if(!acknowledgmentDigest){
+            const canTransfer=follow.assigned_by===actor.userId&&!follow.ack&&!follow.ack_at&&roles.has(actor.userId)&&(!follow.officer_id||!await officer(db,actor.tenantId,follow.officer_id));
+            return {...action,...(previousAcknowledgments.length?{previousAcknowledgments}:{}),...(canTransfer?{canTransferUnavailableOfficer:true}:{})};
+          }
           const {stored,proof}=boardCompletionState(actor.tenantId,follow,snapshots);
           const returned=proof?.status==='returned';
           const reviewerChoices=owners.rows.filter(person=>person.id!==actor.userId&&(!returned||person.id===proof.reviewerId));
@@ -295,7 +422,9 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
             follow.officer_id&&roles.has(follow.officer_id));
           const maySeeProof=proof&&roles.has(actor.userId)&&(proof.recorderId===actor.userId||proof.reviewerId===actor.userId);
           const replacementChoices=proof?.status==='submitted'&&proof.recorderId===actor.userId&&!proof.reviewerReplacement&&!proof.previousReturns?.length&&roles.has(actor.userId)&&!await officer(db,actor.tenantId,proof.reviewerId)?owners.rows.filter(person=>person.id!==actor.userId&&person.id!==proof.reviewerId):[];
-          return {...action,progressAccess:roles.has(follow.officer_id??'')&&(follow.officer_id===actor.userId||follow.assigned_by===actor.userId),completion:{status:proof?.status??(stored?'unavailable':'none'),canSubmit,canVerify,
+          const canTransferAcknowledged=follow.assigned_by===actor.userId&&roles.has(actor.userId)&&!!follow.officer_id&&
+            !await officer(db,actor.tenantId,follow.officer_id)&&!stored&&!await hasTransferProgress(db,actor,follow);
+          return {...action,...(previousAcknowledgments.length?{previousAcknowledgments}:{}),...(canTransferAcknowledged?{canTransferUnavailableOfficer:true}:{}),progressAccess:roles.has(follow.officer_id??'')&&(follow.officer_id===actor.userId||follow.assigned_by===actor.userId),completion:{status:proof?.status??(stored?'unavailable':'none'),canSubmit,canVerify,
             ...(canSubmit?{acknowledgmentDigest,reviewerChoices}:{}),
             ...(replacementChoices.length?{replacementChoices,acknowledgmentDigest}:{}),
             ...(maySeeProof&&proof?{evidenceReference:proof.evidenceReference,completionSummary:proof.completionSummary,
@@ -332,25 +461,48 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
           WHERE p.tenant_id=$1 AND p.module_slug='hoa-property-management' AND p.item_type=$2 AND p.status='submitted'
             AND p.deleted_at IS NULL AND p.data->>'reviewerId'=$3 AND f.officer_id<>$3 AND f.ack_at IS NOT NULL
             AND NOT EXISTS(SELECT 1 FROM hoa_case_portal_principals s WHERE s.tenant_id=f.tenant_id AND s.user_id=f.officer_id)
-          ORDER BY f.due_on,p.created_at,f.follow_id,p.id LIMIT $4
+          ORDER BY COALESCE((SELECT t.data->>'targetDueOn' FROM module_workflow_items t WHERE t.tenant_id=f.tenant_id AND t.module_slug='hoa-property-management' AND t.item_type='private_hoa_board_tracking_target_v1' AND t.status='recorded' AND t.deleted_at IS NULL AND t.data->>'followId'=f.follow_id::text AND t.data->>'sourceDigest'=f.source_digest ORDER BY (t.data->>'sequence')::integer DESC LIMIT 1),f.due_on::text),p.created_at,f.follow_id,p.id LIMIT $4
         `,[actor.tenantId,boardCompletionKind,actor.userId,limit+1]);
-        const current=assigned.rows.slice(0,limit).flatMap(row=>{
+        const current=(await Promise.all(assigned.rows.slice(0,limit).map(async row=>{
           const item=row.items.find(candidate=>candidate.id===row.item_id);
           const source=item?origin(row,item):null;
           if(!source||source.sourceDigest!==row.source_digest)return [];
           const stored=new Map([[row.proof_id,{id:row.proof_id,data:row.proof_data,status:'submitted',created_at:row.proof_recorded_at}]]);
           const {proof}=boardCompletionState(actor.tenantId,row,stored);
           if(!proof||proof.status!=='submitted'||proof.reviewerId!==actor.userId)return [];
-          const dueTiming=row.due_on<row.today?'overdue':row.due_on===row.today?'due':'upcoming';
-          return [{...source,followthrough:view(row),canAcknowledge:false,timing:'acknowledged',dueTiming,
+          const trackingDueOn=(await trackingHistory(db,actor,row)).at(-1)?.targetDueOn,due=trackingDueOn??row.due_on;
+          const dueTiming=due<row.today?'overdue':due===row.today?'due':'upcoming';
+          return [{...source,followthrough:view(row),canAcknowledge:false,timing:'acknowledged',dueTiming,...(trackingDueOn?{trackingDueOn}:{}),
             completion:{status:'submitted',canSubmit:false,canVerify:true,evidenceReference:proof.evidenceReference,
               completionSummary:proof.completionSummary,evidenceDigest:proof.evidenceDigest,
               ...(proof.previousReturns?.length?{correctionCount:proof.previousReturns.length}:{}),
               ...(proof.previousReturns?.length===maxBoardCompletionReturns?{returnLimitReached:true}:{})}}];
-        });
+        }))).flat();
         return {current,more:assigned.rows.length>limit};
       });
     },
+    reviewOfficerTransfer(actor:PropertyActor,id:string){return managed(actor,async db=>{
+      const {follow,history,basis}=await transferScope(db,actor,id);const acknowledgmentDigest=await ensureTransferAvailable(db,actor,follow,history);
+      const people=await db.query<{id:string;name:string}>(`SELECT u.id,u.name FROM tenant_users m JOIN users u ON u.id=m.user_id WHERE m.tenant_id=$1 AND m.role IN ('owner','admin') AND u.deleted_at IS NULL AND u.status='active' AND NOT EXISTS(SELECT 1 FROM hoa_case_portal_principals p WHERE p.tenant_id=m.tenant_id AND p.user_id=u.id) ORDER BY u.name,u.id LIMIT 100`,[actor.tenantId]);
+      return {followId:id,actorId:actor.userId,sourceDigest:follow.source_digest,basis,previousOfficerId:follow.officer_id,dueOn:follow.due_on,...(acknowledgmentDigest?{acknowledgmentDigest,previousAcknowledgment:{notes:follow.ack,acknowledgedAt:follow.ack_at}}:{}),options:people.rows.filter(p=>p.id!==follow.officer_id)};
+    });},
+    transferUnavailableOfficer(actor:PropertyActor,id:string,input:OfficerTransfer){return managed(actor,async db=>{
+      const {follow,history,basis}=await transferScope(db,actor,id);
+      const commandDigest=transferDigest(actor,id,input);
+      if(history.some(r=>r.data.requestId===input.requestId)){
+        const prior=await transferReceipt(db,actor,id,input.requestId);if(prior.commandDigest!==commandDigest)throw conflict();return prior;
+      }
+      const ackDigest=await ensureTransferAvailable(db,actor,follow,history);
+      if((input.acknowledgmentDigest??null)!==ackDigest)throw conflict();
+      if(input.sourceDigest!==follow.source_digest||input.basis!==basis||input.previousOfficerId!==follow.officer_id||input.officerId===follow.officer_id||!await officer(db,actor.tenantId,input.officerId))throw conflict();
+      const changed=await db.query<Row>(`UPDATE hoa_board_followthrough SET officer_id=$3,ack=NULL,ack_at=NULL
+        WHERE tenant_id=$1 AND follow_id=$2 AND officer_id IS NOT DISTINCT FROM $4 AND ack_at IS NOT DISTINCT FROM $5::timestamptz RETURNING ${fields}`,
+        [actor.tenantId,id,input.officerId,input.previousOfficerId,follow.ack_at]);
+      if(!changed.rows[0])throw conflict();
+      await db.query(`INSERT INTO module_workflow_items(tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,'hoa-property-management',$3,'Private board officer transfer','recorded',$4::jsonb)`,[actor.tenantId,actor.userId,officerTransferKind,JSON.stringify({followId:id,...input,...(ackDigest?{previousAcknowledgment:{notes:follow.ack,acknowledgedAt:follow.ack_at!.toISOString(),digest:ackDigest}}:{}),sequence:history.length+1,commandDigest})]);
+      return {followId:id,requestId:input.requestId,sourceDigest:follow.source_digest,previousOfficerId:input.previousOfficerId,officerId:input.officerId,commandDigest,...(ackDigest?{acknowledgedTransfer:true as const}:{})};
+    });},
+    recoverOfficerTransfer(actor:PropertyActor,id:string,requestId:string){return managed(actor,db=>transferReceipt(db,actor,id,requestId));},
     assign(actor:PropertyActor,id:string,input:New){
       return managed(actor,async db=>{
         const matches=(r:Row)=>r.meeting_id===input.meetingId&&r.source_revision===input.revision&&r.item_id===input.itemId

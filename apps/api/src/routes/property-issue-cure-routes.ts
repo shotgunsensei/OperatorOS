@@ -28,7 +28,7 @@ const routing=z.object({revision,investigatorId:uuid,reviewerId:uuid}).strict();
 const evidence=z.object({revision:revision.optional(),kind:z.enum(['observation','cure_check','appeal_record']),
   sourceRef:z.string().trim().min(4).max(100).regex(/^[A-Za-z0-9_. -]+$/),notes:z.string().trim().min(5).max(600)}).strict();
 const resolution=z.object({revision,digest:z.string().regex(/^[a-f0-9]{64}$/),outcome:z.enum(['cure_recorded','insufficient_evidence']),
-  reason:z.string().trim().min(5).max(600),internalOnlyConfirmed:z.literal(true)}).strict();
+  reason:z.string().trim().min(5).max(600),internalOnlyConfirmed:z.literal(true),reviewedMaintenanceDigest:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
 const reinspection=z.object({revision,digest:z.string().regex(/^[a-f0-9]{64}$/),resolutionHash:z.string().regex(/^[a-f0-9]{64}$/),
   dueOn:dateOnly(),plan:z.string().trim().min(10).max(1500),routing:z.object({investigatorId:uuid,reviewerId:uuid}).strict().optional(),confirmed:z.literal(true)}).strict();
 function actor(request:FastifyRequest):PropertyActor{
@@ -79,7 +79,34 @@ export function registerPropertyIssueCureRoutes(app:FastifyInstance,service=prop
       return reply.code(result.created?201:200).send(result.issue);
     }catch(error){return sendError(reply,request,error);}
   });
+  app.put(base+'/:issueId/accepted-maintenance-check',write,async(request,reply)=>{
+    try{empty.parse(request.query);const input=z.object({revision,issueDigest:z.string().regex(/^[a-f0-9]{64}$/),workId:uuid,workVersion:z.number().int().positive(),
+      workDigest:z.string().regex(/^[a-f0-9]{64}$/),evidenceId:uuid,notes:z.string().trim().min(5).max(600),performedConfirmed:z.literal(true)}).strict().parse(request.body);
+      const {performedConfirmed:_confirmed,...command}=input;
+      const result=await service.recordMaintenanceCheck(actor(request),issuePath.parse(request.params).issueId,command);
+      return reply.code(result.created?201:200).send({issue:result.issue,evidence:result.evidence,link:result.link});
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:issueId/create-maintenance',write,async(request,reply)=>{
+    try{empty.parse(request.query);const input=z.object({revision,digest:z.string().regex(/^[a-f0-9]{64}$/),title:z.string().trim().min(4).max(160),
+      description:z.string().trim().min(10).max(2000),category:z.enum(['plumbing','electrical','exterior','grounds','common_area','other']),
+      priority:z.enum(['urgent','standard','planned']),dueDate:dateOnly(),operationalOnlyConfirmed:z.literal(true)}).strict().parse(request.body);
+      const {operationalOnlyConfirmed:_confirmed,...command}=input;
+      const result=await service.createMaintenance(actor(request),issuePath.parse(request.params).issueId,command);
+      return reply.code(result.created?201:200).send({receipt:result.receipt});
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:issueId/correct-initial-draft',write,async(request,reply)=>{
+    try{empty.parse(request.query);const input=z.object({revision,digest:z.string().regex(/^[a-f0-9]{64}$/),title:z.string().trim().min(4).max(120),
+      summary:z.string().trim().min(10).max(1500),reason:z.string().trim().min(8).max(500),confirmed:z.literal(true)}).strict().parse(request.body);
+      const {confirmed:_confirmed,...command}=input;
+      return await service.correctInitialDraft(actor(request),issuePath.parse(request.params).issueId,command);
+    }catch(error){return sendError(reply,request,error);}
+  });
   const followUp=z.object({revision,digest:z.string().regex(/^[a-f0-9]{64}$/),oldDueOn:dateOnly(),newDueOn:dateOnly(),reason:z.string().trim().min(8).max(500),internalOnlyConfirmed:z.literal(true)}).strict();
+  const followRound=z.object({entries:z.array(followUp.extend({issueId:uuid,unitId:uuid})).min(2).max(8)}).strict();
+  app.put(base+'/internal-follow-up-round',{...write,bodyLimit:16384},async(request,reply)=>{try{empty.parse(request.query);return await service.rescheduleFollowUpRound(actor(request),followRound.parse(request.body).entries);}catch(error){return sendError(reply,request,error);}});
+  app.post(base+'/internal-follow-up-round/recover',{...write,bodyLimit:16384},async(request,reply)=>{try{empty.parse(request.query);return await service.rescheduleFollowUpRound(actor(request),followRound.parse(request.body).entries,true);}catch(error){return sendError(reply,request,error);}});
   app.put(base+'/:issueId/internal-follow-up',write,async(request,reply)=>{
     try{empty.parse(request.query);return await service.rescheduleFollowUp(actor(request),issuePath.parse(request.params).issueId,followUp.parse(request.body));}
     catch(error){return sendError(reply,request,error);}
@@ -91,6 +118,11 @@ export function registerPropertyIssueCureRoutes(app:FastifyInstance,service=prop
   app.put(base+'/:issueId/replace-investigator',write,async(request,reply)=>{
     try{empty.parse(request.query);const input=z.object({revision,digest:z.string().regex(/^[a-f0-9]{64}$/),oldInvestigatorId:uuid,newInvestigatorId:uuid,reason:z.string().trim().min(8).max(500),confirmed:z.literal(true)}).strict().parse(request.body);
       return await service.replaceInvestigator(actor(request),issuePath.parse(request.params).issueId,input);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:issueId/replace-unavailable-reviewer',write,async(request,reply)=>{
+    try{empty.parse(request.query);const input=z.object({revision,digest:z.string().regex(/^[a-f0-9]{64}$/),oldReviewerId:uuid,newReviewerId:uuid,reason:z.string().trim().min(8).max(500),confirmed:z.literal(true)}).strict().parse(request.body);
+      return await service.replaceUnavailableReviewer(actor(request),issuePath.parse(request.params).issueId,input);}
     catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:issueId/recuse-reviewer',write,async(request,reply)=>{
@@ -147,7 +179,7 @@ export function registerPropertyIssueCureRoutes(app:FastifyInstance,service=prop
   app.put(base+'/:issueId/resolve',write,async(request,reply)=>{
     try{
       empty.parse(request.query);const {issueId}=issuePath.parse(request.params),r=resolution.parse(request.body);
-      return await service.resolve(actor(request),issueId,r.revision,r.digest,r.outcome,r.reason);
+      return await service.resolve(actor(request),issueId,r.revision,r.digest,r.outcome,r.reason,r.reviewedMaintenanceDigest);
     }catch(error){return sendError(reply,request,error);}
   });
 }

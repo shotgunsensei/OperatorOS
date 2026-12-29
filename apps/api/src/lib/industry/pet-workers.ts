@@ -1,3 +1,4 @@
+import {enforcePetWorkerHours} from './pet-worker-hours.js';
 import {assertPetArrivalExceptionResolved} from './pet-arrival-exception.js';
 import {enforcePetInvoiceEvidence} from './pet-invoice-evidence.js';
 import {enforcePetHomeworkCorrection} from './pet-homework-correction.js';
@@ -43,6 +44,7 @@ export async function enforcePetWorker({tx,tenantId,kind,next,current,actorId,ma
     await enforcePetObservedTimeExport({tx,tenantId,next,current,actorId,badState,notFound});
     return;
   }
+  if(kind==='worker_availability'){if(!current&&!await activePetWorker(tx,tenantId,{id:String(next.data.workerId)}))throw notFound();await enforcePetWorkerHours({tx,tenantId,next,current,badState,notFound});return;}
   if (kind==='worker_time_off'){
     await enforcePetWorkerTimeOff({tx,tenantId,next,current,badState,notFound});
     return;

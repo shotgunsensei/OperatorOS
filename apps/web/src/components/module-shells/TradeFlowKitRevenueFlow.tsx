@@ -1,4 +1,5 @@
 'use client';
+import TradeFlowKitFieldDraftReview from './TradeFlowKitFieldDraftReview';
 import TradeFlowKitQuoteFollowup from './TradeFlowKitQuoteFollowup';
 import TradeFlowKitExecutionHandoff from './TradeFlowKitExecutionHandoff';
 import {quoteRevisionTotals,matchesQuoteRevision} from './tradeflow-quote-revision';
@@ -738,7 +739,8 @@ function InvoiceRow({ invoice, customer, job, current, selected, batchSelected, 
         setEditing(false);
       })} />;
   }
-  const archivable = ['draft', 'void'].includes(invoice.status) && invoice.paidCents === 0;
+  const fieldDraft=invoice.sourceId?.startsWith('tfk_field_closeout_invoice_v1:')===true&&invoice.status==='draft';
+  const archivable = !fieldDraft&&['draft', 'void'].includes(invoice.status) && invoice.paidCents === 0;
   const payable = ['sent', 'processing'].includes(invoice.status) && invoice.balanceCents > 0;
   return (
     <div data-testid={`tradeflowkit-invoice-${invoice.id}`} style={{ border: `1px solid ${selected ? c.primary : c.border}`, borderRadius: 8, padding: 12, background: selected ? 'hsl(25 95% 95%)' : c.panel, boxShadow: selected ? `inset 3px 0 ${c.primary}` : 'none', display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
@@ -751,9 +753,9 @@ function InvoiceRow({ invoice, customer, job, current, selected, batchSelected, 
       </div>
       <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', alignItems: 'center' }}>
         <a href={`${routePrefix}/invoices/${invoice.id}`} style={{ color: c.blue, fontSize: 12 }}>Open invoice</a>
-        {canManage && <Action disabled={pending} label="Create secure invoice link" Icon={Link2} tone={c.blue} onClick={onPublicLink} />}
+        {canManage && !fieldDraft&&<Action disabled={pending} label="Create secure invoice link" Icon={Link2} tone={c.blue} onClick={onPublicLink} />}
         {canManage && unverifiedSave && <span role="status">Save unverified. Reopen this invoice to check the saved version.</span>}
-        {canManage && !unverifiedSave && invoice.status === 'draft' && <><Action disabled={pending} label="Edit" Icon={Pencil} tone={c.gold} onClick={() => setEditing(true)} /><Action disabled={pending} label="Mark invoice as sent" onClick={() => {
+        {canManage && !unverifiedSave && invoice.status === 'draft' && <>{!fieldDraft&&<Action disabled={pending} label="Edit" Icon={Pencil} tone={c.gold} onClick={() => setEditing(true)} />}<Action disabled={pending} label="Mark invoice as sent" onClick={() => {
           if (window.confirm('Mark this invoice as sent? This only updates the shared status. It does not email or deliver the invoice.')) void run(() => moduleShellApi.tradeflowkit.transitionInvoice(invoice.id, invoice.version, 'sent'));
         }} /></>}
         {canManage && ['sent', 'processing'].includes(invoice.status) && <Action disabled={pending} label="Record payment" tone={c.primary} onClick={() => {
@@ -771,6 +773,7 @@ function InvoiceRow({ invoice, customer, job, current, selected, batchSelected, 
         }} />}
         {invoice.status === 'paid' && <span style={{ color: 'var(--tfk-success)', fontWeight: 900 }}>Paid</span>}
       </div>
+      {fieldDraft&&canManage&&selected&&<TradeFlowKitFieldDraftReview key={invoice.id+':'+invoice.version} tenantId={getActiveTenantId()??''} invoice={invoice} disabled={pending} onChanged={()=>void run(async()=>{})}/>}
     </div>
   );
 }

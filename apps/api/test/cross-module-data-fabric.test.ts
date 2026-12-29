@@ -1949,6 +1949,36 @@ test('PulseDesk exact delivered CallCommand handoff can be human-reviewed into t
  const linked=await get(owner,tenant,nativePath);assert.equal(linked.statusCode,200,linked.body);
  assert.deepEqual(linked.json().results,[{kind:'techdeck_ticket',state:'linked',recordId:techId,path:'/modules/techdeck/tickets/'+techId},{kind:'pulsedesk_request',state:'linked',recordId:ticketId,path:'/modules/pulsedesk/tickets/'+ticketId}]);
  assert.notEqual((await get(foreign,foreign.currentTenantId,nativePath)).statusCode,200);
+ const nativeResolutionPath=nativePath.replace('/native-outcomes','/native-resolution');
+ const nativeResolutionPost=(payload:object,u=owner,t=tenant)=>app.inject({method:'POST',url:nativeResolutionPath,headers:auth(u,t),payload});
+ const unclosed=await get(owner,tenant,nativeResolutionPath);assert.equal(unclosed.statusCode,200,unclosed.body);
+ assert.equal(unclosed.json().results.find((r:any)=>r.kind==='techdeck_ticket')?.reviewDigest,null);
+ await db.execute(sql`UPDATE techdeck_tickets SET status='resolved',version=version+1,updated_at=NOW() WHERE tenant_id=${tenant} AND id=${techId}`);
+ const resolvedView=await get(owner,tenant,nativeResolutionPath);assert.equal(resolvedView.statusCode,200,resolvedView.body);
+ const resolution=resolvedView.json().results.find((r:any)=>r.kind==='techdeck_ticket');
+ assert.equal(resolution.currentStatus,'resolved');assert.match(resolution.reviewDigest,/^[a-f0-9]{64}$/);
+ const nativeWorkdayPath='/v1/modules/callcommand-ai/product/ticket-routing/native-resolution-workday';
+ const pendingNativeQueue=await get(owner,tenant,nativeWorkdayPath);assert.equal(pendingNativeQueue.statusCode,200,pendingNativeQueue.body);
+ assert.ok(pendingNativeQueue.json().items.some((r:any)=>r.callId===callId&&r.recordId===techId&&r.reviewDigest===resolution.reviewDigest));
+ const foreignQueue=await get(foreign,foreign.currentTenantId,nativeWorkdayPath);assert.doesNotMatch(foreignQueue.body,new RegExp(techId));
+ const resolutionCommand={kind:'techdeck_ticket',recordId:techId,reviewDigest:resolution.reviewDigest,confirmed:true};
+ assert.equal((await nativeResolutionPost({...resolutionCommand,reviewDigest:'0'.repeat(64)})).statusCode,409);
+ assert.notEqual((await nativeResolutionPost(resolutionCommand,foreign,foreign.currentTenantId)).statusCode,200);
+ await db.execute(sql`UPDATE tenant_user_module_access SET access_level='user' WHERE tenant_id=${tenant} AND user_id=${owner.id} AND module_id=${String(techModule.id)}`);
+ try{assert.equal((await nativeResolutionPost(resolutionCommand)).statusCode,409);}
+ finally{await db.execute(sql`UPDATE tenant_user_module_access SET access_level='manager' WHERE tenant_id=${tenant} AND user_id=${owner.id} AND module_id=${String(techModule.id)}`);}
+ const acknowledged=await nativeResolutionPost(resolutionCommand);assert.equal(acknowledged.statusCode,200,acknowledged.body);
+ const reviewed=acknowledged.json().results.find((r:any)=>r.kind==='techdeck_ticket');
+ assert.equal(reviewed.currentStatus,'resolved');assert.equal(reviewed.recordVersion,resolution.recordVersion);assert.equal(reviewed.reviewDigest,null);assert.ok(reviewed.reviewedAt);
+ assert.equal((await nativeResolutionPost(resolutionCommand)).statusCode,409);
+ const reviewedNativeQueue=await get(owner,tenant,nativeWorkdayPath);assert.equal(reviewedNativeQueue.statusCode,200,reviewedNativeQueue.body);
+ assert.ok(!reviewedNativeQueue.json().items.some((r:any)=>r.callId===callId&&r.recordId===techId));
+ const unchangedNative=await db.execute(sql`SELECT status,version FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${techId}`);assert.deepEqual(unchangedNative.rows[0],{status:'resolved',version:resolution.recordVersion});
+ await db.execute(sql`UPDATE pulsedesk_requests SET is_patient_impacting=TRUE WHERE tenant_id=${tenant} AND id=${ticketId}`);
+ try{const restrictedResolution=await get(owner,tenant,nativeResolutionPath);assert.equal(restrictedResolution.statusCode,200,restrictedResolution.body);
+  assert.equal(restrictedResolution.json().results.find((r:any)=>r.kind==='pulsedesk_request')?.state,'unavailable');assert.doesNotMatch(restrictedResolution.body,new RegExp(ticketId));}
+ finally{await db.execute(sql`UPDATE pulsedesk_requests SET is_patient_impacting=FALSE WHERE tenant_id=${tenant} AND id=${ticketId}`);}
+
  const linkedCount=await db.execute(sql`SELECT count(*)::int AS count FROM shared_resource_links l JOIN shared_resource_references src ON src.tenant_id=l.tenant_id AND src.id=l.source_reference_id WHERE l.tenant_id=${tenant} AND src.resource_id=${callId} AND l.relationship='call_generated_ticket'`);
  assert.equal(linkedCount.rows[0].count,2);
  await db.execute(sql`UPDATE techdeck_tickets SET deleted_at=NOW() WHERE tenant_id=${tenant} AND id=${techId}`);

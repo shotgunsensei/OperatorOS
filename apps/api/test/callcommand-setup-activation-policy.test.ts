@@ -7,8 +7,9 @@ const ui=readFileSync(new URL('../../web/src/components/module-shells/CallComman
 test('guided activation does not send a stale policy snapshot or modify existing overflow and lease policy',()=>{
  assert.match(ui,/commercialUpdateRuntime\(\{realtimeEnabled:true,activationChannelId:channel\.id,activationOnly:true,activationSetupOrderId:order\.id\},tenant\)/);
  assert.match(route,/activationOnly === true/);
+ assert.match(route,/preserveRuntimePolicy=activationOnly\|\|reviewedExistingLineActivation/);
  for(const field of ['overflow_policy','overflow_forward_target_id','default_lease_seconds','maximum_lease_seconds'])
-   assert.ok(route.includes(field+'=CASE WHEN ${activationOnly} THEN callcommand_tenant_runtime_settings.'+field+' ELSE EXCLUDED.'+field+' END'));
+   assert.ok(route.includes(field+'=CASE WHEN ${preserveRuntimePolicy} THEN callcommand_tenant_runtime_settings.'+field+' ELSE EXCLUDED.'+field+' END'));
  assert.match(route,/activationOnly && [\s\S]*?CALLCOMMAND_ACTIVATION_ONLY_INVALID/);
 });
 test('guided activation requires the exact current saved setup and same phone, receptionist and workflow',()=>{

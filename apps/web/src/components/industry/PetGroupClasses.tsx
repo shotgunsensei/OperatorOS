@@ -6,10 +6,14 @@ import {forwardRef,useEffect,useImperativeHandle,useRef,useState,type CSSPropert
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import {PetClassCloseout} from './PetClassCloseout';
+import {PetWaitlistRequeue} from './PetWaitlistRequeue';
 import {PetOfferRotation} from './PetOfferRotation';
-import {PetWaitlistTransfer} from './PetWaitlistTransfer';
+import {PetWaitlistTransfer,PetWaitlistBatchTransfer} from './PetWaitlistTransfer';
 import {PetClassTransfer} from './PetClassTransfer';
+import {PetClassCohortTransfer} from './PetClassCohortTransfer';
+import {PetClassRosterMove} from './PetClassRosterMove';
 import {PetClassStaffing} from './PetClassStaffing';
+import {PetClassDayReplacement} from './PetClassDayReplacement';
 import {PetClassReadinessRelease} from './PetClassReadinessRelease';
 import {PetClassReadiness} from './PetClassReadiness';
 import {PetOwnerClassDesk,PetAttendanceReleaseDesk} from './PetOwnerClass';
@@ -188,6 +192,7 @@ export const PetGroupClasses=forwardRef<PetGroupClassesHandle,{store:Store;pets:
       </div>
       <div><button style={buttonStyles.primary} disabled={!ready}>Open class roster</button></div>
     </form>}
+    {store.canManage&&canWrite&&tenantId&&<PetClassDayReplacement tenantId={tenantId} qualifications={store.records.filter(row=>row.kind==='worker_qualification'&&row.tenantId===tenantId)} sessions={sessions} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
     {!sessions.length&&<p style={css.help}>No group classes scheduled.</p>}
     {sessions.map(session=>{
       const roster=seats.filter(row=>row.data.classId===session.id);
@@ -259,10 +264,10 @@ export const PetGroupClasses=forwardRef<PetGroupClassesHandle,{store:Store;pets:
           {canWrite&&tenantId&&session.status==='open'&&session.data.timeZone&&session.data.startsAtUtc&&<PetClassArrivalDesk key={tenantId+':class-arrival:'+session.id+':'+session.version} tenantId={tenantId} session={session} records={store.records} ready={ready&&!store.refreshRequired}/>}
           {store.canManage&&canWrite&&tenantId&&session.data.timeZone&&session.data.startsAtUtc&&['open','completed'].includes(session.status)&&
             <PetClassCloseout key={tenantId+':class-closeout:'+session.id+':'+session.version} row={session} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
-          {store.canManage&&canWrite&&tenantId&&session.status==='open'&&session.data.seriesId&&
+          {store.canManage&&canWrite&&tenantId&&session.status==='open'&&(session.data.seriesId||session.data.timeZone&&session.data.startsAtUtc)&&
             <PetOwnerClassDesk key={tenantId+':owner-class:'+session.id+':'+session.version}
               tenantId={tenantId} session={session} records={store.records} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
-          {store.canManage&&canWrite&&tenantId&&session.status==='completed'&&session.data.seriesId&&<PetAttendanceReleaseDesk key={tenantId+':owner-attendance:'+session.id+':'+session.version} tenantId={tenantId} session={session} records={store.records} ready={ready&&!store.refreshRequired}/>}
+          {store.canManage&&canWrite&&tenantId&&session.status==='completed'&&(session.data.seriesId||session.data.timeZone&&session.data.startsAtUtc)&&<PetAttendanceReleaseDesk key={tenantId+':owner-attendance:'+session.id+':'+session.version} tenantId={tenantId} session={session} records={store.records} ready={ready&&!store.refreshRequired}/>}
           {store.canManage&&canWrite&&tenantId&&session.status==='open'&&<PetClassStaffing key={tenantId+':'+session.id+':'+session.version}
             tenantId={tenantId} session={session} qualified={qualified} ready={ready&&!store.refreshRequired}/>}
           {store.canManage&&tenantId&&session.status==='open'&&<PetClassReadiness key={tenantId+session.id+session.version+roster.map(row=>row.id+':'+row.version).sort().join(',')}
@@ -275,6 +280,8 @@ export const PetGroupClasses=forwardRef<PetGroupClassesHandle,{store:Store;pets:
               requestAnimationFrame(()=>document.getElementById(rosterId(id))?.focus());
             }}/>}
 
+          {store.canManage&&tenantId&&session.status==='open'&&<PetClassRosterMove tenantId={tenantId} session={session} roster={roster} pets={pets} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
+          {store.canManage&&tenantId&&session.status==='open'&&<PetClassCohortTransfer tenantId={tenantId} session={session} sessions={sessions} roster={roster} pets={pets} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
           {!roster.length&&<p style={css.help}>No reservations recorded.</p>}
           {closeout&&roster.length>0&&<section aria-label="Attendance closeout" style={css.panel}>
             <strong>Attendance closeout</strong>
@@ -351,6 +358,7 @@ export const PetGroupClasses=forwardRef<PetGroupClassesHandle,{store:Store;pets:
             </form>}
           {waiting.length>0&&<section aria-label="Class waitlist" style={css.panel}>
             <strong>Waitlist</strong>
+            {tenantId&&store.canManage&&canWrite&&<PetWaitlistBatchTransfer tenantId={tenantId} session={session} sessions={sessions} waiting={waiting} pets={pets} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
             {store.canManage&&canWrite&&tenantId&&session.status==='open'&&<PetOfferRotation tenantId={tenantId} session={session} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
             <p style={css.help}>Offer one available seat to the first pet. Offers hold the seat for 15 minutes. If clearance changes, defer the first queued pet or its live offer to release the place. Requeue only after clearance returns. The hold ends at the offer deadline; recording expiry closes its history without making a reservation. No message is sent here.</p>
             {waiting.map(row=>{
@@ -366,6 +374,7 @@ export const PetGroupClasses=forwardRef<PetGroupClassesHandle,{store:Store;pets:
                 {tenantId&&store.canManage&&canWrite&&['queued','withdrawn'].includes(row.status)&&
                   <PetWaitlistTransfer tenantId={tenantId} entry={row} session={session} sessions={sessions}
                     ready={ready&&!store.refreshRequired} reload={store.reload}/>}
+                {tenantId&&store.canManage&&canWrite&&row.status==='deferred'&&session.status==='open'&&<PetWaitlistRequeue tenantId={tenantId} entry={row} session={session} ready={ready&&!store.refreshRequired&&!store.error} reload={store.reload}/>}
                 {row.status==='offered'&&Number.isFinite(expiry)&&<small style={css.help}>Offer deadline: <time dateTime={String(row.data.offerExpiresAt)}>{new Date(expiry).toISOString().slice(0,19).replace('T',' ')} UTC</time></small>}
                 {elapsed&&store.canManage&&canWrite&&session.status==='open'&&
                   <button type="button" disabled={!ready||store.refreshRequired} style={buttonStyles.secondary}

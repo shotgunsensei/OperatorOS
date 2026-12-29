@@ -54,6 +54,25 @@ export function registerPropertyPolicyRecordsRoutes(app:FastifyInstance,service=
     try{empty.parse(request.query);return await service.overview(actor(request));}
     catch(error){return sendError(reply,request,error);}
   });
+  const indexRows=z.array(record.omit({expectedRevision:true}).extend({documentId:uuid,versionId:uuid})).min(2).max(8);
+  const indexImport=z.object({rows:indexRows,previewDigest:z.string().regex(/^[a-f0-9]{64}$/),sourceConfirmed:z.literal(true)}).strict();
+  app.post(base+'/index-import/preview',{...read,bodyLimit:16384},async(request,reply)=>{
+    try{empty.parse(request.query);return await service.previewIndexImport(actor(request),z.object({rows:indexRows}).strict().parse(request.body).rows);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/index-import/:batchId',{...write,bodyLimit:16384},async(request,reply)=>{
+    try{empty.parse(request.query);const input=indexImport.parse(request.body);const {created,...r}=await service.importIndex(actor(request),batchPath.parse(request.params).batchId,input.rows,input.previewDigest);return reply.code(created?201:200).send(r);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/index-import/:batchId/recover',{...read,bodyLimit:16384},async(request,reply)=>{
+    try{empty.parse(request.query);const input=indexImport.parse(request.body);const {created:_created,...r}=await service.importIndex(actor(request),batchPath.parse(request.params).batchId,input.rows,input.previewDigest,true);return r;}
+    catch(error){return sendError(reply,request,error);}
+  });
+  const editionRows=z.array(z.object({documentId:uuid,versionId:uuid,expectedRevision:revision,expectedDigest:z.string().regex(/^[a-f0-9]{64}$/),sourceRef:reference,note:z.string().trim().min(8).max(300)}).strict()).min(2).max(8);
+  const editionCommand=z.object({rows:editionRows,previewDigest:z.string().regex(/^[a-f0-9]{64}$/),eachEditionReviewed:z.literal(true)}).strict();
+  app.post(base+'/edition-batches/preview',{...read,bodyLimit:16384},async(request,reply)=>{try{empty.parse(request.query);return await service.previewEditions(actor(request),z.object({rows:editionRows}).strict().parse(request.body).rows);}catch(error){return sendError(reply,request,error);}});
+  app.put(base+'/edition-batches/:batchId',{...write,bodyLimit:16384},async(request,reply)=>{try{empty.parse(request.query);const input=editionCommand.parse(request.body),{created,...r}=await service.supersedeEditions(actor(request),batchPath.parse(request.params).batchId,input.rows,input.previewDigest);return reply.code(created?201:200).send(r);}catch(error){return sendError(reply,request,error);}});
+  app.post(base+'/edition-batches/:batchId/recover',{...read,bodyLimit:16384},async(request,reply)=>{try{empty.parse(request.query);const input=editionCommand.parse(request.body),{created,...r}=await service.supersedeEditions(actor(request),batchPath.parse(request.params).batchId,input.rows,input.previewDigest,true);return r;}catch(error){return sendError(reply,request,error);}});
   app.get(base+'/documents/:documentId',read,async(request,reply)=>{
     try{empty.parse(request.query);return await service.document(actor(request),docPath.parse(request.params).documentId);}
     catch(error){return sendError(reply,request,error);}
@@ -69,6 +88,24 @@ export function registerPropertyPolicyRecordsRoutes(app:FastifyInstance,service=
     try{empty.parse(request.query);return await service.readRequest(actor(request),requestPath.parse(request.params).requestId);}
     catch(error){return sendError(reply,request,error);}
   });
+  app.post(base+'/board-preparation-packet',{...read,bodyLimit:8192},async(request,reply)=>{
+    try{
+      empty.parse(request.query);
+      const input=z.object({entries:z.array(z.object({requestId:uuid,expectedVersion:revision,
+        documentDigest:z.string().regex(/^[a-f0-9]{64}$/),closedEventId:uuid}).strict()).min(2).max(5)}).strict().parse(request.body);
+      return await service.boardPreparationPacket(actor(request),input.entries);
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/requests/:requestId/preparation-targets/:eventId',write,async(request,reply)=>{
+    try{empty.parse(request.query);const {requestId,eventId}=eventPath.parse(request.params);
+      const p=z.object({expectedVersion:revision,documentDigest:z.string().regex(/^[a-f0-9]{64}$/),expectedSequence:z.number().int().min(0).max(9999),dueOn:z.string().regex(/^20\d\d-\d{2}-\d{2}$/).refine(v=>{const d=new Date(v+'T00:00:00Z');return Number.isFinite(d.valueOf())&&d.toISOString().slice(0,10)===v;}),reason:z.string().trim().min(8).max(300),internalTargetConfirmed:z.literal(true)}).strict().parse(request.body);
+      const {internalTargetConfirmed,...input}=p,result=await service.setPreparationTarget(actor(request),requestId,eventId,input);return reply.code(result.created?201:200).send(result.receipt);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  const targetBatch=z.object({entries:z.array(z.object({requestId:uuid,eventId:uuid,expectedVersion:revision,documentDigest:z.string().regex(/^[a-f0-9]{64}$/),expectedSequence:z.number().int().min(0).max(9999)}).strict()).min(2).max(8),
+    dueOn:z.string().regex(/^20\d\d-\d{2}-\d{2}$/).refine(v=>{const d=new Date(v+'T00:00:00Z');return Number.isFinite(d.valueOf())&&d.toISOString().slice(0,10)===v;}),reason:z.string().trim().min(8).max(300),eachInternalTargetConfirmed:z.literal(true)}).strict();
+  app.put(base+'/preparation-target-batches/:batchId',{...write,bodyLimit:16384},async(request,reply)=>{try{empty.parse(request.query);const {batchId}=batchPath.parse(request.params),{eachInternalTargetConfirmed,...input}=targetBatch.parse(request.body),{created,...result}=await service.setPreparationTargetBatch(actor(request),batchId,input);return reply.code(created?201:200).send(result);}catch(error){return sendError(reply,request,error);}});
+  app.post(base+'/preparation-target-batches/:batchId/recover',{...read,bodyLimit:16384},async(request,reply)=>{try{empty.parse(request.query);const {batchId}=batchPath.parse(request.params),{eachInternalTargetConfirmed,...input}=targetBatch.parse(request.body),{created,...result}=await service.setPreparationTargetBatch(actor(request),batchId,input,true);return result;}catch(error){return sendError(reply,request,error);}});
   app.get(base+'/requests/:requestId/preparation-receipt',read,async(request,reply)=>{
     try{
       const {expectedVersion}=receiptQuery.parse(request.query);
@@ -89,7 +126,7 @@ export function registerPropertyPolicyRecordsRoutes(app:FastifyInstance,service=
       return reply.code(result.created?201:200).send(result.receipt);
     }catch(error){return sendError(reply,request,error);}
   });
-  const replacement=z.object({expectedVersion:revision,documentDigest:z.string().regex(/^[a-f0-9]{64}$/),latestRevision:revision,latestDigest:z.string().regex(/^[a-f0-9]{64}$/),reason:z.string().trim().min(8).max(600),replacementConfirmed:z.literal(true)}).strict();
+  const replacement=z.object({expectedVersion:revision,documentDigest:z.string().regex(/^[a-f0-9]{64}$/),latestRevision:revision,latestDigest:z.string().regex(/^[a-f0-9]{64}$/),closedEventId:uuid.optional(),reason:z.string().trim().min(8).max(600),replacementConfirmed:z.literal(true)}).strict();
   app.put(base+'/requests/:requestId/replace-source/:eventId',write,async(request,reply)=>{
     try{empty.parse(request.query);const {requestId,eventId}=eventPath.parse(request.params),result=await service.replaceRequestSource(actor(request),requestId,eventId,replacement.parse(request.body));return reply.code(result.created?201:200).send(result.receipt);}
     catch(error){return sendError(reply,request,error);}

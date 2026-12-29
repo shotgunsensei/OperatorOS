@@ -148,6 +148,36 @@ test('Manager observes an exact confirmed linked adult seat without affecting ca
     check(await api(c,self+'/request',{eventId:future.id,eventVersion:futureOpen.version,requestId:randomUUID(),action:'register'}),200);
     const futureClosed=check(await patch(futureOpen,'closed'),200);
     check(await api(owner,arrival+'/'+future.id,{...input,eventVersion:futureClosed.version,requestId:randomUUID()}),409);
+    // A single reviewed batch records two independent, explicitly observed
+    // adult outcomes in the existing immutable receipt ledger. No inferred
+    // family attendance, registration changes, shared feed or partial write.
+    const batchDraft=check(await post('church_free_event','Synthetic batch adult event',{date,time:'11:00',location:'Hall',capacity:'2'}),201);
+    const batchOpen=check(await patch(batchDraft,'open'),200);
+    check(await api(a,self+'/request',{eventId:batchDraft.id,eventVersion:batchOpen.version,requestId:randomUUID(),action:'register'}),200);
+    check(await api(b,self+'/request',{eventId:batchDraft.id,eventVersion:batchOpen.version,requestId:randomUUID(),action:'register'}),200);
+    const batchClosed=check(await patch(batchOpen,'closed'),200),batchEvent=arrival+'/'+batchDraft.id;
+    const priorSeats=check(await api(owner,self+'/'+batchDraft.id+'/coordinator'),200).registrations;
+    const candidates=check(await api(owner,batchEvent),200).candidates;
+    assert.equal(candidates.length,2);
+    const batch={eventVersion:batchClosed.version,batchId:randomUUID(),observations:candidates.map((row:any,index:number)=>({
+      registrationId:row.registrationId,registrationVersion:row.registrationVersion,rosterId:row.rosterId,outcome:index===0?'attended':'no-show',
+      adultVerified:true,observedVerified:true,requestId:randomUUID()}))};
+    check(await api(a,batchEvent+'/batch',batch),403);
+    check(await api(outsider,batchEvent+'/batch',batch),403);
+    check(await api(owner,batchEvent+'/batch',{...batch,observations:[batch.observations[0],{...batch.observations[1],registrationVersion:999}]}),409);
+    assert.equal(check(await api(owner,batchEvent),200).receipts.length,0);
+    check(await api(owner,batchEvent+'/batch',{...batch,observations:[batch.observations[0],{...batch.observations[0],requestId:randomUUID()}]}),400);
+    const batchRace=await Promise.all([api(owner,batchEvent+'/batch',batch),api(owner,batchEvent+'/batch',batch)]);
+    assert.deepEqual(batchRace.map(r=>r.statusCode).sort(),[200,201]);
+    const batchSaved=batchRace[0].json();
+    assert.deepEqual(batchRace[1].json(),batchSaved);
+    assert.equal(batchSaved.batchId,batch.batchId);assert.deepEqual(batchSaved.receipts.map((row:any)=>row.outcome),['attended','no-show']);
+    check(await api(owner,batchEvent+'/batch',{...batch,observations:[batch.observations[0],{...batch.observations[1],outcome:'attended'}]}),409);
+    check(await api(owner,batchEvent,{...batch.observations[0],eventVersion:batch.eventVersion}),409);
+    assert.equal(check(await api(owner,batchEvent),200).receipts.length,2);
+    assert.deepEqual(check(await api(owner,self+'/'+batchDraft.id+'/coordinator'),200).registrations,priorSeats);
+    const closeout=check(await api(owner,batchEvent+'/closeout'),200);
+    assert.equal(closeout.basis.counts.attended,1);assert.equal(closeout.basis.counts.noShow,1);assert.equal(closeout.basis.counts.unobserved,0);
   } finally {
     await app.close();
     const ids=actors.map(user=>user.currentTenantId);

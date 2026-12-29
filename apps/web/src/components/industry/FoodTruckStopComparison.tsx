@@ -3,6 +3,7 @@
 import {useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {foodRegisterApi as api,type FoodRegisterStation,type FoodStopComparison,type FoodStopComparisonFilter} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import {exactReviewedComparisonTotals} from './food-stop-comparison-totals';
 import FoodTruckStationPair from './FoodTruckStationPair';
 
 const panel={...cardStyle,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere',padding:'clamp(10px,3vw,18px)'} satisfies CSSProperties;
@@ -85,16 +86,17 @@ export default function FoodTruckStopComparison({tenant}:{tenant:string}){
           </form>}
       </>}
       {report&&<>
-        <p role="status">{report.totals?'All selected closeouts are reviewed and non-overlapping.':'Combined totals withheld. Review the flagged stops below.'}</p>
-        {report.totals&&<section aria-label="Reviewed comparison totals">
+        <p role="status">{exactReviewedComparisonTotals(report.totals)?'All selected closeouts are reviewed and non-overlapping.':'Combined totals withheld. Review the flagged stops below.'}</p>
+        {exactReviewedComparisonTotals(report.totals)&&<section aria-label="Reviewed comparison totals">
           <h4>Reviewed comparison totals</h4>
           <dl>
             <dt>Original applied cash</dt><dd>{money(report.totals.grossCents)}</dd>
             <dt>Cash refunds</dt><dd>{money(report.totals.refundCents)}</dd>
             <dt>Cash after refunds</dt><dd>{money(report.totals.netAfterRefundsCents)}</dd>
-            <dt>Original sales before taxes and tips</dt><dd>{money(report.totals.beforeTaxAndTipsCents)}</dd>
-            <dt>Original taxes</dt><dd>{money(report.totals.taxCents)}</dd>
-            <dt>Original tips</dt><dd>{money(report.totals.tipCents)}</dd>
+            <dt>Original sales before taxes and tips</dt><dd>{money(report.totals.originalItemSalesCents)}</dd><dt>Original taxes</dt><dd>{money(report.totals.originalTaxCents)}</dd><dt>Original tips</dt><dd>{money(report.totals.originalTipCents)}</dd>
+            <dt>Classified item / tax / tip refunds</dt><dd>{money(report.totals.refundItemCents)} / {money(report.totals.refundTaxCents)} / {money(report.totals.refundTipCents)}</dd>
+            <dt>Net item sales before tax and tips</dt><dd>{money(report.totals.beforeTaxAndTipsCents)}</dd><dt>Net tax</dt><dd>{money(report.totals.taxCents)}</dd><dt>Net tips</dt><dd>{money(report.totals.tipCents)}</dd>
+            <dt>Recorded direct food</dt><dd>{money(report.totals.foodCents)}</dd><dt>Recorded labor</dt><dd>{money(report.totals.laborCents)}</dd><dt>Recorded direct fees</dt><dd>{money(report.totals.feesCents)}</dd>
             <dt>Existing reviewed register contribution</dt><dd>{money(report.totals.reviewedContributionCents)}</dd>
           </dl>
         </section>}
@@ -105,8 +107,8 @@ export default function FoodTruckStopComparison({tenant}:{tenant:string}){
           {row.cash?<dl>
             <dt>Original applied cash</dt><dd>{money(row.cash.grossCents)}</dd>
             <dt>Cash refunds</dt><dd>{money(row.cash.refundCents)}</dd>
-            <dt>Original taxes</dt><dd>{money(row.cash.taxCents)}</dd>
-            <dt>Original tips</dt><dd>{money(row.cash.tipCents)}</dd>
+            <dt>Net taxes</dt><dd>{money(row.cash.taxCents)}</dd>
+            <dt>Net tips</dt><dd>{money(row.cash.tipCents)}</dd>
             <dt>Reviewed register contribution</dt><dd>{money(row.reviewedContributionCents)}</dd>
           </dl>:row.status==='refunds_unallocated'&&row.separatelyRecordedRefundCents!==null&&
             <p>Cash refunds recorded separately: {money(row.separatelyRecordedRefundCents)}</p>}

@@ -1,8 +1,11 @@
+import {completedTriageForDispatch,Refusal as TriageRefusal} from '../../routes/construction-callback-triage-routes.js';
+import {constructionContract} from './construction.js';
 import {createHash} from 'node:crypto';
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items,tenantUsers,users} from '../../schema.js';
 import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
+import {z} from 'zod';
 
 const slug='permit-warranty';
 const type='construction_warranty_service_v1';
@@ -83,10 +86,12 @@ export async function listWarrantyService(s:Scope){
       .orderBy(sql`${items.createdAt} DESC`,items.id).limit(51);
     if(rows.length>50)throw blocked('This warranty claim has reached the service review limit.');
     const controls=s.manager?await holds(tx,s):[];
-    return rows.map(r=>{
+    return Promise.all(rows.map(async r=>{
       const active=r.status==='handed_back'?currentHoldRow(controls,r):undefined;
-      return view(r,s,active?holdView(active):undefined,controls.filter(h=>h.data.visitId===r.id).map(holdView),active?.createdByUserId);
-    });
+      const returned=r.data.proofReturnId?await proofReturnHistory(tx,s,r):[];
+      const parts=s.manager&&r.status==='handed_back'&&r.data.handbackReasonCode==='parts_required'?await partsHistory(tx,s,r):undefined;
+      return {...view(r,s,active?holdView(active):undefined,controls.filter(h=>h.data.visitId===r.id).map(holdView),active?.createdByUserId),...(parts?.state.plan&&!parts.state.ready?{partsPending:true,canReopen:false}:{}),...(returned.length?{proofReturns:returned.map(h=>({id:h.id,proofReference:h.proofReference,repairSummary:h.repairSummary,proofSubmittedAt:h.proofSubmittedAt,reason:h.reason,recordedAt:h.recordedAt,returnedVersion:h.returnedVersion}))}: {})};
+    }));
   });
 }
 // Personal field service is restricted to the actual current worker, including manager accounts with their own visit.
@@ -117,27 +122,36 @@ export async function listMyWarrantyService(tenantId:string,actorId:string){
     const own=view(row,s);
     work.push({projectId:s.projectId,projectTitle:candidate.projectTitle,claimId:s.claimId,claimTitle:source.title,claimVersion:source.version,claimStatus:source.status,visitId:row.id,visitVersion:row.version,status:row.status,
      startsAt:row.data.startsAt,endsAt:row.data.endsAt,workNote:row.data.workNote,canAcknowledgeDispatch:own.canAcknowledgeDispatch,dispatchAcknowledgedAt:row.data.dispatchAcknowledgedAt??null,canArrive:own.canArrive&&start-2*3600000<=Date.now(),
-     canReportMissedWindow:own.canReportMissedWindow,canHandBack:own.canHandBack,canSubmit:own.canSubmit});
+     canReportMissedWindow:own.canReportMissedWindow,canHandBack:own.canHandBack,canSubmit:own.canSubmit,...(row.status==='arrived'&&row.data.proofReturnId?{proofRecheckReason:String(row.data.proofReturnReason??'')}: {})});
    }catch(e){if(!(e instanceof WarrantyServiceError))throw e;unverified++;}
   }
   return {work,truncated:rows.rows.length>100,unverified};
  });
 }
-export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
+type TriageDispatchBasis={expectedClaimVersion:number;triageId:string;triageSha256:string;confirmedInternalDispatch:true};
+export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen,triage?:TriageDispatchBasis){
   if(!s.manager)throw new WarrantyServiceError(403,'A manager dispatches or reopens warranty visits.');
   const span=Date.parse(c.endsAt)-Date.parse(c.startsAt);
   if(!Number.isFinite(span)||span<=0||span>16*3600000)throw blocked('Choose a positive service window of no more than 16 hours.');
   await db.transaction(tx=>claim(tx,s));
   const access=await resolveTenantModuleAccess(c.assigneeId,s.tenantId,slug);
   if(!access.hasAccess||!['user','manager'].includes(access.accessLevel))throw blocked('Choose a team member with Permit & Warranty write access.');
-  const commandDigest=createHash('sha256').update(JSON.stringify({c,reopen:reopen??null})).digest('hex');
+  const commandDigest=createHash('sha256').update(JSON.stringify({c,reopen:reopen??null,...(triage?{triage}:{})})).digest('hex');
   return db.transaction(async tx=>{
     await lock(tx,s);
-    const source=await claim(tx,s),replacement=reopen?.replaceUnstarted,recurrence=reopen?.recurrence;
+    const source=await claim(tx,s),replacement=reopen?.replaceUnstarted,recurrence=reopen?.recurrence;if(triage)await exactWarrantyProofActor(tx,s,s.actorId,true);
     const [retry]=await tx.select().from(items).where(and(visitScope(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
     if(retry){
       if(retry.createdByUserId!==s.actorId||retry.data.commandDigest!==commandDigest)throw blocked('That service dispatch request was already used.');
       return {visit:view(retry,s),replayed:true};
+    }
+    let reviewedTriage:Awaited<ReturnType<typeof completedTriageForDispatch>>=null;
+    if(triage){
+      if(reopen||!triage.confirmedInternalDispatch||source.status!=='reported'||source.version!==triage.expectedClaimVersion||Date.parse(c.startsAt)<Date.now()||!c.workNote.trim())throw blocked('Review the exact currently reported callback and choose a future internal diagnosis visit with instructions.');
+      await exactWarrantyProofActor(tx,s,s.actorId,true);await exactWarrantyProofActor(tx,s,c.assigneeId,false);
+      try{reviewedTriage=await completedTriageForDispatch(tx,s,source.version);}catch(e){if(e instanceof TriageRefusal)throw blocked(e.message);throw e;}
+      if(!reviewedTriage||reviewedTriage.id!==triage.triageId||reviewedTriage.sha256!==triage.triageSha256)throw blocked('The exact completed dispatch-oriented triage changed.');
+      await exactWarrantyProofActor(tx,s,reviewedTriage.reviewerId,true);
     }
     const count=await tx.execute<{total:number}>(sql`SELECT COUNT(*)::int AS total FROM module_workflow_items WHERE ${visitScope(s)}`);
     if((count.rows[0]?.total??0)>=50)throw blocked('This warranty claim has reached the service review limit.');
@@ -165,6 +179,8 @@ export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
       if(recurrenceReceipt.claimVersion!==source.version||!String(source.data.resolution).includes(recurrenceReceipt.id))
         throw blocked('The closure receipt no longer matches this exact resolved callback.');
     }else if(source.status==='resolved')throw blocked('Record the actual recurrence using the resolved callback and original native closure receipt.');
+    const followupParts=prior?.status==='handed_back'&&prior.data.handbackReasonCode==='parts_required'?await partsHistory(tx,s,prior):undefined;
+    if(followupParts?.state.plan&&!followupParts.state.ready)throw blocked('Complete and independently review the actual parts preparation before assigning a follow-up visit.');
     if(prior?.status==='handed_back'&&currentHold(await holds(tx,s),prior)?.action==='hold')
       throw blocked('Release the current manager hold before assigning a follow-up visit.');
     if(prior?.data.assigneeId===s.actorId)throw blocked('A manager other than the technician must review this visit.');
@@ -191,9 +207,16 @@ export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
     if(sameWorker)throw blocked('The technician already has a warranty visit during that time.');
     const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:type,title:'Private warranty service visit',status:'assigned',
       createdByUserId:s.actorId,data:{projectId:s.projectId,claimId:s.claimId,...c,commandDigest,dispatchBy:s.actorId,
-        dispatchAt:new Date().toISOString(),reopensVisitId:prior?.id??null,...(replacement?{replacesUnstarted:true}:{}),
+        dispatchAt:new Date().toISOString(),reopensVisitId:prior?.id??null,...(reviewedTriage?{triageCompletionId:reviewedTriage.id,triageSha256:reviewedTriage.sha256,triageClaimVersionBefore:source.version,triageClaimVersionAfter:source.version+1}:{}),...(followupParts?.state.ready?{preparedPartsSummary:followupParts.state.lines.filter(l=>l.expected>0).map(l=>l.label+' × '+l.expected).join('; '),preparedPartsReviewId:followupParts.chain.at(-1)!.id}:{}),...(replacement?{replacesUnstarted:true}:{}),
         ...(recurrence&&recurrenceReceipt?{recurrenceReference:recurrence.reportReference,recurrenceDate:recurrence.reportDate,
           priorResolutionReceiptId:recurrenceReceipt.id,recurrenceFromClaimVersion:source.version,recurrenceClaimVersion:source.version+1}: {})}}).returning();
+    if(triage&&reviewedTriage){
+      const data=constructionContract.warranty.parse(source.data);constructionContract.warranty.validateState({status:'scheduled',data});
+      const [scheduled]=await tx.update(items).set({data,status:'scheduled',version:source.version+1,updatedAt:new Date()}).where(and(rootScope(s),eq(items.id,source.id),eq(items.itemType,'industry_v1:warranty'),eq(items.version,source.version),eq(items.status,'reported'))).returning();
+      if(!scheduled)throw blocked('The reported native callback changed before dispatch.');
+      await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:scheduled.itemType,entityId:scheduled.id,action:slug+'_industry_updated',metadata:{moduleSlug:slug,status:'scheduled'}});
+      await audit(tx,s,saved,'triage_dispatched');
+    }
     if(recurrence&&recurrenceReceipt){
       const {resolution:_,...openData}=source.data;
       const [opened]=await tx.update(items).set({status:'reported',version:source.version+1,updatedAt:new Date(),data:openData})
@@ -215,8 +238,9 @@ export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
 }
 export async function updateWarrantyService(s:Scope,id:string,c:Update){
   if((c.action==='accept'||c.action==='decline')&&!s.manager)throw new WarrantyServiceError(403,'An independent manager records the external service response.');
-  return db.transaction(async tx=>{
-    await lock(tx,s);
+  return db.transaction(async tx=>{await lock(tx,s);return updateWarrantyServiceLocked(tx,s,id,c);});
+}
+async function updateWarrantyServiceLocked(tx:Tx,s:Scope,id:string,c:Update){
     const source=await claim(tx,s);
     const row=await visit(tx,s,id);
     if(c.action==='decline'){
@@ -262,6 +286,13 @@ export async function updateWarrantyService(s:Scope,id:string,c:Update){
     }else if(c.action==='submit_proof'){
       if(data.assigneeId!==s.actorId)throw new WarrantyServiceError(403,'Only the assigned technician can submit repair evidence.');
       if(row.status!=='arrived'||data.arrivedBy!==s.actorId)throw blocked('Record this visit’s actual arrival before submitting service proof.');
+      if(data.proofReturnId){
+        await exactWarrantyProofActor(tx,s,s.actorId,false);
+        const [latest]=await tx.select({id:items.id}).from(items).where(visitScope(s)).orderBy(sql`${items.createdAt} DESC`,sql`${items.id} DESC`).limit(1);
+        const history=await proofReturnHistory(tx,s,row),last=history.at(-1);
+        if(!last||last.id!==data.proofReturnId||latest?.id!==row.id||!['reported','scheduled'].includes(source.status)||last.returnedVersion!==row.version||
+          history.some(h=>normalizeProofReference(h.proofReference)===normalizeProofReference(c.proofReference)))throw blocked('Review the exact returned repair and submit a distinct actual corrected proof reference. The original proof remains in history.');
+      }
       Object.assign(data,{repairSummary:c.repairSummary,proofReference:c.proofReference,proofSubmittedBy:s.actorId,proofSubmittedAt:time.toISOString()});
     }else{
       if(row.status!=='proof_submitted'||!data.proofReference||!data.proofSubmittedAt)throw blocked('The technician must submit service proof before acceptance.');
@@ -283,7 +314,6 @@ export async function updateWarrantyService(s:Scope,id:string,c:Update){
     if(!updated)throw blocked('The service visit changed. Reload before retrying.');
     await audit(tx,s,updated,c.action==='acknowledge_dispatch'?'dispatch_acknowledged':status);
     return view(updated,s);
-  });
 }
 
 const resolutionType='construction_warranty_service_resolution_v1';
@@ -339,6 +369,39 @@ async function resolveWarrantyFromVisitLocked(tx:Tx,s:Scope,id:string,c:Resolve)
     return {receipt:storedResolution(receipt),replayed:false};
 }
 
+// Deliberate combined native acceptance and callback closure. The technician's
+// actual proof and outside acknowledgment reference are never inferred.
+const acceptanceCloseType='construction_warranty_accept_close_v1';
+export type AcceptanceCloseCommand={requestId:string;expectedVisitVersion:number;expectedClaimVersion:number;expectedAssigneeId:string;expectedProofReference:string;expectedRepairSummary:string;expectedProofSubmittedAt:string;ackReference:string;ackDate:string};
+const acceptanceCloseScope=(s:Scope)=>and(rootScope(s),eq(items.itemType,acceptanceCloseType),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'claimId'=${s.claimId}`);
+function acceptanceCloseReceipt(r:Row,s:Scope,visitId:string,requestId:string,commandDigest?:string){
+ const {payload,sha256}=r.data;
+ if(r.createdByUserId!==s.actorId||r.data.visitId!==visitId||r.data.requestId!==requestId||typeof payload!=='string'||typeof sha256!=='string'||resolutionFingerprint(payload)!==sha256||(commandDigest!==undefined&&r.data.commandDigest!==commandDigest))throw blocked('The original acceptance and closure receipt could not be verified.');
+ let f;try{f=JSON.parse(payload);}catch{throw blocked('The original acceptance and closure receipt could not be verified.');}
+ if(f.projectId!==s.projectId||f.claimId!==s.claimId||f.visitId!==visitId||f.requestId!==requestId||f.actorId!==s.actorId||f.visitStatus!=='accepted'||f.claimStatus!=='resolved'||f.coverageChanged!==false)throw blocked('The original acceptance and closure receipt could not be verified.');
+ return {id:r.id,...f};
+}
+export async function acceptAndCloseWarrantyService(s:Scope,id:string,c:AcceptanceCloseCommand){
+ const level=await verifyDailyResolutionManager(s),digest=resolutionFingerprint(JSON.stringify(c));
+ return db.transaction(async tx=>{
+  await lock(tx,s);await checkDailyManager(tx,s,level);
+  const [prior]=await tx.select().from(items).where(and(acceptanceCloseScope(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
+  if(prior)return {receipt:acceptanceCloseReceipt(prior,s,id,c.requestId,digest),replayed:true};
+  const source=await claim(tx,s),v=await visit(tx,s,id),[latest]=await tx.select({id:items.id}).from(items).where(visitScope(s)).orderBy(sql`${items.createdAt} DESC`,sql`${items.id} DESC`).limit(1);
+  if(source.version!==c.expectedClaimVersion||!['reported','scheduled'].includes(source.status)||v.version!==c.expectedVisitVersion||v.status!=='proof_submitted'||latest?.id!==v.id||v.data.assigneeId!==c.expectedAssigneeId||v.data.assigneeId===s.actorId||v.data.proofSubmittedBy!==v.data.assigneeId||v.data.arrivedBy!==v.data.assigneeId||typeof v.data.arrivedAt!=='string'||v.data.proofReference!==c.expectedProofReference||v.data.repairSummary!==c.expectedRepairSummary||v.data.proofSubmittedAt!==c.expectedProofSubmittedAt||!v.data.proofReference||!v.data.repairSummary||!v.data.proofSubmittedAt||v.data.ackReference!=null||v.data.ackDate!=null||v.data.acceptedBy!=null||v.data.acceptedAt!=null||v.data.declinedBy!=null)throw blocked('Review the exact current submitted technician proof and open callback before accepting and closing.');
+  const accepted=await updateWarrantyServiceLocked(tx,s,id,{action:'accept',expectedVersion:v.version,ackReference:c.ackReference,ackDate:c.ackDate});
+  if(accepted.status!=='accepted'||accepted.version!==v.version+1||accepted.data.acceptedBy!==s.actorId||accepted.data.ackReference!==c.ackReference||accepted.data.ackDate!==c.ackDate)throw blocked('The exact native acceptance could not be confirmed.');
+  const resolved=await resolveWarrantyFromVisitLocked(tx,s,id,{requestId:c.requestId,expectedClaimVersion:source.version,expectedVisitVersion:accepted.version});
+  if(resolved.replayed||resolved.receipt.claimVersion!==source.version+1||resolved.receipt.visitId!==id)throw blocked('The exact native callback closure could not be confirmed.');
+  const f={requestId:c.requestId,projectId:s.projectId,claimId:s.claimId,visitId:id,actorId:s.actorId,assigneeId:c.expectedAssigneeId,previousVisitVersion:v.version,visitVersion:accepted.version,visitStatus:'accepted',previousClaimVersion:source.version,claimVersion:resolved.receipt.claimVersion,claimStatus:'resolved',proofReference:c.expectedProofReference,proofSubmittedAt:c.expectedProofSubmittedAt,repairSummary:c.expectedRepairSummary,ackReference:c.ackReference,ackDate:c.ackDate,resolutionReceiptId:resolved.receipt.id,coverageChanged:false};
+  const payload=JSON.stringify(f),[saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:acceptanceCloseType,title:'Independent acceptance and internal callback closure',status:'recorded',createdByUserId:s.actorId,data:{projectId:s.projectId,claimId:s.claimId,visitId:id,requestId:c.requestId,commandDigest:digest,payload,sha256:resolutionFingerprint(payload)}}).returning();
+  return {receipt:acceptanceCloseReceipt(saved,s,id,c.requestId,digest),replayed:false};
+ });
+}
+export async function readWarrantyAcceptanceClose(s:Scope,id:string,requestId:string){
+ const level=await verifyDailyResolutionManager(s);return db.transaction(async tx=>{await lock(tx,s);await checkDailyManager(tx,s,level);const [saved]=await tx.select().from(items).where(and(acceptanceCloseScope(s),eq(items.createdByUserId,s.actorId),sql`${items.data}->>'visitId'=${id} AND ${items.data}->>'requestId'=${requestId}`)).limit(1);if(!saved)throw missing();return {receipt:acceptanceCloseReceipt(saved,s,id,requestId)};});
+}
+
 type DailyResolutionItem={projectId:string;claimId:string;visitId:string;expectedClaimVersion:number;expectedVisitVersion:number;requestId:string};
 type DailyResolution={requestId:string;items:DailyResolutionItem[]};
 const dailyResolutionType='construction_warranty_daily_resolution_batch_v1';
@@ -353,6 +416,62 @@ async function checkDailyManager(tx:Tx,s:Scope,level:string){
   .where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,s.actorId),eq(users.status,'active'),isNull(users.deletedAt),eq(users.platformRole,'user'))).limit(1).for('share');
  if(!m||m.role==='viewer'||!(level==='manager'||['owner','admin'].includes(m.role)))throw missing();
 }
+// A manager can retain a private, read-only service history from actual native
+// rows. Historical closure links remain verifiable after a later recurrence.
+export async function warrantyServiceHistory(s:Scope,expectedClaimVersion:number){
+ const level=await verifyDailyResolutionManager(s);
+ return db.transaction(async tx=>{
+  await lock(tx,s);await checkDailyManager(tx,s,level);
+  const source=await claim(tx,s);
+  if(source.version!==expectedClaimVersion)throw blocked('The callback changed. Reload before exporting service history.');
+  const visits=await tx.select().from(items).where(visitScope(s)).orderBy(items.createdAt,items.id).limit(51);
+  const closures=await tx.select().from(items).where(resolutionScope(s)).orderBy(items.createdAt,items.id).limit(51);
+  if(visits.length>50||closures.length>50)throw blocked('The private service history exceeds the supported record limit.');
+  const unique=new Set<string>();
+  const reviewed=closures.map(row=>{
+   const receipt=storedResolution(row);
+   const facts=JSON.parse(String(row.data.payload));
+   const v=visits.find(x=>x.id===receipt.visitId);
+   if(!v||unique.has(v.id)||!Number.isSafeInteger(facts.visitVersion)||facts.visitVersion<1||
+     !Number.isSafeInteger(facts.claimVersionBefore)||facts.claimVersionBefore<1||facts.claimVersionAfter!==facts.claimVersionBefore+1||
+     facts.claimVersionAfter>source.version||facts.coverageChanged!==false||
+     !['accepted','reopened'].includes(v.status)||v.version!==facts.visitVersion+(v.status==='reopened'?1:0)||
+     typeof v.data.proofReference!=='string'||!v.data.proofReference||typeof v.data.ackReference!=='string'||!v.data.ackReference||
+     !v.data.acceptedBy||v.data.acceptedBy===v.data.assigneeId||
+     facts.proofSha256!==resolutionFingerprint(JSON.stringify([v.id,facts.visitVersion,v.data.proofReference,v.data.proofSubmittedAt,
+      v.data.ackReference,v.data.ackDate,v.data.acceptedBy,v.data.acceptedAt])))
+    throw blocked('A native closure could not be matched to its retained repair evidence. No history was exported.');
+   if(v.status==='reopened'){
+    const successors=visits.filter(n=>n.data.reopensVisitId===v.id&&n.id===v.data.successorId);
+    if(successors.length!==1||successors[0].data.priorResolutionReceiptId!==receipt.id||
+      successors[0].data.recurrenceFromClaimVersion!==receipt.claimVersion)
+     throw blocked('A historical closure is missing its exact recurrence link. No history was exported.');
+   }else if(source.status!=='resolved'||source.version!==receipt.claimVersion||!String(source.data.resolution).includes(receipt.id))
+    throw blocked('The current closure does not match the callback. No history was exported.');
+   unique.add(v.id);
+   return {...receipt,visitVersion:facts.visitVersion,proofSha256:facts.proofSha256,receiptSha256:row.data.sha256};
+  });
+  if(source.status==='resolved'&&!reviewed.some(r=>r.claimVersion===source.version))
+   throw blocked('The resolved callback has no verified native closure receipt. No history was exported.');
+  const records=visits.map(v=>{
+   const d=v.data;
+   // Allowlist actual operational fields; never expose command keys, tokens,
+   // actor identities, unbound file bytes or arbitrary workflow data.
+   return {visitId:v.id,version:v.version,status:v.status,scheduledFrom:d.startsAt,scheduledTo:d.endsAt,
+    dispatchNote:d.workNote,dispatchAcknowledgedAt:d.dispatchAcknowledgedAt??null,arrivedAt:d.arrivedAt??null,
+    repairSummary:d.repairSummary??null,repairReference:d.proofReference??null,repairSubmittedAt:d.proofSubmittedAt??null,
+    acknowledgmentReference:d.ackReference??null,acknowledgmentDate:d.ackDate??null,acceptedAt:d.acceptedAt??null,
+    declineReference:d.declineReference??null,declineDate:d.declineDate??null,declineReason:d.declineReason??null,
+    handbackReason:d.handbackReasonCode??null,handbackDetail:d.handbackDetail??null,handbackAt:d.handbackAt??null,
+    recurrenceReference:d.recurrenceReference??null,recurrenceDate:d.recurrenceDate??null,
+    priorVisitId:d.reopensVisitId??null,successorVisitId:d.successorId??null,
+    closure:reviewed.find(r=>r.visitId===v.id)??null};
+  });
+  const content=JSON.stringify({format:'permit-warranty-private-service-history-v1',classification:'Private internal manager record; not homeowner signature, coverage, authority result or original file verification',projectId:s.projectId,claimId:s.claimId,claimVersion:source.version,claimStatus:source.status,claimTitle:source.title,generatedAt:new Date().toISOString(),visits:records},null,2);
+  return {projectId:s.projectId,claimId:s.claimId,claimVersion:source.version,visitCount:records.length,closureCount:reviewed.length,content,sha256:resolutionFingerprint(content)};
+ });
+}
+
 async function dailyResolutionSource(tx:Tx,s:Scope,visitId:string){
  const source=await claim(tx,s),v=await visit(tx,s,visitId),[latest]=await tx.select({id:items.id}).from(items).where(visitScope(s))
   .orderBy(sql`${items.createdAt} DESC`,sql`${items.id} DESC`).limit(1);
@@ -525,3 +644,140 @@ export async function reviewWarrantyHandbackHold(s:Scope,visitId:string,c:HoldCo
     return {review:holdView(saved),replayed:false};
   });
 }
+
+// Actual independently recorded repair responses across current callbacks. No closure or coverage decision.
+type DailyResponseSelection={projectId:string;claimId:string;visitId:string;expectedClaimVersion:number;expectedVisitVersion:number};
+type DailyResponseInput={requestId:string;selected:DailyResponseSelection[];responses:({visitId:string;action:'accept';ackReference:string;ackDate:string}|{visitId:string;action:'decline';ackReference:string;ackDate:string;declineReason:string})[]};
+const responseGroupType='construction_warranty_service_response_group_v1';
+const responseGroupRows=(s:Scope,requestId:string)=>and(rootScope(s),eq(items.itemType,responseGroupType),sql`${items.data}->>'requestId'=${requestId}`);
+async function dailyResponseFacts(tx:Tx,s:Scope,selected:DailyResponseSelection[]){
+ if(selected.length<2||selected.length>12||new Set(selected.map(x=>x.claimId)).size!==selected.length||new Set(selected.map(x=>x.visitId)).size!==selected.length)throw blocked('Choose two to twelve different current callbacks and visits.');
+ const facts=[];
+ for(const x of selected){const scope={...s,projectId:x.projectId,claimId:x.claimId},source=await claim(tx,scope),v=await visit(tx,scope,x.visitId),[latest]=await tx.select({id:items.id}).from(items).where(visitScope(scope)).orderBy(sql`${items.createdAt} DESC`,sql`${items.id} DESC`).limit(1);
+  const d=v.data;
+  if(!['reported','scheduled'].includes(source.status)||source.version!==x.expectedClaimVersion||latest?.id!==v.id||v.status!=='proof_submitted'||v.version!==x.expectedVisitVersion||typeof d.assigneeId!=='string'||d.assigneeId===s.actorId||d.proofSubmittedBy!==d.assigneeId||d.arrivedBy!==d.assigneeId||!Number.isFinite(utcInstant(d.arrivedAt))||!Number.isFinite(utcInstant(d.proofSubmittedAt))||utcInstant(d.arrivedAt)>utcInstant(d.proofSubmittedAt)||typeof d.proofReference!=='string'||!d.proofReference||typeof d.repairSummary!=='string'||!d.repairSummary||d.acceptedBy!=null||d.acceptedAt!=null||d.ackReference!=null||d.ackDate!=null||d.declinedBy!=null)throw blocked('One current exact callback or technician repair proof changed. Review all selected work again.');
+  facts.push({...x,claimTitle:source.title,proofReference:d.proofReference,repairSummary:d.repairSummary,proofSubmittedAt:String(d.proofSubmittedAt),arrivedAt:String(d.arrivedAt),assigneeId:d.assigneeId,startsAt:String(d.startsAt),endsAt:String(d.endsAt)});
+ }
+ return {facts,sha256:resolutionFingerprint(JSON.stringify(facts))};
+}
+export async function reviewDailyWarrantyResponses(tenantId:string,actorId:string,manager:boolean,selected:DailyResponseSelection[]){
+ const s={tenantId,actorId,manager,projectId:'',claimId:''},level=await verifyDailyResolutionManager(s);return db.transaction(async tx=>{await lock(tx,s);await checkDailyManager(tx,s,level);return dailyResponseFacts(tx,s,selected);});
+}
+function responseGroupReceipt(row:Row,s:Scope,requestId:string,binding?:string){const payload=row.data.payload;if(row.createdByUserId!==s.actorId||row.data.requestId!==requestId||(binding&&row.data.binding!==binding)||typeof payload!=='string'||resolutionFingerprint(payload)!==row.data.sha256)throw missing();let r;try{r=JSON.parse(payload);}catch{throw missing();}if(r.requestId!==requestId||r.binding!==row.data.binding||!Array.isArray(r.results))throw missing();return {...r,id:row.id};}
+export async function readDailyWarrantyResponses(tenantId:string,actorId:string,manager:boolean,requestId:string){const s={tenantId,actorId,manager,projectId:'',claimId:''},level=await verifyDailyResolutionManager(s);return db.transaction(async tx=>{await lock(tx,s);await checkDailyManager(tx,s,level);const rows=await tx.select().from(items).where(responseGroupRows(s,requestId)).limit(2);if(rows.length!==1)throw missing();return {receipt:responseGroupReceipt(rows[0],s,requestId)};});}
+export async function applyDailyWarrantyResponses(tenantId:string,actorId:string,manager:boolean,input:DailyResponseInput,expectedSha256:string){
+ const s={tenantId,actorId,manager,projectId:'',claimId:''},level=await verifyDailyResolutionManager(s);return db.transaction(async tx=>{
+  await lock(tx,s);await checkDailyManager(tx,s,level);const binding=resolutionFingerprint(JSON.stringify({input,expectedSha256})),prior=await tx.select().from(items).where(responseGroupRows(s,input.requestId)).limit(2);
+  if(prior.length){if(prior.length!==1)throw missing();return {receipt:responseGroupReceipt(prior[0],s,input.requestId,binding),replayed:true};}
+  if(input.responses.length!==input.selected.length||input.responses.some((r,i)=>r.visitId!==input.selected[i].visitId))throw blocked('Each actual independently reviewed repair must have its own recorded response.');
+  const review=await dailyResponseFacts(tx,s,input.selected);if(review.sha256!==expectedSha256)throw blocked('Exact actual technician evidence changed. No responses recorded.');
+  const results=[];for(const [i,f] of review.facts.entries()){
+   const response=input.responses[i],scope={...s,projectId:f.projectId,claimId:f.claimId};
+   const updated=await updateWarrantyServiceLocked(tx,scope,f.visitId,response.action==='accept'?{action:'accept',expectedVersion:f.expectedVisitVersion,ackReference:response.ackReference,ackDate:response.ackDate}:{action:'decline',expectedVersion:f.expectedVisitVersion,expectedClaimVersion:f.expectedClaimVersion,ackReference:response.ackReference,ackDate:response.ackDate,declineReason:response.declineReason});
+   const d=updated.data;if(updated.id!==f.visitId||updated.version!==f.expectedVisitVersion+1||updated.status!==(response.action==='accept'?'accepted':'declined')||d.proofReference!==f.proofReference||d.repairSummary!==f.repairSummary||d.proofSubmittedAt!==f.proofSubmittedAt||(response.action==='accept'?(d.acceptedBy!==actorId||d.ackReference!==response.ackReference||d.ackDate!==response.ackDate):(d.declinedBy!==actorId||d.declineReference!==response.ackReference||d.declineDate!==response.ackDate||d.declineReason!==response.declineReason)))throw blocked('Exact native response receipt could not be verified.');
+   results.push({projectId:f.projectId,claimId:f.claimId,visitId:f.visitId,previousVersion:f.expectedVisitVersion,version:updated.version,status:updated.status,claimVersion:f.expectedClaimVersion,proofReference:f.proofReference,proofSubmittedAt:f.proofSubmittedAt,response});
+  }
+  const receipt={requestId:input.requestId,binding,expectedSha256,results,coverageDecided:false,callbacksResolved:false},payload=JSON.stringify(receipt);
+  const [row]=await tx.insert(items).values({tenantId, moduleSlug:slug,itemType:responseGroupType,title:'Independent actual warranty repair responses',status:'recorded',createdByUserId:actorId,data:{requestId:input.requestId,binding,payload,sha256:resolutionFingerprint(payload)}}).returning();return {receipt:{...receipt,id:row.id},replayed:false};
+ });
+}
+
+// An internal manager may return inadequate repair documentation without
+// fabricating a homeowner decline or creating a duplicate service visit.
+const proofReturnType='construction_warranty_repair_proof_return_v1';
+const returnId=z.string().uuid(),returnVersion=z.number().int().positive();
+export const warrantyProofReturnCommand=z.object({requestId:returnId,expectedVisitVersion:returnVersion,expectedClaimVersion:returnVersion,expectedProofReference:z.string().trim().min(2).max(240),expectedRepairSummary:z.string().trim().min(1).max(750),expectedProofSubmittedAt:z.string().refine(v=>Number.isFinite(utcInstant(v))),reason:z.string().trim().min(6).max(400),confirmedInternalReturn:z.literal(true)}).strict();
+type ProofReturnCommand=z.infer<typeof warrantyProofReturnCommand>;
+const proofReturnRows=(s:Scope,id:string)=>and(rootScope(s),eq(items.itemType,proofReturnType),sql`${items.data}->>'projectId'=${s.projectId} AND ${items.data}->>'claimId'=${s.claimId} AND ${items.data}->>'visitId'=${id}`);
+const normalizeProofReference=(v:string)=>v.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
+async function exactWarrantyProofActor(tx:Tx,s:Scope,actorId:string,manager:boolean){
+ const [m]=await tx.select({role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(tenantUsers.userId,users.id)).where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,actorId),eq(users.status,'active'),isNull(users.deletedAt),eq(users.platformRole,'user'))).limit(1).for('share');
+ if(!m||m.role==='viewer')throw missing();await tx.execute(sql`SELECT a.id FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id WHERE a.tenant_id=${s.tenantId} AND a.user_id=${actorId} AND m.slug=${slug} FOR SHARE OF a`);
+ const a=await resolveTenantModuleAccess(actorId,s.tenantId,slug,{requireTenantGrants:true});if(!a.hasAccess||a.viaPlatformRole||!['user','manager'].includes(a.accessLevel)||manager&&a.accessLevel!=='manager'&&!['owner','admin'].includes(m.role))throw missing();
+}
+const proofReturnPayload=z.object({projectId:returnId,claimId:returnId,visitId:returnId,actorId:returnId,workerId:returnId,requestId:returnId,claimVersion:returnVersion,previousVersion:returnVersion,returnedVersion:returnVersion,arrivalAt:z.string().refine(v=>Number.isFinite(utcInstant(v))),proofSubmittedAt:z.string().refine(v=>Number.isFinite(utcInstant(v))),proofReference:z.string().min(2).max(240),repairSummary:z.string().min(1).max(750),reason:z.string().min(6).max(400),previousReturnId:returnId.nullable(),recordedAt:z.string().refine(v=>Number.isFinite(utcInstant(v))),status:z.literal('arrived')}).strict();
+function proofReturnReceipt(row:Row,s:Scope,id:string){const raw=row.data.payload;if(typeof raw!=='string'||resolutionFingerprint(raw)!==row.data.sha256||row.status!=='recorded'||row.version!==1)throw blocked('The repair return history could not be verified.');let payload;try{payload=JSON.parse(raw);}catch{throw blocked('The repair return history could not be verified.');}
+ const p=proofReturnPayload.safeParse(payload);if(!p.success||p.data.projectId!==s.projectId||p.data.claimId!==s.claimId||p.data.visitId!==id||p.data.actorId!==row.createdByUserId||p.data.actorId===p.data.workerId||p.data.requestId!==row.data.requestId||p.data.returnedVersion!==p.data.previousVersion+1||p.data.proofSubmittedAt<p.data.arrivalAt||p.data.recordedAt<p.data.proofSubmittedAt)throw blocked('The repair return history could not be verified.');return {id:row.id,...p.data};}
+async function proofReturnHistory(tx:Tx,s:Scope,row:Row){const rows=await tx.select().from(items).where(proofReturnRows(s,row.id)).limit(11);if(rows.length>10)throw blocked('This visit exceeds its repair return history limit.');const ordered=rows.map(r=>proofReturnReceipt(r,s,row.id)).sort((a,b)=>a.returnedVersion-b.returnedVersion);
+ if(new Set(ordered.map(r=>r.requestId)).size!==ordered.length||new Set(ordered.map(r=>normalizeProofReference(r.proofReference))).size!==ordered.length||ordered.some((r,i)=>r.workerId!==row.data.assigneeId||r.arrivalAt!==row.data.arrivedAt||r.returnedVersion>row.version||r.previousReturnId!==(i?ordered[i-1].id:null)||i>0&&r.previousVersion<=ordered[i-1].returnedVersion)||(row.data.proofReturnId??null)!==(ordered.at(-1)?.id??null))throw blocked('The repair return history could not be verified.');
+ return ordered;
+}
+export async function readWarrantyProofReturn(s:Scope,id:string,requestId:string){return db.transaction(async tx=>{
+ await lock(tx,s);if(!s.manager)throw missing();await exactWarrantyProofActor(tx,s,s.actorId,true);await claim(tx,s);const row=await visit(tx,s,id),history=await proofReturnHistory(tx,s,row),receipt=history.find(e=>e.requestId===requestId&&e.actorId===s.actorId);if(!receipt)throw missing();return {receipt};
+});}
+export async function returnWarrantyProof(s:Scope,id:string,c:ProofReturnCommand){return db.transaction(async tx=>{
+ await lock(tx,s);if(!s.manager)throw missing();await exactWarrantyProofActor(tx,s,s.actorId,true);
+ const source=await claim(tx,s),row=await visit(tx,s,id),workerId=String(row.data.assigneeId);if(workerId===s.actorId)throw new WarrantyServiceError(403,'An independent manager returns the exact repair proof.');
+ const commandSha256=resolutionFingerprint(JSON.stringify(c)),history=await proofReturnHistory(tx,s,row),prior=history.find(e=>e.requestId===c.requestId);
+ if(prior){const [stored]=await tx.select().from(items).where(and(proofReturnRows(s,id),eq(items.id,prior.id))).limit(1);if(!stored||prior.actorId!==s.actorId||stored.data.commandSha256!==commandSha256)throw blocked('This proof return request is already used.');return {receipt:prior,replayed:true};}
+ await exactWarrantyProofActor(tx,s,workerId,false);
+ const [latest]=await tx.select({id:items.id}).from(items).where(visitScope(s)).orderBy(sql`${items.createdAt} DESC`,sql`${items.id} DESC`).limit(1);
+ if(latest?.id!==row.id||source.version!==c.expectedClaimVersion||!['reported','scheduled'].includes(source.status)||row.status!=='proof_submitted'||row.version!==c.expectedVisitVersion||row.data.proofSubmittedBy!==workerId||row.data.arrivedBy!==workerId||typeof row.data.arrivedAt!=='string'||!Number.isFinite(utcInstant(row.data.arrivedAt))||row.data.proofReference!==c.expectedProofReference||row.data.repairSummary!==c.expectedRepairSummary||row.data.proofSubmittedAt!==c.expectedProofSubmittedAt||history.length>=10||['acceptedBy','acceptedAt','ackReference','ackDate','declinedBy','declinedAt','successorId'].some(k=>row.data[k]!=null))throw blocked('The exact open callback or technician repair proof changed. Review the current proof.');
+ const now=new Date(),payload={projectId:s.projectId,claimId:s.claimId,visitId:id,actorId:s.actorId,workerId,requestId:c.requestId,claimVersion:source.version,previousVersion:row.version,returnedVersion:row.version+1,arrivalAt:row.data.arrivedAt,proofSubmittedAt:c.expectedProofSubmittedAt,proofReference:c.expectedProofReference,repairSummary:c.expectedRepairSummary,reason:c.reason,previousReturnId:history.at(-1)?.id??null,recordedAt:now.toISOString(),status:'arrived' as const};
+ const raw=JSON.stringify(payload),[receipt]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:proofReturnType,title:'Internal repair documentation returned for correction',status:'recorded',createdByUserId:s.actorId,data:{projectId:s.projectId,claimId:s.claimId,visitId:id,requestId:c.requestId,commandSha256,payload:raw,sha256:resolutionFingerprint(raw)}}).returning();
+ const [saved]=await tx.update(items).set({status:'arrived',version:row.version+1,updatedAt:now,data:{...row.data,repairSummary:null,proofReference:null,proofSubmittedBy:null,proofSubmittedAt:null,proofReturnId:receipt.id,proofReturnReason:c.reason,proofReturnedAt:now.toISOString()}}).where(and(visitScope(s),eq(items.id,id),eq(items.status,'proof_submitted'),eq(items.version,row.version))).returning();
+ if(!saved)throw blocked('This exact submitted proof changed.');await audit(tx,s,saved,'repair_proof_returned');return {receipt:proofReturnReceipt(receipt,s,id),replayed:false};
+});}
+
+// Internal preparation after a real parts-required handback. No procurement,
+// inventory/cost posting, coverage decision, external notice, or auto dispatch.
+const partsType='construction_warranty_service_parts_preparation_v1';
+const partsBase=z.object({requestId:returnId,expectedVisitVersion:returnVersion,expectedClaimVersion:returnVersion,previousId:returnId.nullable()});
+const partLine=z.object({label:z.string().trim().min(2).max(100),expected:z.number().int().min(1).max(1000)}).strict();
+const partDay=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v=>Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v);
+export const warrantyPartsCommand=z.discriminatedUnion('action',[
+ partsBase.extend({action:z.literal('plan'),lines:z.array(partLine).min(1).max(8),note:z.string().trim().min(6).max(400),confirmedActualNeed:z.literal(true)}).strict(),
+ partsBase.extend({action:z.literal('receive'),receivedOn:partDay,reference:z.string().trim().min(3).max(160),lines:z.array(z.object({index:z.number().int().min(0).max(7),count:z.number().int().min(1).max(1000)}).strict()).min(1).max(8),confirmedActualParts:z.literal(true)}).strict(),
+ partsBase.extend({action:z.literal('revise_count'),index:z.number().int().min(0).max(7),expected:z.number().int().min(0).max(1000),note:z.string().trim().min(6).max(400)}).strict(),
+ partsBase.extend({action:z.literal('review'),note:z.string().trim().min(6).max(400),confirmedActualReadiness:z.literal(true)}).strict()
+]);
+type PartsCommand=z.infer<typeof warrantyPartsCommand>;
+type PartsFact={projectId:string;claimId:string;visitId:string;workerId:string;actorId:string;handbackAt:string;command:PartsCommand};
+const partRows=(s:Scope,id:string)=>and(rootScope(s),eq(items.itemType,partsType),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'claimId'=${s.claimId}`,sql`${items.data}->>'visitId'=${id}`);
+const partNorm=(s:string)=>s.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
+function partsState(chain:{id:string;at:string;fact:PartsFact}[]){
+ let plan=false,ready=false;const authors=new Set<string>(),refs=new Set<string>();let lines:{label:string;expected:number;received:number}[]=[];
+ for(const e of chain){const f=e.fact,c=f.command;if(ready)throw blocked('Parts preparation history is inconsistent.');
+  if(c.action==='plan'){if(plan||new Set(c.lines.map(l=>partNorm(l.label))).size!==c.lines.length)throw blocked('Select distinct actual required parts.');plan=true;lines=c.lines.map(l=>({...l,received:0}));authors.add(f.actorId);}
+  else if(!plan)throw blocked('An actual parts plan is required.');
+  else if(c.action==='receive'){const key=partNorm(c.reference);if(refs.has(key)||c.receivedOn<f.handbackAt.slice(0,10)||c.receivedOn>e.at.slice(0,10)||new Set(c.lines.map(l=>l.index)).size!==c.lines.length)throw blocked('Use a distinct actual receiving reference and date after handback.');
+   for(const l of c.lines){const line=lines[l.index];if(!line||l.count>line.expected-line.received)throw blocked('Actual received count exceeds the outstanding planned amount.');line.received+=l.count;}refs.add(key);authors.add(f.actorId);}
+  else if(c.action==='revise_count'){const line=lines[c.index];if(!line||c.expected<line.received||c.expected===line.expected)throw blocked('A corrected requirement count cannot erase actual received parts or be unchanged.');line.expected=c.expected;authors.add(f.actorId);}
+  else if(c.action==='review'){if(authors.has(f.actorId)||!lines.every(l=>l.received===l.expected))throw blocked('A different manager must review actual complete parts preparation or documented corrected quantities.');ready=true;}
+ }
+ return {plan,ready,lines,authors,complete:plan&&lines.every(l=>l.received===l.expected)};
+}
+async function partsHistory(tx:Tx,s:Scope,v:Row){
+ const rows=await tx.select().from(items).where(partRows(s,v.id)).limit(61);if(rows.length>60)throw blocked('Parts preparation history limit reached.');
+ const all=rows.map(r=>{const p=r.data.payload;if(typeof p!=='string'||resolutionFingerprint(p)!==r.data.sha256||r.version!==1)throw blocked('Stored parts preparation invalid.');let f:PartsFact;try{f=JSON.parse(p);}catch{throw blocked('Stored parts preparation invalid.');}
+  const c=warrantyPartsCommand.safeParse(f?.command);if(!c.success||f.projectId!==s.projectId||f.claimId!==s.claimId||f.visitId!==v.id||f.workerId!==v.data.assigneeId||f.handbackAt!==v.data.handbackAt||f.actorId!==r.createdByUserId||f.actorId===f.workerId||c.data.requestId!==r.data.requestId||c.data.action!==r.status||c.data.expectedVisitVersion!==(v.status==='reopened'&&v.data.successorId?v.version-1:v.version))throw blocked('Stored parts preparation invalid.');return{id:r.id,at:r.createdAt.toISOString(),fact:{...f,command:c.data}};});
+ const chain:typeof all=[];while(chain.length<all.length){const next=all.filter(e=>e.fact.command.previousId===(chain.at(-1)?.id??null));if(next.length!==1||chain.includes(next[0]))throw blocked('Stored parts preparation sequence invalid.');chain.push(next[0]);}
+ if(new Set(chain.map(e=>e.fact.command.requestId)).size!==chain.length)throw blocked('Stored parts preparation request repeated.');return {chain,state:partsState(chain)};
+}
+async function partsContext(tx:Tx,s:Scope,id:string){
+ if(!s.manager)throw missing();await exactWarrantyProofActor(tx,s,s.actorId,true);
+ const source=await claim(tx,s),v=await visit(tx,s,id);if(v.data.assigneeId===s.actorId||!(v.status==='handed_back'||v.status==='reopened'&&v.data.successorId)||v.data.handbackReasonCode!=='parts_required'||v.data.handbackBy!==v.data.assigneeId||!Number.isFinite(utcInstant(v.data.handbackAt)))throw missing();
+ const [latest]=await tx.select({id:items.id}).from(items).where(visitScope(s)).orderBy(sql`${items.createdAt} DESC`,sql`${items.id} DESC`).limit(1);
+ const b=await partsHistory(tx,s,v),available=v.status==='handed_back'&&latest?.id===id&&['reported','scheduled'].includes(source.status)&&b.chain.length<60&&!b.state.ready;
+ return {...b,source,v,canPlan:available&&!b.state.plan,canReceive:available&&b.state.plan&&!b.state.complete,canRevise:available&&b.state.plan,canReview:available&&b.state.complete&&!b.state.authors.has(s.actorId)};
+}
+function partsView(s:Scope,id:string,b:Awaited<ReturnType<typeof partsContext>>){return {projectId:s.projectId,claimId:s.claimId,visitId:id,claimVersion:b.source.version,visitVersion:b.v.version,handbackAt:b.v.data.handbackAt,handbackDetail:b.v.data.handbackDetail,lines:b.state.lines,ready:b.state.ready,canPlan:b.canPlan,canReceive:b.canReceive,canRevise:b.canRevise,canReview:b.canReview,history:b.chain.map(e=>({id:e.id,at:e.at,own:e.fact.actorId===s.actorId,command:{...e.fact.command,requestId:e.fact.actorId===s.actorId?e.fact.command.requestId:null}}))};}
+export function readWarrantyParts(s:Scope,id:string){return db.transaction(async tx=>{await lock(tx,s);return partsView(s,id,await partsContext(tx,s,id));});}
+export function writeWarrantyParts(s:Scope,id:string,c:PartsCommand){return db.transaction(async tx=>{await lock(tx,s);const b=await partsContext(tx,s,id),prior=b.chain.find(e=>e.fact.command.requestId===c.requestId);
+ if(prior){if(prior.fact.actorId!==s.actorId||resolutionFingerprint(JSON.stringify(prior.fact.command))!==resolutionFingerprint(JSON.stringify(c)))throw blocked('Original preparation request differs.');return partsView(s,id,b);}
+ if(c.expectedClaimVersion!==b.source.version||c.expectedVisitVersion!==b.v.version||c.previousId!==(b.chain.at(-1)?.id??null)||!(c.action==='plan'?b.canPlan:c.action==='receive'?b.canReceive:c.action==='revise_count'?b.canRevise:b.canReview))throw blocked('The current native parts preparation changed. Reload before continuing.');
+ const fact:PartsFact={projectId:s.projectId,claimId:s.claimId,visitId:id,workerId:String(b.v.data.assigneeId),actorId:s.actorId,handbackAt:String(b.v.data.handbackAt),command:c};partsState([...b.chain,{id:'preview',at:new Date().toISOString(),fact}]);
+ const p=JSON.stringify(fact),[saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:partsType,title:'Actual internal warranty parts preparation',status:c.action,createdByUserId:s.actorId,data:{projectId:s.projectId,claimId:s.claimId,visitId:id,requestId:c.requestId,payload:p,sha256:resolutionFingerprint(p)}}).returning({id:items.id});
+ await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:partsType,entityId:saved.id,action:'permit_warranty_parts_'+c.action,metadata:{projectId:s.projectId,claimId:s.claimId,visitId:id}});
+ return partsView(s,id,await partsContext(tx,s,id));
+});}
+
+export async function readTriageDispatchBasis(s:Scope){if(!s.manager)throw missing();return db.transaction(async tx=>{await lock(tx,s);await exactWarrantyProofActor(tx,s,s.actorId,true);const source=await claim(tx,s);
+ const [existing]=await tx.select({id:items.id}).from(items).where(visitScope(s)).limit(1);if(existing||source.status!=='reported')throw blocked('The callback already has service work or no longer awaits a first visit.');
+ let triage;try{triage=await completedTriageForDispatch(tx,s,source.version);}catch(e){if(e instanceof TriageRefusal)throw blocked(e.message);throw e;}
+ if(!triage)throw blocked('Complete current triage with review of site conditions or possible dispatch before assigning this linked visit.');
+ await exactWarrantyProofActor(tx,s,triage.reviewerId,true);const {reviewerId:_,...safe}=triage;return {projectId:s.projectId,claimId:s.claimId,claimVersion:source.version,claimStatus:source.status,triage:safe,coverageDetermined:false,dispatchRecorded:false};});}
+export function readTriageDispatchReceipt(s:Scope,requestId:string){if(!s.manager)throw missing();return db.transaction(async tx=>{await lock(tx,s);await exactWarrantyProofActor(tx,s,s.actorId,true);const source=await claim(tx,s);
+ const r=await tx.select().from(items).where(and(visitScope(s),sql`${items.data}->>'requestId'=${requestId}`,eq(items.createdByUserId,s.actorId))).limit(2);if(r.length!==1)throw missing();const v=r[0],d=v.data;
+ if(typeof d.triageCompletionId!=='string'||typeof d.triageSha256!=='string'||!/^[a-f0-9]{64}$/.test(d.triageSha256)||typeof d.triageClaimVersionBefore!=='number'||typeof d.triageClaimVersionAfter!=='number'||d.triageClaimVersionAfter!==d.triageClaimVersionBefore+1||source.version<d.triageClaimVersionAfter||d.dispatchBy!==s.actorId||d.requestId!==requestId)throw blocked('The exact original linked dispatch receipt is unavailable.');
+ return {requestId,projectId:s.projectId,claimId:s.claimId,visitId:v.id,triageId:d.triageCompletionId,triageSha256:d.triageSha256,claimVersionBefore:d.triageClaimVersionBefore,claimVersionAfter:d.triageClaimVersionAfter,assigneeId:d.assigneeId,startsAt:d.startsAt,endsAt:d.endsAt,workNote:d.workNote,coverageDetermined:false,providerContacted:false};});}

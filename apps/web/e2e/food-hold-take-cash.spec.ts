@@ -4,10 +4,11 @@ import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {once} from 'node:events';
 import {resolve} from 'node:path';
+import {randomUUID} from 'node:crypto';
 
 const web=resolve(import.meta.dirname,'..'),origin='https://food-register.invalid';
 test.use({hasTouch:true});
-test('signed assigned cashier holds and takes cash on a 390px counter without searching the held queue',async({page,context})=>{
+test('signed assigned cashier holds and takes cash on a 390px counter without searching the held queue',async({page,context,request})=>{
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';import {createRoot} from 'react-dom/client';
     import Register from './src/components/industry/FoodTruckRegister';
@@ -17,16 +18,28 @@ test('signed assigned cashier holds and takes cash on a 390px counter without se
     createRoot(document.getElementById('root')!).render(<Register tenantId={tenant} canWrite={true} canManage={false}/>);
   `},bundle:true,write:false,outfile:'food-counter.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},alias:{'@':resolve(web,'src')}});
-  const server=spawn(process.execPath,['--import','tsx','test/fixtures/serve-food-register-browser.ts','--counter-only'],{
+  const server=spawn(process.execPath,['--import','tsx','test/fixtures/serve-food-register-browser.ts','--cash-readback'],{
     cwd:resolve(web,'../api'),env:process.env,stdio:['ignore','pipe','pipe']});
   try{
-    const fixture=await new Promise<{url:string;tenant:string;session:string;cookieName:string;station:string}>((ready,reject)=>{
+    const fixture=await new Promise<{url:string;tenant:string;session:string;managerSession:string;foreignSession:string;foreignTenant:string;cookieName:string;station:string}>((ready,reject)=>{
       const stdout=createInterface({input:server.stdout!});let errors='';
       server.stderr?.on('data',x=>{errors+=String(x);});server.once('error',reject);
       server.once('exit',code=>reject(new Error('Fixture exited '+code+': '+errors.slice(-1500))));
       stdout.on('line',line=>{if(line.startsWith('register-fixture-ready '))ready(JSON.parse(line.slice('register-fixture-ready '.length)));});
     });
     expect(new URL(fixture.url).hostname).toBe('127.0.0.1');
+    const presetsPath='/v1/modules/food-truck-ops/register/stations/'+fixture.station+'/cash-input-presets';
+    const send=async(method:string,path:string,session:string,data?:object,tenant=fixture.tenant)=>{
+      const r=await request.fetch(fixture.url+path,{method,data,headers:{cookie:fixture.cookieName+'='+session,'x-tenant-id':tenant}});return {status:r.status(),wire:await r.json()};};
+    const preview=await send('GET',presetsPath,fixture.managerSession);expect(preview.status).toBe(200);expect(preview.wire.revision).toBe(0);
+    const input={expectedActorId:preview.wire.currentActorId,expectedRevision:0,amounts:[1200,500,250],reviewed:true},command=presetsPath+'/'+randomUUID();
+    expect((await send('PUT',command,fixture.session,input)).status).toBe(403);
+    expect((await send('GET',presetsPath,fixture.foreignSession,undefined,fixture.foreignTenant)).status).toBe(404);
+    expect((await send('PUT',command,fixture.managerSession,{...input,amounts:[500,500]})).status).toBe(400);
+    const configured=await send('PUT',command,fixture.managerSession,input);expect(configured.status).toBe(201);
+    expect(await send('PUT',command,fixture.managerSession,input)).toEqual({status:200,wire:configured.wire});
+    expect((await send('PUT',presetsPath+'/'+randomUUID(),fixture.managerSession,input)).status).toBe(409);
+    expect((await send('GET',presetsPath,fixture.session)).wire.amounts).toEqual(input.amounts);
     await context.addCookies([{name:fixture.cookieName,value:fixture.session,url:origin,httpOnly:true,secure:true,sameSite:'Lax'}]);
     await page.setViewportSize({width:390,height:844});
     let holdLoss=false,readLoss=false,wrongRead=false,changedRead=false,cashWrites=0,receiptId='';
@@ -70,6 +83,10 @@ test('signed assigned cashier holds and takes cash on a 390px counter without se
     await expect(page.getByRole('region',{name:'Open ticket'})).toContainText('Synthetic tea');
     await expect(page.getByLabel('Cash received')).toBeEmpty();
     expect(holds).toHaveLength(1);expect(reads).toEqual(holds);expect(cashWrites).toBe(0);
+    const configuredTenders=page.getByRole('group',{name:'Quick cash tender'});
+    await expect(configuredTenders.getByRole('button')).toHaveText(['Exact cash $2.16','$12.00','$5.00','$2.50']);
+    await expect(page.getByText('Station-programmed cash shortcuts · revision 1.',{exact:false})).toBeVisible();
+    await expect(page.getByLabel('Cash received')).toBeEmpty();
     await page.getByRole('button',{name:'$5.00',exact:true}).click();
     expect(cashWrites).toBe(0);
     await page.getByRole('button',{name:'Record cash',exact:true}).click();

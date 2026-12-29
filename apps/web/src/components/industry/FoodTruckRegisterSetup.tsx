@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect,useRef,useState,type CSSProperties,type FormEvent } from 'react';
-import { foodRegisterApi as api } from '@/lib/auth';
+import { foodRegisterApi as api,getActiveTenantId } from '@/lib/auth';
 import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
 
 const section={...cardStyle,display:'grid',gap:10,padding:'clamp(12px, 3vw, 18px)',minWidth:0} satisfies CSSProperties;
@@ -13,7 +13,7 @@ function message(error:unknown) {
   if(error&&typeof error==='object'&&'error' in error&&typeof error.error==='string')return error.error;
   return 'The station setup could not be confirmed. Retry using the same details.';
 }
-export default function FoodTruckRegisterSetup({tenant,created}:{tenant:string;created:(id:string)=>void}) {
+export default function FoodTruckRegisterSetup({tenant,created}:{tenant:string;created:(id:string,label:string)=>void}) {
   const [page,setPage]=useState<Cashier[]>([]);
   const [cursor,setCursor]=useState<string|null>(null);
   const [shown,setShown]=useState(false);
@@ -53,14 +53,15 @@ export default function FoodTruckRegisterSetup({tenant,created}:{tenant:string;c
   const load=(after?:string)=>{setError('');setLoading(true);setNext({after});};
   async function submit(e:FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if(writing.current||!label.trim()||!cashier)return;
+    if(writing.current||!label.trim()||!cashier||getActiveTenantId()!==tenant||!navigator.onLine)return;
     const cmd=attempt??{id:crypto.randomUUID(),label:label.trim(),cashier};
     writing.current=true;setBusy(true);setAttempt(cmd);setError('');setStatus('');
     try{
       const station=await api.createStation(tenant,cmd.id,cmd.label,cmd.cashier);
+      if(getActiveTenantId()!==tenant||station.id!==cmd.id||station.label!==cmd.label||station.cashierId!==cmd.cashier)throw Error('The original station setup response could not be confirmed.');
       setAttempt(null);setLabel('');setCashier('');
       setStatus('Station '+station.label+' created.');
-      created(station.id);
+      created(station.id,station.label);
     }catch(error){
       if(error&&typeof error==='object'&&'code' in error&&
         (error.code==='REGISTER_CASHIER_NOT_FOUND'||error.code==='REGISTER_INVALID_STATION_COMMAND'))setAttempt(null);

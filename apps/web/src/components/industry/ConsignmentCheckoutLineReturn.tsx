@@ -3,6 +3,7 @@ import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId,industryOperationsApi,type IndustryData} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
+import type {ReturnBatchStart} from './ConsignmentReturnCounter';
 import ConsignmentCheckoutReturnBatch from './ConsignmentCheckoutReturnBatch';
 import ConsignmentReturnQuarantine from './ConsignmentReturnQuarantine';
 import ConsignmentReturnMediumReview from './ConsignmentReturnMediumReview';
@@ -15,8 +16,8 @@ const cents=(value:string)=>{
   const [major,small='']=value.trim().split('.');
   return Number(major)*100+Number(small.padEnd(2,'0'));
 };
-export default function ConsignmentCheckoutLineReturn({receipt,ops,canEdit,today,onReturned,initialStockId}:{
-  receipt:IndustryRecord;ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;today:string;onReturned:()=>void;initialStockId?:string;
+export default function ConsignmentCheckoutLineReturn({receipt,ops,canEdit,today,onReturned,initialStockId,initialReturnPin,initialBatchStart}:{
+  receipt:IndustryRecord;ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;today:string;onReturned:()=>void;initialStockId?:string;initialBatchStart?:ReturnBatchStart;initialReturnPin?:{id:string;version:number;stockId:string;stockVersion:number};
 }){
   const [selected,setSelected]=useState(initialStockId??''),[error,setError]=useState(''),[batchBusy,setBatchBusy]=useState(false);
   const [pending,setPending]=useState<{tenantId:string;data:IndustryData}|null>(null);
@@ -56,6 +57,10 @@ export default function ConsignmentCheckoutLineReturn({receipt,ops,canEdit,today
     if(current())setError('Could not confirm this exact return. Do not record the refund again based on this check.');
   }
   const history=ops.records.filter(record=>record.tenantId===receipt.tenantId&&record.kind==='checkout_line_return'&&record.data.checkoutId===receipt.id);
+  const targetHistory=useRef<HTMLDetailsElement>(null),lastFocused=useRef('');
+  const focusId=initialReturnPin&&history.filter(item=>item.id===initialReturnPin.id&&item.version===initialReturnPin.version&&item.status==='recorded'&&item.data.disposition==='quarantine'&&item.data.stockId===initialReturnPin.stockId).length===1&&ops.records.filter(r=>r.tenantId===receipt.tenantId&&r.kind==='stock_item'&&r.id===initialReturnPin.stockId&&r.version===initialReturnPin.stockVersion&&r.status==='sale_returned'&&r.data.checkoutReceiptId===receipt.id&&r.data.returnReceiptId===initialReturnPin.id).length===1?initialReturnPin.id:'';
+  useEffect(()=>{if(!focusId){lastFocused.current='';return;}if(lastFocused.current===focusId||!targetHistory.current)return;lastFocused.current=focusId;targetHistory.current.open=true;targetHistory.current.scrollIntoView({block:'nearest'});targetHistory.current.querySelector('summary')?.focus();},[focusId]);
+
   const eligible=eligibleReturnLines(receipt,ops.records);
   const selectedLine=eligible.find(line=>line.id===selected);
   const stock=selectedLine&&ops.records.find(row=>row.id===selectedLine.id&&row.tenantId===receipt.tenantId&&row.kind==='stock_item'&&
@@ -129,8 +134,8 @@ export default function ConsignmentCheckoutLineReturn({receipt,ops,canEdit,today
           <button type="submit" disabled={!canEdit||!selectedLine||locked}>Record original item return</button>
         </form>
       </details>}
-    <ConsignmentCheckoutReturnBatch key={receipt.id} receipt={receipt} stock={ops.records} today={today} canEdit={canEdit&&!singleBusy} onRecorded={onReturned} onBusy={setBatchBusy}/>
-    {history.map(item=><details key={item.id} style={panel}>
+    <ConsignmentCheckoutReturnBatch initialBatchStart={initialBatchStart} key={receipt.id} receipt={receipt} stock={ops.records} today={today} canEdit={canEdit&&!singleBusy} onRecorded={onReturned} onBusy={setBatchBusy}/>
+    {history.map(item=><details key={item.id} ref={focusId===item.id?targetHistory:undefined} style={panel}>
       <summary>{String(item.data.sku)} · {usd.format(Number(item.data.refundedItemCents)/100)} outside refund · {String(item.data.refundReference)}</summary>
       <p>Original checkout {receipt.id} · Return {item.id}</p>
       <p>{String(item.data.returnDate)} UTC · {item.data.disposition==='quarantine'?'Held out of stock':'Returned to consignor'}</p>

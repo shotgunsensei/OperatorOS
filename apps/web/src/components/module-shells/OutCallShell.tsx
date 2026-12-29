@@ -2,9 +2,10 @@
 
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
+import Image from 'next/image';
 import { usePathname } from 'next/navigation';
 import React, { useCallback, useMemo } from 'react';
-import { Activity, Grid2X2, LifeBuoy, PhoneCall, ShieldCheck, UserRound } from 'lucide-react';
+import { Activity, Grid2X2, LifeBuoy, ShieldCheck, UserRound } from 'lucide-react';
 import { useAuth } from '@/components/AuthProvider';
 import { ModuleApplicationShell } from '@/components/module-application-shell';
 import { useTenant } from '@/components/TenantProvider';
@@ -45,7 +46,7 @@ export default function OutCallShell({ routePath }: OutCallShellProps) {
       theme={OUTCALL_THEME}
       currentPath={hrefFor(route.canonicalPath)}
       navigation={navigation}
-      brand={<Link href={hrefFor('/')} className="outcall-brand"><span><PhoneCall size={20}/></span><strong>OutCall</strong></Link>}
+      brand={<Link href={hrefFor('/')} className="outcall-brand"><Image src="/app-brand/outcall-mark.svg" width={36} height={36} alt="" unoptimized style={{flexShrink:0}}/><strong>OutCall</strong></Link>}
       organization={{ label: 'Organization', value: activeTenant?.name ?? (tenantId ? 'Selected organization' : 'No organization selected'), testId: 'outcall-tenant-badge' }}
       accessContext={{ label: 'Access', value: roleLabel, testId: 'outcall-role-badge' }}
       utilityActions={[

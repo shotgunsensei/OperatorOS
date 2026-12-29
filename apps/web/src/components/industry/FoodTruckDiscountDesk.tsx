@@ -13,9 +13,9 @@ const message=(error:unknown)=>error&&typeof error==='object'&&'error' in error&
   ?error.error:error instanceof Error&&error.message==='Could not verify this exact discount approval.'
     ?error.message:'Could not confirm the discount. Retry the original reference.';
 const known=(error:unknown)=>error&&typeof error==='object'&&'code' in error&&typeof error.code==='string'&&!error.code.endsWith('_RETRY');
-type Attempt={orderId:string;id:string;command:FoodRegisterDiscountCommand;amountCents:number;
+export type DiscountApprovalBasis={orderId:string;id:string;command:FoodRegisterDiscountCommand;amountCents:number;
   subtotalCents:number;originalTaxCents:number;originalTotalCents:number};
-function exactApproval(saved:FoodRegisterDiscountAudit,attempt:Attempt){
+export function exactApproval(saved:FoodRegisterDiscountAudit,attempt:DiscountApprovalBasis){
   const {command,amountCents,subtotalCents}=attempt,compIndex='compLineIndex' in command?command.compLineIndex:undefined;
   const original=saved?.originalQuote,discounted=saved?.discountedQuote;
   if(!original||!discounted||saved.id!==attempt.id||saved.orderId!==attempt.orderId||
@@ -40,7 +40,7 @@ export default function FoodTruckDiscountDesk({tenant,drawer,onApplied}:{
   const [approved,setApproved]=useState<FoodRegisterDiscountAudit|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
-  const [pending,setPending]=useState<Attempt|null>(null);
+  const [pending,setPending]=useState<DiscountApprovalBasis|null>(null);
   const lock=useRef(false);
   const chosen=page?.tickets.find(ticket=>ticket.orderId===orderId);
   const disabled=busy||!!pending;

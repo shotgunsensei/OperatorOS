@@ -136,7 +136,33 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
     assert.equal((await call('PUT',progressPath,reviewer,{...progress,requestId:randomUUID(),stage:'blocked',note:'Awaiting verified parts delivery.'})).statusCode,409);
     const nextProgress={...progress,requestId:randomUUID(),previousDigest:step.digest,stage:'blocked',note:'Awaiting verified parts delivery.',forecastOn:'2026-12-31'};
     assert.equal((await call('PUT',progressPath,reviewer,nextProgress)).statusCode,201);assert.equal((await call('GET',progressPath,manager)).json().history.length,2);
+    const blockedCheckpoint=(await call('GET',progressPath,manager)).json();assert.equal(blockedCheckpoint.canDirect,true);
+    const directionPath=progressPath+'/direction',directionCommand={sourceDigest:tracked.sourceDigest,checkpointDigest:blockedCheckpoint.history[1].digest,requestId:randomUUID(),nextAction:'Confirm the correct physical parts with the internal maintenance lead.',confirmed:true};
+    assert.equal((await call('PUT',directionPath,reviewer,directionCommand)).statusCode,404);
+    assert.equal((await call('PUT',directionPath,manager,{...directionCommand,checkpointDigest:step.digest})).statusCode,409);
+    const directed=await Promise.all([1,2].map(()=>call('PUT',directionPath,manager,directionCommand)));assert.deepEqual(directed.map(r=>r.statusCode).sort(),[200,201]);assert.deepEqual(directed[0].json(),directed[1].json());
+    const officerProgress=(await call('GET',progressPath,reviewer)).json();assert.equal(officerProgress.directions[0].nextAction,directionCommand.nextAction);assert.equal(officerProgress.canDirect,false);
+    assert.equal((await call('PUT',directionPath,manager,{...directionCommand,requestId:randomUUID()})).statusCode,409);
+    assert.equal((await call('GET',progressPath,observer)).statusCode,404);
+
     assert.equal((await call('GET','',manager)).json().current[0].followthrough.dueOn,details.dueOn);
+    const targetPath=progressPath+'/target',targetState=(await call('GET',progressPath,manager)).json();
+    assert.equal(targetState.canReviseTarget,true);assert.equal((await call('GET',progressPath,reviewer)).json().canReviseTarget,false);
+    const targetCommand={sourceDigest:tracked.sourceDigest,checkpointDigest:blockedCheckpoint.history[1].digest,directionDigest:directed[0].json().digest,requestId:randomUUID(),previousDigest:null,priorDueOn:details.dueOn,targetDueOn:'2099-12-31',reason:'Verified parts delay requires a revised internal work target.',confirmed:true};
+    assert.equal((await call('PUT',targetPath,reviewer,targetCommand)).statusCode,404);
+    assert.equal((await call('POST',targetPath+'/recover',manager,targetCommand)).statusCode,409);
+    assert.equal((await call('PUT',targetPath,manager,{...targetCommand,checkpointDigest:step.digest})).statusCode,409);
+    assert.equal((await call('PUT',targetPath,manager,{...targetCommand,directionDigest:'0'.repeat(64)})).statusCode,409);
+    const targetRace=await Promise.all([call('PUT',targetPath,manager,targetCommand),call('PUT',targetPath,manager,targetCommand)]);
+    assert.deepEqual(targetRace.map(r=>r.statusCode).sort(),[200,201],targetRace.map(r=>r.body).join('\n'));assert.deepEqual(targetRace[0].json(),targetRace[1].json());
+    const targetProof=targetRace[0].json();assert.equal(targetProof.priorDueOn,details.dueOn);assert.equal(targetProof.targetDueOn,targetCommand.targetDueOn);
+    assert.deepEqual((await call('POST',targetPath+'/recover',manager,targetCommand)).json(),targetProof);
+    assert.equal((await call('PUT',targetPath,manager,{...targetCommand,requestId:randomUUID()})).statusCode,409);
+    assert.equal((await call('PUT',targetPath,manager,{...targetCommand,reason:'Different reason for the same retained tracking change.'})).statusCode,409);
+    const currentTarget=(await call('GET','',reviewer)).json().current[0];assert.equal(currentTarget.trackingDueOn,targetCommand.targetDueOn);assert.equal(currentTarget.dueTiming,'upcoming');
+    assert.equal(currentTarget.followthrough.dueOn,details.dueOn);assert.equal(currentTarget.sourceDueOn,tracked.sourceDueOn);assert.equal(currentTarget.followthrough.acknowledgment,tracked.followthrough.acknowledgment);
+    assert.deepEqual((await call('GET',progressPath,reviewer)).json().tracking,[targetProof]);
+
     const evidence={sourceDigest:tracked.sourceDigest,acknowledgmentDigest:tracked.completion?.acknowledgmentDigest??'7'.repeat(64),
       reviewerId:manager.id,evidenceReference:'OPS-PRIVATE-248',completionSummary:'Inspected the shared gate and entered internal results.',
       workPerformedConfirmed:true};
@@ -153,6 +179,10 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
     assert.deepEqual(pending.map(r=>r.statusCode).sort(),[200,201],pending.map(r=>r.body).join('\n'));
     assert.deepEqual(pending[0].json(),pending[1].json());
     assert.equal(pending[0].json().status,'submitted');
+    assert.deepEqual((await call('POST',targetPath+'/recover',manager,targetCommand)).json(),targetProof);
+    const targetReviewInbox=(await call('GET','/my-completion-reviews',manager)).json().current.find((a:{followthrough:{id:string}})=>a.followthrough.id===newId);
+    assert.equal(targetReviewInbox.trackingDueOn,targetCommand.targetDueOn);assert.equal(targetReviewInbox.dueTiming,'upcoming');assert.equal(targetReviewInbox.followthrough.dueOn,details.dueOn);
+
     assert.equal((await call('GET',progressPath,reviewer)).json().canRecord,false);
     assert.equal((await call('PUT',progressPath,reviewer,{...nextProgress,requestId:randomUUID()})).statusCode,409);
     assert.equal((await call('PUT',complete,reviewer,{...evidence,completionSummary:'Changed witness result.'})).statusCode,409);
@@ -445,6 +475,54 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
     const replacementHistory=await databasePool.query<{data:any}>("SELECT data FROM module_workflow_items WHERE tenant_id=$1 AND item_type=$2 AND data->>'followId'=$3",[tenant,'private_hoa_board_action_completion_v1',replacementFollow]);
     assert.equal(replacementHistory.rows[0].data.reviewerReplacement.prior.evidenceDigest,priorProof.json().evidenceDigest);
     assert.equal(replacementHistory.rows[0].data.reviewerReplacement.prior.evidenceReference,originalInput.evidenceReference);
+    const recoveryMeeting=randomUUID(),recoveryItem={...handoffItems[0],id:randomUUID(),action:{...handoffItems[0].action,ownerId:reviewer.id}},recoveryBase='/v1/modules/'+slug+'/board-minutes/'+recoveryMeeting;
+    const recoveryDraft=await api.inject({method:'PUT',url:recoveryBase+'/drafts/'+randomUUID(),headers:signed(manager),payload:{...handoffMinutes,items:[recoveryItem]}});
+    assert.equal(recoveryDraft.statusCode,201,recoveryDraft.body);
+    assert.equal((await api.inject({method:'PUT',url:recoveryBase+'/revisions/1/sign',headers:signed(observer),payload:{digest:recoveryDraft.json().digest,historicalRecordConfirmed:true}})).statusCode,200);
+    const recoverySource=(await call('GET','',manager)).json().current.find((a:{meetingId:string})=>a.meetingId===recoveryMeeting),recoveryFollow=randomUUID();
+    assert.equal((await call('PUT','/'+recoveryFollow,manager,{meetingId:recoveryMeeting,revision:1,itemId:recoveryItem.id,sourceDigest:recoverySource.sourceDigest,officerId:reviewer.id,dueOn:recoveryItem.action.dueOn,directive:recoveryItem.action.description})).statusCode,201);
+    const transferPath='/'+recoveryFollow+'/officer-transfer';assert.equal((await call('GET',transferPath,manager)).statusCode,409);
+    await databasePool.query("UPDATE tenant_users SET role='member' WHERE tenant_id=$1 AND user_id=$2",[tenant,reviewer.id]);
+    const transferReview=await call('GET',transferPath,manager);assert.equal(transferReview.statusCode,200,transferReview.body);
+    assert.equal((await call('GET',transferPath,observer)).statusCode,404);
+    const transferCommand={sourceDigest:recoverySource.sourceDigest,basis:transferReview.json().basis,previousOfficerId:reviewer.id,officerId:observer.id,requestId:randomUUID(),reason:'Original tracking officer no longer has an eligible role.',confirmed:true};
+    assert.equal((await call('PUT',transferPath,manager,{...transferCommand,basis:'0'.repeat(64)})).statusCode,409);
+    const transferred=await call('PUT',transferPath,manager,transferCommand);assert.equal(transferred.statusCode,200,transferred.body);
+    assert.deepEqual((await call('GET',transferPath+'/'+transferCommand.requestId,manager)).json(),transferred.json());
+    assert.deepEqual((await call('PUT',transferPath,manager,transferCommand)).json(),transferred.json());
+    assert.equal((await call('PUT',transferPath,manager,{...transferCommand,reason:'A different transfer reason.'})).statusCode,409);
+    const transferredQueue=(await call('GET','',manager)).json().current.find((a:{meetingId:string})=>a.meetingId===recoveryMeeting);
+    assert.equal(transferredQueue.sourceOwnerId,reviewer.id);assert.equal(transferredQueue.followthrough.officerId,observer.id);assert.equal(transferredQueue.followthrough.dueOn,recoveryItem.action.dueOn);assert.equal(transferredQueue.followthrough.acknowledgedAt,null);
+    await databasePool.query("UPDATE tenant_users SET role='admin' WHERE tenant_id=$1 AND user_id=$2",[tenant,reviewer.id]);
+    assert.equal((await call('PUT','/'+recoveryFollow+'/acknowledge',reviewer,{sourceDigest:recoverySource.sourceDigest,notes:'Prior officer cannot acknowledge.'})).statusCode,404);
+    assert.equal((await call('PUT','/'+recoveryFollow+'/acknowledge',observer,{sourceDigest:recoverySource.sourceDigest,notes:'New officer acknowledges exact follow-through.'})).statusCode,200);
+    const acknowledgedRecovery=(await call('GET','',manager)).json().current.find((a:{meetingId:string})=>a.meetingId===recoveryMeeting);
+    assert.equal((await call('GET',transferPath,manager)).statusCode,409);
+    await databasePool.query("UPDATE tenant_users SET role='member' WHERE tenant_id=$1 AND user_id=$2",[tenant,observer.id]);
+    const acknowledgedTransferReview=await call('GET',transferPath,manager);
+    assert.equal(acknowledgedTransferReview.statusCode,200,acknowledgedTransferReview.body);
+    assert.equal(acknowledgedTransferReview.json().previousAcknowledgment.notes,'New officer acknowledges exact follow-through.');
+    const acknowledgedTransferCommand={sourceDigest:recoverySource.sourceDigest,basis:acknowledgedTransferReview.json().basis,
+      previousOfficerId:observer.id,officerId:reviewer.id,requestId:randomUUID(),reason:'Acknowledged tracking officer became unavailable before recorded work.',
+      acknowledgmentDigest:acknowledgedTransferReview.json().acknowledgmentDigest,confirmed:true};
+    assert.equal((await call('PUT',transferPath,manager,{...acknowledgedTransferCommand,acknowledgmentDigest:'f'.repeat(64)})).statusCode,409);
+    const ackTransfer=await call('PUT',transferPath,manager,acknowledgedTransferCommand);
+    assert.equal(ackTransfer.statusCode,200,ackTransfer.body);assert.equal(ackTransfer.json().acknowledgedTransfer,true);
+    assert.deepEqual((await call('PUT',transferPath,manager,acknowledgedTransferCommand)).json(),ackTransfer.json());
+    const ackTransferQueue=(await call('GET','',manager)).json().current.find((a:{meetingId:string})=>a.meetingId===recoveryMeeting);
+    assert.equal(ackTransferQueue.followthrough.officerId,reviewer.id);assert.equal(ackTransferQueue.followthrough.acknowledgedAt,null);
+    assert.equal(ackTransferQueue.followthrough.directive,acknowledgedRecovery.followthrough.directive);
+    assert.equal(ackTransferQueue.followthrough.dueOn,acknowledgedRecovery.followthrough.dueOn);
+    assert.equal(ackTransferQueue.previousAcknowledgments[0].notes,acknowledgedRecovery.followthrough.acknowledgment);
+    assert.equal(ackTransferQueue.previousAcknowledgments[0].acknowledgedAt,acknowledgedRecovery.followthrough.acknowledgedAt);
+    assert.equal((await call('GET','',reviewer)).json().current.find((a:{meetingId:string})=>a.meetingId===recoveryMeeting).previousAcknowledgments,undefined);
+    await databasePool.query("UPDATE tenant_users SET role='admin' WHERE tenant_id=$1 AND user_id=$2",[tenant,observer.id]);
+    assert.equal((await call('PUT','/'+recoveryFollow+'/acknowledge',observer,{sourceDigest:recoverySource.sourceDigest,notes:'Old officer no longer assigned.'})).statusCode,404);
+    assert.equal((await call('PUT','/'+recoveryFollow+'/acknowledge',reviewer,{sourceDigest:recoverySource.sourceDigest,notes:'Fresh acknowledgment by current officer.'})).statusCode,200);
+    assert.equal((await call('PUT','/'+recoveryFollow+'/progress',reviewer,{...progress,sourceDigest:recoverySource.sourceDigest,requestId:randomUUID()})).statusCode,201);
+    await databasePool.query("UPDATE tenant_users SET role='member' WHERE tenant_id=$1 AND user_id=$2",[tenant,reviewer.id]);
+    assert.equal((await call('GET',transferPath,manager)).statusCode,409);
+    await databasePool.query("UPDATE tenant_users SET role='admin' WHERE tenant_id=$1 AND user_id=$2",[tenant,reviewer.id]);
     const correctionDraft=await api.inject({method:'PUT',url:handoffBase+'/drafts/'+randomUUID(),headers:signed(manager),payload:{...handoffMinutes,expectedRevision:1,
       correctionReason:'Correct the signed action due date.',items:[{...handoffItems[0],action:{...handoffItems[0].action,dueOn:'2027-01-12'}},...handoffItems.slice(1)]}});
     assert.equal(correctionDraft.statusCode,201,correctionDraft.body);

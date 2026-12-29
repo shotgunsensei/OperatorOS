@@ -46,6 +46,7 @@ import TorqueShedOwnerProfile from './TorqueShedOwnerProfile';
 import TorqueShedCodeObservation from './TorqueShedCodeObservation';
 import TorqueShedMeasurementBay from './TorqueShedMeasurementBay';
 import TorqueShedDiagnosticCloseout from './TorqueShedDiagnosticCloseout';
+import TorqueShedDiagnosticServicePlan from './TorqueShedDiagnosticServicePlan';
 import TorqueShedBuildWorkbench from './TorqueShedBuildWorkbench';
 import TorqueShedFeatureGarage from './TorqueShedFeatureGarage';
 import TorqueShedGarageSpread from './TorqueShedGarageSpread';
@@ -161,6 +162,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
     items: group.items.map(item => ({ ...item, canonicalPath: hrefFor(item.canonicalPath) })),
   })), [hrefFor]);
   const [dashboard, setDashboard] = useState<TorqueShedDashboard | null>(null);
+  const [dashboardScope,setDashboardScope]=useState('');
   const [vehicles, setVehicles] = useState<TorqueShedVehicle[]>([]);
   const [vehicleListKey,setVehicleListKey]=useState('');
   const [builds, setBuilds] = useState<Array<Record<string, any>>>([]);
@@ -183,6 +185,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
     const version = ++loadVersion.current;
     setLoading(true);
     setVehicleListKey('');
+    setDashboardScope('');
     setError('');
     const query = new URLSearchParams({ limit: '100' });
     if (search.trim()) query.set('search', search.trim());
@@ -197,7 +200,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
     const needsVehicles = ['dashboard', 'garage', 'service', 'diagnostics', 'builds', 'live', 'credits'].includes(route.area);
     const needsBuilds = ['dashboard', 'builds', 'journal', 'live'].includes(route.area);
     const needsDiagnostics = ['dashboard', 'diagnostics', 'live', 'credits'].includes(route.area) || route.kind === 'exports';
-    if (route.area === 'dashboard') tasks.push(task('Overview', moduleShellApi.torqueshed.dashboard(), setDashboard));
+    if (route.area === 'dashboard') tasks.push(task('Overview', moduleShellApi.torqueshed.dashboard(), value=>{setDashboard(value);setDashboardScope(creditScope);}));
     if (needsVehicles) tasks.push(task('Vehicles', moduleShellApi.torqueshed.listVehicles(query.toString()), value => {setVehicles(value.vehicles);setVehicleListKey(vehicleQueryKey);}));
     if (needsBuilds) tasks.push(task('Builds', moduleShellApi.torqueshed.listBuilds(), value => setBuilds(value.builds)));
     if (needsDiagnostics) tasks.push(task('Diagnostics', moduleShellApi.torqueshed.listDiagnostics('limit=100'), value => { setDiagnostics(value.diagnostics); setDiagnosticsScope(creditScope); }));
@@ -399,6 +402,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
 
   // Keep one real next action on the overview, including populated and read-only garages.
   // Do not infer an empty garage while records are still loading or partially unavailable.
+  const currentDashboard=!loading&&!error&&dashboardScope===creditScope?dashboard:null;
   const needsVehicle = canWriteModule && !loading && !error && vehicles.length === 0;
   const needsDiagnostic = canWriteModule && !loading && !error && vehicles.length > 0 && diagnostics.length === 0;
   const garageAction = needsVehicle
@@ -416,7 +420,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
       navigation={navigation}
       brand={(
         <Link href={hrefFor('/')} style={{ display: 'flex', alignItems: 'center', gap: 10, color: '#f8fafc', textDecoration: 'none', fontWeight: 900 }}>
-          <span style={{ width: 38, height: 38, display: 'grid', placeItems: 'center', borderRadius: 10, color: '#f59e0b', border: '1px solid #f59e0b66', background: '#f59e0b18' }}><Wrench size={21} /></span>
+          <Image src="/app-brand/torqueshed-mark.svg" alt="" width={38} height={38} unoptimized style={{flexShrink:0}} />
           <span>TorqueShed</span>
         </Link>
       )}
@@ -470,6 +474,11 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
         .ts28-garage-action-art { position:relative;min-width:0;overflow:hidden;border-left:1px solid #8a5b16; }
         .ts28-garage-action-art img { position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:65% center; }
         @media (max-width:560px) { .ts28-garage-action { grid-template-columns:minmax(0,1fr) minmax(72px,24%); } .ts28-garage-action-copy { padding:12px; } .ts28-garage-action-copy p { font-size:12px; } .ts28-garage-action-art img { object-position:68% center; } }
+        .ts28-editorial-cards {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));gap:10px;min-width:0}
+        .ts28-editorial-card {display:grid;gap:7px;align-content:start;min-width:0;padding:14px;color:#f5f5f4;background:linear-gradient(145deg,#1e2125,#151413);border:1px solid #64513a;border-top:3px solid #f59e0b;border-radius:9px;overflow-wrap:anywhere}
+        .ts28-editorial-card strong {font-size:clamp(20px,3vw,28px);line-height:1.15;color:#fbbf24;font-variant-numeric:tabular-nums}
+        .ts28-editorial-card a {color:#fcd34d;min-height:44px;display:inline-flex;align-items:center;text-decoration:underline;text-underline-offset:3px;font-weight:750}
+        .ts28-editorial-card a:focus-visible {outline:3px solid #fcd34d;outline-offset:2px}
         .ts28-kicker { color:#fbbf24; text-transform:uppercase; letter-spacing:.16em; font-size:11px; font-weight:900; }
         .ts28-form { display:grid; gap:12px; margin-top:16px; }
         .ts28-form h3,.ts28-live-title,.ts28-chat>header { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0; }
@@ -550,39 +559,32 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
 
       {route.area === 'dashboard' && (
         <section data-testid="torqueshed-dashboard" style={{ display: 'grid', gap: space.lg }}>
-          <CoreSuiteSection title="Garage totals" description="Vehicle history, diagnostic activity, reminders, and recorded costs.">
-<div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit,minmax(155px,1fr))',
-              gap: space.md,
-            }}
-          >
-            {[
-              ['Vehicles', dashboard?.metrics.vehicles ?? 0],
-              ['Service records', dashboard?.metrics.serviceRecords ?? 0],
-              ['Builds', dashboard?.metrics.builds ?? 0],
-              ['Diagnostics', dashboard?.metrics.diagnostics ?? 0],
-              ['Due reminders', dashboard?.metrics.reminders ?? 0],
-              ['Recorded service cost', money(dashboard?.metrics.serviceCostMinor)],
-            ].map(([name, value]) => (
-              <article key={name} style={cardStyle}>
-                <div style={{ color: semantic.textMuted, fontSize: fontSize.sm }}>{name}</div>
-                <strong style={{ color: semantic.text, fontSize: 24 }}>{value}</strong>
-              </article>
-            ))}
-          </div>
-</CoreSuiteSection>
+          <CoreSuiteSection title="Garage totals" description="Verified vehicle history, diagnostic activity, reminders, and recorded costs.">
+            <div className="ts28-editorial-cards" aria-label="Current workshop status">
+              {([
+                ['Vehicles',currentDashboard?.metrics.vehicles,'Garage directory','/garage',Car],
+                ['Service records',currentDashboard?.metrics.serviceRecords,'Review service history','/service',Wrench],
+                ['Builds',currentDashboard?.metrics.builds,'Open project workbench','/builds',ClipboardCheck],
+                ['Diagnostics',currentDashboard?.metrics.diagnostics,'Review diagnostic sessions','/diagnostics',Activity],
+                ['Due reminders',currentDashboard?.metrics.reminders,'Review maintenance schedule','/service',AlertTriangle],
+                ['Recorded service cost',currentDashboard&&(typeof currentDashboard.metrics.serviceCostMinor==='number'||typeof currentDashboard.metrics.serviceCostMinor==='string'&&currentDashboard.metrics.serviceCostMinor.trim()!=='')&&Number.isFinite(Number(currentDashboard.metrics.serviceCostMinor))?money(currentDashboard.metrics.serviceCostMinor):undefined,'Review documented service costs','/service',Coins],
+              ] as const).map(([name,value,action,path,Icon])=><article key={name} className="ts28-editorial-card">
+                <Icon size={22} color="#fbbf24" aria-hidden="true"/><span className="ts28-kicker">{name}</span><strong>{value??(loading?'Checking…':'Unavailable')}</strong>
+                <Link href={hrefFor(path)}>{action}</Link>
+              </article>)}
+            </div>
+            <p className="ts28-muted">Recorded service cost reflects the returned workshop record totals, not a payment or a full project budget.</p>
+          </CoreSuiteSection>
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit,minmax(290px,1fr))',
+              gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,290px),1fr))',
               gap: space.lg,
             }}
           >
             <article style={cardStyle}>
-              <h2 style={{ marginTop: 0, color: semantic.text }}>Recent diagnostics</h2>
-              {diagnostics.slice(0, 5).map((row) => (
+              <h2 style={{ marginTop: 0, color: semantic.text }}>Recent diagnostics</h2>{!currentDashboard&&<p style={{color:semantic.textMuted}}>Current diagnostic list is not verified.</p>}
+              {currentDashboard&&diagnostics.slice(0, 5).map((row) => (
                 <button
                   key={row.id}
                   onClick={() => void openDiagnostic(row.id)}
@@ -599,13 +601,13 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
                   <span style={{ color: '#f59e0b' }}>{row.status}</span>
                 </button>
               ))}
-              {diagnostics.length === 0 && (
+              {currentDashboard&&diagnostics.length === 0 && (
                 <p style={{ color: semantic.textMuted }}>No diagnostic sessions yet. Open Diagnostics to review sessions or start one when you have permission and a vehicle.</p>
               )}
             </article>
             <article style={cardStyle}>
-              <h2 style={{ marginTop: 0, color: semantic.text }}>Upcoming service</h2>
-              {reminders.slice(0, 5).map((row) => (
+              <h2 style={{ marginTop: 0, color: semantic.text }}>Upcoming service</h2>{!currentDashboard&&<p style={{color:semantic.textMuted}}>Current service reminders are not verified.</p>}
+              {currentDashboard&&reminders.slice(0, 5).map((row) => (
                 <div
                   key={row.id}
                   style={{
@@ -624,7 +626,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
                   </div>
                 </div>
               ))}
-              {reminders.length === 0 && (
+              {currentDashboard&&reminders.length === 0 && (
                 <p style={{ color: semantic.textMuted }}>No service reminders are due. Add one from Service records when you know the next date or mileage.</p>
               )}
             </article>
@@ -945,9 +947,8 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
             {builds.map((row) => (
               <article key={row.id} style={{ ...cardStyle, borderLeft: '3px solid #f59e0b' }}>
                 <h3 style={{ margin: 0, color: semantic.text }}><Link href={hrefFor(`/builds/${row.id}`)} style={{ color: 'inherit' }}>{row.title}</Link></h3>
-                <p style={{ color: semantic.textMuted }}>
-                  {row.description || 'No description'} · {row.status} · {money(row.budgetMinor)}
-                </p>
+                <p style={{color:semantic.textMuted,overflowWrap:'anywhere'}}>{row.description||'No description recorded'}</p>
+                <div style={{display:'flex',flexWrap:'wrap',gap:8,marginBottom:12}}><span style={{border:'1px solid #8a5b16',borderRadius:5,padding:'4px 8px',color:'#fbbf24',fontWeight:750}}>{String(row.status).replaceAll('_',' ')}</span><span style={{color:'#e7e5e4',padding:'4px 8px'}}>Planned budget: {row.budgetMinor==null?'Not recorded':row.currency==='USD'?money(row.budgetMinor):'Recorded; currency not confirmed as USD'}</span></div>
                 <form
                   onSubmit={(event) => {
                     event.preventDefault();
@@ -1240,7 +1241,7 @@ function TorqueProfilePanel({ email, organization, garageHref, journalHref, pref
           background: `linear-gradient(90deg,rgba(8,10,12,.97),rgba(8,10,12,.82) 48%,rgba(8,10,12,.22)), linear-gradient(0deg,rgba(8,10,12,.82),transparent 70%), url("${cover.image}") ${cover.position} / cover #080a0c`,
           borderTop: `5px solid ${garageStyle.accent}`,
         }}>
-          <p style={{ margin: 0, color: garageStyle.accent, letterSpacing: '.16em', fontWeight: 900 }}>TORQUESHED GARAGE</p>
+          <div style={{display:'flex',alignItems:'center',gap:10}}><Image src="/app-brand/torqueshed-mark.svg" alt="" width={40} height={40} unoptimized/><p style={{ margin:0,color:garageStyle.accent,letterSpacing:'.16em',fontWeight:900 }}>TORQUESHED GARAGE</p></div>
           <h2 style={{ margin: '6px 0', fontSize: 'clamp(2rem, 5vw, 4rem)', lineHeight: 1, letterSpacing: '-.05em', color: '#fff' }}>Built, not bought.</h2>
           <p style={{ color: '#e5e7eb', maxWidth: 390 }}>From the first wrench turn to the last shakedown. Keep the whole build story together.</p>
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
@@ -1248,6 +1249,10 @@ function TorqueProfilePanel({ email, organization, garageHref, journalHref, pref
             <Link style={{ ...button, background: '#111315', color: '#fff', border: '1px solid #a8a29e', textDecoration: 'none' }} href={journalHref}>Open build journal</Link>
           </div>
         </div>
+      </article>
+      {preferenceScope&&userId&&tenantId&&<TorqueShedOwnerProfile key={preferenceScope+':builder'} tenant={tenantId} actor={userId} canWrite={canWrite} appearance={appearance}/>}
+      <article style={{...cardStyle,gridColumn:'1/-1',padding:0,overflow:'hidden'}} aria-label="Local garage appearance">
+        <header style={{padding:'16px 16px 0'}}><span className="ts28-kicker">Garage editorial design / browser only</span><h2 style={{margin:'5px 0'}}>Make your garage look like yours</h2><p className="ts28-muted">Choose local cover artwork and accent independently of your account profile.</p></header>
         <fieldset aria-describedby="torqueshed-cover-privacy" style={{ border: 0, margin: 0, minWidth: 0, padding: 16 }}>
           <legend style={{ marginLeft: 16, paddingTop: 12, fontWeight: 800 }}>Cover photo</legend>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 156px), 1fr))', gap: 10 }}>
@@ -1292,7 +1297,6 @@ function TorqueProfilePanel({ email, organization, garageHref, journalHref, pref
           {styleNotice && <div role="status" style={{ color: semantic.textMuted, marginTop: 6 }}>{styleNotice}</div>}
         </fieldset>
       </article>
-      {preferenceScope&&userId&&tenantId&&<TorqueShedOwnerProfile key={preferenceScope+':builder'} tenant={tenantId} actor={userId} canWrite={canWrite} appearance={appearance}/>}
       {preferenceScope&&userId&&tenantId&&<TorqueShedFeatureGarage key={preferenceScope} userId={userId} tenantId={tenantId} scope={preferenceScope} appearance={appearance} garageHref={garageHref} vehicleHref={vehicleHref} canWrite={canWrite}/>}
       <article style={cardStyle}>
         <h2 style={{ marginTop: 0 }}>Your TorqueShed account</h2>
@@ -1718,6 +1722,7 @@ function DiagnosticDetail({
           <Bot size={16} /> Open Torque Assist for this diagnostic
         </Link>
       )}
+      {!showAssist&&canWrite&&detail.diagnostic.ownerUserId===actor&&diagnostic.vehicleId&&<TorqueShedDiagnosticServicePlan key={diagnostic.id+':service-plan'} tenant={tenant} vehicle={diagnostic.vehicleId} diagnostic={diagnostic.id} version={diagnostic.version} actor={actor} disabled={!!busy}/>}
       {!showAssist&&<TorqueShedDiagnosticCloseout key={diagnostic.id+':'+diagnostic.version} diagnostic={diagnostic} tenant={tenant} canWrite={canWrite&&(detail.diagnostic.ownerUserId===actor||canManageTraining)} disabled={!!busy} refresh={refresh}/>}
       {!showAssist&&<TorqueShedCodeObservation key={diagnostic.id+':code-observation'} diagnostic={diagnostic} rows={Array.isArray(detail.codes)?detail.codes:[]} tenant={tenant} actor={actor} canWrite={canWrite&&(detail.diagnostic.ownerUserId===actor||canManageTraining)} disabled={!!busy} refresh={refresh}/>}
       {!showAssist&&<TorqueShedMeasurementBay key={diagnostic.id+':measurement-bay'} diagnostic={diagnostic} tenant={tenant} actor={actor} rows={Array.isArray(detail.entries)?detail.entries:[]} canWrite={canWrite&&(detail.diagnostic.ownerUserId===actor||canManageTraining)} disabled={!!busy} refresh={refresh}/>}

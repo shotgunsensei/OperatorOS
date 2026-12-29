@@ -1,6 +1,6 @@
 .workspace { display: block; }
 .workspace :is(button,a,input,select,textarea):focus-visible { outline: 3px solid #c4b5fd; outline-offset: 3px; }
-.workspace button { min-height: 42px; font: inherit; }
+.workspace button { min-height: 44px; font: inherit; }
 .workspace button:disabled { cursor: not-allowed !important; opacity: .5; }
 .workspace label { line-height: 1.6; }
 .workspace :is(input,select,textarea) { min-height: 44px; font: inherit; }
@@ -47,3 +47,26 @@
 .quickTimes button[aria-pressed=true] { background:#d6c3f5; color:#261740; }
 .timeChoices p { margin:8px 0 0; color:#d8cce9; font-size:13px; line-height:1.5; }
 .timeChoices:disabled .quickTimes button { opacity:.5; cursor:not-allowed; }
+
+/* Editorial surface uses the existing OutCall artwork, not a simulated call. */
+.currentStep { background:linear-gradient(100deg,#19132af7 10%,#231b3ce8 60%,#21172fbb),url(/app-brand/outcall-hero.webp) center/cover #21172f; border-color:#927bd1; overflow-wrap:anywhere; }
+.currentStep h2 { font-size:clamp(20px,4vw,29px); letter-spacing:-.025em; line-height:1.2; }
+.policyStrip { display:flex;align-items:flex-start;gap:9px;padding:12px;margin-top:12px;background:#17162b;border:1px solid #51416d;border-radius:10px;min-width:0;color:#e4def7;line-height:1.5;overflow-wrap:anywhere; }
+.policyStrip svg { flex-shrink:0;color:#c4b5fd;margin-top:2px; }
+.workActions { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:10px;margin-bottom:16px;min-width:0; }
+.workActions a { display:flex;gap:10px;align-items:flex-start;min-height:76px;padding:12px;border:1px solid #66558d;border-radius:10px;background:#171426;color:#f2efff;text-decoration:none;overflow-wrap:anywhere; }
+.workActions a:hover { border-color:#c4b5fd; }
+.workActions a svg { flex-shrink:0;color:#c4b5fd;margin-top:3px; }
+.workActions strong,.workActions small { display:block; }
+.workActions small { color:#d5cce8;line-height:1.4;margin-top:5px; }
+.destinationCard { display:flex;gap:12px;align-items:flex-start;min-width:0;padding:13px;margin:10px 0 14px;border:1px solid #427b6b;border-radius:10px;background:#112724;color:#c9f7ea;overflow-wrap:anywhere; }
+.destinationCard svg { flex-shrink:0;color:#6ee7b7; }
+.destinationCard strong,.destinationCard small { display:block;line-height:1.5; }
+.destinationCard strong { font-size:18px;margin:3px 0; }
+.recordList { display:grid;gap:9px;padding:0;margin:14px 0;list-style:none;color:#e0d8ef; }
+.recordList li { display:grid;gap:7px;min-width:0;border:1px solid #48405f;border-left:3px solid #8b5cf6;border-radius:9px;padding:11px;background:#141321;overflow-wrap:anywhere; }
+.recordDescription { display:flex;align-items:flex-start;gap:8px;font-size:14px;line-height:1.5; }
+.recordDescription svg { flex-shrink:0;color:#c4b5fd;margin-top:2px; }
+.recordActions { display:flex;flex-wrap:wrap;gap:6px; }
+.recordActions button { max-width:100%;white-space:normal;text-align:left;padding:7px 9px; }
+@media(max-width:550px){.currentStep a{width:100%;justify-content:center;text-align:center}.recordActions button{border:1px solid #51416d!important;border-radius:7px!important}.readiness{padding:14px!important}}

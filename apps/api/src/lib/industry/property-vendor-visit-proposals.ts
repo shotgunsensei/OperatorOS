@@ -19,7 +19,7 @@ type Input={offerHash:string;holdHash:string;zoneHash:string;priorHash:string|nu
 const noManager=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
 const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
-export class PropertyVisitOverlapError extends PropertyCaseError {constructor(){super('HOA_CASE_CONFLICT');}}
+export class PropertyVisitOverlapError extends PropertyCaseError {constructor(readonly scope:'vendor'|'unit'='vendor'){super('HOA_CASE_CONFLICT');}}
 const fields='id,revision,offer_hash,hold_hash,zone_hash,zone,local_start,local_end,start_at,end_at,prior_hash,proposal_hash,recorded_at,actor_key';
 const view=(row:Plan)=>({id:row.id,revision:row.revision,offerHash:row.offer_hash,holdHash:row.hold_hash,zoneHash:row.zone_hash,
  zone:row.zone,localStart:row.local_start,localEnd:row.local_end,startAt:row.start_at,endAt:row.end_at,priorHash:row.prior_hash,
@@ -190,6 +190,7 @@ export function propertyVisitProposalService(pool:Pick<Pool,'connect'>){
    WHERE p.end_at>now() AND NOT EXISTS(SELECT 1 FROM module_workflow_items cancellation
      WHERE cancellation.tenant_id=$1 AND cancellation.module_slug='hoa-property-management' AND cancellation.item_type='private_hoa_vendor_visit_cancel_v1'
        AND cancellation.status='recorded' AND cancellation.deleted_at IS NULL AND cancellation.data->>'jobId'=s.job_id::text AND cancellation.data->>'proposalHash'=p.proposal_hash)`;
+ const unitBusySQL=busySQL.replace('AND w.vendor_id=$3','AND w.unit_id=$3');
  const matches=(pin:Source,p:Plan)=>pin.offerHash===p.offer_hash&&pin.holdHash===p.hold_hash&&pin.zoneHash===p.zone_hash;
  async function cancellation(db:Query,tenant:string,jobId:string,plan:Plan){
   const id=cancelId(tenant,jobId,plan.proposal_hash);
@@ -237,11 +238,15 @@ export function propertyVisitProposalService(pool:Pick<Pool,'connect'>){
     if(!start||!end)throw conflict();
     const first=Date.parse(start),last=Date.parse(end),now=Date.now();
     if(first<=now||first>now+180*86400000||last<=first||last-first>12*3600000)throw conflict();
-    // Serialize competing proposal writers across distinct jobs with the same tenant/vendor.
-    // Use a transaction lock; do not lock another job or expose its private record.
-    await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",['hoa-visit-window/'+actor.tenantId+'/'+pin.vendor_id]);
+    // Serialize competing internal coordination proposals on either the same
+    // vendor or exact managed unit. Sorted advisory keys avoid lock inversion;
+    // no other job details are locked or exposed.
+    for(const key of ['hoa-visit-window/'+actor.tenantId+'/'+pin.vendor_id,'hoa-unit-window/'+actor.tenantId+'/'+pin.unit_id].sort())
+      await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[key]);
     const overlaps=await db.query(busySQL+' AND p.start_at<$5::timestamptz AND p.end_at>$4::timestamptz LIMIT 1',[actor.tenantId,jobId,pin.vendor_id,start,end]);
     if(overlaps.rows.length)throw new PropertyVisitOverlapError();
+    const unitOverlaps=await db.query(unitBusySQL+' AND p.start_at<$5::timestamptz AND p.end_at>$4::timestamptz LIMIT 1',[actor.tenantId,jobId,pin.unit_id,start,end]);
+    if(unitOverlaps.rows.length)throw new PropertyVisitOverlapError('unit');
     const revision=(previous?.revision??0)+1;
     const digest=createHash('sha256').update(JSON.stringify(['hoa-internal-visit-proposal-v1',actor.tenantId,jobId,id,revision,input,
       pin.zone,start,end,actor.userId])).digest('hex');
@@ -331,7 +336,8 @@ export function propertyVisitProposalService(pool:Pick<Pool,'connect'>){
       WHERE tenant_id=$1 AND job_id=$2 ORDER BY recorded_at DESC,id LIMIT 100`,[actor.tenantId,jobId])).rows:[];
     const ack=pin&&latest&&!cancelled&&matches(pin,latest)?receipts.find(row=>row.proposal_hash===latest.proposal_hash&&row.vendor_key===pin.vendor_id):null;
     const busyWindows=pin?(await db.query<{startAt:Date;endAt:Date;localStart:string;localEnd:string;zone:string}>(busySQL+' ORDER BY p.start_at LIMIT 101',[actor.tenantId,jobId,pin.vendor_id])).rows:[];
-    return {busyWindows:busyWindows.slice(0,100),busyWindowsTruncated:busyWindows.length>100,...(ackEnabled?{acknowledgment:ack?ackView(ack):null,acknowledgmentHistory:receipts.map(ackView)}:{}),source:pin?{offerHash:pin.offerHash,holdHash:pin.holdHash,zone:pin.zone,zoneHash:pin.zoneHash}:null,
+    const unitWindows=pin?(await db.query<{startAt:Date;endAt:Date;localStart:string;localEnd:string;zone:string}>(unitBusySQL+' ORDER BY p.start_at LIMIT 101',[actor.tenantId,jobId,pin.unit_id])).rows:[];
+    return {unitWindows:unitWindows.slice(0,100),unitWindowsTruncated:unitWindows.length>100,busyWindows:busyWindows.slice(0,100),busyWindowsTruncated:busyWindows.length>100,...(ackEnabled?{acknowledgment:ack?ackView(ack):null,acknowledgmentHistory:receipts.map(ackView)}:{}),source:pin?{offerHash:pin.offerHash,holdHash:pin.holdHash,zone:pin.zone,zoneHash:pin.zoneHash}:null,
       current:pin&&latest&&!cancelled&&matches(pin,latest)&&latest.end_at.getTime()>Date.now()?view(latest):null,
       ...(cancellationHistory.length?{cancellationHistory}:{}),
       priorHash:latest?.proposal_hash??null,history:prior.map(view)};

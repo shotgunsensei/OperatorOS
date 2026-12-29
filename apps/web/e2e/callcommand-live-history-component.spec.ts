@@ -85,9 +85,9 @@ test('390px and desktop customer history separates genuine carrier and AI outcom
 test('390px workflow selects ticket destination and confirms exact external preview with lost receipt recovery',async({page})=>{
  const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:42645',tenant='callcommand-ticket-fixture',root='/api/modules/callcommand-ai/product/ticket-routing';
  const code=await build({stdin:{resolveDir:web,loader:'tsx',contents:`import React,{useState} from 'react';import {createRoot} from 'react-dom/client';import {TicketRoutingSettings,TicketRouteChoice} from './src/components/module-shells/CallCommandTicketRouting';localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});function App(){const [choice,setChoice]=useState('all');const [call,setCall]=useState(false);return <><TicketRoutingSettings lines={[{id:'line',name:'Support line',phoneMasked:'***1234',activeFlowId:'flow',status:'active'}]} flows={[{id:'flow',name:'Reception',status:'active',activeVersion:1}]} canAdmin/><button onClick={()=>setCall(true)}>Open recorded call</button>{call&&<TicketRouteChoice callId="call" canWrite summary="Synthetic private summary" onChoice={setChoice}/>}<p data-testid="native-choice">{choice}</p></>};createRoot(document.getElementById('root')!).render(<App/>);`},bundle:true,write:false,outfile:'ticket-route.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src')}});
- let saved=false,queued=0,reads=0;const digest='a'.repeat(64),sourceVersion='2026-12-27T00:00:00.000Z';
+ let saved=false,queued=0,reads=0;const lineReview={reviewDigest:'b'.repeat(64),affectedLines:[{id:'line',name:'Support line',version:1,lifecycleState:'ACTIVE'},{id:'second',name:'Second shared line',version:1,lifecycleState:'ACTIVE'}]},digest='a'.repeat(64),sourceVersion='2026-12-27T00:00:00.000Z';
  await page.route('**/*',async r=>{const req=r.request(),url=new URL(req.url());if(url.origin!==origin)return r.abort();if(url.pathname==='/')return r.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});expect(req.headers()['x-tenant-id']).toBe(tenant);
-  if(url.pathname===root+'/flows/flow/1'){if(req.method()==='GET')return r.fulfill({json:{flowId:'flow',flowVersion:1,configuration:{revision:0,destination:'none',email:null,endpointId:null,endpointVersion:null},endpoints:[]}});expect(req.method()).toBe('PUT');expect(req.postDataJSON()).toEqual({expectedRevision:0,destination:'email',email:'intake@example.invalid',endpointId:null,endpointVersion:null});saved=true;return r.fulfill({json:{flowId:'flow',flowVersion:1,configuration:{revision:1,destination:'email',email:'intake@example.invalid',endpointId:null,endpointVersion:null}}});}
+  if(url.pathname===root+'/flows/flow/1'){if(req.method()==='GET')return r.fulfill({json:{flowId:'flow',flowVersion:1,configuration:{revision:0,destination:'none',email:null,endpointId:null,endpointVersion:null},endpoints:[],lineReview}});expect(req.method()).toBe('PUT');expect(req.postDataJSON()).toEqual({expectedRevision:0,destination:'email',email:'intake@example.invalid',endpointId:null,endpointVersion:null,selectedLineId:'line',lineReviewDigest:lineReview.reviewDigest});saved=true;return r.fulfill({json:{flowId:'flow',flowVersion:1,configuration:{revision:1,destination:'email',email:'intake@example.invalid',endpointId:null,endpointVersion:null},lineReview}});}
   if(url.pathname===root+'/calls/call')return r.fulfill({json:{callId:'call',flowId:'flow',flowVersion:1,sourceVersion,destination:saved?'email':'none',canExternalReview:saved,canCheckExternalReceipt:true,callerIdentity:{outcome:'code_matched',name:'Synthetic Caller',company:'Example Company',email:'caller@example.invalid'}}});
   if(url.pathname===root+'/calls/call/preview'){expect(req.method()).toBe('POST');const payload=req.postDataJSON();expect(payload).toEqual({text:'Redacted request',sourceVersion,...(payload.includeIdentity?{includeIdentity:true}:{})});return r.fulfill({json:{callId:'call',previewDigest:digest,delivery:{channel:'email',destination:'intake@example.invalid',subject:'CallCommand ticket request',body:payload.includeIdentity?'Redacted request | caller@example.invalid':'Redacted request'}}});}
   if(url.pathname===root+'/calls/call/queue'){queued++;expect(req.postDataJSON()).toEqual({text:'Redacted request',sourceVersion,previewDigest:digest,confirmed:true,includeIdentity:true});return r.abort();}
@@ -95,7 +95,7 @@ test('390px workflow selects ticket destination and confirms exact external prev
   if(url.pathname===root+'/calls/call/receipt'){reads++;expect(req.method()).toBe('GET');return r.fulfill({json:{callId:'call',receiptId:'receipt',deliveryId:'delivery',destination:'email',outcome:'queued',previewDigest:digest}});}
   throw Error('Unexpected '+url.pathname);});
  await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:code.outputFiles[0].text});
- const settings=page.getByRole('region',{name:'Preferred ticket destination'});await expect(settings.getByLabel('Phone line for ticket routing')).toHaveValue('line');await expect(settings).toContainText('Current saved destination: Choose manually / no preferred destination');await settings.getByLabel('Where should reviewed ticket requests go?').selectOption('webhook');await expect(settings.getByRole('link',{name:'Open signed API connection setup'})).toHaveAttribute('href','/app?page=tenant-shared-services&setup=callcommand-ticket#webhook-management');await settings.getByRole('button',{name:'Refresh configured API endpoints'}).click();await expect(settings.getByRole('status')).toContainText('Endpoint list refreshed');await settings.getByLabel('Where should reviewed ticket requests go?').selectOption('email');await settings.getByLabel('External ticket intake email').fill('intake@example.invalid');await settings.getByRole('button',{name:'Save preferred ticket destination'}).click();await expect(settings.getByRole('status')).toContainText('No ticket or message was created');expect(queued).toBe(0);await expect(settings).toContainText('Current saved destination: External ticket intake by email');
+ const settings=page.getByRole('region',{name:'Preferred ticket destination'});await expect(settings.getByLabel('Phone line for ticket routing')).toHaveValue('line');await expect(settings).toContainText('Current saved destination: Choose manually / no preferred destination');await settings.getByLabel('Where should reviewed ticket requests go?').selectOption('webhook');await expect(settings.getByRole('link',{name:'Open signed API connection setup'})).toHaveAttribute('href','/app?page=tenant-shared-services&setup=callcommand-ticket#webhook-management');await settings.getByRole('button',{name:'Refresh configured API endpoints'}).click();await expect(settings.getByRole('status')).toContainText('Endpoint list refreshed');await settings.getByLabel('Where should reviewed ticket requests go?').selectOption('email');await settings.getByLabel('External ticket intake email').fill('intake@example.invalid');await expect(settings.getByText('Second shared line',{exact:true})).toBeVisible();await expect(settings.getByRole('button',{name:'Save preferred ticket destination'})).toBeDisabled();await settings.getByLabel('I reviewed this destination for all listed business numbers.').check();await settings.getByRole('button',{name:'Save preferred ticket destination'}).click();await expect(settings.getByRole('status')).toContainText('No ticket or message was created');expect(queued).toBe(0);await expect(settings).toContainText('Current saved destination: External ticket intake by email');
  await page.getByRole('button',{name:'Open recorded call'}).click();const picker=page.getByRole('region',{name:'Choose ticket destination'});await expect(picker.getByLabel('Ticket destination')).toHaveValue('email');
  await picker.getByLabel('Ticket destination').selectOption('techdeck');await expect(page.getByTestId('native-choice')).toHaveText('techdeck');await expect(picker.getByRole('button',{name:'Preview exact external request'})).toHaveCount(0);await picker.getByLabel('Ticket destination').selectOption('email');
  await picker.getByLabel('Reviewed redacted summary').fill('Redacted request');await picker.getByRole('button',{name:'Preview exact external request'}).click();await expect(picker).toContainText('intake@example.invalid');expect(queued).toBe(0);await expect(picker.getByRole('button',{name:'Queue reviewed external ticket request'})).toBeDisabled();await expect(picker.getByLabel(/Include the matched business contact/)).not.toBeChecked();await picker.getByLabel(/Include the matched business contact/).check();await picker.getByRole('button',{name:'Preview exact external request'}).click();await expect(picker.locator('pre')).toContainText('caller@example.invalid');await picker.getByLabel(/I reviewed the exact destination/).check();await picker.getByRole('button',{name:'Queue reviewed external ticket request'}).click();await expect(picker.getByRole('status')).toContainText('unconfirmed');await picker.getByRole('button',{name:'Check original ticket request receipt'}).click();await expect(picker).toContainText('Delivery and remote ticket creation are not confirmed');expect(queued).toBe(1);expect(reads).toBe(1);await picker.getByText('Original external ticket delivery',{exact:true}).click();await picker.getByRole('button',{name:'Check actual external delivery status'}).click();await expect(picker.getByText('Recorded in test mode; nothing was delivered externally.')).toBeVisible();await expect(picker.getByText('Remote ticket creation is not verified.')).toBeVisible();expect(queued).toBe(1);
@@ -138,8 +138,12 @@ test('390px exact business line acceptance review separates saved destination, h
  let reads=0;
  await page.route('**/*',route=>{const req=route.request(),url=new URL(req.url());if(url.origin!==origin)return route.abort();if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
   expect(req.method()).toBe('GET');expect(req.headers()['x-tenant-id']).toBe(tenant);expect(url.pathname).toBe(path);reads++;
+  const latest={callId,createdAt:'2026-12-28T13:00:00Z',status:'failed',realtimeStatus:'failed',realtimeConnectedAt:null,realtimeErrorCode:'CALLCOMMAND_SIP_FAILED',terminalReconciledAt:'2026-12-28T13:00:02Z',providerOutcome:'completed',profileMatch:'matches-id',workflowTrace:'different-revision'};
+  const blocked={...latest,status:'blocked',realtimeStatus:'pending',realtimeErrorCode:null,admissionBlock:'CAPACITY_CALLCOMMAND_RECONCILIATION_REQUIRED'};
+  const waitingCapacity={checkedAt:'2026-12-28T14:00:00Z',admittedLanes:1,occupiedLanes:1,unresolvedExpired:1,locallyExpirable:0,availableWithoutExpiry:0,availableAfterLocalExpiry:0,overflowPolicy:'refuse'};
+  const prior={callId:'55555555-5555-5555-5555-555555555555',createdAt:'2026-12-28T12:00:00Z',status:'completed',realtimeStatus:'completed',realtimeConnectedAt:'2026-12-28T12:00:02Z',providerOutcome:'transferred',profileMatch:'matches-id',workflowTrace:'matches-revision'};
   return route.fulfill({headers:{'Cache-Control':'private, no-store'},json:{lineId,lineVersion:1,profileId,profileReady:true,profileVersion:2,flowId,flowVersion:3,flowReady:true,ticketDestination:'techdeck',ticketRouteRevision:1,ticketDestinationState:'review-required',checkedAt:'2026-12-28T14:00:00Z',
-   lastInbound:reads===1?null:{callId,createdAt:'2026-12-28T13:00:00Z',status:'failed',realtimeStatus:'failed',realtimeConnectedAt:null,realtimeErrorCode:'CALLCOMMAND_SIP_FAILED',terminalReconciledAt:'2026-12-28T13:00:02Z',providerOutcome:'completed',profileMatch:'matches-id',workflowTrace:'different-revision'}}});
+   lastInbound:reads===1?null:reads===3?blocked:latest,recentInbound:reads===1?[]:reads===3?[blocked,prior]:[latest,prior],...(reads===3?{capacity:waitingCapacity}:{})}});
  });
  await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:code.outputFiles[0].text});expect(reads).toBe(0);
  await page.getByText("Verify this number's route and last inbound call",{exact:true}).click();
@@ -148,7 +152,18 @@ test('390px exact business line acceptance review separates saved destination, h
  await desk.getByRole('button',{name:'Check saved route and inbound history'}).click();await expect(desk.getByText(/AI connection failed/)).toBeVisible();
  await expect(desk.getByText(/Carrier outcome: Completed/)).toBeVisible();await expect(desk.getByText(/Stored workflow trace references a different revision/)).toBeVisible();
  await expect(desk.getByRole('link',{name:'Open this exact inbound call in history'})).toHaveAttribute('href','/calls/'+callId);
- expect(reads).toBe(2);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+ await expect(desk.getByRole('link',{name:'Open Realtime and call connection health'})).toHaveAttribute('href','/health');
+ await desk.getByText('Compare 1 preceding actual inbound call on this number',{exact:true}).click();
+ await expect(desk.getByRole('link',{name:'Open preceding call 1'})).toHaveAttribute('href','/calls/55555555-5555-5555-5555-555555555555');
+ await expect(desk.getByText(/Current published workflow trace/)).toBeVisible();
+ await desk.getByRole('button',{name:'Check saved route and inbound history'}).click();
+ const capacity=desk.getByRole('region',{name:'Current local call admission evidence'});
+ await expect(capacity).toContainText('An expired call still required terminal reconciliation.');
+ await expect(capacity).toContainText('No lease was released by this check.');
+ await expect(desk.getByRole('link',{name:'Review current call capacity'})).toHaveAttribute('href','/usage');
+
+
+ expect(reads).toBe(3);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
 
@@ -175,6 +190,7 @@ test('390px existing-number setup uses one selected line through defaults, ticke
  let config={revision:0,destination:'none',email:null,endpointId:null,endpointVersion:null},securityEnabled=false,securityRevision=0;
  await page.route('**/*',async r=>{const req=r.request(),url=new URL(req.url());if(url.origin!==origin)return r.abort();
    if(url.pathname==='/')return r.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+   if(url.pathname==='/app-brand/callcommand-ai-mark.svg')return r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 42 42"><circle cx="21" cy="21" r="20" fill="#0f766e"/></svg>'});
    expect(req.headers()['x-tenant-id']).toBe(tenant);
    const securityPath='/api/modules/callcommand-ai/product/security-confirmation';
    if(url.pathname===securityPath&&req.method()==='GET'){
@@ -189,7 +205,7 @@ test('390px existing-number setup uses one selected line through defaults, ticke
    if(url.pathname===root+'/flows/'+fB+'/4'){
      if(req.method()==='PUT'){writes.push(req.postDataJSON());config={...config,revision:1,destination:'techdeck'};}
      else reads.push(url.pathname);
-     return r.fulfill({json:{flowId:fB,flowVersion:4,configuration:config,endpoints:[]}});
+     return r.fulfill({json:{flowId:fB,flowVersion:4,configuration:config,endpoints:[],lineReview:{reviewDigest:'c'.repeat(64),affectedLines:[{id:lineB,name:'South business',version:2,lifecycleState:'ACTIVE'}]}}});
    }
    if(url.pathname===root+'/lines/'+lineB+'/answering-policy'||url.pathname===root+'/lines/'+lineB+'/business-hours'){
      const policy={lineId:lineB,lineVersion:2,profileId:pB,profileVersion:1,flowId:fB,flowVersion:4,timezone:'UTC',liveBehavior:'ai_receptionist',afterHoursBehavior:'voicemail',fallbackBehavior:'callback',digest:'d'.repeat(64),schedule:{always:true,timezone:'UTC',weekly:{mon:[],tue:[],wed:[],thu:[],fri:[],sat:[],sun:[]}},alwaysOpen:true,businessHoursOpen:true,recordingEnabled:false,recordingConsentRequired:true,verifiedTargets:[{id:'help',label:'Verified support team',verifiedAt:'2026-12-29T14:00:00Z',updatedAt:'2026-12-29T14:00:00Z'}]};
@@ -250,7 +266,7 @@ test('390px existing-number setup uses one selected line through defaults, ticke
  await desk.getByRole('button',{name:'Check saved route and inbound history'}).click();
  await expect(desk).toContainText('No real inbound provider call has been recorded');
  expect(reads).toEqual([root+'/lines/'+lineB+'/receptionist','/api/modules/callcommand-ai/product/security-confirmation','/api/modules/callcommand-ai/product/security-confirmation',root+'/flows/'+fB+'/4',root+'/flows/'+fB+'/4/prior-destination',root+'/lines/'+lineB+'/evidence']);
- expect(writes).toEqual([{expectedRevision:0,destination:'techdeck',email:null,endpointId:null,endpointVersion:null}]);
+ expect(writes).toEqual([{expectedRevision:0,destination:'techdeck',email:null,endpointId:null,endpointVersion:null,selectedLineId:lineB,lineReviewDigest:'c'.repeat(64)}]);
  expect(await page.evaluate(()=>(window as any).assignmentWrites)).toEqual([[lineB,1,pB,fB]]);
  await desk.getByRole('button',{name:'Set how this number answers and transfers'}).click();
  const policy=desk.getByRole('region',{name:'Selected number answering policy'});
@@ -273,6 +289,30 @@ test('390px existing-number setup uses one selected line through defaults, ticke
  expect(policyWrites[1]).toEqual({digest:'e'.repeat(64),confirmed:true,schedule:{always:false,timezone:'America/New_York',weekly:{mon:[{open:'09:00',close:'17:00'}],tue:[],wed:[],thu:[],fri:[],sat:[],sun:[]}}});
 
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+ // Line-first navigation selects the exact current number and existing editor,
+ // without an implicit mutation or unrelated provider/read request.
+ const readsBeforeLink=reads.length,writesBeforeLink=writes.length;
+ await page.goto(origin+'?line='+lineB+'&stage=assignment');await page.addScriptTag({content:bundle.outputFiles[0].text});
+ await expect(desk.getByLabel('Existing business number')).toHaveValue(lineB);
+ await expect(desk.getByRole('button',{name:'1. Set the answering defaults'})).toHaveAttribute('aria-pressed','true');
+ await expect(desk.getByLabel('Receptionist for this number')).toHaveValue(pA);
+ expect(reads.length).toBe(readsBeforeLink);expect(writes.length).toBe(writesBeforeLink);
+ expect(await page.evaluate(()=>(window as any).assignmentWrites)).toEqual([]);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+ // Direct saved workflow shortcut drafts only the exact selected assignment.
+ await page.goto(origin+'?stage=assignment&assignment=flow&configuration='+fB);await page.addScriptTag({content:bundle.outputFiles[0].text});
+ await expect(desk.getByText('Assign requested workflow: South Workflow')).toBeVisible();
+ await expect(desk.getByLabel('Existing business number')).toHaveValue('');
+ await desk.getByLabel('Existing business number').selectOption(lineB);
+ await expect(desk.getByLabel('Workflow for this number')).toHaveValue(fB);
+ await expect(desk.getByLabel('Receptionist for this number')).toHaveValue(pA);
+ expect(await page.evaluate(()=>(window as any).assignmentWrites)).toEqual([]);
+ await desk.getByRole('button',{name:'Save selected phone line assignment'}).click();
+ expect(await page.evaluate(()=>(window as any).assignmentWrites)).toEqual([[lineB,1,pA,fB]]);
+ await page.goto(origin+'?line='+lineB+'&stage=assignment&assignment=flow&configuration=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');await page.addScriptTag({content:bundle.outputFiles[0].text});
+ await expect(desk.getByText('Requested saved configuration is no longer available.')).toBeVisible();
+ await expect(desk.getByRole('button',{name:'Save selected phone line assignment'})).toHaveCount(0);
+ expect(await page.evaluate(()=>(window as any).assignmentWrites)).toEqual([]);
 });
 
 
@@ -339,3 +379,20 @@ test('390px real inbound failure creates one internal investigation and recovers
  const headers={'Cache-Control':'private, no-store'};if(r.request().method()==='GET')return r.fulfill({headers,json:{configurations}});writes++;const body=r.request().postDataJSON();expect(body).toEqual({confirmed:true,selection:[{id:profile,kind:'profile',digest:row.digest},{id:flow,kind:'flow',digest:row.digest}]});return r.fulfill({headers,json:{archived:[{id:profile,kind:'profile',archived:true},{id:flow,kind:'flow',archived:true}]}});});
  await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});await page.getByText('Clean up unused receptionists and workflows',{exact:true}).click();const desk=page.getByRole('region',{name:'Unused configuration cleanup'});await desk.getByRole('button',{name:'Review saved configurations for cleanup'}).click();await expect(desk.getByLabel(/Current assigned receptionist/)).toBeDisabled();await desk.getByLabel(/Unused receptionist/).check();await desk.getByLabel(/Unused workflow/).check();await expect(desk.getByRole('button',{name:'Archive selected unused configurations'})).toBeDisabled();await desk.getByLabel(/Archive only the 2 selected/).check();await desk.getByRole('button',{name:'Archive selected unused configurations'}).click();await expect(desk.getByRole('status')).toContainText('Archived 2 unused configurations');await expect(desk.getByText('Archived history (2)')).toBeVisible();expect(writes).toBe(1);
  });
+
+
+test('direct business number history opens scoped real records, not another line or a broad history request',async({page})=>{
+ const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:42644',tenant='callcommand-history-link-fixture',line='11111111-1111-1111-1111-111111111111',other='22222222-2222-2222-2222-222222222222',call='33333333-3333-3333-3333-333333333333',root='/api/modules/callcommand-ai/product/call-history';
+ const shims:Record<string,string>={'@/components/AuthProvider':'const user={id:"fixture"};const captureIdentity=()=>()=>true;export function useAuth(){return {user,captureIdentity};}','@/lib/design-tokens':'export const semantic={},buttonStyles={secondary:{}};'};
+ const plugin:Plugin={name:'history-link-shim',setup(b){b.onResolve({filter:/.*/},a=>Object.hasOwn(shims,a.path)?{path:a.path,namespace:'fixture'}:undefined);b.onLoad({filter:/.*/,namespace:'fixture'},a=>({contents:shims[a.path],loader:'js'}));}};
+ const code=await build({stdin:{resolveDir:web,loader:'tsx',contents:`import React from 'react';import {createRoot} from 'react-dom/client';import History from './src/components/module-shells/CallCommandHistorySearch';localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});createRoot(document.getElementById('root')!).render(<History numbers={${JSON.stringify([{id:line,name:'Support'},{id:other,name:'Sales'}])}} onChoose={()=>{}}/>);`},bundle:true,write:false,outfile:'line-history-link.js',format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src')},plugins:[plugin]});
+ let reads=0;const requested:string[]=[];
+ await page.route('**/*',async r=>{const req=r.request(),url=new URL(req.url());if(url.origin!==origin)return r.abort();if(url.pathname==='/')return r.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+  expect(req.method()).toBe('GET');expect(req.headers()['x-tenant-id']).toBe(tenant);expect(url.pathname).toBe(root);reads++;requested.push(url.searchParams.get('line')??'');
+  return r.fulfill({headers:{'Cache-Control':'private, no-store'},json:{calls:[{id:call,channelId:reads===1?line:other,createdAt:'2026-12-28T11:00:00.000Z',direction:'inbound',subjectName:reads===1?'Original Support call':'Unexpected Sales call',status:'completed'}],nextCursor:null}});
+ });
+ await page.setViewportSize({width:390,height:844});await page.goto(origin+'/?line='+line);await page.addScriptTag({content:code.outputFiles[0].text});
+ const section=page.getByRole('region',{name:'Full recorded call history'});await expect(section.getByLabel('Business line')).toHaveValue(line);await expect(section).toContainText('Original Support call');expect(requested).toEqual([line]);
+ await section.getByRole('button',{name:'Search recorded calls'}).click();await expect(section.getByRole('status')).toContainText('Could not verify recorded history');await expect(section).not.toContainText('Unexpected Sales call');expect(requested).toEqual([line,line]);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

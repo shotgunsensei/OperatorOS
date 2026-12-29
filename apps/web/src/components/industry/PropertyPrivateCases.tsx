@@ -1,5 +1,8 @@
 'use client';
 import PropertyCaseClarification from './PropertyCaseClarification';
+import PropertyCaseMaintenance from './PropertyCaseMaintenance';
+import PropertyCaseAcceptedNativeReview from './PropertyCaseAcceptedNativeReview';
+import PropertyCaseDuplicateReview, {PropertyCaseClosedDuplicate} from './PropertyCaseDuplicateReview';
 
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
@@ -30,9 +33,9 @@ import PropertyAssessmentReviewDesk from './PropertyAssessmentReviewDesk';
 
 type Status='received'|'under_review'|'closed';
 type Receipt={id:string;status:Status;version:number;update:string|null};
-type Review=Receipt & {description:string;internalNote:string|null;canReturnToRouting?:true};
+type Review=Receipt & {description:string;internalNote:string|null;canReturnToRouting?:true;canCreateMaintenance?:true;maintenanceLink?:{workId:string|null;workStatus:string;canReviewAccepted?:true}};
 type RouteItem=Receipt & {reviewerId:string|null;receivedAt?:string};
-type RoutingBatch={requestId:string;reviewerId:string;entries:{id:string;expectedVersion:number}[]};
+type RoutingBatch={requestId:string;reviewerId:string;entries:{id:string;expectedVersion:number;expectedReviewerId?:string|null}[]};
 type RoutingBatchReceipt={requestId:string;reviewerId:string;assignments:{id:string;version:number}[]};
 type ReviewStartBatch={requestId:string;entries:{id:string;expectedVersion:number}[]};
 type ReviewStartReceipt={requestId:string;reviews:Receipt[]};
@@ -70,6 +73,7 @@ class CaseError extends Error {
 const root='/api/modules/hoa-property-management/private-cases';
 const statuses={received:'Received',under_review:'Under review',closed:'Closed'};
 const card={...cardStyle,display:'grid',gap:space.sm,minWidth:0,padding:space.md} as const;
+const dailyHero={...card,padding:'clamp(14px,3vw,24px)',background:'linear-gradient(100deg,#0b292cf7,#113a40de),url(/app-brand/hoa-property-management-hero.webp) center/cover #15373b',border:'1px solid #4d948a',color:'#f0fdfa',overflowWrap:'anywhere'} as const;
 const split={display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,20rem),1fr))',gap:space.md} as const;
 const wrap={overflowWrap:'anywhere',whiteSpace:'pre-wrap'} as const;
 const label={display:'grid',gap:4} as const;
@@ -124,7 +128,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   const [retryReady,setRetryReady]=useState(false);
   const [receiptStatus,setReceiptStatus]=useState<Status|'all'>('all');
   const [routingNeedsRefresh,setRoutingNeedsRefresh]=useState(false);
-  const [routingFilter,setRoutingFilter]=useState<'unassigned'|'all'>('unassigned');
+  const [routingFilter,setRoutingFilter]=useState<'unassigned'|'unavailable'|'all'>('unassigned');
   const [batchSelection,setBatchSelection]=useState<string[]>([]);
   const [batchReviewer,setBatchReviewer]=useState('');
   const [batchConfirmed,setBatchConfirmed]=useState(false);
@@ -137,7 +141,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   const residentForm=useRef<HTMLFormElement|null>(null);
   const unresolved=useRef<{id:string;unitId:string;description:string}|null>(null);
   const load=useCallback(async (signal:AbortSignal)=>{
-    if(mode==='manager') return {routing:await request<RouteItem[]>(tenantId,'/routing'+(routingFilter==='unassigned'?'?attention=unassigned':''),signal)};
+    if(mode==='manager') return {routing:await request<RouteItem[]>(tenantId,'/routing'+(routingFilter==='all'?'':'?attention='+routingFilter),signal)};
     if(mode==='reviewer') return request<Overview>(tenantId,'/assigned',signal);
     return request<Overview>(tenantId,'/mine',signal);
   },[mode,tenantId,routingFilter]);
@@ -233,6 +237,8 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
     event.preventDefault();
     if(routingNeedsRefresh||batchRetry)return;
     const user=text(new FormData(event.currentTarget),'reviewer')||null;
+    const recovering=routingFilter==='unavailable';
+    if(recovering&&(!user||user===item.reviewerId||!item.reviewerId||new FormData(event.currentTarget).get('recoverConfirmed')!=='on'))return;
     const same=user===item.reviewerId;
     const version=item.version+(same?0:1);
     const exact=(row:Partial<RouteItem>|null|undefined)=>row?.id===item.id&&row.reviewerId===user&&
@@ -241,7 +247,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
     void run(async signal=>{
       let confirmed=false;
       try{
-        const saved=await request<RouteItem>(tenantId,reference(item.id)+'/reviewer',signal,'PUT',{expectedVersion:item.version,reviewerId:user});
+        const saved=await request<RouteItem>(tenantId,reference(item.id)+(recovering?'/replace-unavailable-reviewer':'/reviewer'),signal,'PUT',{expectedVersion:item.version,reviewerId:user,...(recovering?{expectedReviewerId:item.reviewerId,confirmed:true}:{})});
         confirmed=exact(saved);
       }catch(problem){
         if(signal.aborted)return;
@@ -280,9 +286,9 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   function routeBatch(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     if(routingNeedsRefresh||batchRetry||!batchConfirmed||!batchReviewer||batchSelection.length<2||batchSelection.length>20)return;
-    const rows=(overview?.routing??[]).filter(row=>batchSelection.includes(row.id)&&row.reviewerId===null&&row.status!=='closed');
+    const rows=(overview?.routing??[]).filter(row=>batchSelection.includes(row.id)&&row.status!=='closed'&&row.reviewerId!==batchReviewer&&(routingFilter==='all'||row.reviewerId===null));
     if(rows.length!==batchSelection.length){setRoutingNeedsRefresh(true);return;}
-    commitBatch({requestId:crypto.randomUUID(),reviewerId:batchReviewer,entries:rows.map(row=>({id:row.id,expectedVersion:row.version}))});
+    commitBatch({requestId:crypto.randomUUID(),reviewerId:batchReviewer,entries:rows.map(row=>({id:row.id,expectedVersion:row.version,...(routingFilter==='all'?{expectedReviewerId:row.reviewerId}:{} )}))});
   }
   function commitBatch(draft:RoutingBatch){
     setAnnouncement('');
@@ -296,7 +302,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
           !draft.entries.every(entry=>saved.assignments.filter(row=>row.id===entry.id&&row.version===entry.expectedVersion+1).length===1))
           throw new Error('The exact routing batch receipt could not be verified.');
         setBatchRetry(null);setBatchSelection([]);setBatchConfirmed(false);setOverview(null);
-        setAnnouncement('Assigned '+draft.entries.length+' private cases to the selected reviewer. No notices were sent.');
+        setAnnouncement(draft.entries.some(e=>e.expectedReviewerId)?'Routed '+draft.entries.length+' private cases to the selected reviewer. Existing status and notes unchanged. No notices were sent.':'Assigned '+draft.entries.length+' private cases to the selected reviewer. No notices were sent.');
       }catch(problem){
         if(signal.aborted)return;
         if(problem instanceof CaseError&&[400,401,403,404,409].includes(problem.status)){
@@ -609,22 +615,23 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
       </section>
       <section style={card} aria-label="Case routing queue">
       <label style={label}>Case queue<select value={routingFilter} disabled={busy||Boolean(batchRetry)} onChange={event=>{
-        setOverview(null);setAnnouncement('');setBatchSelection([]);setBatchConfirmed(false);setRoutingFilter(event.target.value==='all'?'all':'unassigned');
+        setOverview(null);setAnnouncement('');setBatchSelection([]);setBatchConfirmed(false);setRoutingFilter(event.target.value==='all'?'all':event.target.value==='unavailable'?'unavailable':'unassigned');
       }}>
-        <option value="unassigned">Needs a reviewer (oldest first)</option><option value="all">All open cases</option>
+        <option value="unassigned">Needs a reviewer (oldest first)</option><option value="unavailable">Assigned reviewer unavailable</option><option value="all">All open cases</option>
       </select></label>
       {routingFilter==='unassigned'&&<small>Up to 100 open reports from active units, oldest first. No report content is shown.</small>}
-      {!overview.routing?.length&&<p>{routingFilter==='unassigned'?'No open reports from active units are awaiting a reviewer.':'No open cases to show.'}</p>}
-      {routingFilter==='unassigned'&&((overview.routing?.length??0)>=2||batchRetry)&&<form style={card} aria-label="Route selected private cases" onSubmit={routeBatch}>
+      {routingFilter==='unavailable'&&<small>Up to 100 active-unit reports assigned to an inactive, missing or viewer-only reviewer. Choose an eligible replacement. No report content is shown or notice sent.</small>}
+      {!overview.routing?.length&&<p>{routingFilter==='unassigned'?'No open reports from active units are awaiting a reviewer.':routingFilter==='unavailable'?'No open reports with an unavailable member were found.':'No open cases to show.'}</p>}
+      {routingFilter!=='unavailable'&&((overview.routing?.length??0)>=2||batchRetry)&&<form style={card} aria-label="Route selected private cases" onSubmit={routeBatch}>
         <h3 style={{margin:0}}>Route several cases together</h3>
-        <small>Choose 2–20 unassigned cases and one eligible reviewer. Every case is checked again; if any is unavailable, none are assigned. No report content or notifications.</small>
-        {overview.routing?.filter(row=>row.reviewerId===null).map(row=><label key={row.id} style={wrap}>
-          <input type="checkbox" checked={batchSelection.includes(row.id)} disabled={busy||routingNeedsRefresh||Boolean(batchRetry)||(!batchSelection.includes(row.id)&&batchSelection.length>=20)}
+        <small>{routingFilter==='all'?'Choose 2–20 open cases and one eligible replacement reviewer different from their existing assignments. Reassignment ends the former reviewer’s access immediately; existing case status and notes remain.':'Choose 2–20 unassigned cases and one eligible reviewer.'} Every exact assignment is checked again; if any changed, none are assigned. No report content or notifications.</small>
+        {overview.routing?.filter(row=>routingFilter==='all'||row.reviewerId===null).map(row=><label key={row.id} style={wrap}>
+          <input type="checkbox" checked={batchSelection.includes(row.id)} disabled={busy||routingNeedsRefresh||Boolean(batchRetry)||row.reviewerId===batchReviewer||(!batchSelection.includes(row.id)&&batchSelection.length>=20)}
             onChange={event=>{const checked=event.target.checked;setBatchConfirmed(false);setBatchSelection(current=>checked?[...current,row.id]:current.filter(id=>id!==row.id));}}/>
-          {' '+row.id+' — '+statuses[row.status]}
+          {' '+row.id+' — '+statuses[row.status]}{routingFilter==='all'&&' · '+(row.reviewerId?(reviewerChoices.find(person=>person.id===row.reviewerId)?.name??'Existing reviewer'):'Unassigned')}
         </label>)}
         <label style={label}>Batch reviewer<select value={batchReviewer} required disabled={busy||routingNeedsRefresh||Boolean(batchRetry)}
-          onChange={event=>{setBatchReviewer(event.target.value);setBatchConfirmed(false);}}>
+          onChange={event=>{const next=event.target.value;setBatchReviewer(next);setBatchConfirmed(false);setBatchSelection(prior=>prior.filter(id=>!overview.routing?.some(row=>row.id===id&&row.reviewerId===next)));}}>
           <option value="">Select a reviewer</option>{reviewerChoices.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
         </select></label>
         <label><input type="checkbox" checked={batchConfirmed} required disabled={busy||routingNeedsRefresh||Boolean(batchRetry)}
@@ -637,12 +644,13 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
       {overview.routing?.map(row=><form key={row.id+':'+row.version} aria-label={'Private case '+row.id} style={card} onSubmit={event=>route(event,row)}>
         <strong style={wrap}>{row.id} · {statuses[row.status]}</strong>
         {row.receivedAt&&<small>Received <time dateTime={row.receivedAt}>{row.receivedAt.slice(0,10)}</time> UTC</small>}
-        <label style={label}>Designated reviewer<select name="reviewer" defaultValue={row.reviewerId??''} disabled={busy||routingNeedsRefresh||Boolean(batchRetry)}>
-          <option value="">No reviewer</option>
-          {row.reviewerId&&!reviewerChoices.some(person=>person.id===row.reviewerId)&&<option value={row.reviewerId}>Existing assignment</option>}
-          {reviewerChoices.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
+        <label style={label}>Designated reviewer<select name="reviewer" defaultValue={routingFilter==='unavailable'?'':row.reviewerId??''} disabled={busy||routingNeedsRefresh||Boolean(batchRetry)}>
+          <option value="">{routingFilter==='unavailable'?'Select replacement reviewer':'No reviewer'}</option>
+          {routingFilter!=='unavailable'&&row.reviewerId&&!reviewerChoices.some(person=>person.id===row.reviewerId)&&<option value={row.reviewerId}>Existing assignment</option>}
+          {reviewerChoices.filter(person=>routingFilter!=='unavailable'||person.id!==row.reviewerId).map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
         </select></label>
-        <button style={buttonStyles.primary} disabled={busy||routingNeedsRefresh||Boolean(batchRetry)}>Save reviewer assignment</button>
+        {routingFilter==='unavailable'&&<label><input name="recoverConfirmed" type="checkbox" required disabled={busy||routingNeedsRefresh}/> Replace only this currently unavailable assignment, keeping current status and private evidence.</label>}
+        <button style={buttonStyles.primary} disabled={busy||routingNeedsRefresh||Boolean(batchRetry)}>{routingFilter==='unavailable'?'Replace unavailable reviewer':'Save reviewer assignment'}</button>
       </form>)}
     </section></div>}
     {overview&&mode==='reviewer'&&<div style={split}>
@@ -671,6 +679,8 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
         <p style={wrap}>{selected.description}</p>
         {selected.update&&<PropertyCaseAcknowledgment key={selected.id+':'+selected.version} tenantId={tenantId} item={selected} mode="reviewer" disabled={busy}/>}
         {followups&&thread?.caseId===selected.id&&<section aria-label="Resident follow-ups"><h3>Resident follow-ups</h3>{noteList(thread.notes)}</section>}
+        {followups&&selected.status==='closed'&&selected.update==='Duplicate report reviewed and closed. The related concern remains under review.'&&<PropertyCaseClosedDuplicate key={selected.id+':closed:'+selected.version} tenantId={tenantId} caseId={selected.id} caseVersion={selected.version} disabled={busy} onOpen={openReview}/>}
+        {selected.status==='under_review'&&thread?.caseId===selected.id&&thread.closureRequests?.some(row=>row.reason==='duplicate')&&<PropertyCaseDuplicateReview key={selected.id+':duplicate'} tenantId={tenantId} caseId={selected.id} caseVersion={selected.version} closureDigest={reviewedThread(selected,thread)?thread.closureBasis?.digest??null:null} disabled={busy} onChanged={()=>openReview(selected.id)}/>}
         {selected.status==='under_review'&&thread?.caseId===selected.id&&reviewedThread(selected,thread)&&!!thread.closureRequests?.length&&<form style={card} aria-label="Decide resident closure request" key={selected.id+':closure:'+selected.version} onSubmit={event=>decideClosure(event,selected)}>
           <h3 style={{margin:0}}>Decide resident closure request</h3>
           <p style={{margin:0}}>Review the full current thread and the original report. Decide whether work is complete or needs further attention; private board notes remain unchanged. This is not an external notice or legal release.</p>
@@ -700,6 +710,9 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
               <p>Reopen this assigned report to refresh its exact follow-ups before closing.</p>)}
             <button style={buttonStyles.primary} disabled={busy||Boolean(closingWithNotes&&(!mayConfirm||!threadConfirmed))}>Save review</button>
           </form>}
+        {selected.maintenanceLink&&<p style={wrap}>Linked native maintenance: {selected.maintenanceLink.workId??'Original work unavailable'} · {selected.maintenanceLink.workStatus.replaceAll('_',' ')}. This state does not close the report.</p>}
+        {selected.maintenanceLink?.canReviewAccepted&&selected.maintenanceLink.workId&&<PropertyCaseAcceptedNativeReview key={'accepted-native:'+selected.id+':'+selected.version} tenantId={tenantId} caseId={selected.id} caseVersion={selected.version} workId={selected.maintenanceLink.workId} disabled={busy||Boolean(returnRetry)} onChanged={()=>openReview(selected.id)}/>}
+        {selected.canCreateMaintenance&&<PropertyCaseMaintenance key={'maintenance:'+selected.id+':'+selected.version} tenantId={tenantId} item={selected} disabled={busy||Boolean(returnRetry)}/>}
         {followups&&<PropertyCaseClarification key={'clarify:'+selected.id+':'+selected.version} tenantId={tenantId} item={selected} mode="reviewer" disabled={busy||Boolean(returnRetry)} onChanged={refresh}/>}
         {selected.status!=='closed'&&selected.canReturnToRouting&&<form style={label} onSubmit={event=>{
           event.preventDefault();if(returnConfirmed)returnReview({id:selected.id,version:selected.version});
@@ -815,7 +828,11 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
   return <section style={{display:'grid',gap:space.md}} aria-label="Property workspace">
     {(access.canRoute||access.canReview||access.canDispatchVendorWork)&&<nav aria-label="Property workspaces" className="hoa-workspaces">
       <style>{`
-        .hoa-workspaces {display:flex;gap:8px;flex-wrap:wrap;align-items:start}
+        .hoa-workspaces {display:flex;gap:8px;flex-wrap:wrap;align-items:start;min-width:0;padding:12px;border:1px solid #4b7b75;border-radius:10px;background:rgba(10,39,42,.42)}
+        .hoa-workspaces button {min-height:44px;max-width:100%;white-space:normal;text-align:left}
+        .hoa-workspaces button[aria-pressed='true'] {box-shadow:inset 0 -3px #5eead4;outline:1px solid #5eead4}
+        .hoa-workspaces .hoa-workspace-label {flex-basis:100%;font-weight:800;font-size:.8rem;text-transform:uppercase;letter-spacing:.11em;color:#99f6e4}
+        .hoa-workspaces .hoa-secondary-label {flex-basis:100%;font-size:.8rem;color:#99f6e4;margin-top:6px}
         .hoa-workspaces .hoa-more-button,.hoa-workspaces .hoa-secondary-current {display:none}
         .hoa-workspaces .hoa-secondary-actions {display:contents}
         @media(max-width:600px) {
@@ -825,6 +842,7 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
           .hoa-workspaces .hoa-secondary-actions[data-expanded='true'] {display:flex;flex-basis:100%;gap:8px;flex-wrap:wrap}
         }
       `}</style>
+      <div className="hoa-workspace-label">Property workday</div>
       {access.canRoute&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='daily'} onClick={()=>setView('daily')}>Daily property work</button>}
       <button type="button" style={buttonStyles.secondary} aria-pressed={view==='operations'} onClick={()=>{setPreventiveOrder(null);setDailyMaintenanceFilter('all');setView('operations');}}>Property operations</button>
       {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='preventive'} onClick={()=>setView('preventive')}>Preventive maintenance</button>}
@@ -832,6 +850,7 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
         aria-expanded={moreOpen} aria-controls={secondaryId} onClick={()=>setMoreOpen(open=>!open)}>More property tools</button>
       {!moreOpen&&secondaryLabel&&<span className="hoa-secondary-current">Current: {secondaryLabel}</span>}
       <div id={secondaryId} className="hoa-secondary-actions" data-expanded={moreOpen}>
+        <div className="hoa-secondary-label">Private review, governance and supporting property tools</div>
         {access.canRoute&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='routing'} onClick={()=>{setDirectoryError('');setView('routing');}}>Private case routing</button>}
         {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='ownership'} onClick={()=>setView('ownership')}>Primary ownership</button>}
         {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='assessment'} onClick={()=>setView('assessment')}>Assessment review</button>}
@@ -920,14 +939,17 @@ function PropertyDailyWork({tenantId,canWrite,access,onOpen}:{tenantId:string;ca
  if(access.canDispatchVendorWork)items.push({title:'Vendor proof review',description:'Inspect submitted proof from current, non-revoked assignments.',result:vendor,view:'dispatch',action:'Open vendor proof desk'});
  const visible=!hidden&&getActiveTenantId()===tenantId;
  return <section aria-label="Daily property work desk" style={{...card,gap:space.md}}>
-  <header><small>PROPERTY DESK / DAILY OPERATIONS</small><h1 style={{margin:'4px 0'}}>What needs attention?</h1><p>Current work in authorized native queues. Counts describe records returned by each desk, not an organization-wide audit.</p></header>
-  <button type="button" style={{...buttonStyles.secondary,justifySelf:'start'}} onClick={()=>{if(getActiveTenantId()!==tenantId||!navigator.onLine)return;batch.current?.abort();setRouting(dailyPending);setReview(dailyPending);setVendor(dailyPending);setHidden(false);ops.reload();setRevision(n=>n+1);}}>Refresh daily work</button>
-  {!visible?<p role="status">Refresh this workspace to view current queues.</p>:<div style={split}>{items.map(item=><article key={item.title} style={{...card,borderInlineStart:'3px solid #0f766e'}}>
-   <h2 style={{fontSize:'1rem',margin:0}}>{item.title}</h2>
-   <strong style={{fontSize:'1.5rem'}}>{item.result.state==='ready'?`${item.result.count} in current queue`:item.result.state==='loading'?'Checking…':'Unavailable — open desk to verify'}</strong>
+  <header style={dailyHero}><div style={{display:'flex',alignItems:'center',gap:12,minWidth:0}}><img src="/app-brand/hoa-property-management-mark.svg" alt="" width={44} height={44}/><div style={{minWidth:0}}><small style={{color:'#a7f3d0',letterSpacing:'.12em',fontWeight:800}}>PROPERTY DESK / DAILY OPERATIONS</small><h1 style={{margin:'4px 0',fontSize:'clamp(23px,4vw,34px)'}}>What needs attention?</h1></div></div><p style={{margin:0,color:'#d1fae5'}}>Current work in authorized native queues. Counts describe records returned by each desk, not an organization-wide audit.</p></header>
+  <button type="button" style={{...buttonStyles.secondary,justifySelf:'start',minHeight:44}} onClick={()=>{if(getActiveTenantId()!==tenantId||!navigator.onLine)return;batch.current?.abort();setRouting(dailyPending);setReview(dailyPending);setVendor(dailyPending);setHidden(false);ops.reload();setRevision(n=>n+1);}}>Refresh daily work</button>
+  {!visible?<p role="status">Refresh this workspace to view current queues.</p>:([
+   {title:'Maintenance and acceptance',detail:'Assign and schedule the open repair work, then review completed jobs.',views:['assign','schedule','accept']},
+   {title:'Private reports and vendor proof',detail:'Route and review only the queues available to your current property role.',views:['routing','review','dispatch']},
+  ]).map(group=><section key={group.title} aria-label={group.title} style={{display:'grid',gap:8,minWidth:0}}><div><h2 style={{margin:'4px 0'}}>{group.title}</h2><p style={{color:semantic.textMuted,margin:0}}>{group.detail}</p></div><div style={split}>{items.filter(item=>group.views.includes(item.view)).map(item=><article key={item.title} style={{...card,alignContent:'start',borderInlineStart:'4px solid '+(item.result.state==='ready'&&(item.result.count??0)>0?'#2dd4bf':'#64748b')}}>
+   <h3 style={{fontSize:'1rem',margin:0}}>{item.title}</h3>
+   <strong style={{fontSize:'1.4rem',lineHeight:1.3}}>{item.result.state==='ready'?`${item.result.count} in current queue`:item.result.state==='loading'?'Checking…':'Unavailable — open desk to verify'}</strong>
    <p style={{margin:0,color:semantic.textMuted}}>{item.description}</p>
-   <button type="button" style={buttonStyles.secondary} disabled={item.result.state==='loading'} onClick={()=>{if(getActiveTenantId()===tenantId)onOpen(item.view);}}>{item.action}</button>
-  </article>)}</div>}
+   <button type="button" style={{...buttonStyles.secondary,minHeight:44,whiteSpace:'normal'}} disabled={item.result.state==='loading'} onClick={()=>{if(getActiveTenantId()===tenantId)onOpen(item.view);}}>{item.action}</button>
+  </article>)}</div></section>)}
   {visible&&canWrite&&<button type="button" style={{...buttonStyles.secondary,justifySelf:'start'}} onClick={()=>{if(getActiveTenantId()===tenantId)onOpen('preventive');}}>Open preventive scheduling</button>}
  </section>;
 }

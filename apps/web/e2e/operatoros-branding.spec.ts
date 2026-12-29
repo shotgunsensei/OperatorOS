@@ -45,7 +45,11 @@ test.describe('OperatorOS canonical branding', () => {
 
     await page.goto(`${baseUrl}/login`, { waitUntil: 'domcontentloaded' });
     await expect(page.locator('[data-brand-asset="operatoros-lockup"]').first()).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Enter your command center.' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Enter your command center.', level: 1 })).toBeVisible();
+    await expect(page.getByRole('group',{name:'Sign-in progress'})).toContainText('1 · Credentials');
+    await expect(page.getByTestId('input-email')).toBeInViewport();
+    await expect(page.getByTestId('input-password')).toBeInViewport();
+    await expect(page.getByTestId('button-login')).toBeInViewport();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 });

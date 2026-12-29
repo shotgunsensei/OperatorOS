@@ -1,15 +1,17 @@
 'use client';
 import Link from 'next/link';
+import { HeartHandshake, Users, CalendarDays, ClipboardCheck, ListChecks, ArrowRight, RefreshCw } from 'lucide-react';
 import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 
 const endpoint='/api/modules/church-ops/industry-operations/my-work';
+const action={display:'inline-flex',alignItems:'center',justifyContent:'center',gap:8,minHeight:44,borderRadius:10,padding:'10px 12px',background:'#5b3b91',color:'#fff',fontWeight:750,textDecoration:'none',boxSizing:'border-box' as const,border:'1px solid #8b6ec0',whiteSpace:'normal' as const};
 const destinations={
- volunteer:{title:'Volunteer assignments',href:'/church-volunteer',label:'Open my assignments',total:'planned duties',attention:'awaiting my response'},
- groups:{title:'My small groups',href:'/church-small-groups',label:'Open my assigned groups',total:'active groups I lead',attention:'planned meetings'},
- 'service-followups':{title:'Service follow-ups',href:'/church-followups',label:'Open my service follow-ups',total:'open assigned tasks',attention:'awaiting acknowledgement'},
- 'newcomer-followups':{title:'Newcomer follow-ups',href:'/church-newcomer-followups',label:'Open my newcomer follow-ups',total:'open internal tasks',attention:'awaiting acknowledgement'},
- readiness:{title:'Service readiness',href:'/app/apps/church-ops',label:'Open service readiness workspace',total:'current readiness duties',attention:'available for me to work'},
+ volunteer:{icon:Users,title:'Volunteer assignments',href:'/church-volunteer',label:'Open my assignments',total:'planned duties',attention:'awaiting my response'},
+ groups:{icon:HeartHandshake,title:'My small groups',href:'/church-small-groups',label:'Open my assigned groups',total:'active groups I lead',attention:'planned meetings'},
+ 'service-followups':{icon:ListChecks,title:'Service follow-ups',href:'/church-followups',label:'Open my service follow-ups',total:'open assigned tasks',attention:'awaiting acknowledgement'},
+ 'newcomer-followups':{icon:HeartHandshake,title:'Newcomer follow-ups',href:'/church-newcomer-followups',label:'Open my newcomer follow-ups',total:'open internal tasks',attention:'awaiting acknowledgement'},
+ readiness:{icon:ClipboardCheck,title:'Service readiness',href:'/app/apps/church-ops',label:'Open service readiness workspace',total:'current readiness duties',attention:'available for me to work'},
 } as const;
 type LaneKey=keyof typeof destinations;
 type Lane={key:LaneKey;total:number;attention:number};
@@ -49,23 +51,33 @@ export default function ChurchMyWork(){
   finally{if(active.current===c){active.current=null;setBusy(false);}}
  }
  const lanes=data?[...data.lanes].sort((a,b)=>Number(b.attention>0)-Number(a.attention>0)):null;
- return <main style={{maxWidth:'52rem',margin:'auto',padding:'1rem',display:'grid',gap:12,minWidth:0,overflowWrap:'anywhere'}}>
-   <header><h1>My Church work</h1><p>One private starting point for duties and groups already assigned to your signed-in account. Each workspace checks your current permission independently. This page does not grant access.</p></header>
-   <button type="button" disabled={busy} onClick={()=>void load()} style={{minHeight:44}}>Load my current Church work</button>
+ return <main style={{maxWidth:'62rem',margin:'auto',padding:'clamp(10px,3vw,20px)',display:'grid',gap:14,minWidth:0,overflowWrap:'anywhere'}}>
+   <header style={{padding:'clamp(16px,4vw,28px)',color:'#fff',border:'1px solid #8b6ec0',borderRadius:18,backgroundImage:'linear-gradient(90deg,rgba(30,20,52,.98),rgba(42,27,71,.82) 62%,rgba(32,22,58,.54)),url(/app-brand/church-ops-hero.webp)',backgroundSize:'cover',backgroundPosition:'center right'}}>
+     <div style={{display:'flex',alignItems:'center',gap:10}}><span aria-hidden="true" style={{width:48,height:48,flexShrink:0,background:'center / contain no-repeat url(/app-brand/church-ops-mark.svg)'}}/>
+       <small style={{fontWeight:800,letterSpacing:'.12em',color:'#e4d7ff'}}>CHURCH OPS / PERSONAL WORKDAY</small></div>
+     <h1 style={{margin:'10px 0',fontSize:'clamp(26px,5vw,38px)'}}>My Church work</h1><p style={{maxWidth:520,lineHeight:1.5}}>One private starting point for duties and groups already assigned to your signed-in account. Each workspace checks your current permission independently. This page does not grant access.</p>
+     <button type="button" disabled={busy} onClick={()=>void load()} style={action}><RefreshCw aria-hidden="true" size={17}/>{busy?'Loading my current Church work':'Load my current Church work'}</button>
+   </header>
    {error&&<p role="alert">{error}</p>}
    {data&&<><p role="status">Checked {new Date(data.checkedAt).toLocaleString()}. Counts reflect the last authorized load, not live attendance or permissions.</p>
     {lanes?.length===0&&<p>No current scoped assignments were found. Ask your coordinator if you expected work.</p>}
-    <section aria-label="Assigned workspaces" style={{display:'grid',gap:12}}>
+    {lanes&&lanes.length>0&&<section aria-label="Current work priorities" style={{border:'1px solid #8b6ec0',borderRadius:12,padding:12,display:'flex',alignItems:'center',gap:10,flexWrap:'wrap'}}>
+     <CalendarDays aria-hidden="true" size={22} color="#a98be8"/><div><strong>{lanes.filter(l=>l.attention>0).length} work areas with recorded next steps</strong><p style={{margin:'4px 0'}}>Open an assigned workspace below. No tasks or permissions are changed from this page.</p></div>
+    </section>}
+    <section aria-label="Assigned workspaces" style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,240px),1fr))',gap:12}}>
     {lanes?.map(lane=>{
-     const dest=destinations[lane.key];
-     return <article key={lane.key} aria-label={dest.title} style={{border:'1px solid currentColor',borderRadius:8,padding:12,display:'grid',gap:4}}>
-       <h2>{dest.title}</h2><p>{lane.total} {dest.total}. {lane.attention} {dest.attention}.</p><Link href={dest.href}>{dest.label}</Link>
+     const dest=destinations[lane.key],Icon=dest.icon;
+     return <article key={lane.key} aria-label={dest.title} style={{border:'1px solid '+(lane.attention?'#aa88e6':'#8a7e9f'),borderLeft:lane.attention?'4px solid #aa88e6':'1px solid #8a7e9f',borderRadius:12,padding:14,display:'grid',gap:8,minWidth:0,alignContent:'start'}}>
+       <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8,flexWrap:'wrap'}}><Icon aria-hidden="true" color="#aa88e6" size={23}/><small>{lane.attention?'Recorded next steps':'No recorded next step'}</small></div>
+       <h2 style={{fontSize:19,margin:0}}>{dest.title}</h2><p style={{margin:0}}>{lane.total} {dest.total}. {lane.attention} {dest.attention}.</p>
+       <Link href={dest.href} style={action}>{dest.label}<ArrowRight aria-hidden="true" size={16}/></Link>
      </article>;
     })}
     </section>
-    {data.workspaceAccess!=='none'&&<section aria-label="Existing module access"><h2>Church Ops workspace</h2>
+    {data.workspaceAccess!=='none'&&<section aria-label="Existing module access" style={{border:'1px solid #8a7e9f',borderRadius:12,padding:15}}>
+      <h2 style={{margin:'0 0 8px'}}>Church Ops workspace</h2>
       <p>Existing {data.workspaceAccess==='viewer'?'read-only':data.workspaceAccess==='manager'?'manager':'staff'} module access.</p>
-      <Link href="/app/apps/church-ops">Open Church Ops</Link>
+      <Link href="/app/apps/church-ops" style={action}>Open Church Ops<ArrowRight aria-hidden="true" size={16}/></Link>
     </section>}
    </>}
  </main>;

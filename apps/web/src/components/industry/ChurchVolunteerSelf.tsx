@@ -192,35 +192,39 @@ export function ChurchRoleMaterialRequest({tenantId,coverageId,coverageVersion,s
 export function ChurchServiceRoleBriefs({tenantId,service,slots,disabled}:{tenantId:string;service:IndustryRecord;slots:IndustryRecord[];disabled:boolean}){
  const eligible=slots.filter(s=>s.tenantId===tenantId&&s.status==='confirmed'&&s.data.serviceId===service.id);
  const [selected,setSelected]=useState<string[]>([]),[steps,setSteps]=useState<Step[]>([]),[adult,setAdult]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const [roleSteps,setRoleSteps]=useState<Record<string,Step[]>>({});
  const [guides,setGuides]=useState<Record<string,ChurchRoleMaterialId|''>>({});
- const [review,setReview]=useState<{digest:string;roles:{coverageId:string;coverageVersion:number;title:string;materialPackId?:ChurchRoleMaterialId}[]}|null>(null);
+ const [review,setReview]=useState<{digest:string;roles:{coverageId:string;coverageVersion:number;title:string;steps?:Step[];materialPackId?:ChurchRoleMaterialId}[]}|null>(null);
  const active=useRef(false);
- const plan={serviceId:service.id,serviceVersion:service.version,steps,roles:eligible.filter(r=>selected.includes(r.id)).map(r=>({coverageId:r.id,coverageVersion:r.version,...(guides[r.id]?{materialPackId:guides[r.id]}:{})})),adultRoleAttested:true};
+ const plan={serviceId:service.id,serviceVersion:service.version,steps,roles:eligible.filter(r=>selected.includes(r.id)).map(r=>({coverageId:r.id,coverageVersion:r.version,...(Object.hasOwn(roleSteps,r.id)?{steps:roleSteps[r.id]}:{}),...(guides[r.id]?{materialPackId:guides[r.id]}:{})})),adultRoleAttested:true};
  const edit=()=>{setReview(null);setAdult(false);setNote('');};
- async function run(confirm=false){if(active.current||disabled||!adult||plan.roles.length<2||!steps.length||confirm&&!review)return;
+ async function run(confirm=false){if(active.current||disabled||!adult||plan.roles.length<2||!steps.length||plan.roles.some(r=>r.steps&&!r.steps.length)||confirm&&!review)return;
   active.current=true;setBusy(true);setNote('');
   try{
-   const r=await request<{serviceId:string;serviceVersion:number;roles:{coverageId:string;coverageVersion:number;title:string;briefId?:string;materialPackId?:ChurchRoleMaterialId;materialPack?:unknown}[];steps:Step[];digest?:string}>(tenantId,'/brief-batch/'+(confirm?'confirm':'review'),confirm?{plan,digest:review!.digest,confirmed:true}:plan);
-   if(r.serviceId!==service.id||r.serviceVersion!==service.version||JSON.stringify(r.steps)!==JSON.stringify(steps)||r.roles.length!==plan.roles.length||plan.roles.some(x=>!r.roles.some(y=>y.coverageId===x.coverageId&&y.coverageVersion===x.coverageVersion&&y.materialPackId===x.materialPackId)))throw Error('Exact service role brief response unavailable.');
+   const r=await request<{serviceId:string;serviceVersion:number;roles:{coverageId:string;coverageVersion:number;title:string;briefId?:string;steps?:Step[];materialPackId?:ChurchRoleMaterialId;materialPack?:unknown}[];steps:Step[];digest?:string}>(tenantId,'/brief-batch/'+(confirm?'confirm':'review'),confirm?{plan,digest:review!.digest,confirmed:true}:plan);
+   if(r.serviceId!==service.id||r.serviceVersion!==service.version||JSON.stringify(r.steps)!==JSON.stringify(steps)||r.roles.length!==plan.roles.length||plan.roles.some(x=>!r.roles.some(y=>y.coverageId===x.coverageId&&y.coverageVersion===x.coverageVersion&&y.materialPackId===x.materialPackId&&JSON.stringify(y.steps??steps)===JSON.stringify(x.steps??steps))))throw Error('Exact service role brief response unavailable.');
    if(!confirm){if(!r.digest||!/^[a-f0-9]{64}$/.test(r.digest)||r.roles.some(x=>x.materialPackId&&(!exactChurchRoleMaterial(x.materialPack)||x.materialPack.id!==x.materialPackId)))throw Error('Exact review unavailable.');setReview({digest:r.digest,roles:r.roles});return;}
    const checked=await Promise.all(r.roles.map(async role=>{
      const v=await request<Brief>(tenantId,'/brief-admin/'+encodeURIComponent(role.coverageId));
-     return !!role.briefId&&v.briefId===role.briefId&&v.coverageId===role.coverageId&&v.coverageVersion===role.coverageVersion&&v.serviceVersion===service.version&&JSON.stringify(v.steps)===JSON.stringify(steps)&&(v.materialPack?.id??undefined)===role.materialPackId&&(!role.materialPackId||v.materialCurrent===true);
+     return !!role.briefId&&v.briefId===role.briefId&&v.coverageId===role.coverageId&&v.coverageVersion===role.coverageVersion&&v.serviceVersion===service.version&&JSON.stringify(v.steps)===JSON.stringify(plan.roles.find(p=>p.coverageId===role.coverageId)?.steps??steps)&&(v.materialPack?.id??undefined)===role.materialPackId&&(!role.materialPackId||v.materialCurrent===true);
    }));
    if(checked.some(v=>!v))throw Error('Publication could not be verified. Load individual role briefs before acting.');
-   setReview(null);setSelected([]);setSteps([]);setGuides({});setAdult(false);setNote('Published and verified '+checked.length+' private role briefs. No message sent.');
+   setReview(null);setSelected([]);setSteps([]);setGuides({});setRoleSteps({});setAdult(false);setNote('Published and verified '+checked.length+' private role briefs. No message sent.');
   }catch(e){setReview(null);setNote(e instanceof Error?e.message:'Publication unconfirmed; load each individual role brief before retrying.');}
   finally{active.current=false;setBusy(false);}
  }
  if(eligible.length<2)return null;
  return <details style={{marginBlock:10}}><summary>Prepare several accepted volunteers together</summary>
- <p>Choose 2 to 12 confirmed roles on this exact service and share the fixed operational checklist plus an optional separately chosen versioned guide for each role. Each must have its own current signed adult acceptance. Existing published briefs are not overwritten. Nothing is sent.</p>
+ <p>Choose 2 to 12 confirmed roles on this exact service and share a common operational checklist or customize the fixed steps for each role, plus an optional separately chosen versioned guide. Each must have its own current signed adult acceptance. Existing published briefs are not overwritten. Nothing is sent.</p>
  <fieldset disabled={busy||disabled}><legend>Confirmed roles</legend>{eligible.map(row=><label key={row.id} style={{display:'block'}}><input type="checkbox" checked={selected.includes(row.id)} disabled={!selected.includes(row.id)&&selected.length>=12} onChange={e=>{setSelected(e.target.checked?[...selected,row.id]:selected.filter(id=>id!==row.id));edit();}}/>{row.title}</label>)}</fieldset>
- {eligible.filter(r=>selected.includes(r.id)).map(r=><fieldset key={r.id} disabled={busy||disabled} style={{minWidth:0}}><legend>{r.title} optional guide</legend><label>Operational guide for {r.title}<select value={guides[r.id]??''} onChange={e=>{setGuides({...guides,[r.id]:e.target.value as ChurchRoleMaterialId|''});edit();}}><option value="">Checklist only</option>{churchRoleMaterialIds.map(id=><option key={id} value={id}>{churchRoleMaterialPack(id)?.title}</option>)}</select></label>{guides[r.id]&&churchRoleMaterialPack(guides[r.id])&&<RoleMaterial pack={churchRoleMaterialPack(guides[r.id])!}/>}</fieldset>)}
  <fieldset disabled={busy||disabled}><legend>Shared operational checklist</legend>{(Object.entries(stepLabels) as [Step,string][]).map(([step,label])=><label key={step} style={{display:'block'}}><input type="checkbox" checked={steps.includes(step)} onChange={e=>{setSteps(e.target.checked?[...steps,step]:steps.filter(v=>v!==step));edit();}}/>{label}</label>)}</fieldset>
+ {eligible.filter(r=>selected.includes(r.id)).map(r=><fieldset key={r.id} disabled={busy||disabled} style={{minWidth:0}}><legend>{r.title} optional guide</legend><label>Operational guide for {r.title}<select value={guides[r.id]??''} onChange={e=>{setGuides({...guides,[r.id]:e.target.value as ChurchRoleMaterialId|''});edit();}}><option value="">Checklist only</option>{churchRoleMaterialIds.map(id=><option key={id} value={id}>{churchRoleMaterialPack(id)?.title}</option>)}</select></label>{guides[r.id]&&churchRoleMaterialPack(guides[r.id])&&<RoleMaterial pack={churchRoleMaterialPack(guides[r.id])!}/>}
+   <label><input type="checkbox" checked={Object.hasOwn(roleSteps,r.id)} onChange={e=>{const next={...roleSteps};if(e.target.checked)next[r.id]=[...steps];else delete next[r.id];setRoleSteps(next);edit();}}/> Customize checklist for {r.title}</label>
+   {Object.hasOwn(roleSteps,r.id)&&<fieldset><legend>{r.title} exact checklist</legend>{(Object.entries(stepLabels) as [Step,string][]).map(([step,label])=><label key={step} style={{display:'block'}}><input type="checkbox" checked={roleSteps[r.id].includes(step)} onChange={e=>{setRoleSteps({...roleSteps,[r.id]:e.target.checked?[...roleSteps[r.id],step]:roleSteps[r.id].filter(x=>x!==step)});edit();}}/>{label}</label>)}</fieldset>}</fieldset>)}
+
  <label><input type="checkbox" checked={adult} disabled={busy||disabled} onChange={e=>{setAdult(e.target.checked);setReview(null);}}/> I verified every selected role is an adult operational assignment.</label>
- <button type="button" disabled={busy||disabled||!adult||plan.roles.length<2||!steps.length} onClick={()=>void run()}>Review selected role briefs</button>
- {review&&<section aria-label="Review exact selected role briefs"><strong>{service.title}</strong><ul>{review.roles.map(row=><li key={row.coverageId}>{row.title}: {row.materialPackId?churchRoleMaterialPack(row.materialPackId)?.title:'Checklist only'}</li>)}</ul><button type="button" disabled={busy||disabled} onClick={()=>void run(true)}>Publish reviewed private role briefs</button></section>}
+ <button type="button" disabled={busy||disabled||!adult||plan.roles.length<2||!steps.length||plan.roles.some(r=>r.steps&&!r.steps.length)} onClick={()=>void run()}>Review selected role briefs</button>
+ {review&&<section aria-label="Review exact selected role briefs"><strong>{service.title}</strong><ul>{review.roles.map(row=><li key={row.coverageId}>{row.title}: {row.materialPackId?churchRoleMaterialPack(row.materialPackId)?.title:'Checklist only'}<ul>{(row.steps??steps).map(step=><li key={step}>{stepLabels[step]}</li>)}</ul></li>)}</ul><button type="button" disabled={busy||disabled} onClick={()=>void run(true)}>Publish reviewed private role briefs</button></section>}
  {note&&<p role="status">{note}</p>}</details>;
 }
 
@@ -434,6 +438,31 @@ export default function ChurchVolunteerSelf() {
       throw e;
     }
   }
+  async function downloadRoleGuide(row:Assignment,original:ExactBrief){
+    // Only canonical, account-scoped operational material: no roster, service
+    // location, names, credentials, assignment/receipt IDs or contact details.
+    if(!original.acknowledgment||!navigator.onLine||document.visibilityState!=='visible'||getActiveTenantId()!==scope)return;
+    try{
+      const query=new URLSearchParams({coverageVersion:String(row.coverageVersion),serviceVersion:String(row.serviceVersion)});
+      const fresh=await request<ExactBrief>(scope,'/brief/'+encodeURIComponent(row.coverageId)+'?'+query);
+      if(!navigator.onLine||document.visibilityState!=='visible'||getActiveTenantId()!==scope||fresh?.coverageId!==row.coverageId||
+        fresh.coverageVersion!==row.coverageVersion||fresh.serviceVersion!==row.serviceVersion||fresh.briefId!==original.briefId||
+        !fresh.acknowledgment||fresh.acknowledgment.id!==original.acknowledgment.id||fresh.acknowledgment.recordedAt!==original.acknowledgment.recordedAt||
+        !Array.isArray(fresh.steps)||!fresh.steps.length||fresh.steps.length>4||new Set(fresh.steps).size!==fresh.steps.length||
+        !fresh.steps.every(step=>Object.hasOwn(stepLabels,step))||JSON.stringify(fresh.steps)!==JSON.stringify(original.steps)||
+        (fresh.materialPack!==undefined&&!exactChurchRoleMaterial(fresh.materialPack))||JSON.stringify(fresh.materialPack??null)!==JSON.stringify(original.materialPack??null)){
+        setBrief(null);setBriefChecked(false);throw Error('The exact acknowledged role guide changed. Open the current brief before downloading.');
+      }
+      const htmlEntities:Record<string,string>={'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'};
+      const escape=(value:string)=>value.replace(/[&<>"']/g,c=>htmlEntities[c]);
+      const pack=fresh.materialPack;
+      const sections=pack?pack.sections.map(section=>'<section><h2>'+escape(section.title)+'</h2><ul>'+section.items.map(item=>'<li>'+escape(item)+'</li>').join('')+'</ul></section>').join(''):'';
+      const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Printable operational role guide</title><style>body{font:16px/1.55 system-ui,sans-serif;margin:0 auto;max-width:760px;padding:24px;color:#183345;background:white}header{background:#173b4a;color:white;border-radius:12px;padding:24px}h1{font-size:28px;margin:4px 0}h2{font-size:20px;border-bottom:2px solid #b5dbd5}section{break-inside:avoid}li{padding:6px 0}aside{border:2px solid #b5dbd5;padding:16px;margin-top:20px}small{display:block}@media print{body{padding:0}header{background:white;color:#173b4a;border:2px solid #173b4a}section{break-inside:avoid}}</style><header><small>OPERATOROS / CHURCH OPS</small><h1>'+escape(pack?.title??'Service operational checklist')+'</h1><p>Offline reference · '+escape(pack?.id??'fixed-checklist')+'</p></header><section><h2>Reviewed checklist</h2><ul>'+fresh.steps.map(step=>'<li>☐ '+escape(stepLabels[step])+'</li>').join('')+'</ul></section>'+sections+'<aside><strong>Reference only</strong><p>This is a local copy, not current approval, qualification, admission or attendance proof. It cannot be remotely withdrawn or updated. Reopen your signed-in assignment for current directions before acting.</p></aside></html>';
+      if(getActiveTenantId()!==scope||document.visibilityState!=='visible')throw Error('Organization or visible assignment changed. Reopen the guide.');
+      const url=URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'}));try{const link=document.createElement('a');link.href=url;link.download='church-operational-role-guide.html';document.body.appendChild(link);link.click();link.remove();}finally{window.setTimeout(()=>URL.revokeObjectURL(url),30_000);}
+      setResult('Printable generic role guide downloaded. Open the local HTML file and print if needed; it is not current authorization.');
+    }catch(e){if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setBrief(null);setBriefChecked(false);}throw e;}
+  }
   async function acknowledgeBrief(current:ExactBrief){
     if(!briefChecked||getActiveTenantId()!==scope)return;
     try{
@@ -614,6 +643,7 @@ export default function ChurchVolunteerSelf() {
           <label><input type="checkbox" checked={briefChecked} disabled={working} onChange={e=>setBriefChecked(e.target.checked)}/> I reviewed these exact operational steps{brief.materialPack?' and the assigned role guide':''}.</label>
           <button type="button" disabled={working||!briefChecked||responseLocked} onClick={()=>void run(()=>acknowledgeBrief(brief))}>Acknowledge current role brief</button>
         </>}
+        {brief.acknowledgment&&<button type="button" disabled={working||responseLocked} style={{minHeight:44}} onClick={()=>void run(()=>downloadRoleGuide(row,brief))}>Download printable operational role guide</button>}
         {brief.acknowledgment&&<RolePreparationDesk key={scope+':'+brief.briefId} tenantId={scope} coverageId={row.coverageId} coverageVersion={row.coverageVersion} serviceVersion={row.serviceVersion} briefId={brief.briefId} managerView={false} disabled={working||responseLocked}/>}
         <button type="button" disabled={working} onClick={()=>{setBrief(null);setBriefChecked(false);}}>Close role brief</button>
       </section>}
@@ -630,18 +660,21 @@ const prepNames:Record<PrepState,string>={ready:'Prepared for this instruction',
 type PrepProgress={id:string;requestId:string;step:Step;state:PrepState;previousId:string|null;sequence:number;recordedAt:string};
 type PrepDesk={coverageId:string;coverageVersion:number;serviceVersion:number;briefId:string;mayAssist:boolean;steps:{step:Step;current:PrepProgress|null}[]};
 type PrepCommand={coverageVersion:number;serviceVersion:number;briefId:string;step:Step;previousId:string|null;requestId:string;state:PrepState;confirmed:true};
+type PrepBatchCommand={coverageVersion:number;serviceVersion:number;briefId:string;batchId:string;confirmed:true;steps:Pick<PrepCommand,'step'|'previousId'|'requestId'|'state'>[]};
+type PrepRequest=PrepCommand|PrepBatchCommand;
 function RolePreparationDesk({tenantId,coverageId,coverageVersion,serviceVersion,briefId,managerView,disabled}:{tenantId:string;coverageId:string;coverageVersion:number;serviceVersion:number;briefId:string;managerView:boolean;disabled:boolean}){
  const [desk,setDesk]=useState<PrepDesk|null>(null),[pending,setPending]=useState<{command:PrepCommand;sequence:number}|null>(null);
  const [choice,setChoice]=useState<{step:Step;state:PrepState}|null>(null),[confirm,setConfirm]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const [batchMode,setBatchMode]=useState(false),[batchChoices,setBatchChoices]=useState<Partial<Record<Step,PrepState>>>({}),[batchPending,setBatchPending]=useState<{command:PrepBatchCommand;sequences:number[]}|null>(null);
  const inflight=useRef<AbortController|null>(null);
  const path=(managerView?'/role-preparation-admin/':'/role-preparation/')+coverageId,query='?'+new URLSearchParams({coverageVersion:String(coverageVersion),serviceVersion:String(serviceVersion)});
- useEffect(()=>{const wipe=()=>{inflight.current?.abort();inflight.current=null;setBusy(false);setDesk(null);setChoice(null);setConfirm(false);setMessage('');};const hide=()=>{if(document.visibilityState!=='visible')wipe();};
+ useEffect(()=>{const wipe=()=>{inflight.current?.abort();inflight.current=null;setBusy(false);setDesk(null);setChoice(null);setBatchMode(false);setBatchChoices({});setConfirm(false);setMessage('');};const hide=()=>{if(document.visibilityState!=='visible')wipe();};
   window.addEventListener('offline',wipe);window.addEventListener('storage',wipe);document.addEventListener('visibilitychange',hide);
   return()=>{inflight.current?.abort();window.removeEventListener('offline',wipe);window.removeEventListener('storage',wipe);document.removeEventListener('visibilitychange',hide);};},[]);
- async function run(work:(read:<T>(suffix:string,body?:PrepCommand)=>Promise<T>)=>Promise<void>){
+ async function run(work:(read:<T>(suffix:string,body?:PrepRequest)=>Promise<T>)=>Promise<void>){
   if(disabled||inflight.current||getActiveTenantId()!==tenantId||!navigator.onLine||document.visibilityState!=='visible')return;
   const c=new AbortController();inflight.current=c;setBusy(true);setMessage('');
-  async function read<T>(suffix:string,body?:PrepCommand):Promise<T>{
+  async function read<T>(suffix:string,body?:PrepRequest):Promise<T>{
    const r=await fetch(base+path+suffix,{method:body?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,
     headers:{'X-Tenant-Id':tenantId,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
    if(c.signal.aborted||getActiveTenantId()!==tenantId||document.visibilityState!=='visible'||!r.headers.get('cache-control')?.includes('no-store'))throw Error('The exact preparation reply could not be verified.');
@@ -650,7 +683,7 @@ function RolePreparationDesk({tenantId,coverageId,coverageVersion,serviceVersion
   try{await work(read);}catch(e){if(!c.signal.aborted)setMessage(e instanceof Error?e.message:'Preparation could not be verified.');}
   finally{if(inflight.current===c){inflight.current=null;setBusy(false);}}
  }
- async function load(read:<T>(suffix:string,body?:PrepCommand)=>Promise<T>){
+ async function load(read:<T>(suffix:string,body?:PrepRequest)=>Promise<T>){
   setDesk(null);const result=await read<PrepDesk>(query);
   if(result.coverageId!==coverageId||result.coverageVersion!==coverageVersion||result.serviceVersion!==serviceVersion||result.briefId!==briefId||
     !Array.isArray(result.steps)||result.steps.length>4||new Set(result.steps.map(s=>s.step)).size!==result.steps.length||
@@ -668,17 +701,40 @@ function RolePreparationDesk({tenantId,coverageId,coverageVersion,serviceVersion
     setPending(null);setChoice(null);setConfirm(false);setMessage(managerView?'Help availability recorded. The adult must verify their own preparation.':'Your exact preparation status recorded. Duty confirmation and qualification remain separate.');await load(read);
   });
  }
+ const selectedBatch=desk?.steps.filter(row=>batchChoices[row.step]&&batchChoices[row.step]!==row.current?.state)??[];
+ function saveBatch(){
+  const work=batchPending??(batchMode&&confirm&&selectedBatch.length>=2?{command:{coverageVersion,serviceVersion,briefId,batchId:crypto.randomUUID(),confirmed:true as const,
+    steps:selectedBatch.map(row=>({step:row.step,previousId:row.current?.id??null,requestId:crypto.randomUUID(),state:batchChoices[row.step]!}))},
+    sequences:selectedBatch.map(row=>(row.current?.sequence??0)+1)}:null);
+  if(!work)return;setBatchPending(work);void run(async read=>{
+    const result=await read<{batchId:string;progresses:PrepProgress[]}>('',work.command);
+    if(result.batchId!==work.command.batchId||!Array.isArray(result.progresses)||result.progresses.length!==work.command.steps.length||
+      result.progresses.some((progress,index)=>{const expected=work.command.steps[index];return !progress?.id||progress.requestId!==expected.requestId||
+        progress.previousId!==expected.previousId||progress.step!==expected.step||progress.state!==expected.state||progress.sequence!==work.sequences[index];}))
+      throw Error('Exact preparation group not confirmed. Retry only these selected instructions.');
+    setBatchPending(null);setBatchMode(false);setBatchChoices({});setConfirm(false);setMessage(managerView?'Reviewed help availability recorded together; the adult still verifies each instruction.':'Selected preparation instructions recorded together. Duty confirmation remains separate.');await load(read);
+  });
+ }
  return <details style={{minWidth:0,overflowWrap:'anywhere'}}><summary>{managerView?'Review volunteer preparation and help needs':'Prepare for my assigned role'}</summary><section aria-label="Exact role preparation">
   <p>{managerView?'See the assigned adult’s current preparation and mark only verified help availability.':'Privately review each published instruction, record whether you are prepared, or ask for coordinator help. This is not actual check-in, equipment operation, duty completion or certification.'}</p>
-  <button type="button" disabled={disabled||busy||!!pending} onClick={()=>void run(load)}>Load exact role preparation</button>
+  <button type="button" disabled={disabled||busy||!!pending||!!batchPending||batchMode} onClick={()=>void run(load)}>Load exact role preparation</button>
+  {desk&&!pending&&!batchPending&&!choice&&!batchMode&&desk.steps.filter(row=>!managerView||desk.mayAssist&&row.current?.state==='needs-help').length>=2&&
+    <button type="button" disabled={disabled||busy} onClick={()=>{setBatchMode(true);setBatchChoices({});setConfirm(false);}}>Review several preparation instructions</button>}
   {desk?.steps.map(row=><article key={row.step} style={{marginBlock:10}}><strong>{stepLabels[row.step]}</strong><p>{row.current?prepNames[row.current.state]:'Not reviewed yet'}</p>
-   {!pending&&!choice&&(managerView?(desk.mayAssist&&row.current?.state==='needs-help'?<button type="button" disabled={disabled||busy} onClick={()=>select(row.step,'assistance-ready')}>Confirm help available for {stepLabels[row.step]}</button>:null):
+   {batchMode&&!batchPending&&(!managerView||desk.mayAssist&&row.current?.state==='needs-help')&&<label>Reviewed status for {stepLabels[row.step]} <select style={{width:'100%',minHeight:44}} disabled={disabled||busy} value={batchChoices[row.step]??''} onChange={e=>{const value=e.target.value;setBatchChoices(previous=>({...previous,[row.step]:value||undefined} as Partial<Record<Step,PrepState>>));setConfirm(false);}}><option value="">Leave unchanged</option>{(managerView?(['assistance-ready'] as const):(['ready','needs-help','not-ready'] as const)).filter(state=>state!==row.current?.state).map(state=><option key={state} value={state}>{prepNames[state]}</option>)}</select></label>}
+   {!pending&&!choice&&!batchMode&&!batchPending&&(managerView?(desk.mayAssist&&row.current?.state==='needs-help'?<button type="button" disabled={disabled||busy} onClick={()=>select(row.step,'assistance-ready')}>Confirm help available for {stepLabels[row.step]}</button>:null):
     (['ready','needs-help','not-ready'] as const).filter(state=>state!==row.current?.state).map(state=><button key={state} type="button" disabled={disabled||busy} onClick={()=>select(row.step,state)}>{prepNames[state]}: {stepLabels[row.step]}</button>))}
   </article>)}
   {choice&&!pending&&<section aria-label="Review exact preparation step"><p>{stepLabels[choice.step]}: {prepNames[choice.state]}. {managerView?'Confirm actual available help, not that the volunteer has completed the instruction.':'Record your own honest preparation status for this instruction only.'}</p>
    <label><input type="checkbox" checked={confirm} disabled={disabled||busy} onChange={e=>setConfirm(e.target.checked)}/> I reviewed this exact instruction and status.</label>
    <button type="button" disabled={disabled||busy||!confirm} onClick={save}>Record exact preparation step</button><button type="button" disabled={busy} onClick={()=>setChoice(null)}>Cancel preparation review</button></section>}
   {pending&&<><button type="button" disabled={disabled||busy} onClick={save}>Retry exact preparation action</button><button type="button" disabled={busy} onClick={()=>{setPending(null);setChoice(null);setDesk(null);setConfirm(false);}}>Close uncertain review and reload</button></>}
+  {batchMode&&!batchPending&&<section aria-label="Review selected preparation instructions"><p>Only independently selected changed instructions will be recorded. Unselected instructions retain their status.</p>
+   <ul>{selectedBatch.map(row=><li key={row.step}>{stepLabels[row.step]}: {prepNames[batchChoices[row.step]!]}</li>)}</ul>
+   <label><input type="checkbox" disabled={disabled||busy||selectedBatch.length<2} checked={confirm} onChange={e=>setConfirm(e.target.checked)}/> I reviewed each selected instruction and its recorded status individually.</label>
+   <button type="button" disabled={disabled||busy||!confirm||selectedBatch.length<2} onClick={saveBatch}>Record selected preparation instructions</button>
+   <button type="button" disabled={busy} onClick={()=>{setBatchMode(false);setBatchChoices({});setConfirm(false);}}>Cancel selected preparation review</button></section>}
+  {batchPending&&<><button type="button" disabled={disabled||busy} onClick={saveBatch}>Retry exact selected preparation instructions</button><button type="button" disabled={busy} onClick={()=>{setBatchPending(null);setBatchMode(false);setBatchChoices({});setDesk(null);setConfirm(false);}}>Close uncertain group and reload</button></>}
   {message&&<p role="status">{message}</p>}
  </section></details>;
 }

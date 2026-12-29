@@ -1,11 +1,13 @@
 'use client';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {ConstructionPunchCrewHandoff} from './ConstructionPunchCrewHandoff';
 import {ConstructionPunchManagerBatch} from './ConstructionPunchManagerBatch';
 import {ConstructionPunchWorkerBatch} from './ConstructionPunchWorkerBatch';
+import {ConstructionPunchCaptureGroup} from './ConstructionPunchCaptureGroup';
 import {ConstructionPunchBlockerResolution} from './ConstructionPunchBlockerResolution';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
-type Task={id:string;projectId:string;jobTitle:string;title:string;version:number;status:string;location:string;trade:string;assigneeId:string;instructions:string;beforeReference:string;afterReference:string|null;reviewNote:string|null;canSubmit:boolean;canReview:boolean;openBlockerId?:string|null;blockerReason?:string|null;canResolveBlocker?:boolean};
+type Task={id:string;projectId:string;jobTitle:string;title:string;version:number;status:string;location:string;trade:string;assigneeId:string;instructions:string;beforeReference:string;afterReference:string|null;reviewNote:string|null;canSubmit:boolean;canReview:boolean;openBlockerId?:string|null;blockerReason?:string|null;canResolveBlocker?:boolean;workDueOn?:string|null;workPriority?:string|null;workPlanResponse?:string|null};
 type Proof={id:string;title:string;reference:string;observed:string};
 type Capture={requestId:string;expectedVersion:number;observed:string;category:string;title:string;reference:string;observation:string;confirmedActualReference:true};
 type CaptureReceipt={id:string;requestId:string;projectId:string;punchId:string;afterEvidenceId:string;reference:string;observed:string;version:number;status:string};
@@ -78,7 +80,7 @@ export function ConstructionPunchAgenda({tenantId,canWrite,canManage=false,openJ
   }
   const visible=rows.filter(r=>filter==='all'||(filter==='actionable'?(r.canSubmit||r.canReview||r.canResolveBlocker||!!r.openBlockerId):r.status===filter));
   return <section aria-label="Daily punch desk across jobs" style={{...cardStyle,padding:space.md,display:'grid',gap:space.sm}}>
-    <h3>Daily punch desk across jobs</h3>{canWrite&&<ConstructionPunchWorkerBatch tenantId={tenantId} openJob={openJob}/>} {canWrite&&canManage&&<ConstructionPunchManagerBatch tenantId={tenantId} openJob={openJob}/>}<p>Returned work first, then independent reviews and open assignments. Work from the desk without opening every job; recorded references remain in the original job.</p>
+    <h3>Daily punch desk across jobs</h3>{canWrite&&<><ConstructionPunchCaptureGroup key={'capture:'+tenantId} tenantId={tenantId} openJob={openJob}/><ConstructionPunchWorkerBatch tenantId={tenantId} openJob={openJob}/></>} {canWrite&&canManage&&<><ConstructionPunchCrewHandoff key={tenantId} tenantId={tenantId} openJob={openJob}/><ConstructionPunchManagerBatch tenantId={tenantId} openJob={openJob}/></>}<p>Returned work first, then independent reviews and open assignments. Work from the desk without opening every job; recorded references remain in the original job. Refresh the daily list after a separate group submission.</p>
     <div style={{display:'flex',flexWrap:'wrap',gap:space.sm}}><button type="button" style={buttonStyles.secondary} disabled={busy||!!pendingCapture||resolutionPending} onClick={()=>void run(refresh)}>Refresh daily punch desk</button>
       <label>Work queue<select style={field} value={filter} onChange={e=>setFilter(e.target.value)}><option value="actionable">My actionable work</option><option value="all">All visible work</option><option value="rework">Returned for correction</option><option value="ready">Awaiting independent review</option><option value="open">Open assignments</option></select></label></div>
     {truncated&&<p>Showing the first 200 prioritized items. Refresh after completing work; this is not a complete count.</p>}
@@ -86,6 +88,7 @@ export function ConstructionPunchAgenda({tenantId,canWrite,canManage=false,openJ
     <p>{visible.length} visible items in this queue.</p>
     {visible.map(r=><article key={r.id} style={{borderTop:'1px solid currentColor',paddingBlock:space.sm,display:'grid',gap:space.xs,overflowWrap:'anywhere'}}>
       <strong>{r.jobTitle} / {r.location}</strong><h4 style={{margin:0}}>{r.title} - {r.trade}</h4>
+      {r.workDueOn&&<p><strong>Internal due {r.workDueOn} · {r.workPriority??'routine'}</strong>{r.workDueOn<new Date().toISOString().slice(0,10)?' · overdue':''}{r.workPlanResponse==='needs_coordination'?' · Worker needs coordination':r.workPlanResponse==='can_meet'?' · Worker can meet date':''}</p>}
       <p>{r.status==='rework'?'Returned for correction':r.status==='ready'?'Awaiting independent review':'Open assignment'} / {r.instructions}</p>
       {r.openBlockerId&&<p><strong>Work blocked:</strong> {r.blockerReason} {r.canResolveBlocker?"An independent manager can resolve it here.":"Waiting for independent manager resolution."}</p>}{r.reviewNote&&<p>Prior review: {r.reviewNote}</p>}<p>Before reference: {r.beforeReference}{r.afterReference&&<> / After reference: {r.afterReference}</>}</p>
       <div style={{display:'flex',gap:space.xs,flexWrap:'wrap'}}><button type="button" style={buttonStyles.secondary} disabled={busy||resolutionPending} onClick={()=>openJob(r.projectId,r.id)}>Open native punch item</button>

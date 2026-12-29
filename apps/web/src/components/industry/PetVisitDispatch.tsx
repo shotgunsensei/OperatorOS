@@ -1,4 +1,5 @@
 'use client';
+import {PetCoverageBackupCohort} from './PetCoverageBackupCohort';
 
 import {forwardRef,useEffect,useImperativeHandle,useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
@@ -269,6 +270,7 @@ function PetVisitDispatch({store,canWrite,ready,onOpenVisit,visitNavigationReady
       <label style={css.field}>Private incident note<textarea name="note" required maxLength={300} style={css.input}/></label>
       <div><button style={buttonStyles.primary} disabled={!canReport||!selected}>Open dispatch incident</button></div>
     </form>}
+    {canWrite&&<PetCoverageBackupCohort store={store} ready={canReport&&!recovery&&!store.working} incidents={incidents} workers={workers}/>}
     {incidents.length>0&&<label style={css.field}>Dispatch incident view
       <select value={filter} style={{...css.input,minHeight:44}} onChange={event=>{
         const value=event.currentTarget.value;

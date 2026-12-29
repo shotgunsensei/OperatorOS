@@ -1,10 +1,16 @@
+import {turnoverFieldCommand,readTurnoverFieldWork,saveTurnoverFieldWork,listMyTurnoverFieldWork,listTurnoverPreparationReview,turnoverAssignmentGroupCommand,readTurnoverAssignmentGroup,applyTurnoverAssignmentGroup,turnoverSubmitGroupCommand,applyTurnoverSubmitGroup,turnoverReviewGroupCommand,applyTurnoverReviewGroup} from '../lib/industry/construction-turnover-field-work.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {assessConstructionCloseout,closeoutReadinessChecklist,reviewTurnoverSetup,applyTurnoverSetup,applyTurnoverDueRevision,attestConstructionCloseout,ConstructionCloseoutError,listConstructionCloseout,readConstructionCloseout,reviewConstructionCloseout,reviewSelectedCloseoutHandoff,recordCloseoutHandoffReview,exportReviewedCloseoutPdf,exportVerifiedCloseoutZip,listCloseoutReviewWork,batchCloseoutHandoffReview} from '../lib/industry/construction-closeout-store.js';
+import {assessConstructionCloseout,closeoutReadinessChecklist,reviewTurnoverSetup,applyTurnoverSetup,listTurnoverSetupWork,applyTurnoverSetupWork,applyTurnoverDueRevision,attestConstructionCloseout,ConstructionCloseoutError,listConstructionCloseout,readConstructionCloseout,reviewConstructionCloseout,reviewSelectedCloseoutHandoff,recordCloseoutHandoffReview,exportReviewedCloseoutPdf,exportVerifiedCloseoutZip,listCloseoutReviewWork,batchCloseoutHandoffReview,turnoverSignoffCommand,readTurnoverSignoffIntake,applyTurnoverSignoffIntake} from '../lib/industry/construction-closeout-store.js';
 
+import {registerConstructionTurnoverKit} from './construction-turnover-kit-routes.js';
+import {registerConstructionProjectResponsibility} from './construction-project-responsibility-routes.js';
+import {registerConstructionPermitConditions} from './construction-permit-conditions-routes.js';
+import {registerConstructionProjectSelections} from './construction-project-selections-routes.js';
 import {registerConstructionProjectHold} from './construction-project-hold-routes.js';
 import {registerConstructionInspectionScheduleMoves} from './construction-inspection-schedule-routes.js';
+import {registerConstructionWarrantyContactWork} from './construction-warranty-contact-work-routes.js';
 import {registerConstructionCallbackTriage} from './construction-callback-triage-routes.js';
 import {registerConstructionWarrantyDuplicateRoutes} from './construction-warranty-duplicate-routes.js';
 import {registerConstructionDeadlineCollisions} from './construction-deadline-collision-routes.js';
@@ -52,6 +58,10 @@ export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManage
   const privateProof=constructionPrivateProofAccess(options);
   registerConstructionIntakeRoutes(app,hasManagerAccess);
   registerConstructionProjectHold(app,hasManagerAccess);
+  registerConstructionProjectSelections(app,hasManagerAccess);
+  registerConstructionPermitConditions(app,hasManagerAccess);
+  registerConstructionProjectResponsibility(app,hasManagerAccess);
+  registerConstructionTurnoverKit(app,hasManagerAccess);
   registerConstructionPunchRoutes(app,hasManagerAccess);
   registerConstructionSubmissionRoutes(app,hasManagerAccess);
   registerConstructionCrewDispatchRoutes(app,hasManagerAccess);
@@ -67,6 +77,7 @@ export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManage
   registerConstructionDeadlineCollisions(app,hasManagerAccess);
   registerConstructionWarrantyDuplicateRoutes(app,hasManagerAccess);
   registerConstructionCallbackTriage(app,hasManagerAccess);
+  registerConstructionWarrantyContactWork(app,hasManagerAccess);
   registerConstructionInspectionScheduleMoves(app,hasManagerAccess);
   const read=[requireTenantMember,requireTenantModuleAccess('permit-warranty')];
   const setup='/v1/modules/permit-warranty/projects/:projectId/turnover-setup';
@@ -83,12 +94,64 @@ export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManage
    const p=projectPath.safeParse(r.params),b=setupRequest.safeParse(r.body);if(!p.success||!b.success||!noQuery.safeParse(r.query).success)return invalid(reply);
    try{const {confirmedMissingRequirements:_,...c}=b.data,result=await applyTurnoverSetup(scope(r,p.data.projectId),c);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
   });
+  const setupWork='/v1/modules/permit-warranty/turnover-planning-work';
+  app.get(setupWork,{onRequest:noStore,preHandler:read},async(r,reply)=>{
+   if(!canSetup(r))return reply.code(404).send({error:'Current turnover planning not found.'});if(!noQuery.safeParse(r.query).success)return invalid(reply);
+   try{return await listTurnoverSetupWork(scope(r,''));}catch(e){return failure(reply,e);}
+  });
+  app.post(setupWork,{onRequest:noStore,preHandler:[...read,requireTenantModuleWriteAccess],bodyLimit:65536},async(r,reply)=>{
+   if(!canSetup(r))return reply.code(404).send({error:'Current turnover planning not found.'});const b=z.object({confirmedActualRequirements:z.literal(true),selections:z.array(projectPath.extend({command:setupRequest.omit({confirmedMissingRequirements:true})})).min(2).max(10)}).strict().safeParse(r.body);if(!b.success||!noQuery.safeParse(r.query).success)return invalid(reply);
+   try{const result=await applyTurnoverSetupWork(scope(r,''),b.data.selections);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
+  });
   const dueRequest=z.object({requestId:z.string().uuid(),expectedProjectVersion:z.number().int().positive(),expectedSha256:z.string().regex(/^[a-f0-9]{64}$/),reason:z.string().trim().min(3).max(550),confirmedInternalDates:z.literal(true),changes:z.array(z.object({id:z.string().uuid(),expectedVersion:z.number().int().positive(),due:setupDay}).strict()).min(1).max(12)}).strict();
   app.post(setup+'/due-revision',{onRequest:noStore,preHandler:[...read,requireTenantModuleWriteAccess],bodyLimit:16384},async(r,reply)=>{
    if(!canSetup(r))return reply.code(404).send({error:'Current turnover planning not found.'});
    const p=projectPath.safeParse(r.params),b=dueRequest.safeParse(r.body);if(!p.success||!b.success||!noQuery.safeParse(r.query).success)return invalid(reply);
    try{const {confirmedInternalDates:_,...c}=b.data,result=await applyTurnoverDueRevision(scope(r,p.data.projectId),c);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
   });
+  app.get('/v1/modules/permit-warranty/my-turnover-field-work',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+   if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Current assigned turnover work not found.'});
+   if(!noQuery.safeParse(r.query).success)return invalid(reply);
+   const s=scope(r,'');try{return await listMyTurnoverFieldWork({tenantId:s.tenantId,actorId:s.actorId});}catch(e){return failure(reply,e);}
+  });
+  app.get('/v1/modules/permit-warranty/turnover-preparation-review-work',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+   if(!canSetup(r))return reply.code(404).send({error:'Current independent preparation review not found.'});
+   if(!noQuery.safeParse(r.query).success)return invalid(reply);
+   const s=scope(r,'');try{return await listTurnoverPreparationReview({tenantId:s.tenantId,actorId:s.actorId});}catch(e){return failure(reply,e);}
+  });
+  const groupPath='/v1/modules/permit-warranty/projects/:projectId/turnover-field-assignment-group';
+  for(const method of ['GET','POST'] as const)app.route({method,url:groupPath,onRequest:noStore,preHandler:method==='POST'?[...read,requireTenantModuleWriteAccess]:read,...(method==='POST'?{bodyLimit:16384}:{}),handler:async(r,reply)=>{
+   if(!canSetup(r))return reply.code(404).send({error:'Current turnover group planning not found.'});
+   const p=projectPath.safeParse(r.params),c=method==='POST'?turnoverAssignmentGroupCommand.safeParse(r.body):undefined;
+   if(!p.success||!noQuery.safeParse(r.query).success||c?.success===false)return invalid(reply);
+   const audience={...scope(r,p.data.projectId),itemId:'',manager:true};
+   try{return c?.success?await applyTurnoverAssignmentGroup(audience,c.data):await readTurnoverAssignmentGroup(audience);}catch(e){return failure(reply,e);}
+  }});
+  app.post('/v1/modules/permit-warranty/projects/:projectId/turnover-field-submit-group',{onRequest:noStore,preHandler:[...read,requireTenantModuleWriteAccess],bodyLimit:16384},async(r,reply)=>{
+   if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Current assigned turnover work not found.'});
+   const p=projectPath.safeParse(r.params),c=turnoverSubmitGroupCommand.safeParse(r.body);if(!p.success||!c.success||!noQuery.safeParse(r.query).success)return invalid(reply);
+   try{return await applyTurnoverSubmitGroup({...scope(r,p.data.projectId),itemId:'',manager:false},c.data);}catch(e){return failure(reply,e);}
+  });
+  app.post('/v1/modules/permit-warranty/projects/:projectId/turnover-field-review-group',{onRequest:noStore,preHandler:[...read,requireTenantModuleWriteAccess],bodyLimit:16384},async(r,reply)=>{
+   if(!canSetup(r))return reply.code(404).send({error:'Current independent turnover preparation review not found.'});
+   const p=projectPath.safeParse(r.params),c=turnoverReviewGroupCommand.safeParse(r.body);if(!p.success||!c.success||!noQuery.safeParse(r.query).success)return invalid(reply);
+   try{return await applyTurnoverReviewGroup({...scope(r,p.data.projectId),itemId:'',manager:true},c.data);}catch(e){return failure(reply,e);}
+  });
+  const fieldWorkPath='/v1/modules/permit-warranty/projects/:projectId/turnover-field-work/:itemId';
+  for(const method of ['GET','POST'] as const)app.route({method,url:fieldWorkPath,onRequest:noStore,preHandler:method==='POST'?[...read,requireTenantModuleWriteAccess]:read,...(method==='POST'?{bodyLimit:4096}:{}),handler:async(r,reply)=>{
+   if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Current assigned turnover work not found.'});
+   const p=projectPath.extend({itemId:z.string().uuid()}).safeParse(r.params),c=method==='POST'?turnoverFieldCommand.safeParse(r.body):undefined;
+   if(!p.success||!noQuery.safeParse(r.query).success||c?.success===false)return invalid(reply);
+   const audience={...scope(r,p.data.projectId),itemId:p.data.itemId,manager:canSetup(r)};
+   try{return c?.success?await saveTurnoverFieldWork(audience,c.data):await readTurnoverFieldWork(audience);}catch(e){return failure(reply,e);}
+  }});
+  const signoffPath='/v1/modules/permit-warranty/projects/:projectId/turnover-signoff/:itemId';
+  for(const method of ['GET','POST'] as const)app.route({method,url:signoffPath,onRequest:noStore,preHandler:method==='POST'?[...read,requireTenantModuleWriteAccess]:read,...(method==='POST'?{bodyLimit:4096}:{}),handler:async(r,reply)=>{
+   if(!canSetup(r))return reply.code(404).send({error:'Current turnover sign-off intake not found.'});
+   const p=projectPath.extend({itemId:z.string().uuid()}).safeParse(r.params),c=method==='POST'?turnoverSignoffCommand.safeParse(r.body):undefined;
+   if(!p.success||!noQuery.safeParse(r.query).success||c?.success===false)return invalid(reply);
+   try{return c?.success?await applyTurnoverSignoffIntake(scope(r,p.data.projectId),p.data.itemId,c.data):await readTurnoverSignoffIntake(scope(r,p.data.projectId),p.data.itemId);}catch(e){return failure(reply,e);}
+  }});
   const work='/v1/modules/permit-warranty/closeout-review-work';
   const batch=z.object({confirmedInternalReview:z.literal(true),items:z.array(z.object({projectId:z.string().uuid(),
     packetId:z.string().uuid(),digest:z.string().regex(/^[a-f0-9]{64}$/),requestId:z.string().uuid()}).strict()).min(1).max(10)}).strict();

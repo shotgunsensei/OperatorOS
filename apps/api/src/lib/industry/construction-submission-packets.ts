@@ -2,6 +2,8 @@ import {createHash,randomUUID} from 'node:crypto';
 import {and,desc,eq,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
+import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
+import {z} from 'zod';
 
 const slug='permit-warranty';
 const draftType='construction_submission_draft_v1';
@@ -602,3 +604,164 @@ export async function freezeReadyTemplateBatch(s:Scope,input:ReadyBatch,requestI
  return {receipt:readyBatchReceipt(saved,s),replayed:false};
 });}
 export async function readReadyTemplateBatch(s:Scope,requestId:string){return db.transaction(async tx=>{await permit(tx,s);const [row]=await tx.select().from(items).where(and(readyBatchScope(s),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);if(!row)throw missing();return {receipt:readyBatchReceipt(row,s)};});}
+
+// Fix the reported missing/unusable reference directly in the current native
+// draft without disturbing the other checklist lines or either frozen version.
+const deficiencyDraftType='construction_submission_deficiency_draft_v1';
+const correctionId=z.string().uuid(),correctionSha=z.string().regex(/^[a-f0-9]{64}$/),correctionVersion=z.number().int().positive();
+export const deficiencyDraftBasis=z.object({digest:correctionSha,receiptId:correctionId}).strict();
+export const deficiencyDraftCommand=deficiencyDraftBasis.extend({requestId:correctionId,expectedSha256:correctionSha,draftVersion:correctionVersion,source:z.discriminatedUnion('kind',[
+ z.object({kind:z.literal('recorded_job_reference'),evidenceId:correctionId,evidenceVersion:correctionVersion,reference:z.string().trim().min(3).max(240)}).strict(),
+ z.object({kind:z.literal('reviewed_external_reference'),reference:z.string().trim().min(3).max(240)}).strict(),
+]),reason:z.string().trim().min(6).max(400),confirmedActualCorrectedReference:z.literal(true)}).strict();
+type DeficiencyDraftBasis=z.infer<typeof deficiencyDraftBasis>;type DeficiencyDraftCommand=z.infer<typeof deficiencyDraftCommand>;
+const correctionRows=(s:Scope,packetId:string,findingId:string)=>and(scoped(s,deficiencyDraftType),sql`${items.data}->>'packetId'=${packetId} AND ${items.data}->>'findingId'=${findingId}`);
+async function exactDeficiencyManager(tx:Tx,s:Scope){
+ const roster=await tx.execute<{role:string}>(sql`SELECT m.role FROM tenant_users m JOIN users u ON u.id=m.user_id WHERE m.tenant_id=${s.tenantId} AND m.user_id=${s.actorId} AND m.role IN ('owner','admin','member') AND u.status='active' AND u.deleted_at IS NULL AND u.platform_role='user' FOR SHARE OF m,u`);
+ if(roster.rows.length!==1)throw missing();await tx.execute(sql`SELECT a.id FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id WHERE a.tenant_id=${s.tenantId} AND a.user_id=${s.actorId} AND m.slug=${slug} FOR SHARE OF a`);
+ const access=await resolveTenantModuleAccess(s.actorId,s.tenantId,slug,{requireTenantGrants:true});if(!access.hasAccess||access.viaPlatformRole||!(access.accessLevel==='manager'||access.accessLevel==='user'&&['owner','admin'].includes(roster.rows[0].role)))throw missing();
+}
+async function deficiencyDraftFacts(tx:Tx,s:Scope,packetId:string,findingId:string,c:DeficiencyDraftBasis){
+ const p=await permit(tx,s),{draft,last}=await latest(tx,s),original=await filedVersion(tx,s,packetId,c.digest,c.receiptId);
+ if(!draft||!last||last.id!==packetId||!['pending','submitted','denied'].includes(p.status))throw blocked('The latest current draft must still descend from this exact filed packet. Use the checklist desk for a newer packet.');
+ const [finding]=await tx.select().from(items).where(and(scoped(s,deficiencyType),eq(items.id,findingId),sql`${items.data}->>'packetId'=${packetId} AND ${items.data}->>'digest'=${c.digest} AND ${items.data}->>'receiptId'=${c.receiptId}`)).limit(1);
+ if(!finding)throw missing();const [response]=await tx.select({id:items.id}).from(items).where(and(scoped(s,responseType),sql`${items.data}->>'findingId'=${findingId}`)).limit(1);if(response)throw blocked('A corrected submission has already been recorded for this deficiency.');
+ const originalLine=original.docs[Number(finding.data.requirementIndex)],docs=requirements(draft);
+ if(!originalLine||originalLine.label!==finding.data.requirementLabel||originalLine.reference!==finding.data.frozenReference||!['missing','unusable'].includes(String(finding.data.deficiency)))throw blocked('The original reported deficiency could not be verified.');
+ const matching=docs.map((r,index)=>({r,index})).filter(x=>normalized(x.r.label)===normalized(originalLine.label));
+ if(matching.length!==1||matching[0].r.reference&&normalized(matching[0].r.reference)!==normalized(originalLine.reference))throw blocked('The affected checklist line has already changed. Review the current draft rather than overwrite later work.');
+ if(draft.data.templateDigest)await boundTemplate(tx,s,draft,p);
+ const evidence=(await jobEvidence(tx,s)).filter(e=>normalized(e.reference)!==normalized(originalLine.reference)&&e.reference.length>=3&&e.reference.length<=240);
+ const facts={...strand(s),packetId,packetDigest:c.digest,receiptId:c.receiptId,findingId,findingVersion:finding.version,permitVersion:p.version,draftId:draft.id,draftVersion:draft.version,templateDigest:draft.data.templateDigest??null,label:matching[0].r.label,lineIndex:matching[0].index,originalReference:originalLine.reference,currentReference:matching[0].r.reference,reportedOn:String(finding.data.reportedOn),reportedReason:String(finding.data.deficiency),reportedReference:String(finding.data.reference),requirements:docs,evidence};
+ return {facts,sha256:checksum(JSON.stringify(facts))};
+}
+export async function reviewDeficiencyDraftCorrection(s:Scope,packetId:string,findingId:string,c:DeficiencyDraftBasis){return db.transaction(async tx=>{await lock(tx,s);await exactDeficiencyManager(tx,s);return deficiencyDraftFacts(tx,s,packetId,findingId,c);});}
+function deficiencyCorrectionReceipt(r:Row,s:Scope,packetId:string,findingId:string){
+ const raw=r.data.payload;if(typeof raw!=='string'||checksum(raw)!==r.data.sha256||r.createdByUserId!==s.actorId)throw blocked('The original corrected draft could not be verified.');let p;try{p=JSON.parse(raw);}catch{throw blocked('The original corrected draft could not be verified.');}
+ if(p?.projectId!==s.projectId||p.permitId!==s.permitId||p.packetId!==packetId||p.findingId!==findingId||p.requestId!==r.data.requestId||p.actorId!==s.actorId||p.nextDraftVersion!==p.previousDraftVersion+1||!Array.isArray(p.requirements)||p.requirements.length>14||p.requirements[p.lineIndex]?.reference!==p.source?.reference)throw blocked('The original corrected draft could not be verified.');return {id:r.id,...p};
+}
+export async function readDeficiencyDraftCorrection(s:Scope,packetId:string,findingId:string,requestId:string){return db.transaction(async tx=>{
+ await lock(tx,s);await exactDeficiencyManager(tx,s);await permit(tx,s);const [r]=await tx.select().from(items).where(and(correctionRows(s,packetId,findingId),eq(items.createdByUserId,s.actorId),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);if(!r)throw missing();return {receipt:deficiencyCorrectionReceipt(r,s,packetId,findingId)};
+});}
+export async function applyDeficiencyDraftCorrection(s:Scope,packetId:string,findingId:string,c:DeficiencyDraftCommand){return db.transaction(async tx=>{
+ await lock(tx,s);await exactDeficiencyManager(tx,s);await permit(tx,s);const commandSha256=checksum(JSON.stringify(c));const [prior]=await tx.select().from(items).where(and(correctionRows(s,packetId,findingId),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
+ if(prior){if(prior.data.commandSha256!==commandSha256)throw blocked('The original corrected draft request changed.');return {receipt:deficiencyCorrectionReceipt(prior,s,packetId,findingId),replayed:true};}
+ const {facts,sha256}=await deficiencyDraftFacts(tx,s,packetId,findingId,c);if(sha256!==c.expectedSha256||facts.draftVersion!==c.draftVersion||normalized(c.source.reference)===normalized(facts.originalReference))throw blocked('The exact reported deficiency or native checklist changed, or the corrected reference is not distinct.');
+ if(c.source.kind==='recorded_job_reference'){const source=c.source;if(!facts.evidence.some(e=>e.id===source.evidenceId&&e.version===source.evidenceVersion&&e.reference===source.reference))throw blocked('The selected same-permit recorded source changed.');}
+ const next=facts.requirements.map((d,index)=>index===facts.lineIndex?{...d,reference:c.source.reference}:d);
+ const review=await saveSubmissionDraftLocked(tx,s,{expectedVersion:facts.draftVersion,requirements:next});if(review.draftVersion!==facts.draftVersion+1||JSON.stringify(review.requirements)!==JSON.stringify(next))throw blocked('The exact corrected checklist could not be verified.');
+ const payload={...strand(s),packetId,findingId,packetDigest:c.digest,receiptId:c.receiptId,actorId:s.actorId,requestId:c.requestId,previousDraftVersion:facts.draftVersion,nextDraftVersion:review.draftVersion,lineIndex:facts.lineIndex,label:facts.label,originalReference:facts.originalReference,source:c.source,reason:c.reason,reviewSha256:sha256,requirements:next,sourceReviewStillRequired:!!facts.templateDigest,statement:'Internal corrected draft only. No submission, approval or authority outcome recorded.'};
+ const raw=JSON.stringify(payload);const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:deficiencyDraftType,title:'Actual corrected native permit draft reference',status:'recorded',createdByUserId:s.actorId,data:{...strand(s),packetId,findingId,requestId:c.requestId,commandSha256,payload:raw,sha256:checksum(raw)}}).returning();await audit(tx,s,saved,'deficiency_draft_corrected');return {receipt:deficiencyCorrectionReceipt(saved,s,packetId,findingId),replayed:false};
+});}
+
+// Actual internal collection of one missing native packet reference. Assigned
+// worker sees only their own requested line and their own same-permit references.
+const collectionType='construction_permit_reference_collection_v1';
+type CollectionScope=Scope&{manager:boolean};
+const collectId=z.string().uuid(),collectVersion=z.number().int().positive(),collectSha=z.string().regex(/^[a-f0-9]{64}$/);
+const collectBase=z.object({requestId:collectId,previousId:collectId.nullable()});
+export const collectionCommand=z.discriminatedUnion('action',[
+ collectBase.extend({action:z.literal('assign'),draftVersion:collectVersion,reviewToken:collectSha,label:z.string().trim().min(1).max(160),dispatchId:collectId,dispatchVersion:collectVersion,instructions:z.string().trim().min(4).max(400)}).strict(),
+ collectBase.extend({action:z.literal('submit'),evidenceId:collectId,evidenceVersion:collectVersion,reference:z.string().trim().min(1).max(240),note:z.string().trim().min(4).max(400),confirmedActual:z.literal(true)}).strict(),
+ collectBase.extend({action:z.literal('review'),decision:z.enum(['accept','return']),note:z.string().trim().min(4).max(400),confirmedInternal:z.literal(true)}).strict(),
+ collectBase.extend({action:z.literal('withdraw'),note:z.string().trim().min(4).max(400)}).strict()
+]);
+type CollectionCommand=z.infer<typeof collectionCommand>;
+type CollectionFacts={projectId:string;permitId:string;actorId:string;workerId:string;workerName:string;dispatchId:string;dispatchVersion:number;permitVersion:number;draftId:string;draftToken:string;label:string;command:CollectionCommand;nativeVersion:number|null};
+async function collectionMember(tx:Tx,s:Scope,id:string,manager=false){
+ const m=await tx.execute<{role:string}>(sql`SELECT roster.role FROM tenant_users roster JOIN users u ON u.id=roster.user_id WHERE roster.tenant_id=${s.tenantId} AND roster.user_id=${id} AND roster.role IN ('owner','admin','member') AND u.platform_role='user' AND u.status='active' AND u.deleted_at IS NULL FOR SHARE OF roster,u`);
+ if(m.rows.length!==1)return false;await tx.execute(sql`SELECT a.id FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id WHERE a.tenant_id=${s.tenantId} AND a.user_id=${id} AND m.slug=${slug} FOR SHARE OF a`);
+ const a=await resolveTenantModuleAccess(id,s.tenantId,slug,{requireTenantGrants:true});return a.hasAccess&&!a.viaPlatformRole&&['user','manager'].includes(a.accessLevel)&&(!manager||a.accessLevel==='manager'||['owner','admin'].includes(m.rows[0].role));
+}
+async function collectionDispatches(tx:Tx,s:Scope){
+ const r=await tx.execute<{id:string;version:number;workerId:string;workerName:string;title:string;startsAt:string;endsAt:string}>(sql`
+ SELECT d.id,d.version,u.id AS "workerId",u.name AS "workerName",d.title,d.data->>'startsAt' AS "startsAt",d.data->>'endsAt' AS "endsAt"
+ FROM module_workflow_items d JOIN module_workflow_items m ON m.id=d.data->>'milestoneId' AND m.tenant_id=d.tenant_id AND m.module_slug=d.module_slug AND m.item_type='industry_v1:crew_milestone' AND m.deleted_at IS NULL AND m.status IN ('scheduled','in_progress') AND m.data->>'projectId'=${s.projectId}
+ JOIN users u ON u.id=d.data->>'assigneeId' AND u.status='active' AND u.deleted_at IS NULL
+ WHERE d.tenant_id=${s.tenantId} AND d.module_slug=${slug} AND d.item_type='construction_crew_dispatch_v1' AND d.status='acknowledged' AND d.deleted_at IS NULL AND d.data->>'projectId'=${s.projectId} ORDER BY u.name,d.id LIMIT 51`);
+ if(r.rows.length>50)throw blocked('Current crew assignment review limit exceeded.');const result=[];for(const d of r.rows)if(Number.isFinite(Date.parse(d.startsAt))&&Date.parse(d.endsAt)>Date.parse(d.startsAt)&&await collectionMember(tx,s,d.workerId))result.push(d);return result;
+}
+async function ownCollectionEvidence(tx:Tx,s:Scope,workerId:string){
+ const r=await tx.execute<{id:string;version:number;title:string;reference:string;category:string;observed:string}>(sql`
+ SELECT proof.id,proof.version,proof.title,proof.data->>'reference' AS reference,proof.data->>'category' AS category,proof.data->>'observed' AS observed FROM module_workflow_items proof
+ JOIN module_workflow_items inspection ON inspection.id=proof.data->>'inspectionId' AND inspection.tenant_id=proof.tenant_id AND inspection.module_slug=proof.module_slug AND inspection.item_type='industry_v1:inspection' AND inspection.deleted_at IS NULL
+ WHERE proof.tenant_id=${s.tenantId} AND proof.module_slug=${slug} AND proof.item_type='industry_v1:inspection_evidence' AND proof.status='recorded' AND proof.deleted_at IS NULL AND proof.created_by_user_id=${workerId}
+ AND inspection.data->>'permitId'=${s.permitId} AND proof.data->>'category' IN ('photo_reference','report_reference','correction') AND nullif(btrim(proof.data->>'reference'),'') IS NOT NULL
+ ORDER BY proof.created_at DESC,proof.id LIMIT 101`);if(r.rows.length>100)throw blocked('Assigned reference review limit exceeded.');return r.rows;
+}
+async function collectionContext(tx:Tx,s:CollectionScope){
+ if(!await collectionMember(tx,s,s.actorId,s.manager))throw missing();const p=await permit(tx,s),{draft,last}=await latest(tx,s),current=review(s,p,draft,last);
+ const rows=await tx.select().from(items).where(scoped(s,collectionType)).limit(81);if(rows.length>80)throw blocked('Packet reference collection history limit reached.');
+ const raw=rows.map(r=>{const payload=r.data.payload;if(typeof payload!=='string'||checksum(payload)!==r.data.sha256||r.version!==1)throw blocked('Stored reference collection invalid.');let f:CollectionFacts;try{f=JSON.parse(payload);}catch{throw blocked('Stored reference collection invalid.');}const parsed=collectionCommand.safeParse(f?.command);
+  if(!parsed.success||f.projectId!==s.projectId||f.permitId!==s.permitId||f.actorId!==r.createdByUserId||f.workerId!==r.data.workerId||parsed.data.action!==r.status||parsed.data.requestId!==r.data.requestId)throw blocked('Stored reference collection invalid.');return {id:r.id,at:r.createdAt.toISOString(),f:{...f,command:parsed.data}};});
+ const chain:typeof raw=[];while(chain.length<raw.length){const next=raw.filter(e=>e.f.command.previousId===(chain.at(-1)?.id??null));if(next.length!==1||chain.includes(next[0]))throw blocked('Stored reference collection sequence invalid.');chain.push(next[0]);}
+ if(new Set(chain.map(e=>e.f.command.requestId)).size!==chain.length)throw blocked('Stored collection request repeated.');
+ let assignment:typeof raw[number]|undefined;
+ for(const [i,e] of chain.entries()){const f=e.f,c=f.command,prior=chain[i-1]?.f.command;if(c.action==='assign'){
+  if(f.actorId===f.workerId||prior&&!(prior.action==='withdraw'||prior.action==='review'&&prior.decision==='accept')||c.label!==f.label||c.dispatchId!==f.dispatchId||c.dispatchVersion!==f.dispatchVersion||c.reviewToken!==f.draftToken||f.nativeVersion!==null)throw blocked('Stored reference collection invalid.');assignment=e;
+ }else{
+  if(!assignment||['workerId','workerName','dispatchId','dispatchVersion','permitVersion','draftId','draftToken','label'].some(k=>f[k as keyof CollectionFacts]!==assignment!.f[k as keyof CollectionFacts]))throw blocked('Stored reference collection invalid.');
+  const allowed=c.action==='submit'?f.actorId===f.workerId&&(prior?.action==='assign'||prior?.action==='review'&&prior.decision==='return'):c.action==='review'?f.actorId!==f.workerId&&prior?.action==='submit':f.actorId!==f.workerId&&prior?.action!=='withdraw'&&!(prior?.action==='review'&&prior.decision==='accept');
+  if(!allowed||(c.action==='review'&&c.decision==='accept'?f.nativeVersion!==((assignment.f.command as Extract<CollectionCommand,{action:'assign'}>).draftVersion+1):f.nativeVersion!==null))throw blocked('Stored reference collection invalid.');
+ }}
+ const tail=chain.at(-1),c=tail?.f.command,active=!!assignment&&c?.action!=='withdraw'&&!(c?.action==='review'&&c.decision==='accept');
+ const usable=!!draft&&['pending','denied'].includes(p.status)&&!current.alreadyReady,exact=active&&usable&&assignment?.f.draftId===draft?.id&&assignment?.f.permitVersion===p.version&&assignment?.f.draftToken===current.reviewToken&&current.requirements.some(r=>r.label===assignment?.f.label&&!r.reference);
+ if(!s.manager&&(!active||!exact||assignment?.f.workerId!==s.actorId))throw missing();
+ if(usable&&draft?.data.templateDigest)await boundTemplate(tx,s,draft,p);
+ const roster=await collectionDispatches(tx,s),worker=roster.find(r=>r.id===assignment?.f.dispatchId&&r.version===assignment?.f.dispatchVersion&&r.workerId===assignment?.f.workerId),inWindow=!!worker&&Date.parse(worker.startsAt)<=Date.now()&&Date.parse(worker.endsAt)>=Date.now();
+ const own=!!assignment&&assignment.f.workerId===s.actorId,canAssign=s.manager&&usable&&!active&&current.missing.length>0,canSubmit=own&&exact&&inWindow&&(c?.action==='assign'||c?.action==='review'&&c.decision==='return'),canReview=s.manager&&exact&&!!worker&&assignment?.f.workerId!==s.actorId&&c?.action==='submit',canWithdraw=s.manager&&active&&assignment?.f.workerId!==s.actorId;
+ const evidence=canSubmit||canReview?await ownCollectionEvidence(tx,s,assignment!.f.workerId):[];
+ return {p,draft,current,chain,tail,assignment,active,exact,canAssign,canSubmit,canReview,canWithdraw,candidates:canAssign?roster.filter(r=>r.workerId!==s.actorId&&Date.parse(r.endsAt)>=Date.now()):[],evidence};
+}
+function collectionView(s:CollectionScope,b:Awaited<ReturnType<typeof collectionContext>>){
+ const events=s.manager?b.chain:b.chain.slice(b.chain.findIndex(e=>e.id===b.assignment?.id));return {projectId:s.projectId,permitId:s.permitId,permitTitle:b.p.title,draftVersion:s.manager?b.current.draftVersion:null,reviewToken:s.manager?b.current.reviewToken:null,missing:s.manager?b.current.missing:[],canAssign:b.canAssign,canSubmit:b.canSubmit,canReview:b.canReview,canWithdraw:b.canWithdraw,exact:b.exact,candidates:b.candidates,evidence:b.evidence,events:events.map(e=>({id:e.id,at:e.at,own:e.f.actorId===s.actorId,label:e.f.label,workerName:e.f.workerName,nativeVersion:e.f.nativeVersion,command:{...e.f.command,requestId:e.f.actorId===s.actorId?e.f.command.requestId:null}}))};
+}
+export function readPacketCollection(s:CollectionScope){return db.transaction(async tx=>{await lock(tx,s);return collectionView(s,await collectionContext(tx,s));});}
+export function writePacketCollection(s:CollectionScope,c:CollectionCommand){return db.transaction(async tx=>{await lock(tx,s);return writeCollectionLocked(tx,s,c);});}
+async function writeCollectionLocked(tx:Tx,s:CollectionScope,c:CollectionCommand,requireNew=false){const b=await collectionContext(tx,s),prior=b.chain.find(e=>e.f.command.requestId===c.requestId);
+ if(prior){if(requireNew||prior.f.actorId!==s.actorId||checksum(JSON.stringify(prior.f.command))!==checksum(JSON.stringify(c)))throw blocked('Original collection request differs.');return collectionView(s,b);}
+ if(c.previousId!==(b.tail?.id??null)||b.chain.length>=80||!(c.action==='assign'?b.canAssign:c.action==='submit'?b.canSubmit:c.action==='review'?b.canReview:b.canWithdraw))throw blocked('The exact packet collection changed. Reload before continuing.');
+ let facts:Omit<CollectionFacts,'command'|'actorId'|'nativeVersion'>;
+ if(c.action==='assign'){const worker=b.candidates.find(r=>r.id===c.dispatchId&&r.version===c.dispatchVersion);if(!worker||!b.draft||b.draft.version!==c.draftVersion||c.reviewToken!==b.current.reviewToken||!b.current.missing.includes(c.label))throw blocked('Choose an exact missing checklist row and current acknowledged crew visit.');
+  facts={...strand(s),workerId:worker.workerId,workerName:worker.workerName,dispatchId:worker.id,dispatchVersion:worker.version,permitVersion:b.p.version,draftId:b.draft.id,draftToken:c.reviewToken,label:c.label};}
+ else{const {command:_,actorId:__,nativeVersion:___,...binding}=b.assignment!.f;facts=binding;}
+ let nativeVersion:number|null=null;
+ if(c.action==='submit'){
+  if(!b.evidence.some(e=>e.id===c.evidenceId&&e.version===c.evidenceVersion&&e.reference===c.reference))throw blocked('Choose an exact current own recorded same-permit evidence reference.');
+  if(b.tail?.f.command.action==='review'&&b.tail.f.command.decision==='return'){const returned=b.chain.at(-2)?.f.command;if(returned?.action!=='submit'||returned.evidenceId===c.evidenceId||normalized(returned.reference)===normalized(c.reference))throw blocked('A returned collection needs a distinct corrected actual reference.');}
+ }
+ if(c.action==='review'&&c.decision==='accept'){
+  const supplied=b.tail?.f.command;if(supplied?.action!=='submit'||!b.evidence.some(e=>e.id===supplied.evidenceId&&e.version===supplied.evidenceVersion&&e.reference===supplied.reference))throw blocked('The submitted actual native source is no longer current.');
+  if(b.current.requirements.some(l=>l.label!==facts.label&&normalized(l.reference)===normalized(supplied.reference)))throw blocked('This source already fills another requirement; use a distinct actual reference.');
+  const next=b.current.requirements.map(r=>r.label===facts.label?{...r,reference:supplied.reference}:r),result=await saveSubmissionDraftLocked(tx,s,{expectedVersion:b.draft!.version,requirements:next});
+  if(result.draftVersion!==b.draft!.version+1||JSON.stringify(result.requirements)!==JSON.stringify(next))throw blocked('The exact draft update could not be verified.');nativeVersion=result.draftVersion;
+ }
+ const f:CollectionFacts={...facts,actorId:s.actorId,command:c,nativeVersion},payload=JSON.stringify(f);
+ const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:collectionType,title:'Assigned permit packet reference collection',status:c.action,createdByUserId:s.actorId,data:{...strand(s),workerId:f.workerId,requestId:c.requestId,payload,sha256:checksum(payload)}}).returning();
+ await audit(tx,s,saved,'collection_'+c.action);return collectionView(s,await collectionContext(tx,s));
+}
+export function listMyPacketCollection(s:Scope){return db.transaction(async tx=>{await lock(tx,s);if(!await collectionMember(tx,s,s.actorId))throw missing();const r=await tx.execute<{projectId:string;permitId:string}>(sql`SELECT DISTINCT data->>'projectId' AS "projectId",data->>'permitId' AS "permitId" FROM module_workflow_items WHERE tenant_id=${s.tenantId} AND module_slug=${slug} AND item_type=${collectionType} AND deleted_at IS NULL AND data->>'workerId'=${s.actorId} ORDER BY "projectId","permitId" LIMIT 51`);const work=[];for(const x of r.rows.slice(0,50))try{const scoped={...s,...x,manager:false};work.push(collectionView(scoped,await collectionContext(tx,scoped)));}catch(e){if(!(e instanceof SubmissionPacketError))throw e;}return {work,truncated:r.rows.length>50};});}
+
+const collectionReviewGroupType='construction_permit_reference_review_group_v1';
+const collectionReviewEntry=collectBase.extend({action:z.literal('review'),decision:z.enum(['accept','return']),note:z.string().trim().min(4).max(400),confirmedInternal:z.literal(true)}).strict();
+export const collectionReviewGroupCommand=z.object({requestId:collectId,confirmedActualReview:z.literal(true),reviews:z.array(z.object({projectId:collectId,permitId:collectId,command:collectionReviewEntry}).strict()).min(2).max(8)}).strict();
+type CollectionReviewGroup=z.infer<typeof collectionReviewGroupCommand>;
+const collectionReviewGroupFact=z.object({actorId:collectId,command:collectionReviewGroupCommand,reviews:z.array(z.object({projectId:collectId,permitId:collectId,reviewId:collectId,nativeVersion:collectVersion.nullable(),command:collectionReviewEntry}).strict()).min(2).max(8)}).strict();
+const collectionGroupScope=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,collectionReviewGroupType),isNull(items.deletedAt));
+const groupDigest=(v:unknown)=>checksum(JSON.stringify(v));
+export function listPacketCollectionReview(s:Scope){return db.transaction(async tx=>{
+ await lock(tx,s);if(!await collectionMember(tx,s,s.actorId,true))throw missing();
+ const cap=60,r=await tx.execute<{projectId:string;permitId:string}>(sql`SELECT DISTINCT data->>'projectId' AS "projectId",data->>'permitId' AS "permitId" FROM module_workflow_items WHERE tenant_id=${s.tenantId} AND module_slug=${slug} AND item_type=${collectionType} AND status='submit' AND deleted_at IS NULL ORDER BY "projectId","permitId" LIMIT ${cap+1}`),work=[];let withheld=0;
+ for(const x of r.rows.slice(0,cap)){if(!collectId.safeParse(x.projectId).success||!collectId.safeParse(x.permitId).success){withheld++;continue;}try{const b=await collectionContext(tx,{...s,...x,manager:true}),c=b.tail?.f.command;if(!b.canReview||c?.action!=='submit'||!b.tail)continue;const evidence=b.evidence.find(e=>e.id===c.evidenceId&&e.version===c.evidenceVersion&&e.reference===c.reference);if(!evidence){withheld++;continue;}const [project]=await tx.select({title:items.title}).from(items).where(and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,'industry_v1:project'),eq(items.id,x.projectId),isNull(items.deletedAt))).limit(1);if(!project){withheld++;continue;}work.push({...x,projectTitle:project.title,permitTitle:b.p.title,label:b.tail.f.label,workerName:b.tail.f.workerName,previousId:b.tail.id,draftVersion:b.current.draftVersion,reference:c.reference,actualNote:c.note,evidenceTitle:evidence.title,observed:evidence.observed});}catch(e){if(!(e instanceof SubmissionPacketError))throw e;withheld++;}}
+ return {work,truncated:r.rows.length>cap,withheld};
+});}
+export function applyPacketCollectionReview(s:Scope,c:CollectionReviewGroup){return db.transaction(async tx=>{
+ await lock(tx,s);if(!await collectionMember(tx,s,s.actorId,true))throw missing();
+ if(new Set(c.reviews.map(x=>x.permitId)).size!==c.reviews.length||new Set(c.reviews.map(x=>x.command.requestId)).size!==c.reviews.length||c.reviews.some(x=>x.command.requestId===c.requestId||!x.command.previousId))throw blocked('Choose distinct current permits and exact review requests.');
+ const prior=await tx.select().from(items).where(and(collectionGroupScope(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(2);
+ if(prior.length){if(prior.length!==1)throw blocked('Original permit collection review group invalid.');const row=prior[0];let f;try{f=collectionReviewGroupFact.parse(JSON.parse(String(row.data.payload)));}catch{throw blocked('Original permit collection review group invalid.');}if(row.createdByUserId!==s.actorId||row.version!==1||row.status!=='reviewed'||groupDigest(f)!==row.data.sha256||f.actorId!==s.actorId||groupDigest(f.command)!==groupDigest(c)||f.reviews.length!==c.reviews.length||new Set(f.reviews.map(x=>x.reviewId)).size!==c.reviews.length)throw blocked('Original permit collection review group invalid.');
+  for(const [i,a] of c.reviews.entries()){const b=await collectionContext(tx,{...s,projectId:a.projectId,permitId:a.permitId,manager:true}),r=f.reviews[i],e=b.chain.find(x=>x.id===r.reviewId);if(r.projectId!==a.projectId||r.permitId!==a.permitId||groupDigest(r.command)!==groupDigest(a.command)||!e||e.f.actorId!==s.actorId||e.f.nativeVersion!==r.nativeVersion||groupDigest(e.f.command)!==groupDigest(a.command))throw blocked('Original exact collection review could not be verified.');}return {receipt:{id:row.id,requestId:c.requestId,reviews:f.reviews},replayed:true};
+ }
+ const recorded=[];for(const a of c.reviews){const v=await writeCollectionLocked(tx,{...s,projectId:a.projectId,permitId:a.permitId,manager:true},a.command,true),r=v.events.at(-1);if(!r||!r.own||r.command.action!=='review'||r.command.requestId!==a.command.requestId||groupDigest(r.command)!==groupDigest(a.command)||a.command.decision==='accept'&&r.nativeVersion!==v.draftVersion||a.command.decision==='return'&&r.nativeVersion!==null)throw blocked('Exact native collection review could not be verified.');recorded.push({projectId:a.projectId,permitId:a.permitId,reviewId:r.id,nativeVersion:r.nativeVersion,command:a.command});}
+ const f={actorId:s.actorId,command:c,reviews:recorded},[row]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:collectionReviewGroupType,title:'Actual independent permit reference reviews',status:'reviewed',createdByUserId:s.actorId,data:{requestId:c.requestId,payload:JSON.stringify(f),sha256:groupDigest(f)}}).returning();return {receipt:{id:row.id,requestId:c.requestId,reviews:recorded},replayed:false};
+});}

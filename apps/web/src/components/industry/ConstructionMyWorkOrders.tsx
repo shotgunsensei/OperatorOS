@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import {ConstructionScopeCompletionGroup} from './ConstructionScopeCompletionGroup';
 import {ConstructionWorkOrderCompletion} from './ConstructionWorkOrderCompletion';
 type Work={id:string;projectId:string;projectTitle:string;title:string;status:string;version:number;canRespond:boolean;edition:number;editionSha256:string;trade:string;workRole:string;workArea:string;scope:string;due:string;clarificationAnswer:string|null;responseNote:string|null};
 type Choice={decision:'acknowledged'|'clarification_requested'|'unable_to_accept';note:string};
@@ -22,8 +23,8 @@ export function ConstructionMyWorkOrders({tenantId,canWrite,openJob,focus,onWork
  const [rows,setRows]=useState<Work[]>(),[choices,setChoices]=useState<Record<string,Choice>>({}),[confirmed,setConfirmed]=useState(false),[batch,setBatch]=useState<Batch>(),
  [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[truncated,setTruncated]=useState(false),[unverified,setUnverified]=useState(0);
  const active=useRef<AbortController|null>(null),expected=useRef(focus?.version);
- const [completionPending,setCompletionPending]=useState(false);
- useEffect(()=>{onWorkPending?.(busy||!!batch||Object.keys(choices).length>0||completionPending);},[busy,batch,choices,completionPending,onWorkPending]);
+ const [completionPending,setCompletionPending]=useState(false),[groupPending,setGroupPending]=useState(false);
+ useEffect(()=>{onWorkPending?.(busy||!!batch||Object.keys(choices).length>0||completionPending||groupPending);},[busy,batch,choices,completionPending,groupPending,onWorkPending]);
  useEffect(()=>()=>onWorkPending?.(false),[onWorkPending]);
  useEffect(()=>()=>active.current?.abort(),[tenantId]);
  async function request(signal:AbortSignal,suffix:string,body?:object){
@@ -69,19 +70,20 @@ export function ConstructionMyWorkOrders({tenantId,canWrite,openJob,focus,onWork
  });}
  return <section aria-label="My assigned subcontractor work" style={{...cardStyle,...stack,padding:space.md}}>
   <h3>{focus?'Exact assigned subcontractor direction':'My assigned subcontractor work'}</h3><p>Current exact internal scope editions across your assigned jobs. Review one or several actual directions, acknowledge, request clarification, or return as unable to accept; acknowledged scope completion remains separate and independently reviewed.</p>
-  <button type="button" style={buttonStyles.secondary} disabled={busy||!!batch} onClick={refresh}>{focus?'Load exact assigned work direction':'Refresh my current work directions'}</button>
+  <button type="button" style={buttonStyles.secondary} disabled={busy||!!batch||groupPending} onClick={refresh}>{focus?'Load exact assigned work direction':'Refresh my current work directions'}</button>
+  {!focus&&<ConstructionScopeCompletionGroup tenantId={tenantId} canWrite={canWrite} disabled={busy||!!batch||completionPending||Object.keys(choices).length>0} onPending={setGroupPending}/>}
   {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}{truncated&&<p>First 100 candidate directions checked.</p>}{unverified>0&&<p>{unverified} old or unverified directions withheld. Open the original job if needed.</p>}
   {rows&&rows.length===0&&<p>No currently assigned work directions.</p>}
   {rows?.map(r=><article key={r.id+':'+r.version} style={{...stack,borderTop:'1px solid currentColor',paddingBlock:space.sm}}>
    <strong>{r.projectTitle} / {r.title}</strong><p>Edition {r.edition}; {r.status.replaceAll('_',' ')}; due {r.due}. {r.workArea} / {r.trade} / {r.workRole}</p><p>{r.scope}</p>
    {r.clarificationAnswer&&<p>Current clarification answer: {r.clarificationAnswer}</p>}{r.responseNote&&<p>My prior response: {r.responseNote}</p>}
-   <button type="button" style={buttonStyles.secondary} disabled={busy||!!batch||!!focus&&Object.keys(choices).length>0||completionPending} onClick={()=>openJob(r.projectId)}>Open native work directions</button>
-   {printable(r)&&<button type="button" style={buttonStyles.secondary} disabled={busy||!!batch||completionPending} onClick={()=>downloadDirection(r)}>Download private field direction: {r.title}</button>}
-   {canWrite&&r.canRespond&&<><label>Response for {r.title}<select style={{width:'100%',minHeight:44}} disabled={busy||!!batch} value={choices[r.id]?.decision??''} onChange={e=>{const v=e.target.value;if(!v){setChoices(old=>{const next={...old};delete next[r.id];return next;});setConfirmed(false);}else change(r,{decision:v as Choice['decision']});}}><option value="">Not selected</option><option value="acknowledged">Acknowledge exact scope</option><option value="clarification_requested">Request clarification</option><option value="unable_to_accept">Unable to accept</option></select></label>
-    {choices[r.id]&&<label>Response note for {r.title}<textarea disabled={!!batch} maxLength={750} value={choices[r.id].note} onChange={e=>change(r,{note:e.target.value})}/></label>}</>}
-   {r.status==='acknowledged'&&<ConstructionWorkOrderCompletion tenantId={tenantId} projectId={r.projectId} orderId={r.id} orderVersion={r.version} editionSha256={r.editionSha256} canWrite={canWrite} disabled={busy||!!batch} onWorkPending={setCompletionPending}/>}
+   <button type="button" style={buttonStyles.secondary} disabled={busy||!!batch||!!focus&&Object.keys(choices).length>0||completionPending||groupPending} onClick={()=>openJob(r.projectId)}>Open native work directions</button>
+   {printable(r)&&<button type="button" style={buttonStyles.secondary} disabled={busy||!!batch||completionPending||groupPending} onClick={()=>downloadDirection(r)}>Download private field direction: {r.title}</button>}
+   {canWrite&&r.canRespond&&<><label>Response for {r.title}<select style={{width:'100%',minHeight:44}} disabled={busy||!!batch||groupPending} value={choices[r.id]?.decision??''} onChange={e=>{const v=e.target.value;if(!v){setChoices(old=>{const next={...old};delete next[r.id];return next;});setConfirmed(false);}else change(r,{decision:v as Choice['decision']});}}><option value="">Not selected</option><option value="acknowledged">Acknowledge exact scope</option><option value="clarification_requested">Request clarification</option><option value="unable_to_accept">Unable to accept</option></select></label>
+    {choices[r.id]&&<label>Response note for {r.title}<textarea disabled={!!batch||groupPending} maxLength={750} value={choices[r.id].note} onChange={e=>change(r,{note:e.target.value})}/></label>}</>}
+   {r.status==='acknowledged'&&<ConstructionWorkOrderCompletion tenantId={tenantId} projectId={r.projectId} orderId={r.id} orderVersion={r.version} editionSha256={r.editionSha256} canWrite={canWrite} disabled={busy||!!batch||groupPending} onWorkPending={setCompletionPending}/>}
   </article>)}
-  {selected.length>0&&!batch&&<>{focus&&<button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>{setChoices({});setConfirmed(false);}}>Discard unsaved direction response</button>}<p>{selected.length} current exact edition{selected.length===1?'':'s'} selected. Individual responses preserved.</p><label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed each selected actual scope and its individual response.</label><button type="button" style={buttonStyles.secondary} disabled={busy||!ready||!confirmed} onClick={prepare}>{selected.length===1?'Review this work direction response':'Review selected work direction responses'}</button></>}
+  {selected.length>0&&!batch&&<>{focus&&<button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>{setChoices({});setConfirmed(false);}}>Discard unsaved direction response</button>}<p>{selected.length} current exact edition{selected.length===1?'':'s'} selected. Individual responses preserved.</p><label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed each selected actual scope and its individual response.</label><button type="button" style={buttonStyles.secondary} disabled={busy||groupPending||!ready||!confirmed} onClick={prepare}>{selected.length===1?'Review this work direction response':'Review selected work direction responses'}</button></>}
   {batch&&<div style={stack}><strong>Confirm exact worker response{batch.items.length===1?'':'s'} to {batch.items.length} scope edition{batch.items.length===1?'':'s'}</strong>{batch.items.map(r=><p key={r.id}>{rows?.find(w=>w.id===r.id)?.title}: {r.command.decision.replaceAll('_',' ')} / {r.command.note}</p>)}<button type="button" style={buttonStyles.primary} disabled={busy} onClick={save}>{batch.items.length===1?'Record or recover exact work response':'Record or recover exact work responses'}</button></div>}
  </section>;
 }

@@ -67,6 +67,9 @@ test('attachment recovery keeps the draft; saved queue views recall the exact fi
   await page.addScriptTag({ content: bundle.outputFiles.find(file => file.path.endsWith('.js'))!.text });
   await page.getByRole('button', { name: /Replace the office scanner/ }).click();
   const ticket = page.getByTestId('pulsedesk-ticket-workspace');
+  await expect(ticket).toBeFocused();
+  const stages=ticket.getByRole('region',{name:'Current request status'});
+  await expect(stages).toContainText('assigned');await expect(stages).toContainText('high');
   const files = ticket.getByRole('region', { name: 'Ticket attachments' });
   await expect(ticket.getByText('Paper feeder fails after page two.')).toBeVisible();
   const reply = ticket.getByRole('textbox', { name: 'Requester-visible operational reply' });
@@ -79,6 +82,15 @@ test('attachment recovery keeps the draft; saved queue views recall the exact fi
   await expect(files.getByText('internal-repair-note.txt')).toBeVisible();
   await expect(files.getByText('Internal attachments unavailable.')).toHaveCount(0);
   await expect(reply).toHaveValue('Replacement booked for tomorrow.');
+  const links=ticket.getByRole('navigation',{name:'Selected request work sections'});
+  await links.getByRole('button',{name:'Shift handoff'}).click();
+  await expect(page.locator('#pds-shift-handoff')).toBeFocused();
+  await expect(ticket.getByRole('region',{name:'Handoff work sequence'})).toContainText('Check and read the latest handoff');
+  await links.getByRole('button',{name:'Conversation'}).click();
+  await expect(page.locator('#pds-conversation')).toBeFocused();
+  await expect(reply).toHaveValue('Replacement booked for tomorrow.');
+  await ticket.getByRole('button',{name:'Return to queue'}).click();
+  await expect(page.locator('#pds-ticket-queue')).toBeFocused();
 
   const saved = page.getByRole('group', { name: 'Saved request views' });
   await expect(saved.getByText('Archive review (uses filters unavailable here)')).toBeVisible();

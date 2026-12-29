@@ -79,7 +79,7 @@ test('signed exact-unit local zone history serializes changes without broadening
       authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
       'x-tenant-id':tenantId,
     });
-    const call=(method:'GET'|'PUT',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
+    const call=(method:'GET'|'PUT'|'POST',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
       api.inject({method,url:base+path,payload,headers:signed(user,tenantId)});
     const restriction=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/private-cases/portal-only/'+vendor.id,
       headers:signed(manager),payload:{}});
@@ -118,6 +118,18 @@ test('signed exact-unit local zone history serializes changes without broadening
     assert.deepEqual((await declare(firstId,first)).json(),original);
     assert.deepEqual((await call('GET',path,manager)).json(),{current:winner,history:[winner,original]});
     assert.doesNotMatch((await call('GET',path,manager)).body,/address|booking|actor_key/);
+    const zoneUnits=await db.insert(moduleWorkflowItems).values(['ZONE-A','ZONE-B'].map(code=>({tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:unit',title:'Fictional location '+code,status:'active',data:{propertyName:'Synthetic property',unitCode:code}}))).returning();
+    const zoneBatchPath='/initial-batches/'+randomUUID(),zoneBatch={zone:'America/New_York',entries:zoneUnits.map(u=>({unitId:u.id,unitVersion:u.version,eventId:randomUUID()})),eachLocationZoneConfirmed:true};
+    assert.equal((await call('GET','/undeclared-options',vendor)).statusCode,403);
+    const undeclared=await call('GET','/undeclared-options',manager);assert.equal(undeclared.statusCode,200,undeclared.body);assert.ok(zoneUnits.every(u=>undeclared.json().units.some((x:any)=>x.id===u.id&&x.version===u.version)));assert.ok(!undeclared.json().units.some((x:any)=>x.id===unit.id));
+    assert.equal((await call('PUT',zoneBatchPath,manager,{...zoneBatch,entries:[zoneBatch.entries[0],{...zoneBatch.entries[1],unitVersion:99}]})).statusCode,409);
+    assert.equal((await call('GET','/'+zoneUnits[0].id,manager)).json().current,null);
+    const zoneProof=await call('PUT',zoneBatchPath,manager,zoneBatch);assert.equal(zoneProof.statusCode,201,zoneProof.body);
+    assert.equal(zoneProof.json().declarations.length,2);
+    for(const e of zoneBatch.entries){const recorded=zoneProof.json().declarations.find((r:any)=>r.unitId===e.unitId);assert.equal(recorded.id,e.eventId);assert.equal(recorded.version,1);assert.equal((await call('GET','/'+e.unitId,manager)).json().current.eventHash,recorded.eventHash);}
+    assert.deepEqual((await call('POST',zoneBatchPath+'/recover',manager,zoneBatch)).json(),zoneProof.json());
+    assert.equal((await call('PUT','/initial-batches/'+randomUUID(),manager,zoneBatch)).statusCode,409);
+
   } finally {
     await app?.close();
     if(tenants.length){

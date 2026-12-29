@@ -80,6 +80,22 @@ test('Internal Church communication review rejects stale same-count consent and 
       audienceDigest:'',audienceCount:''}),201);
     assert.notEqual(clone.id,reviewed.id);assert.equal(clone.status,'draft');assert.equal(clone.data.audienceDigest,'');
 
+    // Native service-derived reminders retain only the exact internal plan identity and version.
+    const serviceFields={date:'2027-12-06',time:'10:00',location:'Synthetic North campus',handoff:''};
+    const plan=check(await post('service','Synthetic service',serviceFields),201);
+    const foreignPlan=check(await post('service','Foreign service',serviceFields,outsider),201);
+    const linked={...draft,message:'Service starts 2027-12-06 at 10:00 local time.',serviceId:plan.id,serviceVersion:String(plan.version)};
+    check(await post('communication_draft','Stale service', {...linked,serviceVersion:String(plan.version+1)}),409);
+    check(await post('communication_draft','Foreign service', {...linked,serviceId:foreignPlan.id}),409);
+    const linkedDraft=check(await post('communication_draft','Current reminder',linked),201);
+    assert.equal(linkedDraft.data.serviceId,plan.id);
+    check(await patch(linkedDraft,'reviewed',owner,{...current,serviceVersion:String(plan.version+1)}),409);
+    check(await patch(plan,'cancelled'),200);
+    check(await patch(linkedDraft,'reviewed',owner,current),409);
+    const cancelled=check(await patch(linkedDraft,'cancelled'),200);
+    assert.equal(cancelled.data.serviceId,plan.id);
+    assert.equal(cancelled.status,'cancelled');
+
     check(await patch(reviewed,'reviewed',owner,current),409);
     check(await patch(second,'withdrawn'),200);
     const stored=check(await list(),200).records as Array<{id:string;kind:string;status:string;data:Record<string,unknown>}>;

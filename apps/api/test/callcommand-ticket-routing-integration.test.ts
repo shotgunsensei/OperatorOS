@@ -25,6 +25,33 @@ test('signed preferred published workflow route and reviewed external ticket que
   const call=(method:'GET'|'POST'|'PUT'|'PATCH',path:string,expected:number,payload?:object,user=owner,target=tenant)=>app.inject({method,url:base+path,payload,headers:{authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),'x-tenant-id':target}}).then(r=>{assert.equal(r.statusCode,expected,r.body);return r.json();});
   const profile=(await call('POST','/profiles',201,{name:'Synthetic ticket receptionist',mode:'receptionist',productMode:'general',greeting:'Synthetic greeting',intakeSchema:[],escalationRules:[]})).profile.id;
   const channel=(await call('POST','/channels',201,{name:'Synthetic ticket line',phone:'+15550007731',profileId:profile,timezone:'UTC',productMode:'general',recordingEnabled:false,businessHours:{always:true}})).channel.id;
+  const newFlowPath=route+'/published-workflows/create';
+  const newFlowInput={requestId:randomUUID(),name:'Reviewed native workflow fixture',description:'Internal follow-up only',template:'receptionist',confirmed:true};
+  await call('POST',newFlowPath,403,newFlowInput,staff);
+  const nativeWorkflowCreated=await call('POST',newFlowPath,200,newFlowInput);
+  assert.equal(nativeWorkflowCreated.assigned,false);assert.equal(nativeWorkflowCreated.status,'active');assert.equal(nativeWorkflowCreated.activeVersion,1);
+  assert.deepEqual(await call('POST',newFlowPath,200,newFlowInput),nativeWorkflowCreated);
+  await call('POST',newFlowPath,409,{...newFlowInput,name:'Altered exact command'});
+  await call('POST',newFlowPath,409,{...newFlowInput,requestId:randomUUID()});
+  assert.equal((await db.execute(sql`SELECT active_flow_id FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${channel}`)).rows[0].active_flow_id,null);
+  const savedNewGraph=(await db.execute(sql`SELECT graph_json FROM callcommand_flow_versions WHERE tenant_id=${tenant} AND flow_id=${nativeWorkflowCreated.flowId} AND version=1`)).rows[0].graph_json as any;
+  assert.equal(savedNewGraph.nodes.length,1);assert.equal(savedNewGraph.nodes[0].config.actionType,'task');
+  assert.equal((await call('GET',route+'/flows/'+nativeWorkflowCreated.flowId+'/1',200)).configuration.destination,'none');
+
+  // The ordinary saved receptionist editor stores exact supported modes and
+  // cannot overwrite a newer saved revision or edit while a real call is open.
+  const setupAgent=(await call('POST','/profiles',201,{name:'Synthetic fallback setup',mode:'receptionist',productMode:'general',greeting:'Synthetic greeting',fallbackBehavior:'callback',intakeSchema:[]})).profile;
+  assert.equal(setupAgent.fallbackBehavior,'callback');
+  const savedAgent=(await call('PATCH','/profiles/'+setupAgent.id,200,{expectedVersion:setupAgent.version,fallbackBehavior:'end_call'})).profile;
+  assert.equal(savedAgent.fallbackBehavior,'end_call');
+  await call('PATCH','/profiles/'+setupAgent.id,409,{expectedVersion:setupAgent.version,fallbackBehavior:'voicemail'});
+  const currentVersion=Number((await db.execute(sql`SELECT version FROM callcommand_profiles WHERE tenant_id=${tenant} AND id=${profile}`)).rows[0].version);
+  const setupBusy=String((await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key)
+    VALUES(${tenant},${channel},${profile},${'e'.repeat(64)},'***0772','+15550000772','inbound','support','twilio',${'CA'+'e'.repeat(32)},'in_progress','receptionist-edit-guard') RETURNING id`)).rows[0].id);
+  await call('PATCH','/profiles/'+profile,409,{expectedVersion:currentVersion,greeting:'Do not overwrite active call'});
+  assert.equal((await db.execute(sql`SELECT greeting FROM callcommand_profiles WHERE tenant_id=${tenant} AND id=${profile}`)).rows[0].greeting,'Synthetic greeting');
+  await db.execute(sql`DELETE FROM callcommand_calls WHERE tenant_id=${tenant} AND id=${setupBusy}`);
+
   const flowId=String((await db.execute(sql`INSERT INTO callcommand_flows(tenant_id,created_by_user_id,name,product_mode,status,active_version) VALUES (${tenant},${owner.id},'Synthetic published flow','general','active',1) RETURNING id`)).rows[0].id);
   await db.execute(sql`INSERT INTO callcommand_flow_versions(tenant_id,flow_id,version,graph_json) VALUES (${tenant},${flowId},1,'{}'::jsonb)`);
   const makeCall=async(key:string,provider='twilio')=>String((await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key,analyzed_at,flow_id,flow_version,summary,transcript,priority) VALUES (${tenant},${channel},${profile},${'a'.repeat(64)},'***1234','+15550001234','inbound','support',${provider},${'CA'+key.repeat(32)},'completed',${'ticket-fixture-'+key},NOW(),${flowId},1,'Synthetic original private summary','Never export original transcript','high') RETURNING id`)).rows[0].id);
@@ -55,6 +82,32 @@ test('signed preferred published workflow route and reviewed external ticket que
   const compiled=compileCallCommandInstructions({businessName:contextRecord.business_name,departmentName:contextRecord.department_name,agentPurpose:contextRecord.agent_purpose,businessDescription:contextRecord.business_description},[]);
   for(const value of Object.values(businessContext))assert.ok(compiled.includes(value));
 
+  const callGuidance='Ask what work is blocked and request a concise non-sensitive problem description.';
+  const guidedChange={...businessChange,digest:savedContext.digest,callGuidance};
+  await call('PATCH',behaviorPath,400,{...guidedChange,callGuidance:'x'.repeat(4001)});
+  await call('PATCH',behaviorPath,403,guidedChange,staff);
+  await db.execute(sql`UPDATE callcommand_calls SET status='in_progress' WHERE tenant_id=${tenant} AND id=${live}`);
+  await call('PATCH',behaviorPath,409,guidedChange);
+  await db.execute(sql`UPDATE callcommand_calls SET status='completed' WHERE tenant_id=${tenant} AND id=${live}`);
+  const savedGuidance=await call('PATCH',behaviorPath,200,guidedChange);
+  assert.equal(savedGuidance.callGuidance,callGuidance);
+  assert.equal(savedGuidance.profileVersion,savedContext.profileVersion+1);
+  assert.deepEqual(await call('GET',behaviorPath,200),savedGuidance);
+  await call('PATCH',behaviorPath,409,guidedChange);
+  const storedGuidance=(await db.execute(sql`SELECT script FROM callcommand_profiles WHERE tenant_id=${tenant} AND id=${profile}`)).rows[0];
+  assert.equal(storedGuidance.script,callGuidance);
+  assert.ok(compileCallCommandInstructions({script:storedGuidance.script},[]).includes(callGuidance));
+
+  const otherNamed=(await call('POST','/profiles',201,{name:'Synthetic alternate receptionist',mode:'receptionist',productMode:'general',greeting:'Synthetic alternative'})).profile.id;
+  const rename={...behavior,digest:savedGuidance.digest,profileName:'Main service desk receptionist'};
+  await call('PATCH',behaviorPath,400,{...rename,profileName:'Bad\nname'});
+  await call('PATCH',behaviorPath,409,{...rename,profileName:'synthetic alternate receptionist'});
+  await call('PATCH',behaviorPath,403,rename,staff);
+  const renamed=await call('PATCH',behaviorPath,200,rename);assert.equal(renamed.profileId,profile);assert.equal(renamed.profileName,rename.profileName);assert.equal(renamed.profileVersion,savedGuidance.profileVersion+1);
+  assert.deepEqual(renamed.businessContext,businessContext);assert.equal(renamed.callGuidance,callGuidance);
+  assert.equal((await db.execute(sql`SELECT profile_id FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${channel}`)).rows[0].profile_id,profile);
+  assert.equal((await db.execute(sql`SELECT name FROM callcommand_profiles WHERE tenant_id=${tenant} AND id=${otherNamed}`)).rows[0].name,'Synthetic alternate receptionist');
+  await call('PATCH',behaviorPath,409,rename);
   const faqPath=route+'/lines/'+channel+'/public-faq';
   await call('GET',faqPath,403,undefined,staff);await call('GET',faqPath,404,undefined,foreign,foreign.currentTenantId);
   const emptyFaq=await call('GET',faqPath,200);assert.deepEqual(emptyFaq.faqs,[]);
@@ -78,11 +131,43 @@ test('signed preferred published workflow route and reviewed external ticket que
   await call('POST',faqPath,403,retireFaq,staff);
   const retiredFaq=await call('POST',faqPath,200,retireFaq);assert.ok(retiredFaq.view.faqs.every((f:any)=>!f.enabled));assert.equal(retiredFaq.view.faqs.find((f:any)=>f.id===replacedFaq.faqId).version,2);
   assert.equal((await call('GET',faqPath,200)).faqs.find((f:any)=>f.id===createdFaq.faqId).answer,newFaq.answer);
+  const packPath=faqPath+'/batch';
+  const pack={digest:retiredFaq.view.digest,requestId:randomUUID(),faqs:[{question:'What services do you provide?',answer:'Synthetic public service answer.'},{question:'What are your business hours?',answer:'Synthetic public hours answer.'}],confirmed:true};
+  await call('POST',packPath,403,pack,staff);await call('POST',packPath,409,pack,foreign,foreign.currentTenantId);
+  await call('POST',packPath,400,{...pack,faqs:[pack.faqs[0],pack.faqs[0]]});await call('POST',packPath,400,{...pack,faqs:[pack.faqs[0],{question:pack.faqs[1].question,answer:''}]});
+  await db.execute(sql`UPDATE callcommand_calls SET status='in_progress' WHERE tenant_id=${tenant} AND id=${live}`);
+  await call('POST',packPath,409,pack);await db.execute(sql`UPDATE callcommand_calls SET status='completed' WHERE tenant_id=${tenant} AND id=${live}`);
+  const savedPack=await call('POST',packPath,200,pack);assert.equal(savedPack.faqIds.length,2);assert.equal(savedPack.view.profileVersion,retiredFaq.view.profileVersion+1);
+  assert.equal(savedPack.view.enabledKnowledgeCount,retiredFaq.view.enabledKnowledgeCount+2);
+  assert.deepEqual(savedPack.faqIds.map((id:string)=>savedPack.view.faqs.find((r:any)=>r.id===id)?.answer),pack.faqs.map(r=>r.answer));
+  assert.deepEqual(await call('POST',packPath,200,pack),savedPack);await call('POST',packPath,409,{...pack,faqs:[pack.faqs[0],{...pack.faqs[1],answer:'Changed public answer.'}]});
+  await call('POST',packPath,409,{...pack,digest:savedPack.view.digest,requestId:randomUUID()});
+  assert.deepEqual((await call('GET',faqPath,200)).faqs.filter((r:any)=>r.enabled).map((r:any)=>r.id).sort(),[...savedPack.faqIds].sort());
   const config=(expectedRevision:number,destination:string,email:string|null=null,endpointId:string|null=null,endpointVersion:number|null=null)=>({expectedRevision,destination,email,endpointId,endpointVersion});
   await call('GET',f,403,undefined,staff);await call('GET',f,404,undefined,foreign,foreign.currentTenantId);await call('GET',route+'/flows/'+flowId+'/2',404);
   assert.equal((await call('GET',f,200)).configuration.destination,'none');await call('PUT',f,403,config(0,'techdeck'),staff);
   assert.equal((await call('PUT',f,200,config(0,'techdeck'))).configuration.destination,'techdeck');assert.equal((await call('GET',c,200,undefined,staff)).destination,'techdeck');
+  // "No follow-up ticket" records a current explicit operational decision,
+  // instead of merely hiding actions. This exact real call re-enters review
+  // when its saved route revision changes; no transport is created.
+  const queuePath=route+'/review-workday',decisionPath=c+'/no-ticket-review';
+  await call('GET',queuePath,403,undefined,staff);
+  const pendingReview=await call('GET',queuePath,200);assert.ok(pendingReview.items.some((r:any)=>r.callId===live&&r.destination==='techdeck'));
+  assert.ok(!pendingReview.items.some((r:any)=>r.callId===sim));
+  assert.doesNotMatch(JSON.stringify(pendingReview),/15550001234|Never export original transcript|original private summary/);
+  const decision=await call('GET',decisionPath,200);
+  const noTicket={reviewDigest:decision.reviewDigest,reason:'information-only',confirmed:true};
+  await call('POST',decisionPath,403,noTicket,staff);await call('POST',decisionPath,409,noTicket,foreign,foreign.currentTenantId);
+  await call('POST',decisionPath,400,{...noTicket,confirmed:false});await call('POST',decisionPath,409,{...noTicket,reviewDigest:'a'.repeat(64)});
+  const reviewedNoTicket=await call('POST',decisionPath,200,noTicket);assert.equal(reviewedNoTicket.recorded.reason,'information-only');assert.equal(reviewedNoTicket.callId,live);
+  assert.deepEqual(await call('POST',decisionPath,200,noTicket),reviewedNoTicket);await call('POST',decisionPath,409,{...noTicket,reason:'no-action-needed'});
+  assert.ok(!(await call('GET',queuePath,200)).items.some((r:any)=>r.callId===live));assert.deepEqual(await call('GET',decisionPath,200),reviewedNoTicket);
+
   await call('PUT',f,409,config(0,'email','intake@example.invalid'));await call('PUT',f,200,config(1,'email','intake@example.invalid'));
+  const changedReview=await call('GET',decisionPath,200);assert.equal(changedReview.destination,'email');assert.equal(changedReview.recorded,null);
+  assert.ok((await call('GET',queuePath,200)).items.some((r:any)=>r.callId===live&&r.destination==='email'));
+  await call('POST',decisionPath,409,noTicket);
+
   const selected=await call('GET',c,200);assert.equal(selected.destination,'email');assert.equal(selected.canExternalReview,true);assert.equal((await call('GET',c,200,undefined,staff)).canExternalReview,false);await call('GET',route+'/calls/'+sim,404);await call('GET',c,404,undefined,foreign,foreign.currentTenantId);
   let data={text:'Redacted synthetic ticket request',sourceVersion:selected.sourceVersion};const count=async()=>Number((await db.execute(sql`SELECT count(*)::int n FROM shared_outbox_messages WHERE tenant_id=${tenant}`)).rows[0].n);
   const before=await count();let p=await call('POST',c+'/preview',200,data);assert.equal(await count(),before);assert.equal(p.delivery.destination,'intake@example.invalid');assert.ok(!JSON.stringify(p).includes('original private summary'));assert.ok(!JSON.stringify(p).includes('Never export'));await call('POST',c+'/preview',403,data,staff);
@@ -91,6 +176,7 @@ test('signed preferred published workflow route and reviewed external ticket que
   await call('POST',c+'/queue',409,{...data,previewDigest:p.previewDigest,confirmed:true});assert.equal(await count(),before);
   data={...data,sourceVersion:(await call('GET',c,200)).sourceVersion};p=await call('POST',c+'/preview',200,data);
   const input={...data,previewDigest:p.previewDigest,confirmed:true};const saved=await call('POST',c+'/queue',201,input);assert.equal(saved.outcome,'queued');assert.equal(await count(),before+1);assert.deepEqual(await call('POST',c+'/queue',200,input),saved);assert.deepEqual(await call('GET',c+'/receipt',200),saved);await call('GET',c+'/receipt',403,undefined,staff);await call('POST',c+'/queue',409,{...input,text:'Another request'});
+  assert.ok(!(await call('GET',queuePath,200)).items.some((r:any)=>r.callId===live));await call('GET',decisionPath,409);
   const pendingState=await call('GET',c+'/delivery-state',200);assert.equal(pendingState.transportStatus,'pending');assert.equal(pendingState.destination,'email');assert.equal(pendingState.remoteTicketConfirmed,false);assert.equal(pendingState.receiptId,saved.receiptId);
   assert.doesNotMatch(JSON.stringify(pendingState),/intake@example|Redacted|synthetic-only/);await call('GET',c+'/delivery-state',403,undefined,staff);
   const out=(await db.execute(sql`SELECT subject,body,status FROM shared_outbox_messages WHERE tenant_id=${tenant} AND id=${saved.deliveryId}`)).rows[0];assert.equal(out.status,'pending');assert.equal(out.body,p.delivery.body);assert.equal(out.subject,p.delivery.subject);
@@ -109,6 +195,45 @@ test('signed preferred published workflow route and reviewed external ticket que
 
   const failedState=await call('GET',wc+'/delivery-state',200);assert.equal(failedState.transportStatus,'dead_letter');assert.equal(failedState.transportAcceptedAt,null);assert.equal(failedState.remoteTicketConfirmed,false);
   const oldRouteState=await call('GET',c+'/delivery-state',200);assert.equal(oldRouteState.destination,'email');assert.equal(oldRouteState.transportStatus,'pending');assert.equal(oldRouteState.receiptId,saved.receiptId);
+  const externalWorkdayPath=route+'/external-delivery-workday';
+  await call('GET',externalWorkdayPath,403,undefined,staff);
+  assert.deepEqual((await call('GET',externalWorkdayPath,200,undefined,foreign,foreign.currentTenantId)).items,[]);
+  const externalWorkday=await call('GET',externalWorkdayPath,200);
+  assert.equal(externalWorkday.items[0].callId,webhookCall);assert.equal(externalWorkday.items[0].transportStatus,'dead_letter');
+  assert.equal(externalWorkday.items[0].independentReviewAvailable,true);assert.equal(externalWorkday.items[0].remoteTicketConfirmed,false);
+  assert.equal(externalWorkday.items.find((x:{callId:string})=>x.callId===live)?.transportStatus,'pending');
+  assert.equal(externalWorkday.items.find((x:{callId:string})=>x.callId===unchangedWebhookCall)?.transportStatus,'recorded');
+  assert.doesNotMatch(JSON.stringify(externalWorkday),/intake@example|Redacted|synthetic-only/);
+
+  // A manual confirmation is a distinct retained report, never a retry or an
+  // API-verified remote ticket. Synthetic recorded and pending deliveries
+  // cannot be marked as confirmed by this workflow.
+  assert.equal(pendingState.reviewDigest,null);assert.equal(recordedState.reviewDigest,null);
+  assert.equal(failedState.operatorReportedTicket,null);assert.match(failedState.reviewDigest,/^[a-f0-9]{64}$/);
+  const manualConfirmation={reviewDigest:failedState.reviewDigest,remoteReference:'TKT-SYNTH-42',confirmed:true};
+  await call('POST',stable+'/delivery-state/operator-confirmation',409,manualConfirmation);
+  await call('POST',c+'/delivery-state/operator-confirmation',409,manualConfirmation);
+  await call('POST',wc+'/delivery-state/operator-confirmation',403,manualConfirmation,staff);
+  await call('POST',wc+'/delivery-state/operator-confirmation',409,manualConfirmation,foreign,foreign.currentTenantId);
+  await call('POST',wc+'/delivery-state/operator-confirmation',400,{...manualConfirmation,remoteReference:'https://example.invalid/private'});
+  await call('POST',wc+'/delivery-state/operator-confirmation',400,{...manualConfirmation,confirmed:false});
+  await db.execute(sql`UPDATE shared_webhook_deliveries SET updated_at=updated_at+interval '1 second' WHERE tenant_id=${tenant} AND id=${wr.deliveryId}`);
+  await call('POST',wc+'/delivery-state/operator-confirmation',409,manualConfirmation);
+  const reviewCurrent=await call('GET',wc+'/delivery-state',200);
+  const confirmBody={...manualConfirmation,reviewDigest:reviewCurrent.reviewDigest};
+  const gotReport=await call('POST',wc+'/delivery-state/operator-confirmation',200,confirmBody);
+  assert.equal(gotReport.operatorReportedTicket.reference,manualConfirmation.remoteReference);assert.equal(gotReport.operatorReportedTicket.assurance,'operator-reported-only');
+  assert.equal(gotReport.remoteTicketConfirmed,false);assert.equal(gotReport.transportStatus,'dead_letter');assert.equal(gotReport.reviewDigest,null);
+  const externalAfterReview=await call('GET',externalWorkdayPath,200);
+  assert.equal(externalAfterReview.items.some((x:{callId:string})=>x.callId===webhookCall),false);
+  assert.equal(externalAfterReview.items.some((x:{callId:string})=>x.callId===live),true);
+
+  assert.deepEqual(await call('GET',wc+'/delivery-state',200),gotReport);
+  assert.deepEqual(await call('POST',wc+'/delivery-state/operator-confirmation',200,confirmBody),gotReport);
+  await call('POST',wc+'/delivery-state/operator-confirmation',409,{...confirmBody,remoteReference:'TKT-DIFFERENT'});
+  const deadAfterReport=(await db.execute(sql`SELECT status,attempt_count FROM shared_webhook_deliveries WHERE tenant_id=${tenant} AND id=${wr.deliveryId}`)).rows[0];
+  assert.equal(deadAfterReport.status,'dead_letter');assert.equal(deadAfterReport.attempt_count,failedState.attempts);assert.equal(await count(),before+1);
+  assert.equal(Number((await db.execute(sql`SELECT count(*)::int n FROM shared_webhook_deliveries WHERE tenant_id=${tenant}`)).rows[0].n),2);
   // Archive only unbound general records; the exact previous call's route and delivery receipt remain intact.
   await call('PATCH','/channels/'+channel,200,{activeFlowId:flowId});
   const lineEvidence=route+'/lines/'+channel+'/evidence';
@@ -121,9 +246,23 @@ test('signed preferred published workflow route and reviewed external ticket que
    VALUES (${tenant},${unchangedWebhookCall},${flowId},1,1,'fixture','action','recorded')`);
   const evidence=await call('GET',lineEvidence,200);
   assert.equal(evidence.lineId,channel);assert.equal(evidence.profileId,profile);assert.equal(evidence.flowId,flowId);assert.equal(evidence.flowVersion,1);
+  assert.equal(evidence.callerConfirmationState,'not-configured');
   assert.equal(evidence.ticketDestination,'webhook');assert.equal(evidence.ticketDestinationState,'configuration-incomplete');
   assert.equal(evidence.lastInbound.callId,unchangedWebhookCall);assert.equal(evidence.lastInbound.profileMatch,'matches-id');
   assert.equal(evidence.lastInbound.workflowTrace,'matches-revision');assert.equal(evidence.lastInbound.realtimeStatus,'failed');assert.equal(evidence.lastInbound.providerOutcome,'completed');
+  assert.deepEqual(evidence.recentInbound[0],evidence.lastInbound);
+  assert.equal(evidence.recentInbound.length,3);assert.ok(evidence.recentInbound.every((r:{callId:string})=>[live,webhookCall,unchangedWebhookCall].includes(String(r.callId))));
+  assert.ok(!evidence.recentInbound.some((r:{callId:string})=>r.callId===sim));
+  const olderExactInbound=await call('GET',lineEvidence+'?callId='+live,200);
+  assert.equal(olderExactInbound.reviewedCallId,live);assert.equal(olderExactInbound.lastInbound.callId,live);
+  assert.equal(olderExactInbound.recentInbound.length,1);
+  assert.equal(olderExactInbound.lineVersion,evidence.lineVersion);
+  await call('GET',lineEvidence+'?callId='+sim,404);
+  await call('GET',lineEvidence+'?callId='+encodeURIComponent('not-a-call-id'),404);
+  await call('GET',lineEvidence+'?callId='+live,403,undefined,staff);
+  await call('GET',lineEvidence+'?callId='+live,404,undefined,foreign,foreign.currentTenantId);
+
+
   assert.doesNotMatch(JSON.stringify(evidence),/original private summary|Never export original transcript|example\.invalid|CA44444444|15550001234/);
   const policy=route+'/lines/'+channel+'/answering-policy';
   await call('GET',policy,403,undefined,staff);await call('GET',policy,404,undefined,foreign,foreign.currentTenantId);
@@ -143,6 +282,9 @@ test('signed preferred published workflow route and reviewed external ticket que
   const answer=await call('PATCH',policy,200,{...nextPolicy,digest:eligible.digest});
   assert.equal(answer.lineVersion,eligible.lineVersion+1);assert.equal(answer.liveBehavior,'ai_screen_then_transfer');assert.equal(answer.afterHoursBehavior,'ai_intake');
   assert.equal(answer.profileVersion,eligible.profileVersion);assert.equal(answer.recordingEnabled,eligible.recordingEnabled);
+  assert.notEqual(answer.voicemailSetupState,'ready');
+  await call('PATCH',policy,409,{...nextPolicy,digest:answer.digest,afterHoursBehavior:'voicemail'});
+  const unchangedAnswer=await call('GET',policy,200);assert.equal(unchangedAnswer.afterHoursBehavior,'ai_intake');assert.equal(unchangedAnswer.lineVersion,answer.lineVersion);
   const row=(await db.execute(sql`SELECT live_behavior,after_hours_behavior,recording_enabled,require_recording_consent FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${channel}`)).rows[0];
   assert.deepEqual(row,{live_behavior:'ai_screen_then_transfer',after_hours_behavior:'ai_intake',recording_enabled:eligible.recordingEnabled,require_recording_consent:eligible.recordingConsentRequired});
   await call('PATCH',policy,409,{...nextPolicy,digest:eligible.digest});await call('PATCH',policy,400,{...nextPolicy,digest:answer.digest,afterHoursBehavior:'forward'});
@@ -176,13 +318,82 @@ test('signed preferred published workflow route and reviewed external ticket que
   await call('PATCH',availability,409,availabilityEdit);
   const scheduledTarget=(await db.execute(sql`SELECT business_hours,verified_at,status FROM callcommand_transfer_targets WHERE tenant_id=${tenant} AND id=${target}`)).rows[0];assert.deepEqual(scheduledTarget.business_hours,availabilityEdit.schedule);assert.equal(scheduledTarget.status,'active');assert.ok(scheduledTarget.verified_at);
   const {isWithinBusinessHours}=await import('../src/lib/callcommand-phase35.js');assert.equal(isWithinBusinessHours(scheduledTarget.business_hours,new Date(),'UTC'),false);
+  const closedTargetPolicy=await call('GET',policy,200);
+  assert.ok(Number.isFinite(Date.parse(closedTargetPolicy.checkedAt)));
+  assert.equal(closedTargetPolicy.verifiedTargets.find((r:any)=>r.id===target).scheduleOpen,false);
+  assert.doesNotMatch(JSON.stringify(closedTargetPolicy),/15550007789/);
+
   const retirement=route+'/transfer-targets/'+target+'/retirement';
   await call('GET',retirement,403,undefined,staff);await call('GET',retirement,404,undefined,foreign,foreign.currentTenantId);
+  await db.execute(sql`UPDATE callcommand_channels SET forward_phone_e164='+15550007789' WHERE tenant_id=${tenant} AND id=${channel}`);
+  const dormant=await call('GET',policy,200);assert.equal(dormant.directForward.configured,true);assert.equal(dormant.directForward.canClear,true);assert.equal(dormant.directForward.targetLabel,'Synthetic verified help');assert.doesNotMatch(JSON.stringify(dormant),/15550007789/);
+  const directReferences=await call('GET',retirement,200);assert.deepEqual(directReferences.directForwardReferences.map((r:any)=>[r.id,r.used]),[[channel,false]]);
+  const clearPath=route+'/lines/'+channel+'/unused-forward-destination',clearBody={digest:dormant.digest,confirmed:true};
+  await call('PATCH',clearPath,403,clearBody,staff);await call('PATCH',clearPath,409,clearBody,foreign,foreign.currentTenantId);
+  await db.execute(sql`UPDATE callcommand_calls SET status='in_progress' WHERE tenant_id=${tenant} AND id=${live}`);
+  await call('PATCH',clearPath,409,clearBody);
+  await db.execute(sql`UPDATE callcommand_calls SET status='completed' WHERE tenant_id=${tenant} AND id=${live}`);
+  await db.execute(sql`UPDATE callcommand_channels SET after_hours_behavior='forward' WHERE tenant_id=${tenant} AND id=${channel}`);
+  const used=await call('GET',policy,200);assert.equal(used.directForward.canClear,false);await call('PATCH',clearPath,409,{digest:used.digest,confirmed:true});
+  await db.execute(sql`UPDATE callcommand_channels SET after_hours_behavior='ai_intake' WHERE tenant_id=${tenant} AND id=${channel}`);
+  const reviewedDormant=await call('GET',policy,200);
+  const cleared=await call('PATCH',clearPath,200,{digest:reviewedDormant.digest,confirmed:true});assert.equal(cleared.directForward.configured,false);assert.equal(cleared.lineVersion,reviewedDormant.lineVersion+1);assert.equal(cleared.liveBehavior,reviewedDormant.liveBehavior);assert.equal(cleared.afterHoursBehavior,reviewedDormant.afterHoursBehavior);
+  assert.equal((await db.execute(sql`SELECT forward_phone_e164 FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${channel}`)).rows[0].forward_phone_e164,null);
+  await call('PATCH',clearPath,409,{digest:reviewedDormant.digest,confirmed:true});
+  assert.deepEqual((await call('GET',retirement,200)).directForwardReferences,[]);
+  // Reviewed direct forwarding uses only a unique currently verified external
+  // destination id. No caller/provider actions; recording policy is unchanged.
+  await db.execute(sql`UPDATE callcommand_channels SET recording_enabled=false WHERE tenant_id=${tenant} AND id=${channel}`);
+  const directReview=await call('GET',policy,200);
+  assert.equal(directReview.directForwardSetupAvailable,true);assert.equal(directReview.verifiedTargets.find((r:any)=>r.id===target).directEligible,true);
+  const directBody={digest:directReview.digest,liveBehavior:'forward_only',afterHoursBehavior:'forward',directTargetId:target,confirmed:true};
+  await call('PATCH',policy,403,directBody,staff);
+  await call('PATCH',policy,409,{...directBody,directTargetId:randomUUID()});
+  await call('PATCH',policy,400,{...directBody,directTargetId:'+15550007789'});
+  await db.execute(sql`UPDATE callcommand_calls SET status='in_progress' WHERE tenant_id=${tenant} AND id=${live}`);
+  await call('PATCH',policy,409,directBody);
+  await db.execute(sql`UPDATE callcommand_calls SET status='completed' WHERE tenant_id=${tenant} AND id=${live}`);
+  const directSaved=await call('PATCH',policy,200,directBody);
+  assert.equal(directSaved.directForward.targetId,target);assert.equal(directSaved.lineVersion,directReview.lineVersion+1);
+  assert.equal(directSaved.liveBehavior,'forward_only');assert.equal(directSaved.afterHoursBehavior,'forward');assert.equal(directSaved.recordingEnabled,false);assert.doesNotMatch(JSON.stringify(directSaved),/15550007789/);
+  await call('PATCH',policy,409,directBody);
+  const restoredModes=await call('PATCH',policy,200,{digest:directSaved.digest,liveBehavior:cleared.liveBehavior,afterHoursBehavior:cleared.afterHoursBehavior,confirmed:true});
+  assert.equal(restoredModes.directForward.canClear,true);
+  await call('PATCH',clearPath,200,{digest:restoredModes.digest,confirmed:true});
+  await db.execute(sql`UPDATE callcommand_channels SET recording_enabled=${eligible.recordingEnabled} WHERE tenant_id=${tenant} AND id=${channel}`);
+  assert.deepEqual((await call('GET',retirement,200)).directForwardReferences,[]);
+
   const blockedTarget=await call('GET',retirement,200);assert.equal(blockedTarget.eligible,false);assert.ok(blockedTarget.reasons.some((r:string)=>r.includes('last verified')));
   assert.doesNotMatch(JSON.stringify(blockedTarget),/15550007789/);
   await call('POST',retirement,409,{digest:blockedTarget.digest,confirmed:true});
   const altTarget=String((await db.execute(sql`INSERT INTO callcommand_transfer_targets(tenant_id,created_by_user_id,label,kind,phone_e164,verified_at,status)
     VALUES (${tenant},${owner.id},'Second verified help','external','+15550007788',NOW(),'active') RETURNING id`)).rows[0].id);
+  // Organization busy fallback is independently reviewable without activating
+  // Realtime or modifying lane settings, and may use only an exact verified
+  // external destination that does not loop back into our own numbers.
+  await db.execute(sql`INSERT INTO callcommand_tenant_runtime_settings(tenant_id,overflow_policy,default_lease_seconds,maximum_lease_seconds,realtime_enabled)
+    VALUES (${tenant},'refuse',120,600,false) ON CONFLICT(tenant_id) DO UPDATE SET overflow_policy='refuse',overflow_forward_target_id=NULL,default_lease_seconds=120,maximum_lease_seconds=600,realtime_enabled=false`);
+  const busyPath=route+'/busy-policy';
+  const loopTarget=String((await db.execute(sql`INSERT INTO callcommand_transfer_targets(tenant_id,created_by_user_id,label,kind,phone_e164,verified_at,status)
+    VALUES (${tenant},${owner.id},'Synthetic loop target','external','+15550007731',NOW(),'active') RETURNING id`)).rows[0].id);
+  await call('GET',busyPath,403,undefined,staff);
+  const beforeBusy=await call('GET',busyPath,200);assert.equal(beforeBusy.policy,'refuse');assert.equal(beforeBusy.eligible,true);
+  assert.deepEqual(beforeBusy.affectedLines.map((r:any)=>r.id),[channel]);
+  assert.ok(beforeBusy.verifiedTargets.some((r:any)=>r.id===altTarget));assert.ok(!beforeBusy.verifiedTargets.some((r:any)=>r.id===loopTarget));
+  assert.doesNotMatch(JSON.stringify(beforeBusy),/15550007731|15550007788/);
+  const busyChange={digest:beforeBusy.digest,policy:'forward',targetId:altTarget,confirmed:true};
+  await call('PATCH',busyPath,403,busyChange,staff);await call('PATCH',busyPath,409,busyChange,foreign,foreign.currentTenantId);
+  await call('PATCH',busyPath,400,{...busyChange,policy:'voicemail'});await call('PATCH',busyPath,409,{...busyChange,targetId:loopTarget});
+  await db.execute(sql`UPDATE callcommand_calls SET status='in_progress' WHERE tenant_id=${tenant} AND id=${live}`);
+  await call('PATCH',busyPath,409,busyChange);await db.execute(sql`UPDATE callcommand_calls SET status='completed' WHERE tenant_id=${tenant} AND id=${live}`);
+  const changedBusy=await call('PATCH',busyPath,200,busyChange);assert.equal(changedBusy.policy,'forward');assert.equal(changedBusy.targetId,altTarget);
+  assert.equal(changedBusy.runtimeVersion,beforeBusy.runtimeVersion+1);await call('PATCH',busyPath,409,busyChange);
+  const blockedBusyTarget=await call('GET',route+'/transfer-targets/'+altTarget+'/retirement',200);assert.equal(blockedBusyTarget.eligible,false);assert.ok(blockedBusyTarget.reasons.some((r:string)=>r.includes('saved routing')));
+  const refusedBusy=await call('PATCH',busyPath,200,{digest:changedBusy.digest,policy:'refuse',targetId:null,confirmed:true});
+  assert.equal(refusedBusy.policy,'refuse');assert.equal(refusedBusy.targetId,null);
+  const runtime=(await db.execute(sql`SELECT default_lease_seconds,maximum_lease_seconds,realtime_enabled FROM callcommand_tenant_runtime_settings WHERE tenant_id=${tenant}`)).rows[0];
+  assert.deepEqual(runtime,{default_lease_seconds:120,maximum_lease_seconds:600,realtime_enabled:false});
+  await db.execute(sql`DELETE FROM callcommand_transfer_targets WHERE tenant_id=${tenant} AND id=${loopTarget}`);
   const reviewTarget=await call('GET',retirement,200);assert.equal(reviewTarget.eligible,true);
   await db.execute(sql`UPDATE callcommand_calls SET status='in_progress' WHERE tenant_id=${tenant} AND id=${live}`);
   await call('POST',retirement,409,{digest:reviewTarget.digest,confirmed:true});
@@ -237,7 +448,37 @@ test('signed preferred published workflow route and reviewed external ticket que
   await call('POST',failure+'/take-over',409,takeover);
   assert.equal((await call('GET',failure,200,undefined,staff)).task.assignedToMe,false);
   await call('POST',failure+'/progress',404,complete,staff);
-  const reviewedTask=await call('POST',failure+'/progress',200,{...complete,expectedUpdatedAt:taken.task.updatedAt});
+  const investigationAssignment=failure+'/investigation/'+taskResult.task.id+'/assignment';
+  await call('GET',investigationAssignment,403,undefined,staff);
+  await call('GET',investigationAssignment,404,undefined,foreign,foreign.currentTenantId);
+  const dispatchReview=await call('GET',investigationAssignment,200);
+  assert.equal(dispatchReview.currentAssigneeId,owner.id);
+  assert.equal(dispatchReview.status,'in_progress');
+  assert.ok(dispatchReview.candidates.some((m:{id:string})=>m.id===staff.id));
+  const delegate={reviewDigest:dispatchReview.reviewDigest,assigneeId:staff.id,reason:'responsibility-changed',confirmed:true};
+  await call('POST',investigationAssignment,409,{...delegate,assigneeId:foreign.id});
+  const delegated=await call('POST',investigationAssignment,200,delegate);
+  assert.equal(delegated.taskId,taskResult.task.id);assert.equal(delegated.status,'in_progress');assert.equal(delegated.assignedUserId,staff.id);
+  await call('POST',investigationAssignment,409,delegate);
+  assert.equal((await call('GET',failure,200,undefined,staff)).task.assignedToMe,true);
+  const returnReview=await call('GET',investigationAssignment,200);
+  assert.equal(returnReview.currentAssigneeId,staff.id);
+  const returned=await call('POST',investigationAssignment,200,{...delegate,reviewDigest:returnReview.reviewDigest,assigneeId:owner.id});
+  assert.equal(returned.status,'in_progress');assert.equal(returned.assignedUserId,owner.id);
+  const investigationSchedule=failure+'/investigation/'+taskResult.task.id+'/schedule';
+  const investigationDueAt=new Date(Date.now()+3600000).toISOString();
+  const scheduleInvestigation={expectedUpdatedAt:returned.updatedAt,priority:'urgent',dueAt:investigationDueAt,confirmed:true};
+  await call('PATCH',investigationSchedule,404,scheduleInvestigation,staff);
+  await call('PATCH',investigationSchedule,404,scheduleInvestigation,foreign,foreign.currentTenantId);
+  await call('PATCH',investigationSchedule,400,{...scheduleInvestigation,dueAt:'2000-01-01T00:00:00.000Z'});
+  const scheduledInvestigation=await call('PATCH',investigationSchedule,200,scheduleInvestigation);
+  assert.equal(scheduledInvestigation.priority,'urgent');assert.equal(scheduledInvestigation.dueAt,investigationDueAt);
+  await call('PATCH',investigationSchedule,409,scheduleInvestigation);
+  const investigationDay=await call('GET','/failure-followup/workday',200);
+  assert.equal(investigationDay.work[0].priority,'urgent');assert.equal(investigationDay.work[0].dueAt,investigationDueAt);
+  assert.equal(investigationDay.work[0].status,'in_progress');assert.equal(investigationDay.work[0].assignedToMe,true);
+  const reviewedTask=await call('POST',failure+'/progress',200,{...complete,expectedUpdatedAt:scheduledInvestigation.updatedAt});
+  await call('PATCH',investigationSchedule,409,{...scheduleInvestigation,expectedUpdatedAt:reviewedTask.task.updatedAt,priority:'low'});
 
   assert.equal(reviewedTask.task.status,'completed');assert.equal(reviewedTask.task.outcome,'provider-review-needed');
   assert.deepEqual((await call('GET','/failure-followup/workday',200)).work,[]);
@@ -245,6 +486,25 @@ test('signed preferred published workflow route and reviewed external ticket que
   await call('POST',failure+'/progress',409,complete);
   await call('POST',failure+'/take-over',409,{...takeover,expectedUpdatedAt:reviewedTask.task.updatedAt});
   await call('PATCH','/tasks/'+taskResult.task.id,409,{status:'open'},owner);
+  await call('GET',investigationAssignment,409);
+  assert.equal(reviewedTask.task.canReopen,true);
+  const reopenInvestigation={taskId:taskResult.task.id,expectedUpdatedAt:reviewedTask.task.updatedAt,expectedSourceVersion:reviewedTask.sourceVersion,priorOutcome:'provider-review-needed',reason:'provider-response-received',confirmed:true};
+  await call('POST',failure+'/reopen',404,reopenInvestigation,staff);
+  await call('POST',failure+'/reopen',404,reopenInvestigation,foreign,foreign.currentTenantId);
+  await call('POST',failure+'/reopen',409,{...reopenInvestigation,expectedUpdatedAt:'2000-01-01T00:00:00.000Z'});
+  const resumedInvestigation=await call('POST',failure+'/reopen',200,reopenInvestigation);
+  assert.equal(resumedInvestigation.task.id,reviewedTask.task.id);assert.equal(resumedInvestigation.task.status,'in_progress');
+  assert.equal(resumedInvestigation.task.priority,'urgent');assert.equal(resumedInvestigation.task.dueAt,investigationDueAt);
+  assert.equal(resumedInvestigation.task.outcome,null);assert.equal(resumedInvestigation.task.canReopen,false);
+  assert.equal(resumedInvestigation.task.previousReviews.length,1);
+  assert.equal(resumedInvestigation.task.previousReviews[0].priorOutcome,'provider-review-needed');
+  assert.equal(resumedInvestigation.task.previousReviews[0].priorTaskVersion,reviewedTask.task.updatedAt);
+  await call('POST',failure+'/reopen',409,reopenInvestigation);
+  assert.equal((await call('GET','/failure-followup/workday',200)).work[0].taskId,taskResult.task.id);
+  const finalInvestigation=await call('POST',failure+'/progress',200,{...complete,expectedUpdatedAt:resumedInvestigation.task.updatedAt,outcome:'configuration-reviewed'});
+  assert.equal(finalInvestigation.task.status,'completed');assert.equal(finalInvestigation.task.canReopen,false);
+  assert.deepEqual(finalInvestigation.task.previousReviews,resumedInvestigation.task.previousReviews);
+  await call('POST',failure+'/reopen',409,{...reopenInvestigation,expectedUpdatedAt:finalInvestigation.task.updatedAt});
 
   assert.equal(await count(),before+1);
 
@@ -256,6 +516,17 @@ test('signed preferred published workflow route and reviewed external ticket que
   const replacement=(await call('POST','/profiles',201,{name:'Synthetic replacement',mode:'receptionist',productMode:'general',greeting:'Replacement greeting'})).profile.id;
   const another=(await call('POST','/flows',201,{name:'Replacement workflow',productMode:'general',graph:{start:'follow',nodes:[{key:'follow',type:'action',config:{actionType:'task',title:'Follow up'}}]}})).flow.id;
   await call('POST','/flows/'+another+'/publish',200,{});
+  const alternatePath=route+'/published-workflows/'+another+'/copy-draft';
+  const alternateReview=await call('GET',alternatePath,200);assert.equal(alternateReview.eligible,true);assert.equal(alternateReview.taskTitle,'Follow up');
+  await call('GET',alternatePath,403,undefined,staff);await call('GET',alternatePath,404,undefined,foreign,foreign.currentTenantId);
+  const alternateCommand={name:'Alternate reviewed workflow',digest:alternateReview.digest,requestId:randomUUID(),confirmed:true};
+  await call('POST',alternatePath,409,{...alternateCommand,digest:'0'.repeat(64)});
+  const alternate=await call('POST',alternatePath,200,alternateCommand);
+  assert.equal(alternate.flow.status,'draft');assert.notEqual(alternate.flow.id,another);
+  assert.deepEqual(await call('POST',alternatePath,200,alternateCommand),alternate);
+  assert.equal((await db.execute(sql`SELECT status FROM callcommand_flows WHERE tenant_id=${tenant} AND id=${another}`)).rows[0].status,'active');
+  assert.equal((await db.execute(sql`SELECT count(*)::int n FROM callcommand_channels WHERE tenant_id=${tenant} AND active_flow_id=${alternate.flow.id}`)).rows[0].n,0);
+  assert.equal((await db.execute(sql`SELECT count(*)::int n FROM module_workflow_items WHERE tenant_id=${tenant} AND data->>'flowId'=${alternate.flow.id}`)).rows[0].n,0);
   const cleanupProfile=(await call('POST','/profiles',201,{name:'Unused cleanup receptionist',productMode:'general',mode:'receptionist',greeting:'Synthetic'})).profile.id;
   const cleanupFlow=(await call('POST','/flows',201,{name:'Unused cleanup workflow',productMode:'general',graph:{start:'follow',nodes:[{key:'follow',type:'action',config:{actionType:'task',title:'Follow up'}}]}})).flow.id;
   await call('GET','/route-cleanup',403,undefined,staff);
@@ -269,6 +540,52 @@ test('signed preferred published workflow route and reviewed external ticket que
   const archivedGroup=await call('POST','/route-cleanup',200,cleanupRequest);assert.deepEqual(archivedGroup.archived,[{id:cleanupProfile,kind:'profile',archived:true},{id:cleanupFlow,kind:'flow',archived:true}]);
   await call('POST','/route-cleanup',409,cleanupRequest);
   const afterCleanup=await call('GET','/route-cleanup',200);assert.equal(afterCleanup.configurations.find((r:any)=>r.id===cleanupProfile).status,'archived');assert.equal(afterCleanup.configurations.find((r:any)=>r.id===cleanupFlow).status,'archived');assert.equal(afterCleanup.configurations.find((r:any)=>r.id===profile).available,false);
+  const recoverPath=route+'/archived-workflows/'+cleanupFlow+'/copy-draft';
+  await call('GET',recoverPath,403,undefined,staff);await call('GET',recoverPath,404,undefined,foreign,foreign.currentTenantId);
+  await call('GET',route+'/archived-workflows/'+another+'/copy-draft',404);
+  const recoveredReview=await call('GET',recoverPath,200);assert.equal(recoveredReview.eligible,true);assert.equal(recoveredReview.taskTitle,'Follow up');
+  const restore={name:'Recovered follow-up draft',digest:recoveredReview.digest,requestId:randomUUID(),confirmed:true};
+  await call('POST',recoverPath,409,{...restore,digest:'0'.repeat(64)});
+  await call('POST',recoverPath,403,restore,staff);
+  const recovered=await call('POST',recoverPath,200,restore);assert.equal(recovered.flow.status,'draft');assert.equal(recovered.flow.version,1);assert.notEqual(recovered.flow.id,cleanupFlow);
+  assert.deepEqual(await call('POST',recoverPath,200,restore),recovered);
+  await call('POST',recoverPath,409,{...restore,name:'Changed recovered draft'});
+  const retained=await call('GET','/route-cleanup',200);
+  assert.equal(retained.configurations.find((r:any)=>r.id===cleanupFlow).status,'archived');assert.equal(retained.configurations.find((r:any)=>r.id===recovered.flow.id).status,'draft');
+  await call('GET',route+'/flows/'+recovered.flow.id+'/1',404);
+  assert.equal((await db.execute(sql`SELECT count(*)::int n FROM callcommand_channels WHERE tenant_id=${tenant} AND active_flow_id=${recovered.flow.id}`)).rows[0].n,0);
+  assert.equal((await db.execute(sql`SELECT count(*)::int n FROM module_workflow_items WHERE tenant_id=${tenant} AND module_slug='callcommand-ticket-routing-private' AND item_type='ticket_route_v1' AND data->>'flowId'=${recovered.flow.id}`)).rows[0].n,0);
+  const reviewedDraftPath=route+'/draft-workflows/'+recovered.flow.id+'/publish';
+  await call('GET',reviewedDraftPath,403,undefined,staff);
+  await call('GET',reviewedDraftPath,404,undefined,foreign,foreign.currentTenantId);
+  const reviewedBasicDraft=await call('GET',reviewedDraftPath,200);
+  assert.equal(reviewedBasicDraft.eligible,true);assert.equal(reviewedBasicDraft.taskTitle,'Follow up');assert.equal(reviewedBasicDraft.version,1);
+  const publishRecovered={reviewDigest:reviewedBasicDraft.reviewDigest,confirmed:true};
+  await call('POST',reviewedDraftPath,403,publishRecovered,staff);
+  await call('POST',reviewedDraftPath,409,{...publishRecovered,reviewDigest:'0'.repeat(64)});
+  const editRecoveredPath=route+'/draft-workflows/'+recovered.flow.id+'/basic-details';
+  const editRecovered={...publishRecovered,name:'Reviewed recovered workflow',taskTitle:'Review inbound service request'};
+  await call('PATCH',editRecoveredPath,403,editRecovered,staff);
+  await call('PATCH',editRecoveredPath,409,editRecovered,foreign,foreign.currentTenantId);
+  await call('PATCH',editRecoveredPath,400,{...editRecovered,taskTitle:''});
+  await call('PATCH',editRecoveredPath,409,{...editRecovered,reviewDigest:'0'.repeat(64)});
+  const revisedRecovered=await call('PATCH',editRecoveredPath,200,editRecovered);
+  assert.deepEqual(revisedRecovered,{flowId:recovered.flow.id,name:editRecovered.name,taskTitle:editRecovered.taskTitle,version:2,status:'draft',assigned:false});
+  await call('PATCH',editRecoveredPath,409,editRecovered);
+  await call('POST',reviewedDraftPath,409,publishRecovered);
+  const graphVersions=(await db.execute(sql`SELECT version,graph_json->'nodes'->0->'config'->>'title' AS title FROM callcommand_flow_versions
+    WHERE tenant_id=${tenant} AND flow_id=${recovered.flow.id} ORDER BY version`)).rows;
+  assert.deepEqual(graphVersions,[{version:1,title:'Follow up'},{version:2,title:editRecovered.taskTitle}]);
+  const revisedReview=await call('GET',reviewedDraftPath,200);
+  assert.equal(revisedReview.taskTitle,editRecovered.taskTitle);assert.equal(revisedReview.version,2);
+  const publishRevised={reviewDigest:revisedReview.reviewDigest,confirmed:true};
+  const publishedRecovered=await call('POST',reviewedDraftPath,200,publishRevised);
+  assert.deepEqual(publishedRecovered,{flowId:recovered.flow.id,name:editRecovered.name,version:2,activeVersion:2,status:'active',assigned:false});
+  await call('POST',reviewedDraftPath,409,publishRevised);
+  assert.equal((await db.execute(sql`SELECT status FROM callcommand_flows WHERE tenant_id=${tenant} AND id=${cleanupFlow}`)).rows[0].status,'archived');
+  assert.equal((await db.execute(sql`SELECT count(*)::int n FROM callcommand_channels WHERE tenant_id=${tenant} AND active_flow_id=${recovered.flow.id}`)).rows[0].n,0);
+  assert.equal((await call('GET',route+'/flows/'+recovered.flow.id+'/2',200)).configuration.destination,'none');
+
   const lastLine=(await call('GET','/workspace',200)).channels.find((x:any)=>x.id===channel);
   await call('PATCH','/channels/'+channel,409,{profileId:replacement,activeFlowId:another,expectedVersion:lastLine.version-1});
   await db.execute(sql`UPDATE callcommand_calls SET status='in_progress' WHERE tenant_id=${tenant} AND id=${live}`);
@@ -289,13 +606,20 @@ test('signed preferred published workflow route and reviewed external ticket que
   assert.equal(reassignedEvidence.profileId,replacement);assert.equal(reassignedEvidence.flowId,another);
   assert.equal(reassignedEvidence.lastInbound.profileMatch,'different-id');assert.equal(reassignedEvidence.lastInbound.workflowTrace,'different-revision');
   const emptyLine=(await call('POST','/channels',201,{name:'Empty synthetic line',phone:'+15550007732',profileId:replacement,timezone:'UTC',productMode:'general',recordingEnabled:false,businessHours:{always:true}})).channel.id;
-  assert.equal((await call('GET',route+'/lines/'+emptyLine+'/evidence',200)).lastInbound,null);
+  const emptyEvidence=await call('GET',route+'/lines/'+emptyLine+'/evidence',200);assert.equal(emptyEvidence.lastInbound,null);assert.deepEqual(emptyEvidence.recentInbound,[]);
   assert.equal((await db.execute(sql`SELECT count(*)::int n FROM callcommand_flow_versions WHERE tenant_id=${tenant} AND flow_id=${flowId}`)).rows[0].n,1);
   const oldRoute=route+'/flows/'+another+'/1',newRoute=route+'/flows/'+another+'/2';
   await call('PUT',oldRoute,200,config(0,'techdeck'));
   await call('GET',newRoute+'/prior-destination',404);
-  await db.execute(sql`INSERT INTO callcommand_flow_versions(tenant_id,flow_id,version,graph_json) VALUES (${tenant},${another},2,'{}'::jsonb)`);
-  await db.execute(sql`UPDATE callcommand_flows SET active_version=2 WHERE tenant_id=${tenant} AND id=${another}`);
+  const revisionDraft=await call('PUT','/flows/'+another,200,{graph:{start:'follow',nodes:[{key:'follow',type:'action',config:{actionType:'task',title:'Reviewed new revision'}}]}});
+  assert.equal(revisionDraft.flow.version,2);assert.equal(revisionDraft.flow.activeVersion,1);
+  await db.execute(sql`UPDATE callcommand_calls SET status='in_progress' WHERE tenant_id=${tenant} AND id=${live}`);
+  assert.equal((await call('POST','/flows/'+another+'/publish',409,{})).code,'CALLCOMMAND_ROUTE_OPEN_CALL');
+  assert.equal((await db.execute(sql`SELECT active_version FROM callcommand_flows WHERE tenant_id=${tenant} AND id=${another}`)).rows[0].active_version,1);
+  await db.execute(sql`UPDATE callcommand_calls SET status='completed' WHERE tenant_id=${tenant} AND id=${live}`);
+  await call('POST','/flows/'+another+'/publish',403,{},staff);
+  await call('POST','/flows/'+another+'/publish',404,{},foreign,foreign.currentTenantId);
+  assert.equal((await call('POST','/flows/'+another+'/publish',200,{})).flow.activeVersion,2);
   await call('GET',newRoute+'/prior-destination',403,undefined,staff);await call('GET',newRoute+'/prior-destination',404,undefined,foreign,foreign.currentTenantId);
   const earlier=await call('GET',newRoute+'/prior-destination',200);
   assert.equal(earlier.prior.flowVersion,1);assert.equal(earlier.prior.configuration.destination,'techdeck');assert.equal(earlier.prior.configuration.revision,0);
@@ -310,6 +634,7 @@ test('signed preferred published workflow route and reviewed external ticket que
   const starterReview=await call('GET',starter,200);assert.equal(starterReview.profile.id,replacement);assert.equal(starterReview.workflow,null);
   const starterRequest={digest:starterReview.digest,requestId:randomUUID(),businessName:'',greeting:'',confirmed:true};
   await call('POST',starter,409,{...starterRequest,businessName:'Do not overwrite'});
+  await call('POST',starter,409,{...starterRequest,fallbackBehavior:'end_call'});
   const starterSaved=await call('POST',starter,200,starterRequest);assert.deepEqual(starterSaved.profile,starterReview.profile);assert.equal(starterSaved.workflow.version,1);
   assert.equal(starterSaved.lineVersion,starterReview.lineVersion+1);assert.equal(starterSaved.lifecycleState,starterReview.lifecycleState);
   assert.deepEqual(await call('POST',starter,200,starterRequest),starterSaved);
@@ -317,13 +642,16 @@ test('signed preferred published workflow route and reviewed external ticket que
   const firstRun=(await call('POST','/channels',201,{name:'First setup fixture',phone:'+15550007733',timezone:'UTC',productMode:'general',recordingEnabled:false,businessHours:{always:true}})).channel;
   const firstPath=route+'/lines/'+firstRun.id+'/starter',firstReview=await call('GET',firstPath,200);
   assert.equal(firstReview.profile,null);assert.equal(firstReview.workflow,null);
-  const firstRequest={digest:firstReview.digest,requestId:randomUUID(),businessName:'Synthetic first company',greeting:'Welcome to our company',confirmed:true};
+  const firstRequest={digest:firstReview.digest,requestId:randomUUID(),businessName:'Synthetic first company',greeting:'Welcome to our company',fallbackBehavior:'callback',confirmed:true};
+  await call('POST',firstPath,400,{...firstRequest,fallbackBehavior:'voicemail'});
   const createdFirst=await call('POST',firstPath,200,firstRequest);
+  assert.equal(createdFirst.profileFallback,'callback');
   assert.ok(createdFirst.profile.id&&createdFirst.workflow.id);assert.equal(createdFirst.workflow.version,1);
   assert.equal(createdFirst.lineVersion,firstReview.lineVersion+1);assert.equal(createdFirst.status,firstReview.status);assert.equal(createdFirst.lifecycleState,firstReview.lifecycleState);assert.equal(createdFirst.recordingEnabled,false);
   assert.deepEqual(await call('POST',firstPath,200,firstRequest),createdFirst);
+  await call('POST',firstPath,409,{...firstRequest,fallbackBehavior:'end_call'});
   const actualProfile=(await db.execute(sql`SELECT business_name,greeting,is_default,fallback_behavior FROM callcommand_profiles WHERE tenant_id=${tenant} AND id=${createdFirst.profile.id}`)).rows[0];
-  assert.deepEqual(actualProfile,{business_name:firstRequest.businessName,greeting:firstRequest.greeting,is_default:false,fallback_behavior:'voicemail'});
+  assert.deepEqual(actualProfile,{business_name:firstRequest.businessName,greeting:firstRequest.greeting,is_default:false,fallback_behavior:'callback'});
   assert.equal((await call('GET',route+'/flows/'+createdFirst.workflow.id+'/1',200)).configuration.destination,'none');
   const actualFlow=(await db.execute(sql`SELECT graph_json FROM callcommand_flow_versions WHERE tenant_id=${tenant} AND flow_id=${createdFirst.workflow.id} AND version=1`)).rows[0];
   assert.equal((actualFlow.graph_json as any).nodes[0].config.actionType,'task');
@@ -357,12 +685,28 @@ test('signed preferred published workflow route and reviewed external ticket que
   // Create the exact shared saved assignment if channel creation takes only profile.
   await db.execute(sql`UPDATE callcommand_channels SET active_flow_id=${dedicated.workflow.id} WHERE tenant_id=${tenant} AND id=${separateFlowLine.id}`);
   const nativeFlowRoute=route+'/flows/'+dedicated.workflow.id+'/1';
-  await call('PUT',nativeFlowRoute,200,config(0,'email','original@example.invalid'));
+  const reviewedRoute=await call('GET',nativeFlowRoute,200);
+  assert.equal(reviewedRoute.lineReview.affectedLines.length,2);
+  const reviewedPreference={...config(0,'email','original@example.invalid'),selectedLineId:emptyLine,lineReviewDigest:reviewedRoute.lineReview.reviewDigest};
+  await call('PUT',nativeFlowRoute,403,reviewedPreference,staff);
+  await call('PUT',nativeFlowRoute,409,{...reviewedPreference,selectedLineId:channel});
+  await db.execute(sql`UPDATE callcommand_channels SET version=version+1 WHERE tenant_id=${tenant} AND id=${separateFlowLine.id}`);
+  await call('PUT',nativeFlowRoute,409,reviewedPreference);
+  const currentReview=await call('GET',nativeFlowRoute,200);
+  assert.equal(currentReview.configuration.revision,0);assert.notEqual(currentReview.lineReview.reviewDigest,reviewedPreference.lineReviewDigest);
+  const reviewedSaved=await call('PUT',nativeFlowRoute,200,{...reviewedPreference,lineReviewDigest:currentReview.lineReview.reviewDigest});
+  assert.equal(reviewedSaved.configuration.destination,'email');assert.deepEqual(reviewedSaved.lineReview,currentReview.lineReview);
   const separateFlowPath=route+'/lines/'+emptyLine+'/dedicated-workflow';
   await call('GET',separateFlowPath,403,undefined,staff);
   await call('GET',separateFlowPath,404,undefined,foreign,foreign.currentTenantId);
   const initialReview=await call('GET',separateFlowPath,200);assert.equal(initialReview.eligible,true);assert.equal(initialReview.affectedLines.length,2);
   const [security]=await db.insert(moduleWorkflowItems).values({tenantId:tenant,createdByUserId:owner.id,moduleSlug:'callcommand-security-confirmation-private',itemType:'security_confirmation_config_v1',title:'Synthetic confirmation policy',status:'recorded',data:{channelId:emptyLine,enabled:true,flowId:dedicated.workflow.id,flowVersion:1}}).returning();
+  const exactEvidencePath=route+'/lines/'+emptyLine+'/evidence';
+  assert.equal((await call('GET',exactEvidencePath,200)).callerConfirmationState,'enabled-no-active-codes');
+  await db.update(moduleWorkflowItems).set({data:{...security.data,flowVersion:2},version:security.version+1}).where(eq(moduleWorkflowItems.id,security.id));
+  const staleEvidence=await call('GET',exactEvidencePath,200);assert.equal(staleEvidence.callerConfirmationState,'workflow-changed');
+  assert.doesNotMatch(JSON.stringify(staleEvidence),/Synthetic confirmation policy|codeDigest|caller association/);
+  assert.equal((await call('GET',route+'/lines/'+separateFlowLine.id+'/evidence',200)).callerConfirmationState,'not-configured');
   const blockedWorkflow=await call('GET',separateFlowPath,200);assert.equal(blockedWorkflow.eligible,false);
   const flowCommand={name:'Dedicated basic follow-up',requestId:randomUUID(),digest:initialReview.digest,confirmed:true};
   await call('POST',separateFlowPath,409,flowCommand);
@@ -376,5 +720,151 @@ test('signed preferred published workflow route and reviewed external ticket que
   assert.equal((await call('GET',nativeFlowRoute,200)).configuration.email,'original@example.invalid');
   const otherFlow=(await db.execute(sql`SELECT active_flow_id FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${separateFlowLine.id}`)).rows[0];assert.equal(otherFlow.active_flow_id,dedicated.workflow.id);
 
- }finally{await app.close();for(const u of people){const t=u.currentTenantId;await db.delete(activityFeed).where(eq(activityFeed.tenantId,t));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,t));for(const table of ['shared_delivery_attempts','shared_webhook_deliveries','shared_outbox_messages','shared_webhook_endpoints','shared_secret_references','callcommand_tasks','callcommand_action_runs','callcommand_calls','callcommand_transfer_targets','callcommand_channels','callcommand_agent_knowledge','callcommand_flow_versions','callcommand_flows','callcommand_profiles','shared_activity_events','shared_usage_events'])await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id=${t}`);await db.delete(tenantUserModuleAccess).where(eq(tenantUserModuleAccess.tenantId,t));await db.delete(tenantModules).where(eq(tenantModules.tenantId,t));}await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),inArray(tenantUsers.userId,[staff.id])));for(const u of people)await cleanupUser(u.id);for(const id of created)await cleanupModule(id);await databasePool.end();}
+  // Copy only reviewed saved hours from one current number to two independent
+  // source-backed numbers while retaining each one's distinct assignment.
+  await db.execute(sql`UPDATE callcommand_channels SET after_hours_behavior='ai_intake' WHERE tenant_id=${tenant} AND id IN (${emptyLine},${firstRun.id},${separateFlowLine.id})`);
+  const sourcePolicyPath=route+'/lines/'+emptyLine+'/answering-policy';
+  const sourceBefore=await call('GET',sourcePolicyPath,200);
+  const copiedHours={always:false,timezone:'America/New_York',weekly:{mon:[{open:'08:00',close:'12:00'},{open:'13:00',close:'17:00'}],tue:[],wed:[],thu:[],fri:[{open:'09:00',close:'16:00'}],sat:[],sun:[]}};
+  const sourceSaved=await call('PATCH',route+'/lines/'+emptyLine+'/business-hours',200,{digest:sourceBefore.digest,schedule:copiedHours,confirmed:true});
+  const destinations=[firstRun.id,separateFlowLine.id],beforeCopies=await Promise.all(destinations.map(id=>call('GET',route+'/lines/'+id+'/answering-policy',200)));
+  const copyPath=route+'/lines/'+emptyLine+'/copy-business-hours',copyCommand={sourceDigest:sourceSaved.digest,targets:beforeCopies.map(v=>({id:v.lineId,digest:v.digest})),confirmed:true};
+  await call('POST',copyPath,403,copyCommand,staff);
+  await call('POST',copyPath,409,{...copyCommand,targets:[copyCommand.targets[0],{...copyCommand.targets[1],digest:'0'.repeat(64)}]});
+  for(const prior of beforeCopies){const unchanged=await call('GET',route+'/lines/'+prior.lineId+'/answering-policy',200);assert.equal(unchanged.lineVersion,prior.lineVersion);assert.deepEqual(unchanged.schedule,prior.schedule);}
+  const copied=await call('POST',copyPath,200,copyCommand);assert.equal(copied.sourceLineId,emptyLine);assert.equal(copied.targets.length,2);
+  for(const prior of beforeCopies){const actual=await call('GET',route+'/lines/'+prior.lineId+'/answering-policy',200);assert.deepEqual(actual.schedule,copiedHours);assert.equal(actual.lineVersion,prior.lineVersion+1);assert.equal(actual.profileId,prior.profileId);assert.equal(actual.flowId,prior.flowId);assert.equal(actual.afterHoursBehavior,prior.afterHoursBehavior);assert.equal(actual.recordingEnabled,prior.recordingEnabled);}
+  await call('POST',copyPath,409,copyCommand);
+
+  const copyNativeSourcePath=route+'/flows/'+createdFirst.workflow.id+'/1';
+  const copyNativeInitial=await call('GET',copyNativeSourcePath,200);
+  const copyNativeSource=await call('PUT',copyNativeSourcePath,200,{...config(copyNativeInitial.configuration.revision,'techdeck'),selectedLineId:firstRun.id,lineReviewDigest:copyNativeInitial.lineReview.reviewDigest});
+  const copyNativeTargetPath=route+'/flows/'+separated.workflow.id+'/1';
+  const copyNativeTarget=await call('GET',copyNativeTargetPath,200);
+  const previousExternal=await call('GET',nativeFlowRoute,200);
+  const copyNativeCommand={sourceLineId:firstRun.id,sourceLineReviewDigest:copyNativeSource.lineReview.reviewDigest,sourceRevision:copyNativeSource.configuration.revision,destination:'techdeck',confirmed:true,targets:[{flowId:separated.workflow.id,flowVersion:1,lineId:emptyLine,reviewDigest:copyNativeTarget.lineReview.reviewDigest}]};
+  const copyNativePath=copyNativeSourcePath+'/copy-native-destination';
+  await call('POST',copyNativePath,403,copyNativeCommand,staff);
+  await call('POST',copyNativePath,409,{...copyNativeCommand,targets:[...copyNativeCommand.targets,{flowId:dedicated.workflow.id,flowVersion:1,lineId:separateFlowLine.id,reviewDigest:previousExternal.lineReview.reviewDigest}]});
+  assert.equal((await call('GET',copyNativeTargetPath,200)).configuration.revision,0);
+  const copiedNative=await call('POST',copyNativePath,200,copyNativeCommand);
+  assert.equal(copiedNative.targets.length,1);assert.equal(copiedNative.targets[0].configuration.destination,'techdeck');
+  const nativeTargetSaved=await call('GET',copyNativeTargetPath,200);assert.equal(nativeTargetSaved.configuration.revision,1);assert.equal(nativeTargetSaved.configuration.destination,'techdeck');assert.equal(nativeTargetSaved.configuration.email,null);assert.equal(nativeTargetSaved.configuration.endpointId,null);
+  assert.deepEqual((await call('GET',nativeFlowRoute,200)).configuration,previousExternal.configuration);
+  await call('POST',copyNativePath,409,copyNativeCommand);
+  const lineRoutingSnapshot=await call('GET','/workspace?history=live',200);
+  const copiedTargetLine=lineRoutingSnapshot.channels.find((r:any)=>r.id===emptyLine),originalExternalLine=lineRoutingSnapshot.channels.find((r:any)=>r.id===separateFlowLine.id);
+  assert.equal(copiedTargetLine.routingFlowVersion,1);assert.equal(copiedTargetLine.ticketPreferenceState,'saved-preference');assert.equal(copiedTargetLine.ticketPreference,'techdeck');
+  assert.equal(originalExternalLine.ticketPreferenceState,'saved-preference');assert.equal(originalExternalLine.ticketPreference,'email');
+  assert.doesNotMatch(JSON.stringify(originalExternalLine),/original@example\.invalid|endpointId|codeDigest/);
+  const foreignLineView=await call('GET','/workspace?history=live',200,undefined,foreign,foreign.currentTenantId);assert.ok(!foreignLineView.channels.some((r:any)=>r.id===emptyLine||r.id===separateFlowLine.id));
+  const manualSid='CA'+'d'.repeat(32),manualCall=String((await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key,terminal_reconciled_at,provider_outcome)
+    SELECT tenant_id,id,profile_id,${'c'.repeat(64)},'***0081','+15550000081','inbound','support','twilio',${manualSid},'completed',${'manual-review:'+manualSid},NOW(),'completed' FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${emptyLine} RETURNING id`)).rows[0].id);
+  const manualPath='/failure-followup/'+manualCall+'/manual-native-intake';
+  assert.equal((await call('GET',manualPath,200)).eligible,false);
+  assert.ok(!(await call('GET','/failure-followup/manual-intake-workday',200)).items.some((x:any)=>x.callId===manualCall));
+  await db.execute(sql`INSERT INTO callcommand_ingestion_events(tenant_id,source,provider_event_id,payload_sha256,call_id,status,processed_at) VALUES(${tenant},'twilio',${manualSid+':incoming'},${'d'.repeat(64)},${manualCall},'processed',NOW())`);
+  const manualReview=await call('GET',manualPath,200);assert.equal(manualReview.eligible,true);assert.equal(manualReview.destination,'techdeck');
+  const intakeQueue=await call('GET','/failure-followup/manual-intake-workday',200);
+  const queuedIntake=intakeQueue.items.find((x:any)=>x.callId===manualCall);assert.equal(queuedIntake.destination,'techdeck');assert.deepEqual(Object.keys(queuedIntake).sort(),['callId','createdAt','destination','lineName']);
+  assert.ok(!(await call('GET','/failure-followup/manual-intake-workday',200,undefined,foreign,foreign.currentTenantId)).items.some((x:any)=>x.callId===manualCall));
+  const manualInput={sourceVersion:manualReview.sourceVersion,destination:'techdeck',routeDigest:manualReview.routeDigest,note:'Operator observed a service access issue requiring review.',priority:'high',confirmed:true,operationsOnlyApproved:false};
+  await call('POST',manualPath,409,{...manualInput,routeDigest:'0'.repeat(64)});
+  await call('POST',manualPath,404,manualInput,foreign,foreign.currentTenantId);
+  const externalBeforeManual=await count();const manualSaved=await call('POST',manualPath,200,manualInput);
+  assert.ok(!(await call('GET','/failure-followup/manual-intake-workday',200)).items.some((x:any)=>x.callId===manualCall));
+  assert.equal(manualSaved.receipt.destination,'techdeck');assert.equal(manualSaved.receipt.operatorReviewedOnly,true);assert.equal(manualSaved.receipt.externalDelivery,false);
+  assert.deepEqual(await call('POST',manualPath,200,manualInput),manualSaved);await call('POST',manualPath,409,{...manualInput,note:'Changed note'});
+  const manualNative=(await db.execute(sql`SELECT title,description,status FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${manualSaved.receipt.recordId}`)).rows[0];assert.equal(manualNative.title,'Operator-reviewed inbound call');assert.match(String(manualNative.description),/Operator-authored review/);assert.match(String(manualNative.description),/service access issue/);assert.equal(manualNative.status,'open');
+  const intactSource=(await db.execute(sql`SELECT analyzed_at,summary,status FROM callcommand_calls WHERE tenant_id=${tenant} AND id=${manualCall}`)).rows[0];assert.deepEqual(intactSource,{analyzed_at:null,summary:null,status:'completed'});assert.equal(await count(),externalBeforeManual);
+  // Later analysis and fabric cannot create duplicate native work from this original.
+  const later=(await db.execute(sql`UPDATE callcommand_calls SET analyzed_at=NOW(),updated_at=NOW(),summary='Later recorded analysis' WHERE tenant_id=${tenant} AND id=${manualCall} RETURNING updated_at`)).rows[0];
+  const {deliverNativeWorkflow}=await import('../src/lib/cross-module-workflow-adapters.js');
+  await assert.rejects(()=>db.transaction(executor=>deliverNativeWorkflow('callcommand.analysis_to_techdeck',{tenantId:tenant,actorUserId:owner.id,eventId:randomUUID(),workflowRunId:randomUUID(),sourceModuleId:cc.id,destinationModuleId:td.id,aggregateId:manualCall,sourceCanReviewAll:false,payload:{destinationType:'techdeck_ticket',expectedSourceVersion:new Date(String(later.updated_at)).toISOString()},executor})),/original reviewed call intake already created native work/i);
+  assert.equal((await call('GET',manualPath,200)).receipt.recordId,manualSaved.receipt.recordId);
+  // A separate signed completed carrier call can be reviewed without a ticket,
+  // and future actual analysis remains eligible for independent review.
+  const noActionSid='CA'+'b'.repeat(32),noActionCall=String((await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key,terminal_reconciled_at,provider_outcome)
+    SELECT tenant_id,id,profile_id,${'b'.repeat(64)},'***0082','+15550000082','inbound','support','twilio',${noActionSid},'completed',${'manual-no-action:'+noActionSid},NOW(),'completed' FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${emptyLine} RETURNING id`)).rows[0].id);
+  await db.execute(sql`INSERT INTO callcommand_ingestion_events(tenant_id,source,provider_event_id,payload_sha256,call_id,status,processed_at) VALUES(${tenant},'twilio',${noActionSid+':incoming'},${'b'.repeat(64)},${noActionCall},'processed',NOW())`);
+  const noActionPath='/failure-followup/'+noActionCall+'/manual-native-intake',noActionView=await call('GET',noActionPath,200);
+  assert.equal(noActionView.eligible,true);
+  const noActionInput={sourceVersion:noActionView.sourceVersion,destination:noActionView.destination,routeDigest:noActionView.routeDigest,reason:'information-only',confirmed:true};
+  await call('POST',noActionPath+'/no-action',409,{...noActionInput,routeDigest:'0'.repeat(64)});
+  const noActionSaved=await call('POST',noActionPath+'/no-action',200,noActionInput);assert.equal(noActionSaved.noAction.noNativeWork,true);assert.equal(noActionSaved.eligible,false);
+  assert.deepEqual(await call('POST',noActionPath+'/no-action',200,noActionInput),noActionSaved);
+  await call('POST',noActionPath,409,{sourceVersion:noActionView.sourceVersion,destination:noActionView.destination,routeDigest:noActionView.routeDigest,note:'Contradictory follow-up',priority:'medium',confirmed:true,operationsOnlyApproved:false});
+  assert.ok(!(await call('GET','/failure-followup/manual-intake-workday',200)).items.some((x:any)=>x.callId===noActionCall));
+  await db.execute(sql`UPDATE callcommand_calls SET analyzed_at=NOW(),updated_at=NOW(),summary='New actual analysis fixture' WHERE tenant_id=${tenant} AND id=${noActionCall}`);
+  assert.equal((await call('GET',route+'/calls/'+noActionCall+'/no-ticket-review',200)).recorded,null);
+  assert.equal(await count(),externalBeforeManual);
+
+  // Optional exact current code-match association is explicit and internal;
+  // the ordinary unverified manual path above remains unchanged.
+  const matchedSid='CA'+'f'.repeat(32),matchedCall=String((await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key,terminal_reconciled_at,provider_outcome)
+    SELECT tenant_id,id,profile_id,${'f'.repeat(64)},'***0083','+15550000083','inbound','support','twilio',${matchedSid},'completed',${'manual-matched:'+matchedSid},NOW(),'completed' FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${emptyLine} RETURNING id`)).rows[0].id);
+  await db.execute(sql`INSERT INTO callcommand_ingestion_events(tenant_id,source,provider_event_id,payload_sha256,call_id,status,processed_at) VALUES(${tenant},'twilio',${matchedSid+':incoming'},${'f'.repeat(64)},${matchedCall},'processed',NOW())`);
+  const [matchedAssociation]=await db.insert(moduleWorkflowItems).values({tenantId:tenant,createdByUserId:owner.id,moduleSlug:'callcommand-security-confirmation-private',itemType:'security_confirmation_association_v1',title:'Synthetic association',status:'active',data:{name:'Synthetic verified person',company:'Synthetic verified company',email:'verified@example.invalid'}}).returning();
+  await db.insert(moduleWorkflowItems).values({tenantId:tenant,createdByUserId:owner.id,moduleSlug:'callcommand-security-confirmation-private',itemType:'security_confirmation_session_v1',title:'Synthetic completed match',status:'recorded',data:{callId:matchedCall,channelId:emptyLine,providerSid:matchedSid,associationId:matchedAssociation.id,associationVersion:matchedAssociation.version,outcome:'code_matched'}});
+  const matchedPath='/failure-followup/'+matchedCall+'/manual-native-intake',matchedView=await call('GET',matchedPath,200);
+  assert.equal(matchedView.matchedIdentity.name,'Synthetic verified person');assert.equal(matchedView.matchedIdentity.email,'verified@example.invalid');assert.match(matchedView.matchedIdentity.digest,/^[a-f0-9]{64}$/);
+  assert.deepEqual(Object.keys(matchedView.matchedIdentity).sort(),['company','digest','email','name']);
+  const matchedHistoryPath='/call-history?association='+matchedAssociation.id+'&associationRevision='+matchedAssociation.version+'&line='+emptyLine;
+  const matchedHistory=await call('GET',matchedHistoryPath,200);
+  assert.deepEqual(matchedHistory.associationScope,{id:matchedAssociation.id,revision:matchedAssociation.version});
+  assert.deepEqual(matchedHistory.calls.map((x:any)=>x.id),[matchedCall]);
+  assert.equal(matchedHistory.calls[0].callerConfirmation,'matched-current');
+  assert.deepEqual((await call('GET','/call-history?line='+emptyLine+'&callerConfirmation=matched-current',200)).calls.map((x:any)=>x.id),[matchedCall]);
+  await db.insert(moduleWorkflowItems).values({tenantId:tenant,createdByUserId:owner.id,moduleSlug:'callcommand-security-confirmation-private',itemType:'security_confirmation_session_v1',title:'Synthetic guest result',status:'recorded',data:{callId:noActionCall,channelId:emptyLine,providerSid:noActionSid,outcome:'guest'}});
+  assert.deepEqual((await call('GET','/call-history?line='+emptyLine+'&callerConfirmation=guest',200)).calls.map((x:any)=>x.id),[noActionCall]);
+  assert.ok((await call('GET','/call-history?line='+emptyLine+'&callerConfirmation=not-recorded',200)).calls.some((x:any)=>x.id===manualCall));
+
+  assert.doesNotMatch(JSON.stringify(matchedHistory),/codeDigest|providerSid|associationVersion|phoneE164/);
+  await call('GET',matchedHistoryPath,403,undefined,staff);await call('GET',matchedHistoryPath,404,undefined,foreign,foreign.currentTenantId);
+
+  const matchedInput={sourceVersion:matchedView.sourceVersion,destination:matchedView.destination,routeDigest:matchedView.routeDigest,note:'Reviewed synthetic support request',priority:'high',confirmed:true,operationsOnlyApproved:false,matchedIdentityDigest:matchedView.matchedIdentity.digest};
+  await call('POST',matchedPath,409,{...matchedInput,matchedIdentityDigest:'0'.repeat(64)});
+  const matchedSaved=await call('POST',matchedPath,200,matchedInput);assert.equal(matchedSaved.receipt.matchedIdentityIncluded,true);assert.equal(matchedSaved.matchedIdentity,null);
+  const matchedDescription=(await db.execute(sql`SELECT description FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${matchedSaved.receipt.recordId}`)).rows[0].description;
+  assert.match(String(matchedDescription),/code matched for support routing \(not account authentication\)/);assert.match(String(matchedDescription),/Synthetic verified company/);assert.match(String(matchedDescription),/verified@example\.invalid/);
+  await db.update(moduleWorkflowItems).set({version:matchedAssociation.version+1}).where(eq(moduleWorkflowItems.id,matchedAssociation.id));
+  await call('GET',matchedHistoryPath,404);
+  assert.deepEqual((await call('GET','/call-history?line='+emptyLine+'&callerConfirmation=association-changed',200)).calls.map((x:any)=>x.id),[matchedCall]);
+  assert.ok((await call('GET','/call-history?line='+emptyLine,200)).calls.some((x:any)=>x.id===matchedCall));
+  assert.deepEqual(await call('POST',matchedPath,200,matchedInput),matchedSaved);
+  assert.equal(await count(),externalBeforeManual);
+  // Original human-created native work enters the existing resolution workday.
+  // No synthetic AI fabric edge, current preference or provider call is needed.
+  await db.execute(sql`UPDATE techdeck_tickets SET status='resolved',version=version+1,updated_at=NOW() WHERE tenant_id=${tenant} AND id=${manualSaved.receipt.recordId}`);
+  const manualResolutionPath=route+'/calls/'+manualCall+'/native-resolution';
+  const resolution=(await call('GET',manualResolutionPath,200)).results.find((x:any)=>x.recordId===manualSaved.receipt.recordId);
+  assert.equal(resolution.operatorReviewedOnly,true);assert.equal(resolution.currentStatus,'resolved');assert.match(resolution.reviewDigest,/^[a-f0-9]{64}$/);
+  const manualWorkday=(await call('GET',route+'/native-resolution-workday',200)).items.find((x:any)=>x.callId===manualCall);
+  assert.equal(manualWorkday.recordId,manualSaved.receipt.recordId);assert.equal(manualWorkday.operatorReviewedOnly,true);
+  const reviewManual={kind:'techdeck_ticket',recordId:manualSaved.receipt.recordId,reviewDigest:resolution.reviewDigest,confirmed:true};
+  await call('POST',manualResolutionPath,409,{...reviewManual,reviewDigest:'0'.repeat(64)});
+  const result=await call('POST',manualResolutionPath,200,reviewManual);assert.ok(result.results.find((x:any)=>x.recordId===reviewManual.recordId).reviewedAt);
+  assert.ok(!(await call('GET',route+'/native-resolution-workday',200)).items.some((x:any)=>x.callId===manualCall));
+  assert.equal((await db.execute(sql`SELECT status FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${reviewManual.recordId}`)).rows[0].status,'resolved');
+  assert.equal(await count(),externalBeforeManual);
+  // Rename actual display labels only, retaining the exact published revision,
+  // assigned receptionist and local number/provider/recording state.
+  const labelChannel=(await call('POST','/channels',201,{name:'Synthetic label number',phone:'+15550007769',profileId:createdFirst.profile.id,timezone:'UTC',productMode:'general',recordingEnabled:false,businessHours:{always:true}})).channel;
+  const labelAssigned=(await call('PATCH','/channels/'+labelChannel.id,200,{activeFlowId:nativeWorkflowCreated.flowId,expectedVersion:labelChannel.version})).channel;
+  const labelLinePath=route+'/configuration-label/line/'+labelChannel.id, labelWorkflowPath=route+'/configuration-label/workflow/'+nativeWorkflowCreated.flowId;
+  await call('GET',labelLinePath,403,undefined,staff);await call('GET',labelWorkflowPath,404,undefined,foreign,foreign.currentTenantId);
+  const lineLabelReview=await call('GET',labelLinePath,200);
+  const beforeLineLabel=(await db.execute(sql`SELECT profile_id,active_flow_id,provider_number_sid,recording_enabled FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${labelChannel.id}`)).rows[0];
+  await call('PATCH',labelLinePath,409,{digest:'0'.repeat(64),name:'Main reviewed number',confirmed:true});
+  const labelLineSaved=await call('PATCH',labelLinePath,200,{digest:lineLabelReview.digest,name:'Main reviewed number',confirmed:true});assert.equal(labelLineSaved.version,labelAssigned.version+1);
+  assert.deepEqual((await db.execute(sql`SELECT profile_id,active_flow_id,provider_number_sid,recording_enabled FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${labelChannel.id}`)).rows[0],beforeLineLabel);
+  const workflowLabelReview=await call('GET',labelWorkflowPath,200);assert.equal(workflowLabelReview.affectedLines[0].id,labelChannel.id);
+  const labelFlowSaved=await call('PATCH',labelWorkflowPath,200,{digest:workflowLabelReview.digest,name:'Clearly named support workflow',confirmed:true});
+  assert.equal(labelFlowSaved.activeVersion,workflowLabelReview.activeVersion);assert.equal(labelFlowSaved.version,workflowLabelReview.version);
+  assert.equal((await call('GET',route+'/flows/'+nativeWorkflowCreated.flowId+'/1',200)).configuration.destination,'none');
+  await call('PATCH',labelWorkflowPath,409,{digest:workflowLabelReview.digest,name:'Stale change',confirmed:true});
+  assert.deepEqual((await db.execute(sql`SELECT graph_json FROM callcommand_flow_versions WHERE tenant_id=${tenant} AND flow_id=${nativeWorkflowCreated.flowId} AND version=1`)).rows[0].graph_json,savedNewGraph);
+  assert.equal(await count(),externalBeforeManual);
+
+ }finally{await app.close();for(const u of people){const t=u.currentTenantId;await db.delete(activityFeed).where(eq(activityFeed.tenantId,t));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,t));for(const table of ['shared_delivery_attempts','shared_webhook_deliveries','shared_outbox_messages','shared_webhook_endpoints','shared_secret_references','callcommand_tasks','callcommand_action_runs','callcommand_ingestion_events','callcommand_calls','callcommand_tenant_runtime_settings','callcommand_transfer_targets','callcommand_channels','callcommand_agent_knowledge','callcommand_flow_versions','callcommand_flows','callcommand_profiles','shared_activity_events','shared_usage_events'])await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id=${t}`);await db.delete(tenantUserModuleAccess).where(eq(tenantUserModuleAccess.tenantId,t));await db.delete(tenantModules).where(eq(tenantModules.tenantId,t));}await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),inArray(tenantUsers.userId,[staff.id])));for(const u of people)await cleanupUser(u.id);for(const id of created)await cleanupModule(id);await databasePool.end();}
 });

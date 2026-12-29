@@ -14,12 +14,15 @@ test('replacement signed phone recovers exact reconciled offline receipt index w
   const compiled=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';import {createRoot} from 'react-dom/client';
     import Recovery from './src/components/industry/FoodTruckOfflineRecovery';
+    import {RegisterHistory} from './src/components/industry/FoodTruckRegister';
     import {withOfflineCashJournal} from './src/components/industry/food-offline-journal';
     Object.assign(globalThis,{journal:withOfflineCashJournal});
     import {setActiveTenantId} from '@/lib/auth';
     const tenant=document.documentElement.dataset.tenant;setActiveTenantId(tenant);
     const {drawer,actor,station}=document.documentElement.dataset;
-    createRoot(document.getElementById('root')).render(<Recovery tenant={tenant} drawer={drawer} actor={actor} station={station}/>);
+    const root=createRoot(document.getElementById('root'));
+    root.render(<Recovery tenant={tenant} drawer={drawer} actor={actor} station={station}/>);
+    Object.assign(globalThis,{mountClosedHistory:()=>root.render(<RegisterHistory tenant={tenant} station={station} offlineActor={actor} canManage={false} focusHistory/>)});
   `},bundle:true,write:false,outfile:'food-receipt-history.js',format:'iife',platform:'browser',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
     alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
@@ -91,5 +94,24 @@ test('replacement signed phone recovers exact reconciled offline receipt index w
     const altered=Buffer.from(JSON.stringify({...data,sales:[{...settled,appliedCents:217}]}));
     await panel.getByLabel('Verify saved offline receipt index').setInputFiles({name:'changed.json',mimeType:'application/json',buffer:altered});
     await expect(panel.getByRole('alert')).toContainText('Saved receipt index does not match');expect(cashWrites).toBe(1);
+    // Another signed device must still recover the original batch after the
+    // cashier closes the drawer; history is read-only, not a new enrollment.
+    const close=await original.evaluate(async({root,tenant})=>{const r=await fetch(root.replace('/offline/','/close'),{method:'PUT',headers:{'Content-Type':'application/json','X-Tenant-Id':tenant},body:JSON.stringify({countedCents:5216})});return {status:r.status,value:await r.json()};},{root,tenant:fixture.tenant});
+    expect(close.status).toBe(201);expect(close.value).toMatchObject({appliedCashCents:216,varianceCents:0});
+    const historyPath='/v1/modules/food-truck-ops/register/stations/'+fixture.station+'/history';
+    const managerHistory=await fetch(fixture.url+historyPath,{headers:{cookie:fixture.cookieName+'='+fixture.managerSession,'x-tenant-id':fixture.tenant}});
+    expect(managerHistory.status).toBe(200);expect((await managerHistory.json()).shifts.find((r:{drawerId:string})=>r.drawerId===drawer)).not.toHaveProperty('offlineRecoveryAvailable');
+    await replacement.reload();await replacement.addScriptTag({content:compiled.outputFiles[0].text});
+    await replacement.evaluate(()=>{(globalThis as unknown as {mountClosedHistory:()=>void}).mountClosedHistory();});
+    const history=replacement.getByRole('region',{name:'Shift history and receipt lookup'});
+    await history.getByRole('button',{name:'Load closed shifts'}).click();
+    await history.getByText('Recover reconciled offline shift',{exact:true}).click();
+    const closedPanel=history.getByRole('region',{name:'Original offline test receipt recovery'});
+    await closedPanel.getByRole('button',{name:'Review original offline batch'}).click();
+    await expect(closedPanel).toContainText('Receipt '+settled.receiptId);
+    await closedPanel.getByRole('button',{name:'Open original offline receipt '+settled.receiptId.slice(-6)}).click();
+    const originalReceipt=history.getByRole('article',{name:'Original receipt details'});
+    await expect(originalReceipt).toContainText('Original total $2.16');await expect(originalReceipt).toContainText('Read-only original from this closed shift');expect(cashWrites).toBe(1);
+
   }finally{await Promise.all(contexts.map(c=>c.close()));if(server.exitCode===null){const exiting=once(server,'exit');server.kill('SIGTERM');await exiting;}}
 });

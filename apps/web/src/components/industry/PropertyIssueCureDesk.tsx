@@ -2,6 +2,8 @@
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import PropertyIssueMaintenance from './PropertyIssueMaintenance';
+import PropertyIssueMaintenanceCheck from './PropertyIssueMaintenanceCheck';
 const root='/api/modules/hoa-property-management/issue-cure';
 const card={...cardStyle,display:'grid',gap:space.sm,padding:space.md,minWidth:0} as const;
 const field={display:'grid',gap:4,minWidth:0} as const;
@@ -15,10 +17,13 @@ type Row={id:string;unitId:string|null;title:string;dueOn:string;revision:number
 type TimelineBasis={unitId:Row['unitId'];revision?:number};
 type AppealDisposition={issueId:string;unitId:string;revision:number;appealEvidenceId:string;appealEvidenceDigest:string;reviewDigest:string;
   resolutionHash:string;outcome:'cure_recorded'|'insufficient_evidence'};
-type AppealCommand={revision:number;digest:string;appealEvidenceId:string;outcome:AppealDisposition['outcome'];reason:string;internalOnlyConfirmed:true};
+type AppealCommand={revision:number;digest:string;appealEvidenceId:string;outcome:AppealDisposition['outcome'];reason:string;internalOnlyConfirmed:true;reviewedMaintenanceDigest?:string};
 type InvestigatorReplacement={issueId:string;unitId:string;oldInvestigatorId:string;newInvestigatorId:string;reviewerId:string;fromRevision:number;revision:number;reason:string;sourceDigest?:string};
+type ReviewerReplacement={issueId:string;unitId:string;oldReviewerId:string;newReviewerId:string;investigatorId:string;fromRevision:number;revision:number;reason:string;sourceDigest?:string};
+type FollowRound={entries:{issueId:string;unitId:string;revision:number;digest:string;oldDueOn:string;newDueOn:string;reason:string;internalOnlyConfirmed:true}[]};
 type FollowUp={issueId:string;unitId:string;fromRevision:number;revision:number;oldDueOn:string;newDueOn:string;sourceDigest:string;reason:string};
-type Detail={current:Row;canRescheduleFollowUp?:true;followUpHistory?:FollowUp[];canFieldRound?:true;canRoute:boolean;canAdd:boolean;canResolve:boolean;canRecuse?:true;canReplaceInvestigator?:true;investigatorReplacements?:InvestigatorReplacement[];recusals?:{reviewerId:string;reason:string;returnedRevision:number}[];appealDisposition?:AppealDisposition;
+type LinkedReview={workId:string;workVersion:number;evidenceId:string;reviewDigest:string}|{unavailable:true};
+type Detail={current:Row;linkedMaintenanceReview?:LinkedReview;maintenanceCheckBasis?:{workId:string;workVersion:number;workDigest:string};maintenanceCheckRecorded?:{evidenceId:string;workId:string;workVersion:number};canCreateMaintenance?:true;maintenance?:{workId:string;status:string};canCorrectInitialDraft?:true;canRescheduleFollowUp?:true;followUpHistory?:FollowUp[];canFieldRound?:true;canRoute:boolean;canAdd:boolean;canResolve:boolean;canRecuse?:true;canReplaceInvestigator?:true;canReplaceReviewer?:true;reviewerReplacements?:ReviewerReplacement[];investigatorReplacements?:InvestigatorReplacement[];recusals?:{reviewerId:string;reason:string;returnedRevision:number}[];appealDisposition?:AppealDisposition;
   reinspection?:{canOpen:boolean;earliestDue:string;successor:{id:string;dueOn:string}|null};
   predecessor?:{id:string;resolutionHash:string}};
 type FieldEntry={issueId:string;unitId:string;revision:number;digest:string;evidenceId:string;kind:'observation'|'cure_check';sourceRef:string;notes:string};
@@ -27,9 +32,9 @@ type FieldReceipt={issueId:string;unitId:string;revision:number;evidenceId:strin
 type ReviewEntry={issueId:string;unitId:string;revision:number;digest:string;outcome:'cure_recorded'|'insufficient_evidence';reason:string};
 type ReviewRound={entries:ReviewEntry[];eachIndependentlyReviewed:true};
 type ReviewReceipt={issueId:string;unitId:string;revision:number;outcome:string;resolutionHash:string;resolvedAt:string};
-type Pending={id:string;path:string;body:unknown;kind:'open'|'route'|'evidence'|'resolve'|'reinspection'|'appeal'|'recuse'|'replace-investigator'|'internal-follow-up';followUp?:FollowUp;investigatorReplacement?:InvestigatorReplacement;expectedUnitId?:string;recusalRevision?:number;appealCommand?:AppealCommand;
+type Pending={id:string;path:string;body:unknown;kind:'open'|'correct-initial-draft'|'route'|'evidence'|'resolve'|'reinspection'|'appeal'|'recuse'|'replace-investigator'|'replace-reviewer'|'internal-follow-up';correction?:{revision:number;title:string;summary:string;sourceDigest:string;reason:string;dueOn:string;ownerReceiptId:string|null;representedOn:string|null};reviewerReplacement?:ReviewerReplacement;followUp?:FollowUp;investigatorReplacement?:InvestigatorReplacement;expectedUnitId?:string;recusalRevision?:number;appealCommand?:AppealCommand;
   reinspectionRouting?:{investigatorId:string;reviewerId:string};evidenceReceipt?:Pick<Evidence,'id'|'kind'|'sourceRef'|'notes'>&{basisRevision:number}};
-type IssueWriteResult=Row|{issue:Row;followUp?:FollowUp;evidence?:Evidence;appealDisposition?:AppealDisposition;investigatorReplacement?:InvestigatorReplacement};
+type IssueWriteResult=Row|{issue:Row;correctionDigest?:string;sourceDigest?:string;reason?:string;followUp?:FollowUp;evidence?:Evidence;appealDisposition?:AppealDisposition;investigatorReplacement?:InvestigatorReplacement;reviewerReplacement?:ReviewerReplacement};
 function matchesEvidence(draft:Pending,issue:Row|undefined,entry:Evidence|undefined){
   const expected=draft.evidenceReceipt;
   return Boolean(expected&&issue&&entry&&issue.id===draft.id&&issue.unitId===draft.expectedUnitId&&
@@ -52,6 +57,14 @@ async function request<T>(tenantId:string,path:string,signal:AbortSignal,body?:u
 }
 
 /** Mount only after server-side admission of a current, unfenced HOA manager. */
+function LinkedMaintenanceReview({basis,disabled}:{basis:LinkedReview;disabled:boolean}){
+  if('unavailable' in basis)return <p role="status">Linked accepted work could not be verified for this independent reviewer. Insufficient evidence remains available; cure cannot be recorded on this source.</p>;
+  return <fieldset style={field}><legend>Review linked accepted maintenance and actual field check</legend>
+    <p style={wrap}>Native work reference: {basis.workId} · Accepted version {basis.workVersion}. Field check reference: {basis.evidenceId}.</p>
+    <p>Open the exact work in the maintenance board and review the performed field-check observation in this issue. The work acceptance alone does not establish cure.</p>
+    <label><input key={basis.reviewDigest} name="linkedWorkReviewed" type="checkbox" disabled={disabled}/> I independently reviewed this exact accepted work and field check for any internal cure finding.</label>
+  </fieldset>;
+}
 export default function PropertyIssueCureDesk({tenantId}:{tenantId:string}){
   return <Desk tenantId={tenantId} key={tenantId}/>;
 }
@@ -65,6 +78,7 @@ function Desk({tenantId}:{tenantId:string}){
   const [fieldSelection,setFieldSelection]=useState<Row[]>([]);
   const [pendingRound,setPendingRound]=useState<FieldRound|null>(null);
   const [reviewSelection,setReviewSelection]=useState<Row[]>([]);
+  const [followSelection,setFollowSelection]=useState<Row[]>([]),[pendingFollow,setPendingFollow]=useState<FollowRound|null>(null);
   const [pendingReviews,setPendingReviews]=useState<ReviewRound|null>(null);
   const [creating,setCreating]=useState(false);
   const [unitId,setUnitId]=useState('');
@@ -85,7 +99,7 @@ function Desk({tenantId}:{tenantId:string}){
     catch(cause){
       if(!controller.signal.aborted){
         if(cause instanceof IssueError&&[401,403].includes(cause.status)){
-          setChoices(null);setList([]);setDetails(null);setCreating(false);setPin(null);setRetry(null);setFieldSelection([]);setPendingRound(null);setReviewSelection([]);setPendingReviews(null);setReloadEvidenceIssueId(null);pending.current=null;
+          setChoices(null);setList([]);setDetails(null);setCreating(false);setPin(null);setRetry(null);setFieldSelection([]);setPendingRound(null);setReviewSelection([]);setPendingReviews(null);setFollowSelection([]);setPendingFollow(null);setReloadEvidenceIssueId(null);pending.current=null;
         }
         setError(cause instanceof IssueError?cause.message:'Could not confirm the operation. Retry the same request.');
       }
@@ -94,7 +108,7 @@ function Desk({tenantId}:{tenantId:string}){
   const refresh=useCallback(()=>void run(async signal=>{
     const [opts,index]=await Promise.all([request<{units:Choice[];officers:Choice[]}>(tenantId,'/routing-options',signal),
       request<{issues:Row[]}>(tenantId,'',signal)]);
-    if(!signal.aborted){setChoices(opts);setList(index.issues);setFieldSelection(prev=>prev.filter(r=>index.issues.some(i=>i.id===r.id&&i.revision===r.revision&&i.unitId===r.unitId&&i.status==='routed')));setReviewSelection(prev=>prev.filter(r=>index.issues.some(i=>i.id===r.id&&i.revision===r.revision&&i.unitId===r.unitId&&i.status==='routed')));}
+    if(!signal.aborted){setChoices(opts);setList(index.issues);setFieldSelection(prev=>prev.filter(r=>index.issues.some(i=>i.id===r.id&&i.revision===r.revision&&i.unitId===r.unitId&&i.status==='routed')));setReviewSelection(prev=>prev.filter(r=>index.issues.some(i=>i.id===r.id&&i.revision===r.revision&&i.unitId===r.unitId&&i.status==='routed')));setFollowSelection(prev=>prev.filter(r=>index.issues.some(i=>i.id===r.id&&i.revision===r.revision&&i.unitId===r.unitId&&i.status!=='reviewed')));}
   }),[run,tenantId]);
   useEffect(()=>{refresh();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
   async function read(id:string,signal:AbortSignal,basis?:TimelineBasis){
@@ -133,6 +147,15 @@ function Desk({tenantId}:{tenantId:string}){
       if(signal.aborted)return;setPendingReviews(null);setReviewSelection([]);setDetails(null);const index=await request<{issues:Row[]}>(tenantId,'',signal);if(!signal.aborted){setList(index.issues);setNote('Separate internal review outcomes recorded. No notice, enforcement or financial action was created.');}
     }catch(e){if(e instanceof IssueError&&[401,403,404].includes(e.status)||!recover&&e instanceof IssueError&&[400,409].includes(e.status)){setPendingReviews(null);setReviewSelection([]);setDetails(null);}throw e;}});
   }
+  function submitFollowRound(command:FollowRound,recover=false){
+    if(active.current||pending.current||pendingRound||pendingReviews||!recover&&pendingFollow)return;if(!recover)setPendingFollow(command);
+    void run(async signal=>{try{
+      const result=await request<{receipts:{issue:Row;followUp:FollowUp}[];written:boolean}>(tenantId,'/internal-follow-up-round'+(recover?'/recover':''),signal,command,recover?'POST':'PUT');
+      if(signal.aborted)return;
+      if(!Array.isArray(result?.receipts)||result.receipts.length!==command.entries.length||typeof result.written!=='boolean'||recover&&result.written||command.entries.some((e,i)=>{const r=result.receipts[i],f=r?.followUp,issue=r?.issue;return !f||!issue||issue.id!==e.issueId||issue.unitId!==e.unitId||issue.revision!==e.revision+1||issue.dueOn!==e.newDueOn||f.issueId!==e.issueId||f.unitId!==e.unitId||f.fromRevision!==e.revision||f.revision!==e.revision+1||f.oldDueOn!==e.oldDueOn||f.newDueOn!==e.newDueOn||f.sourceDigest!==e.digest||f.reason!==e.reason;}))throw Error('Unconfirmed exact internal follow-up round');
+      setPendingFollow(null);setFollowSelection([]);setDetails(null);const index=await request<{issues:Row[]}>(tenantId,'',signal);if(!signal.aborted){setList(index.issues);setNote('Separate internal follow-up dates revised. Evidence, independent reviewers and notices remain unchanged.');}
+    }catch(e){if(e instanceof IssueError&&[401,403,404].includes(e.status)||!recover&&e instanceof IssueError&&[400,409].includes(e.status)){setPendingFollow(null);setFollowSelection([]);setDetails(null);}throw e;}});
+  }
   function loadPin(){
     if(!unitId||!asOf)return;
     setPin(null);
@@ -153,10 +176,22 @@ function Desk({tenantId}:{tenantId:string}){
           if(receipt.id!==draft.id||receipt.unitId!==draft.expectedUnitId||receipt.revision!==(draft.recusalRevision??0)+1||receipt.reviewerRecused!==true)
             throw Error('Unconfirmed reviewer recusal');
         }
+        if(draft.kind==='correct-initial-draft'){
+          const expected=draft.correction,item='issue' in result?result.issue:null,seal='issue' in result?result.correctionDigest:null;
+          if(!expected||!item||item.id!==draft.id||item.unitId!==draft.expectedUnitId||item.status!=='unrouted'||
+            item.revision!==expected.revision||item.title!==expected.title||item.summary!==expected.summary||item.dueOn!==expected.dueOn||
+            item.ownerReceiptId!==expected.ownerReceiptId||item.representedOn!==expected.representedOn||
+            item.investigatorId||item.reviewerId||item.evidence?.length!==0||!('issue' in result)||result.sourceDigest!==expected.sourceDigest||result.reason!==expected.reason||!seal||!/^[a-f0-9]{64}$/.test(seal))throw Error('Unconfirmed initial draft correction');
+        }
         if(draft.kind==='internal-follow-up'){
           const expected=draft.followUp,receipt='issue' in result?result.followUp:null,item='issue' in result?result.issue:null;
           if(!expected||!receipt||!item||item.id!==expected.issueId||item.unitId!==expected.unitId||item.revision!==expected.revision||
             item.dueOn!==expected.newDueOn||item.status==='reviewed'||Object.entries(expected).some(([key,value])=>receipt[key as keyof FollowUp]!==value))throw Error('Unconfirmed internal follow-up revision');
+        }
+        if(draft.kind==='replace-reviewer'){
+          const expected=draft.reviewerReplacement,receipt='issue' in result?result.reviewerReplacement:null,item='issue' in result?result.issue:null;
+          if(!expected||!receipt||!item||item.id!==expected.issueId||item.unitId!==expected.unitId||item.revision!==expected.revision||
+            Object.entries(expected).some(([key,value])=>receipt[key as keyof ReviewerReplacement]!==value))throw Error('Unconfirmed reviewer replacement');
         }
         if(draft.kind==='replace-investigator'){
           const expected=draft.investigatorReplacement,receipt='issue' in result?result.investigatorReplacement:null,item='issue' in result?result.issue:null;
@@ -216,8 +251,8 @@ function Desk({tenantId}:{tenantId:string}){
         if(current.current.id!==item.id||current.current.unitId!==draft.expectedUnitId||current.current.investigatorId!==draft.reinspectionRouting.investigatorId||current.current.reviewerId!==draft.reinspectionRouting.reviewerId||current.predecessor?.id!==draft.id)throw Error('The current exact reinspection assignment could not be verified.');
         setDetails(current);setNote('New internal reinspection assigned. Prior review remains unchanged; no notice sent.');return;
       }
-      setNote(({open:'Internal issue opened.',route:'Investigator and independent reviewer assigned.',evidence:'Immutable evidence reference recorded.',
-        'internal-follow-up':'Internal follow-up date revised; original evidence and independent reviewer retained. No notice sent.','replace-investigator':'Replacement investigator assigned; retained evidence and existing independent reviewer unchanged.',resolve:'Independent internal resolution recorded.',appeal:'Independent internal appeal disposition recorded.',reinspection:'Internal reinspection opened. The original review was not changed.'})[draft.kind]);
+      setNote(({open:'Internal issue opened.','correct-initial-draft':'Initial draft corrected. Prior wording retained privately; no notice or review recorded.',route:'Investigator and independent reviewer assigned.',evidence:'Immutable evidence reference recorded.',
+        'internal-follow-up':'Internal follow-up date revised; original evidence and independent reviewer retained. No notice sent.','replace-reviewer':'Unavailable reviewer replaced. Existing investigator, evidence and due date remain unchanged.','replace-investigator':'Replacement investigator assigned; retained evidence and existing independent reviewer unchanged.',resolve:'Independent internal resolution recorded.',appeal:'Independent internal appeal disposition recorded.',reinspection:'Internal reinspection opened. The original review was not changed.'})[draft.kind]);
       await read(draft.kind==='reinspection'?item.id:draft.id,signal);
     });
   }
@@ -235,7 +270,7 @@ function Desk({tenantId}:{tenantId:string}){
       setNote('Immutable evidence reference recorded.');
     });
   }
-  const locked=busy||Boolean(retry)||Boolean(pendingRound)||Boolean(pendingReviews);
+  const locked=busy||Boolean(retry)||Boolean(pendingRound)||Boolean(pendingReviews)||Boolean(pendingFollow);
   const current=details?.current;
   const query=issueQuery.trim().toLowerCase();
   const unitLabels=new Map(choices?.units.map(unit=>[unit.id,unit.name]));
@@ -262,6 +297,14 @@ function Desk({tenantId}:{tenantId:string}){
     save({id,path:ref(id),kind:'open',body:{unitId,title:String(data.get('title')??'').trim(),summary:String(data.get('summary')??'').trim(),
       dueOn:String(data.get('due')??''),representation}});
   }
+  function linkedReviewDigest(data:FormData,outcome:string){
+    const link=details?.linkedMaintenanceReview;
+    if(outcome!=='cure_recorded'||!link)return undefined;
+    if(!('reviewDigest' in link)||data.get('linkedWorkReviewed')!=='on'){
+      setError('Review the exact linked accepted work and field check before recording cure.');return null;
+    }
+    return link.reviewDigest;
+  }
   function command(event:FormEvent<HTMLFormElement>,kind:'route'|'evidence'|'resolve'){
     event.preventDefault();if(!current||pending.current)return;
     const data=new FormData(event.currentTarget),value=(key:string)=>String(data.get(key)??'').trim();
@@ -275,9 +318,18 @@ function Desk({tenantId}:{tenantId:string}){
         evidenceReceipt:{id,kind:evidenceKind,sourceRef:body.sourceRef,notes:body.notes,basisRevision:current.revision}});
       return;
     }
+    const linkedDigest=kind==='resolve'?linkedReviewDigest(data,value('outcome')):undefined;if(linkedDigest===null)return;
     const body=kind==='route'?{revision:current.revision,investigatorId:current.investigatorId??value('investigator'),reviewerId:value('reviewer')}:
-      {revision:current.revision,digest:current.digest,outcome:value('outcome'),reason:value('reason'),internalOnlyConfirmed:true};
+      {revision:current.revision,digest:current.digest,outcome:value('outcome'),reason:value('reason'),internalOnlyConfirmed:true,...(linkedDigest?{reviewedMaintenanceDigest:linkedDigest}:{})};
     save({id:current.id,path:ref(current.id)+'/'+kind,kind,body});
+  }
+  function correctInitialDraft(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(!current?.unitId||!current.digest||!details?.canCorrectInitialDraft||pending.current)return;
+    const fields=new FormData(event.currentTarget),title=String(fields.get('title')??'').trim(),summary=String(fields.get('summary')??'').trim(),reason=String(fields.get('reason')??'').trim();
+    if(fields.get('confirmed')!=='on'||(title===current.title&&summary===current.summary))return;
+    save({id:current.id,expectedUnitId:current.unitId,kind:'correct-initial-draft',path:ref(current.id)+'/correct-initial-draft',
+      body:{revision:current.revision,digest:current.digest,title,summary,reason,confirmed:true},
+      correction:{revision:current.revision+1,title,summary,reason,sourceDigest:current.digest,dueOn:current.dueOn,ownerReceiptId:current.ownerReceiptId??null,representedOn:current.representedOn??null}});
   }
   function recuse(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(!current?.unitId||!details?.canRecuse||pending.current||active.current)return;
@@ -301,13 +353,21 @@ function Desk({tenantId}:{tenantId:string}){
     const body={revision:current.revision,digest:current.digest,oldInvestigatorId:current.investigatorId,newInvestigatorId,reason,confirmed:true};
     save({id:current.id,path:ref(current.id)+'/replace-investigator',kind:'replace-investigator',body,investigatorReplacement:{issueId:current.id,unitId:current.unitId,oldInvestigatorId:current.investigatorId,newInvestigatorId,reviewerId:current.reviewerId,fromRevision:current.revision,revision:current.revision+1,sourceDigest:current.digest,reason}});
   }
+  function replaceReviewer(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(!current?.unitId||!current.investigatorId||!current.reviewerId||!current.digest||!details?.canReplaceReviewer||pending.current)return;
+    const fields=new FormData(event.currentTarget),newReviewerId=String(fields.get('reviewer')??''),reason=String(fields.get('reason')??'').trim();
+    if(fields.get('confirmed')!=='on'||!newReviewerId||reason.length<8)return;
+    const body={revision:current.revision,digest:current.digest,oldReviewerId:current.reviewerId,newReviewerId,reason,confirmed:true};
+    save({id:current.id,path:ref(current.id)+'/replace-unavailable-reviewer',kind:'replace-reviewer',body,reviewerReplacement:{issueId:current.id,unitId:current.unitId,oldReviewerId:current.reviewerId,newReviewerId,investigatorId:current.investigatorId,fromRevision:current.revision,revision:current.revision+1,sourceDigest:current.digest,reason}});
+  }
   function disposeAppeal(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(!current?.unitId||!current.digest||!details?.canResolve||pending.current||active.current)return;
     const data=new FormData(event.currentTarget),selected=String(data.get('appeal')??''),outcome=String(data.get('outcome')??'');
     if(data.get('confirm')!=='on'||!current.evidence?.some(e=>e.id===selected&&e.kind==='appeal_record')||
       !(outcome==='cure_recorded'||outcome==='insufficient_evidence'))return;
+    const linkedDigest=linkedReviewDigest(data,outcome);if(linkedDigest===null)return;
     const body:AppealCommand={revision:current.revision,digest:current.digest,appealEvidenceId:selected,outcome,
-      reason:String(data.get('reason')??'').trim(),internalOnlyConfirmed:true};
+      reason:String(data.get('reason')??'').trim(),internalOnlyConfirmed:true,...(linkedDigest?{reviewedMaintenanceDigest:linkedDigest}:{})};
     save({id:current.id,expectedUnitId:current.unitId,path:ref(current.id)+'/appeal-disposition',kind:'appeal',body,appealCommand:body});
   }
   return <section style={card} aria-label="Private issue and cure reviews">
@@ -350,6 +410,16 @@ function Desk({tenantId}:{tenantId:string}){
       {outside&&<option value={outside.id}>{issueLabel(outside)} (currently open)</option>}
       {matching.map(row=><option key={row.id} value={row.id}>{issueLabel(row)}</option>)}
     </select></label>
+    {pendingFollow&&<section aria-label="Unconfirmed internal follow-up round" style={card}><p>Check the exact original individual date revisions without another write.</p><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>submitFollowRound(pendingFollow,true)}>Check saved internal follow-up round</button><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>{setPendingFollow(null);setFollowSelection([]);setDetails(null);refresh();}}>Discard local recovery and reopen current issue queue</button></section>}
+    {!pendingFollow&&followSelection.length>0&&<form aria-label="Separate internal follow-up date revisions" style={card} onSubmit={event=>{event.preventDefault();const data=new FormData(event.currentTarget);if(followSelection.length<2||data.get('allConfirmed')!=='on'||followSelection.some(r=>data.get('confirmed-'+r.id)!=='on'||!list.some(x=>x.id===r.id&&x.revision===r.revision&&x.unitId===r.unitId&&x.dueOn===r.dueOn)))return;
+      submitFollowRound({entries:followSelection.map(r=>({issueId:r.id,unitId:r.unitId!,revision:r.revision,digest:r.digest!,oldDueOn:r.dueOn,newDueOn:String(data.get('date-'+r.id)),reason:String(data.get('reason-'+r.id)??'').trim(),internalOnlyConfirmed:true}))});}}>
+      <h3>Revise separate internal follow-up dates ({followSelection.length})</h3><p>Each current issue keeps its evidence and independent reviewer. Follow-up dates are internal scheduling only, not a legal deadline or resident notification.</p>
+      {followSelection.map(r=><fieldset key={r.id+':'+r.revision} style={{...field,margin:0,padding:8,border:'1px solid #64748b',overflowWrap:'anywhere'}}><legend>{r.title}</legend><small>Current {r.dueOn} | version {r.revision} | {choices?.units.find(u=>u.id===r.unitId)?.name??r.unitId}</small>
+      <label style={field}>New internal follow-up date<input name={'date-'+r.id} type="date" required disabled={locked}/></label>
+      <label style={field}>Separate internal scheduling reason<textarea name={'reason-'+r.id} required minLength={8} maxLength={500} disabled={locked} rows={2} style={{width:'100%',boxSizing:'border-box'}}/></label>
+      <label><input type="checkbox" name={'confirmed-'+r.id} required disabled={locked}/> I reviewed this exact current issue and revised internal date.</label>
+      <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>setFollowSelection(old=>old.filter(x=>x.id!==r.id))}>Remove issue from follow-up round</button></fieldset>)}
+      <label><input name="allConfirmed" type="checkbox" required disabled={locked}/> Confirm each separate date revision.</label><button style={buttonStyles.primary} disabled={locked||followSelection.length<2}>Record separate internal follow-up revisions</button></form>}
     {pendingReviews&&<section aria-label="Unconfirmed independent review round" style={card}><p>Check the original separate reviewed outcomes without issuing another decision.</p><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>submitReviewRound(pendingReviews,true)}>Check saved independent review round</button><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>submitReviewRound(pendingReviews)}>Retry exact independent review round</button></section>}
     {!pendingReviews&&reviewSelection.length>0&&<form aria-label="Separate independent internal issue reviews" style={card} onSubmit={event=>{event.preventDefault();const data=new FormData(event.currentTarget);if(reviewSelection.length<2||data.get('allReviewed')!=='on'||reviewSelection.some(r=>data.get('reviewed-'+r.id)!=='on'))return;
       submitReviewRound({eachIndependentlyReviewed:true,entries:reviewSelection.map(r=>({issueId:r.id,unitId:r.unitId!,revision:r.revision,digest:r.digest!,outcome:String(data.get('outcome-'+r.id)) as ReviewEntry['outcome'],reason:String(data.get('reason-'+r.id)??'').trim()}))});}}>
@@ -400,9 +470,26 @@ function Desk({tenantId}:{tenantId:string}){
       <p>{labels[current.status]} · Version {current.revision} · Follow up {current.dueOn}</p>
       {current.summary&&<p style={wrap}>{current.summary}</p>}
       {current.ownerReceiptId&&<p style={wrap}>Verified owner designation as of {current.representedOn}: {current.ownerReceiptId}</p>}
+      {details.maintenance&&<p style={wrap}>Linked operational maintenance reference: {details.maintenance.workId} · Current work status: {details.maintenance.status}. This is not an independent issue disposition.</p>}
+      {details.maintenanceCheckRecorded&&<p style={wrap}>Performed field check recorded against accepted work version {details.maintenanceCheckRecorded.workVersion}. Independent issue review remains separate.</p>}
+      {details.maintenanceCheckBasis&&current.unitId&&current.digest&&<PropertyIssueMaintenanceCheck key={current.id+':'+current.revision} tenantId={tenantId}
+        issue={{id:current.id,unitId:current.unitId,revision:current.revision,digest:current.digest}} basis={details.maintenanceCheckBasis} disabled={locked}
+        onChanged={()=>choose(current.id,current)}/>}
+      {details.canCreateMaintenance&&current.unitId&&current.digest&&<PropertyIssueMaintenance key={current.id+':'+current.revision} tenantId={tenantId}
+        issue={{id:current.id,unitId:current.unitId,revision:current.revision,digest:current.digest}} disabled={locked}
+        onSaved={()=>choose(current.id,current)}/>}
+      {details.canCorrectInitialDraft&&<form style={field} aria-label="Correct initial internal issue draft" key={current.id+':initial:'+current.revision} onSubmit={correctInitialDraft}>
+        <p>Correct the initial wording before routing or recording any observation. The original wording is retained privately; the location, designation and follow-up date are unchanged.</p>
+        <label style={field}>Corrected issue title<input name="title" defaultValue={current.title} minLength={4} maxLength={120} required disabled={locked}/></label>
+        <label style={field}>Corrected initial summary<textarea name="summary" defaultValue={current.summary} minLength={10} maxLength={1500} required rows={3} disabled={locked}/></label>
+        <label style={field}>Draft correction reason<textarea name="reason" minLength={8} maxLength={500} required rows={2} disabled={locked}/></label>
+        <label><input name="confirmed" type="checkbox" required disabled={locked}/> I verified this is a wording correction of the original internal issue only.</label>
+        <button style={buttonStyles.secondary} disabled={locked}>Save initial draft correction</button>
+      </form>}
       {details.recusals?.map(r=><p key={r.returnedRevision} style={wrap}>Prior reviewer recusal: {r.reason}</p>)}
       {details.investigatorReplacements?.map(r=><p key={r.revision} style={wrap}>Prior investigator replacement at revision {r.revision}: {r.reason}</p>)}
       {details.followUpHistory?.map(r=><p key={r.revision} style={wrap}>Prior internal follow-up revision {r.revision}: {r.oldDueOn} to {r.newDueOn}. {r.reason}</p>)}
+      {details.canRescheduleFollowUp&&current.unitId&&current.digest&&<button type="button" style={buttonStyles.secondary} disabled={locked||(!followSelection.some(r=>r.id===current.id)&&followSelection.length>=8)} onClick={()=>setFollowSelection(old=>old.some(r=>r.id===current.id)?old.filter(r=>r.id!==current.id):[...old,current])}>{followSelection.some(r=>r.id===current.id)?'Remove exact issue from follow-up round':'Add exact issue to follow-up round'}</button>}
       {details.canRescheduleFollowUp&&<form style={field} key={current.id+':'+current.revision} aria-label="Revise internal follow-up date" onSubmit={rescheduleFollowUp}>
         <p>Change only the team's internal follow-up date. Original observation, independent reviewer, owner designation and any external or legal deadline stay unchanged.</p>
         <label style={field}>New internal follow-up date<input name="newDueOn" type="date" required defaultValue={current.dueOn} disabled={locked}/></label>
@@ -410,6 +497,10 @@ function Desk({tenantId}:{tenantId:string}){
         <label><input name="confirmed" type="checkbox" required disabled={locked}/> I confirm this is an internal scheduling change only.</label>
         <button style={buttonStyles.secondary} disabled={locked}>Save internal follow-up revision</button>
       </form>}
+      {details.reviewerReplacements?.map(r=><p key={r.revision} style={wrap}>Unavailable reviewer replaced: {r.reason}</p>)}
+      {details.canReplaceReviewer&&<form style={field} aria-label="Replace unavailable independent reviewer" onSubmit={replaceReviewer}><p>The existing reviewer is no longer eligible for this exact issue. Retain current investigator, evidence and due date, and assign a different independently eligible reviewer.</p>
+        <label style={field}>Replacement independent reviewer<select name="reviewer" required defaultValue="" disabled={locked}><option value="">Choose eligible reviewer</option>{choices?.officers.filter(p=>p.id!==current.investigatorId&&p.id!==current.reviewerId&&!details.recusals?.some(r=>r.reviewerId===p.id)&&!details.reviewerReplacements?.some(r=>r.oldReviewerId===p.id)&&!details.investigatorReplacements?.some(r=>r.oldInvestigatorId===p.id)).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+        <label style={field}>Reason for replacement<textarea name="reason" required minLength={8} maxLength={500} rows={3} disabled={locked}/></label><label><input type="checkbox" name="confirmed" required disabled={locked}/> Confirm independently eligible replacement for the exact unavailable reviewer.</label><button style={buttonStyles.secondary} disabled={locked}>Assign replacement independent reviewer</button></form>}
       {details.canReplaceInvestigator&&<form style={field} aria-label="Replace existing investigator" onSubmit={replaceInvestigator}>
         <p>Current investigator: {choices?.officers.find(p=>p.id===current.investigatorId)?.name??'Previously assigned officer'}. The existing independent reviewer and all original proof remain unchanged.</p>
         <label style={field}>Replacement investigator<select name="investigator" required defaultValue="" disabled={locked}><option value="">Choose another eligible officer</option>{choices?.officers.filter(p=>p.id!==current.investigatorId&&p.id!==current.reviewerId&&!details.recusals?.some(r=>r.reviewerId===p.id)&&!details.investigatorReplacements?.some(r=>r.oldInvestigatorId===p.id)).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
@@ -442,11 +533,12 @@ function Desk({tenantId}:{tenantId:string}){
         <small>Use an internal reference, not a URL or upload. Entries cannot be overwritten.</small>
         <button style={buttonStyles.secondary} disabled={locked}>Record evidence reference</button>
       </form>}
-      {details.canResolve&&current.unitId&&current.digest&&current.evidence?.length&&!current.evidence.some(e=>e.kind==='appeal_record')&&<button type="button" style={buttonStyles.secondary} disabled={locked||(!reviewSelection.some(r=>r.id===current.id)&&reviewSelection.length>=8)} onClick={()=>setReviewSelection(prev=>prev.some(r=>r.id===current.id)?prev.filter(r=>r.id!==current.id):[...prev,current])}>{reviewSelection.some(r=>r.id===current.id)?'Remove exact issue from review round':'Add exact issue to independent review round'}</button>}
+      {details.canResolve&&!details.linkedMaintenanceReview&&current.unitId&&current.digest&&current.evidence?.length&&!current.evidence.some(e=>e.kind==='appeal_record')&&<button type="button" style={buttonStyles.secondary} disabled={locked||(!reviewSelection.some(r=>r.id===current.id)&&reviewSelection.length>=8)} onClick={()=>setReviewSelection(prev=>prev.some(r=>r.id===current.id)?prev.filter(r=>r.id!==current.id):[...prev,current])}>{reviewSelection.some(r=>r.id===current.id)?'Remove exact issue from review round':'Add exact issue to independent review round'}</button>}
       {details.canResolve&&<form style={field} onSubmit={e=>command(e,'resolve')}>
+        {details.linkedMaintenanceReview&&<LinkedMaintenanceReview basis={details.linkedMaintenanceReview} disabled={locked}/>}
         <label style={field}>Internal resolution<select name="outcome" defaultValue="" required disabled={locked}>
           <option value="">Select a review finding</option>
-          {!!current.evidence?.some(entry=>entry.kind==='cure_check')&&<option value="cure_recorded">Cure documented internally</option>}
+          {(!details.linkedMaintenanceReview||'reviewDigest' in details.linkedMaintenanceReview)&&!!current.evidence?.some(entry=>entry.kind==='cure_check')&&<option value="cure_recorded">Cure documented internally</option>}
           <option value="insufficient_evidence">Insufficient evidence</option>
         </select></label>
         <label style={field}>Resolution reason<textarea name="reason" rows={4} required minLength={5} maxLength={600} disabled={locked}/></label>
@@ -457,12 +549,13 @@ function Desk({tenantId}:{tenantId:string}){
       {details.canResolve&&current.evidence?.some(e=>e.kind==='appeal_record')&&<form style={field} onSubmit={disposeAppeal}
         aria-label="Independent internal appeal disposition">
         <h4>Disposition of recorded appeal evidence</h4>
+        {details.linkedMaintenanceReview&&<LinkedMaintenanceReview basis={details.linkedMaintenanceReview} disabled={locked}/>}
         <p>Choose the exact recorded appeal; review all issue evidence before recording the existing internal cure or insufficient-evidence outcome. This is not a legal hearing ruling or authorization to enforce.</p>
         <label style={field}>Recorded appeal evidence<select name="appeal" required defaultValue="" disabled={locked}>
           <option value="">Choose the existing appeal record</option>{current.evidence.filter(e=>e.kind==='appeal_record').map(e=><option key={e.id} value={e.id}>{e.sourceRef} · Entry {e.order}</option>)}</select></label>
         <label style={field}>Internal appeal disposition<select name="outcome" required defaultValue="" disabled={locked}>
           <option value="">Select an internal outcome</option>
-          {current.evidence.some(e=>e.kind==='cure_check')&&<option value="cure_recorded">Cure documented internally</option>}
+          {(!details.linkedMaintenanceReview||'reviewDigest' in details.linkedMaintenanceReview)&&current.evidence.some(e=>e.kind==='cure_check')&&<option value="cure_recorded">Cure documented internally</option>}
           <option value="insufficient_evidence">Insufficient evidence</option>
         </select></label>
         <label style={field}>Independent disposition reason<textarea name="reason" rows={3} minLength={5} maxLength={600} required disabled={locked}/></label>

@@ -3,6 +3,8 @@ import type {Pool,PoolClient} from 'pg';
 import {isPropertyPortalOnly,propertyModuleSlug} from './property-case-fence.js';
 import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
 import {PropertyCaseError,type PropertyActor} from './property-cases.js';
+import {vendorProgressExists} from './property-vendor-progress.js';
+import {assertVendorRoutingOpen,heldVendorIds} from './property-vendor-routing-hold.js';
 
 type Query=Pick<PoolClient,'query'>;
 type Work={job_id:string;unit_id:string|null;vendor_id:string|null;instructions:string;state:'dispatched'|'proof_submitted'|'accepted';
@@ -156,7 +158,7 @@ export function propertyVendorOfferService(pool:Pick<Pool,'connect'>){
           if(current?.vendor_key===actor.userId&&current.kind==='acknowledged'){
             offers.push({id:r.job_id,instructions:r.instructions,canRespond:false,receipt:receipt(r,current)});
           }else if(!current||current.kind==='reassigned'&&current.next_vendor_key===actor.userId){
-            offers.push({id:r.job_id,instructions:r.instructions,canRespond:true,revision:current?.revision??0,digest:offerDigest(r,current)});
+            offers.push({id:r.job_id,instructions:r.instructions,canRespond:true,revision:current?.revision??0,digest:offerDigest(r,current),...(await vendorProgressExists(db,actor.tenantId,r.job_id)?{progressObserved:true}:{})});
           }
         }
         return {offers};
@@ -187,7 +189,8 @@ export function propertyVendorOfferService(pool:Pick<Pool,'connect'>){
           const grants=await Promise.all(batch.map(({id})=>hasVendorWriteGrant(actor.tenantId,id)));
           vendors.push(...batch.filter((_,index)=>grants[index]));
         }
-        return {jobs:jobs.rows.map(r=>({id:r.job_id,offerStatus:r.offer_status,state:r.state})),vendors};
+        const held=new Set(await heldVendorIds(db,actor.tenantId,vendors.map(v=>v.id)));
+        return {jobs:jobs.rows.map(r=>({id:r.job_id,offerStatus:r.offer_status,state:r.state})),vendors:vendors.filter(v=>!held.has(v.id))};
       });
     },
     detail(actor:PropertyActor,id:string){
@@ -198,11 +201,12 @@ export function propertyVendorOfferService(pool:Pick<Pool,'connect'>){
         `,[actor.tenantId,id]);
         const current=history.rows[0]??null;
         const quoted=await hasQuote(db,actor.tenantId,id);
-        const eligible=!quoted&&(current?.revision??0)<100;
+        const workObserved=await vendorProgressExists(db,actor.tenantId,id);
+        const eligible=!quoted&&!workObserved&&(current?.revision??0)<100;
         return {id:r.job_id,vendorId:r.vendor_id,instructions:r.instructions,state:r.state,history:history.rows.map(e=>managedEvent(r,e)),
           canReassign:eligible&&wasDeclined(r,current),revision:current?.revision??0,declineHash:eligible&&wasDeclined(r,current)?current?.receipt_hash:null,
           activeReassignDigest:eligible&&activeOffer(r,current)?activeDigest(r,current):null,
-          reassignmentBlockedByQuote:quoted&&r.state==='dispatched'};
+          reassignmentBlockedByQuote:quoted&&r.state==='dispatched',...(workObserved?{reassignmentBlockedByProgress:true}:{})};
       });
     },
     respond(actor:PropertyActor,id:string,key:string,input:Response){
@@ -222,6 +226,7 @@ export function propertyVendorOfferService(pool:Pick<Pool,'connect'>){
         if(r.revoked_at||r.state!=='dispatched')throw missing();
         if((current!==null&&(current.kind!=='reassigned'||current.next_vendor_key!==actor.userId))||
           input.revision!==(current?.revision??0)||input.offerDigest!==offerDigest(r,current)||input.revision>=100)throw conflict();
+        if(input.decision==='declined'&&await vendorProgressExists(db,actor.tenantId,id))throw conflict();
         const event=await append(db,actor,r,key,input.revision+1,input.decision,null,input.reason,inputDigest);
         if(input.decision==='declined'){
           // Existing assignment/proof/portal visibility routes already treat revoked_at as inaccessible.
@@ -248,8 +253,9 @@ export function propertyVendorOfferService(pool:Pick<Pool,'connect'>){
           ?!!current&&wasDeclined(r,current)&&current.receipt_hash===input.declineHash
           :activeOffer(r,current)&&activeDigest(r,current)===input.activeOfferDigest;
         if(!matches||(current?.revision??0)!==input.revision||input.revision>=100||input.nextVendorId===r.vendor_id
-          ||await hasQuote(db,actor.tenantId,id)||!await vendor(db,actor.tenantId,input.nextVendorId))throw conflict();
+          ||await hasQuote(db,actor.tenantId,id)||await vendorProgressExists(db,actor.tenantId,id)||!await vendor(db,actor.tenantId,input.nextVendorId))throw conflict();
         await liveUnit(db,actor.tenantId,r.unit_id);
+        await assertVendorRoutingOpen(db,actor.tenantId,input.nextVendorId);
         const event=await append(db,actor,r,key,input.revision+1,'reassigned',input.nextVendorId,input.reason,inputDigest);
         await db.query(`
           UPDATE hoa_vendor_work SET vendor_id=$3,revoked_at=NULL,revoked_by=NULL WHERE tenant_id=$1 AND job_id=$2

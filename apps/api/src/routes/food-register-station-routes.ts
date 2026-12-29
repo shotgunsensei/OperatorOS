@@ -1,19 +1,20 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
-  reassignRegisterCashier,reviewCashierReassignment,cashierReassignmentInput,createRegisterStation, openRegisterDrawer, readRegisterCashiers, readRegisterStations, RegisterStationError,
+  reassignRegisterCashier,reviewCashierReassignment,cashierReassignmentInput,reviewStationLabel,renameRegisterStation,stationLabelInput,reviewCashInputPresets,saveCashInputPresets,cashInputPresetInput,reviewOpeningFloatPlan,saveOpeningFloatPlan,openingFloatPlanInput,createRegisterStation, openRegisterDrawer, readRegisterCashiers, readRegisterStations, RegisterStationError,
 } from '../lib/industry/food-register-stations.js';
 import { publishRegisterMenu, readActiveRegisterMenu, registerMenuDefinition, RegisterMenuError,reviewRegisterMenuModifiers,registerPriceRevisionInput,publishRegisterPriceRevision } from '../lib/industry/food-register-menu.js';
 import {readCurrentRegisterStop,PickupMenuError} from '../lib/industry/food-pickup-menu.js';
 import { RegisterAvailabilityError, setRegisterAvailability,setRegisterAvailabilityBatch,registerAvailabilityBatchInput,setFleetAvailability,registerFleetAvailabilityInput } from '../lib/industry/food-register-availability.js';
-import {changeKitchenDelay,kitchenDelayInput,kitchenDelayReviewInput,reviewKitchenDelay} from '../lib/industry/food-kitchen-delay.js';
+import {packingInput,readPacking,recordPacking,PackingError} from '../lib/industry/food-kitchen-packing.js';
+import {changeKitchenDelay,kitchenDelayInput,kitchenDelayReviewInput,reviewKitchenDelay,kitchenDelayReviewBatchInput,reviewKitchenDelayBatch} from '../lib/industry/food-kitchen-delay.js';
 import {changeKitchenExpedite,KitchenExpediteError,kitchenExpediteInput,readKitchenExpedite} from '../lib/industry/food-kitchen-expedite.js';
-import {assembleFoodExpo,assembleFoodExpoBatch,expoBatchInput,expoAssemblyInput,FoodExpoError,readFoodExpo} from '../lib/industry/food-kitchen-expo.js';
+import {assembleFoodExpo,assembleFoodExpoBatch,recordExpoWalkUpHandoff,readExpoWalkUpHandoff,expoWalkUpInput,readCashierWalkUpHandoff,readCashierWalkUpReceipt,recordCashierWalkUpHandoff,expoBatchInput,expoAssemblyInput,FoodExpoError,readFoodExpo} from '../lib/industry/food-kitchen-expo.js';
 import { changeKitchenTicket, readKitchenActionReceipt,changeKitchenReadyBatch,kitchenReadyBatchInput } from '../lib/industry/food-register-kitchen-actions.js';
 import { registerFoodRegisterStockRoutes } from './food-register-stock-routes.js';
 import { registerFoodRegisterPickupRoutes } from './food-register-pickup-routes.js';
 import { foodPickupPilotTenant,pickupPilotAuthority,validPickupPilotTenant } from '../lib/industry/food-register-pickup-pilot.js';
-import { KitchenAccessError, readKitchenAssignment, readKitchenLanes, readKitchenQueue, updateKitchenAssignment } from '../lib/industry/food-register-kitchen-access.js';
+import { KitchenAccessError, readKitchenAssignment, readKitchenLanes, readKitchenQueue, updateKitchenAssignment,reviewKitchenStaffSwap,swapKitchenStaff,kitchenStaffSwapInput } from '../lib/industry/food-register-kitchen-access.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess, type TenantContext } from '../lib/tenant-auth.js';
 
 const root = '/v1/modules/food-truck-ops/register/stations';
@@ -52,6 +53,7 @@ const failure = {
   REGISTER_STATION_CONFLICT: [409,'This station reference is already in use.'],
   REGISTER_DRAWER_CONFLICT: [409,'This drawer reference is already in use.'],
   REGISTER_STATION_HAS_OPEN_DRAWER: [409,'Resume the open drawer for this station.'],
+  REGISTER_STATION_LABEL_HISTORY: [409,'This station has drawer history. Its label is retained for accurate historical reporting.'],
 } as const satisfies Record<RegisterStationError['code'], readonly [number, string]>;
 
 const menuFailures = {
@@ -96,6 +98,9 @@ function errorResponse(request: FastifyRequest, reply: FastifyReply, error: unkn
   if (error instanceof RegisterAvailabilityError) {
     const [status,guidance]=availabilityFailures[error.code];
     return reply.code(status).send({code:error.code,error:guidance});
+  }
+  if(error instanceof PackingError){
+    return reply.code(error.code==='PACKING_NOT_FOUND'?404:409).send({code:error.code,error:error.code==='PACKING_NOT_FOUND'?'This paid order is not available for packing.':'The packing instruction changed or the order is no longer eligible. Review the original order.'});
   }
   if (error instanceof KitchenAccessError) {
     const status=['KITCHEN_ASSIGNMENT_CHANGED','KITCHEN_TICKET_CHANGED','KITCHEN_COMMAND_CONFLICT'].includes(error.code)?409:404;
@@ -143,6 +148,18 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
     try{return await readKitchenQueue(kitchenScope(request),path.data.stationId,path.data.lane,query.data.state,
       query.data.drawerId&&query.data.orderId?{drawerId:query.data.drawerId,orderId:query.data.orderId}:undefined,query.data.ticketSuffix);}
     catch(error){return errorResponse(request,reply,error);}
+  });
+  app.get(root+'/:stationId/kitchen/:lane/delay-review-batch',write,async(request,reply)=>{
+    if(context(request).tenantContext.viaPlatformRole)return reply.code(404).send({code:'KITCHEN_LANE_NOT_FOUND',error:'This prep lane is not available.'});
+    const p=kitchenPath.safeParse(request.params);if(!p.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const s=kitchenScope(request);if(!s.manager)return reply.code(403).send({code:'KITCHEN_MANAGER_REQUIRED',error:'Manager review required.'});
+    try{await readKitchenQueue(s,p.data.stationId,p.data.lane,'active');return {actorId:s.actorId,stationId:p.data.stationId,lane:p.data.lane};}catch(error){return errorResponse(request,reply,error);}
+  });
+  app.put(root+'/:stationId/kitchen/:lane/delay-review-batch',{...write,bodyLimit:8192},async(request,reply)=>{
+    if(context(request).tenantContext.viaPlatformRole)return reply.code(404).send({code:'KITCHEN_LANE_NOT_FOUND',error:'This prep lane is not available.'});
+    const p=kitchenPath.safeParse(request.params),b=kitchenDelayReviewBatchInput.safeParse(request.body);if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const s=kitchenScope(request);if(!s.manager)return reply.code(403).send({code:'KITCHEN_MANAGER_REQUIRED',error:'Manager review required.'});
+    try{const saved=await reviewKitchenDelayBatch(s,p.data.stationId,p.data.lane,b.data);return reply.code(saved.created?201:200).send(saved.value);}catch(error){return errorResponse(request,reply,error);}
   });
   app.put(root+'/:stationId/kitchen/:lane/tickets/:drawerId/:orderId/delay-review',write,async(request,reply)=>{
     if(context(request).tenantContext.viaPlatformRole)return reply.code(404).send({code:'KITCHEN_LANE_NOT_FOUND',error:'This prep lane is not available.'});
@@ -206,6 +223,21 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
       return reply.code(result.created?201:200).send(result.value);}
     catch(error){return expoFailure(request,reply,error);}
   });
+  app.get(root+'/:stationId/expo/:drawerId/:orderId/:commandId/walk-up-handoff',write,async(request,reply)=>{
+    if(!privateExpedite(request))return reply.code(404).send({code:'EXPO_NOT_FOUND',error:'This exact walk-up handoff is unavailable.'});
+    const p=expoPath.safeParse(request.params);if(!p.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{return await readExpoWalkUpHandoff({tenant:tenantContext.tenantId,actor:user.id,station:p.data.stationId},p.data.drawerId,p.data.orderId,p.data.commandId);}
+    catch(error){return expoFailure(request,reply,error);}
+  });
+  app.put(root+'/:stationId/expo/:drawerId/:orderId/:commandId/walk-up-handoff',write,async(request,reply)=>{
+    if(!privateExpedite(request))return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required for physical walk-up handoff.'});
+    const p=expoPath.safeParse(request.params),b=expoWalkUpInput.safeParse(request.body);if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{const result=await recordExpoWalkUpHandoff({tenant:tenantContext.tenantId,actor:user.id,station:p.data.stationId},p.data.drawerId,p.data.orderId,p.data.commandId,b.data);
+      return reply.code(result.created?201:200).send(result.value);}
+    catch(error){return expoFailure(request,reply,error);}
+  });
   app.put(root+'/:stationId/expo/batches/:commandId',write,async(request,reply)=>{
     if(!privateExpedite(request))return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required for assembly coordination.'});
     const p=stationPath.extend({commandId:identifier}).safeParse(request.params),b=expoBatchInput.safeParse(request.body);
@@ -232,6 +264,50 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
       const result=await changeKitchenExpedite({tenant:tenantContext.tenantId,actor:user.id,station:stationId,lane,drawer:drawerId,order:orderId},body.data);
       return reply.code(result.created?201:200).send(result.value);
     }catch(error){return errorResponse(request,reply,error);}
+  });
+  const packingPath=stationPath.extend({drawerId:identifier,receiptId:identifier});
+  const cashierWalkUpScope=(request:FastifyRequest,p:z.infer<typeof packingPath>)=>{
+    const {tenantContext,user}=context(request);
+    return {tenant:tenantContext.tenantId,actor:user.id,station:p.stationId,drawer:p.drawerId,receipt:p.receiptId};
+  };
+  const cashierWalkupRoot=root+'/:stationId/drawers/:drawerId/receipts/:receiptId/walk-up-handoff';
+  app.get(cashierWalkupRoot,write,async(request,reply)=>{
+    if(context(request).tenantContext.viaPlatformRole)return reply.code(404).send({code:'EXPO_NOT_FOUND',error:'This exact paid receipt is unavailable.'});
+    const p=packingPath.safeParse(request.params);if(!p.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    try{return await readCashierWalkUpHandoff(cashierWalkUpScope(request,p.data));}catch(error){return expoFailure(request,reply,error);}
+  });
+  app.get(cashierWalkupRoot+'/:commandId',write,async(request,reply)=>{
+    if(context(request).tenantContext.viaPlatformRole)return reply.code(404).send({code:'EXPO_NOT_FOUND',error:'This exact paid receipt is unavailable.'});
+    const p=packingPath.extend({commandId:identifier}).safeParse(request.params);if(!p.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    try{return await readCashierWalkUpReceipt(cashierWalkUpScope(request,p.data),p.data.commandId);}catch(error){return expoFailure(request,reply,error);}
+  });
+  app.put(cashierWalkupRoot+'/:commandId',write,async(request,reply)=>{
+    if(context(request).tenantContext.viaPlatformRole)return reply.code(404).send({code:'EXPO_NOT_FOUND',error:'This exact paid receipt is unavailable.'});
+    const p=packingPath.extend({commandId:identifier}).safeParse(request.params),b=expoWalkUpInput.safeParse(request.body);if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    try{const r=await recordCashierWalkUpHandoff(cashierWalkUpScope(request,p.data),p.data.commandId,b.data);return reply.code(r.created?201:200).send(r.value);}catch(error){return expoFailure(request,reply,error);}
+  });
+  app.get(root+'/:stationId/drawers/:drawerId/receipts/:receiptId/packing',write,async(request,reply)=>{
+    if(context(request).tenantContext.viaPlatformRole)return reply.code(404).send({code:'PACKING_NOT_FOUND',error:'This paid order is not available for packing.'});
+    const p=packingPath.safeParse(request.params);if(!p.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{return await readPacking({tenant:tenantContext.tenantId,actor:user.id,station:p.data.stationId,drawer:p.data.drawerId,receipt:p.data.receiptId});}catch(error){return errorResponse(request,reply,error);}
+  });
+  app.put(root+'/:stationId/drawers/:drawerId/receipts/:receiptId/packing/:commandId',write,async(request,reply)=>{
+    if(context(request).tenantContext.viaPlatformRole)return reply.code(404).send({code:'PACKING_NOT_FOUND',error:'This paid order is not available for packing.'});
+    const p=packingPath.extend({commandId:identifier}).safeParse(request.params),b=packingInput.safeParse(request.body);if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{const r=await recordPacking({tenant:tenantContext.tenantId,actor:user.id,station:p.data.stationId,drawer:p.data.drawerId,receipt:p.data.receiptId},p.data.commandId,b.data);return reply.code(r.created?201:200).send(r.value);}catch(error){return errorResponse(request,reply,error);}
+  });
+  app.get(root+'/:stationId/kitchen-staff-swap',write,async(request,reply)=>{
+    if(!manager(request)||context(request).tenantContext.viaPlatformRole)return managerRequired(reply);
+    const p=stationPath.safeParse(request.params);if(!p.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    try{return await reviewKitchenStaffSwap(kitchenScope(request),p.data.stationId);}catch(error){return errorResponse(request,reply,error);}
+  });
+  app.put(root+'/:stationId/kitchen-staff-swap/:commandId',write,async(request,reply)=>{
+    if(!manager(request)||context(request).tenantContext.viaPlatformRole)return managerRequired(reply);
+    const p=stationPath.extend({commandId:identifier}).safeParse(request.params),b=kitchenStaffSwapInput.safeParse(request.body);
+    if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    try{const r=await swapKitchenStaff(kitchenScope(request),p.data.stationId,p.data.commandId,b.data);return reply.code(r.created?201:200).send(r.value);}catch(error){return errorResponse(request,reply,error);}
   });
   app.get(root+'/:stationId/kitchen/:lane/assignment',write,async (request,reply)=>{
     if(!manager(request))return managerRequired(reply);
@@ -277,6 +353,45 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
       const result = await createRegisterStation(tenantContext.tenantId, path.data.stationId, data.data);
       return reply.code(result.created ? 201 : 200).send(result.value);
     } catch (error) { return errorResponse(request,reply,error); }
+  });
+  app.get(root+'/:stationId/cash-input-presets',write,async(request,reply)=>{
+    if(context(request).tenantContext.viaPlatformRole)return reply.code(404).send({code:'REGISTER_STATION_NOT_FOUND',error:'This register station is not available.'});
+    const p=stationPath.safeParse(request.params);if(!p.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{return await reviewCashInputPresets(tenantContext.tenantId,user.id,p.data.stationId,manager(request));}catch(error){return errorResponse(request,reply,error);}
+  });
+  app.put(root+'/:stationId/cash-input-presets/:commandId',write,async(request,reply)=>{
+    if(!manager(request)||context(request).tenantContext.viaPlatformRole)return managerRequired(reply);
+    const p=stationPath.extend({commandId:identifier}).safeParse(request.params),b=cashInputPresetInput.safeParse(request.body);
+    if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{const r=await saveCashInputPresets(tenantContext.tenantId,user.id,p.data.stationId,p.data.commandId,b.data);return reply.code(r.created?201:200).send(r.value);}catch(error){return errorResponse(request,reply,error);}
+  });
+  app.get(root+'/:stationId/opening-float-plan',write,async(request,reply)=>{
+    if(context(request).tenantContext.viaPlatformRole)return reply.code(404).send({code:'REGISTER_STATION_NOT_FOUND',error:'This register station is not available.'});
+    const p=stationPath.safeParse(request.params);if(!p.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{return await reviewOpeningFloatPlan(tenantContext.tenantId,user.id,p.data.stationId,manager(request));}catch(error){return errorResponse(request,reply,error);}
+  });
+  app.put(root+'/:stationId/opening-float-plan/:commandId',write,async(request,reply)=>{
+    if(!manager(request)||context(request).tenantContext.viaPlatformRole)return managerRequired(reply);
+    const p=stationPath.extend({commandId:identifier}).safeParse(request.params),b=openingFloatPlanInput.safeParse(request.body);
+    if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{const r=await saveOpeningFloatPlan(tenantContext.tenantId,user.id,p.data.stationId,p.data.commandId,b.data);return reply.code(r.created?201:200).send(r.value);}catch(error){return errorResponse(request,reply,error);}
+  });
+  app.get(root+'/:stationId/label-review',write,async(request,reply)=>{
+    if(!manager(request)||context(request).tenantContext.viaPlatformRole)return managerRequired(reply);
+    const p=stationPath.safeParse(request.params);if(!p.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{return await reviewStationLabel(tenantContext.tenantId,user.id,p.data.stationId);}catch(error){return errorResponse(request,reply,error);}
+  });
+  app.put(root+'/:stationId/label-review/:commandId',write,async(request,reply)=>{
+    if(!manager(request)||context(request).tenantContext.viaPlatformRole)return managerRequired(reply);
+    const p=stationPath.extend({commandId:identifier}).safeParse(request.params),b=stationLabelInput.safeParse(request.body);
+    if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{const r=await renameRegisterStation(tenantContext.tenantId,user.id,p.data.stationId,p.data.commandId,b.data);return reply.code(r.created?201:200).send(r.value);}catch(error){return errorResponse(request,reply,error);}
   });
   app.get(root+'/:stationId/cashier-assignment',write,async(request,reply)=>{
     if(!manager(request)||context(request).tenantContext.viaPlatformRole)return managerRequired(reply);

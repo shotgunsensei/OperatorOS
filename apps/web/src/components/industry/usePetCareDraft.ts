@@ -5,11 +5,14 @@ import {useAuth} from '@/components/AuthProvider';
 import {authApi,getActiveTenantId,industryOperationsApi,type IndustryRecord} from '@/lib/auth';
 import {canSealPetCareRestart,discardPetCareRestart,openPetCareRestart,sealPetCareRestart} from './pet-care-restart-store';
 import {readCareObservations,type CareObservations} from './PetCareChecklist';
+import {readReturnObservations,supportsPetReturn,type ReturnObservations} from './PetVisitReturnChecklist';
+import type {SealedChecklistChoices} from './pet-care-restart-store';
+function readChecklists(row:IndustryRecord,form:FormData):SealedChecklistChoices|null{const care=readCareObservations(form),handback=readReturnObservations(form);if(form.has('includeCareChecklist')&&!care||form.has('includeReturnChecklist')&&(!handback||!supportsPetReturn(row.data.serviceType))||!care&&!handback)return null;return {care,handback};}
 
 type RestartSeal={id:string;scope:string;expires:number};
 type OfflineBinding={tenantId:string;userId:string;visitId:string;version:number;scope:string;expires:number;valid:()=>boolean};
 const OFFLINE_PREPARED_MS=20*60*1000;
-type Draft={tenantId:string;userId:string;visitId:string;version:number;values:CareObservations};
+type Draft={tenantId:string;userId:string;visitId:string;version:number;values:CareObservations|null;returnValues:ReturnObservations|null};
 const slug='pet-service-manager';
 class ScopeRejected extends Error{}
 async function freshRestartScope(tenantId:string,row:IndustryRecord){
@@ -93,10 +96,10 @@ export function usePetCareDraft(tenantId:string,canWrite:boolean){
   }
   function save(row:IndustryRecord,form:FormData){
     if(!trusted(row)||!user)return;
-    const values=readCareObservations(form);
-    if(!values){setMessage('Fill all three care observations before keeping them in this tab.');return;}
+    const values=readChecklists(row,form);
+    if(!values){setMessage('Fill all observations in each selected checklist before keeping them in this tab.');return;}
     action.current++;setChecking(false);
-    setDraft({tenantId,userId:user.id,visitId:row.id,version:row.version,values});
+    setDraft({tenantId,userId:user.id,visitId:row.id,version:row.version,values:values.care,returnValues:values.handback});
     setMessage('Checklist choices kept in this tab only. Nothing was submitted or attested.');
   }
   function discard(row:IndustryRecord){
@@ -166,7 +169,7 @@ export function usePetCareDraft(tenantId:string,canWrite:boolean){
       // No visit data, text, or server credential is stored in browser storage.
       prepared.current={tenantId,userId:user.id,visitId:row.id,version:row.version,scope,expires,valid:identity};
       setPreparedVisit({visitId:row.id,version:row.version,expires});
-      setMessage('Offline checklist prepared for this exact visit for up to 20 minutes. You can secure the three choices without a connection; recovery and completion require online confirmation.');
+      setMessage('Offline checklist prepared for this exact visit for up to 20 minutes. You can secure selected checklist choices without a connection; recovery and completion require online confirmation.');
     }catch{if(own())setMessage('Could not verify the current visit. Offline preparation was not created.');}
     finally{restartBusy.current=false;if(own())setChecking(false);}
   }
@@ -175,8 +178,8 @@ export function usePetCareDraft(tenantId:string,canWrite:boolean){
     if(!canSealPetCareRestart()){setMessage('Secure restart storage is unavailable. Keep the choices in this tab instead.');return;}
     const offline=!navigator.onLine,offlineBinding=offline&&form&&hasPrepared(row)?prepared.current:null;
     if(offline&&!offlineBinding){setMessage('Reconnect to verify the current visit, or prepare before going offline. Nothing was submitted.');return;}
-    const values=form?readCareObservations(form):null;
-    if(form&&!values){setMessage('Fill the three checklist observations first.');return;}
+    const values=form?readChecklists(row,form):null;
+    if(form&&!values){setMessage('Fill all observations in each selected checklist first.');return;}
     const identityStillCurrent=captureIdentity(user), sequence=++action.current;
     const own=()=>sequence===action.current&&identityStillCurrent()&&getActiveTenantId()===tenantId;
     restartBusy.current=true;setChecking(true);setMessage('');
@@ -187,13 +190,13 @@ export function usePetCareDraft(tenantId:string,canWrite:boolean){
         const id=await sealPetCareRestart(scope,values,offlineBinding?.expires);
         if(!own()||offlineBinding&&(!hasPrepared(row)||prepared.current!==offlineBinding)){await discardPetCareRestart(id);return;}
         savedRestart.current={visitId:row.id,id};
-        setMessage(offlineBinding?'Three choices secured while offline until the original preparation expires. Reconnect to recover; nothing was submitted.':'Three choices secured on this browser for up to 20 minutes. Nothing was submitted.');
+        const count=values.care&&values.handback?'Six':'Three';setMessage(offlineBinding?count+' choices secured while offline until the original preparation expires. Reconnect to recover; nothing was submitted.':count+' choices secured on this browser for up to 20 minutes. Nothing was submitted.');
       }else{
         const saved=await openPetCareRestart(scope);
         if(!own())return;
-        if(!saved){setMessage('No matching saved choices. They may have expired or the session or visit changed.');return;}
+        if(!saved||saved.choices.handback&&!supportsPetReturn(row.data.serviceType)){setMessage('No matching saved choices. They may have expired or the session or visit changed.');return;}
         savedRestart.current={visitId:row.id,id:saved.id};
-        setRestored({tenantId,userId:user.id,visitId:row.id,version:row.version,values:saved.choices,
+        setRestored({tenantId,userId:user.id,visitId:row.id,version:row.version,values:saved.choices.care,returnValues:saved.choices.handback,
           receipt:++restoreReceipt.current,restart:{id:saved.id,scope,expires:saved.expires}});
         setMessage('Choices recovered. Review them and complete the visit yourself. Nothing was submitted.');
       }
@@ -244,7 +247,7 @@ export function usePetCareDraft(tenantId:string,canWrite:boolean){
     if(prepared.current?.visitId===row.id)clearPreparation();
     const saved=savedRestart.current;
     if(saved?.visitId===row.id){savedRestart.current=null;void discardPetCareRestart(saved.id).catch(()=>{});}
-    discard(row);
+    setRestored(value=>value?.visitId===row.id?null:value);discard(row);
   }
   return {trusted,matching:(row:IndustryRecord)=>matching(row,draft),forVisit:(row:IndustryRecord)=>matching(row,restored)?restored:null,
     save,discard,restore,restart,prepareOffline,hasPrepared,checkBeforeSubmit,discardRestart,clearAfterCompletion,message,checking};

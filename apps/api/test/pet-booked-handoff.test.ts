@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {randomUUID} from 'node:crypto';
 import {and,eq,inArray} from 'drizzle-orm';
 import fastify from 'fastify';
 import cookie from '@fastify/cookie';
@@ -119,6 +120,16 @@ test('signed Pet booked handoff acknowledges once without leaking or changing vi
     const [beforeCheckin]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,fieldVisit.id));assert.equal(beforeCheckin.version,fieldVisit.version);assert.deepEqual(beforeCheckin.data,fieldVisit.data);
     const arrived=check(await checkin(),200);assert.equal(arrived.status,'arrived');assert.equal(arrived.version,fieldVisit.version+1);
     check(await req('POST',arrival,workerAccount,report),404);
+    const blocked=await post('service_booking','Synthetic blocked walking appointment',{petId:pet.id,date,startTime:'13:00',duration:30,serviceType:'walking',staff:workerAccount.name,location:'Synthetic service area',instruction:'',followUp:'',workerQualificationId:worker.id});
+    const blockedKey={visitId:blocked.id,visitVersion:blocked.version},blockedReport=check(await req('POST',arrival,workerAccount,{...blockedKey,action:'report',reason:'service_area_not_ready',confirmed:true}),200);
+    const cancelPath=ops+'/arrival-cancellation',attempt={...blockedKey,issueId:blockedReport.issue.id,reviewId:randomUUID(),commandId:randomUUID(),confirmed:true};
+    check(await req('POST',cancelPath,manager,attempt),409);
+    const blockedReviewed=check(await req('POST',arrival,manager,{...blockedKey,action:'review',issueId:blockedReport.issue.id,decision:'review_scheduling',confirmed:true}),200);
+    const cancellation={...attempt,reviewId:blockedReviewed.review.id};check(await req('POST',cancelPath,workerAccount,cancellation),404);
+    const receipt=check(await req('POST',cancelPath,manager,cancellation),200).receipt;assert.equal(receipt.cancelledVersion,blocked.version+1);assert.deepEqual(check(await req('POST',cancelPath,manager,cancellation),200).receipt,receipt);assert.deepEqual(check(await req('GET',cancelPath+'/receipt?commandId='+cancellation.commandId,manager),200).receipt,receipt);
+    check(await req('POST',cancelPath,manager,{...cancellation,reviewId:randomUUID()}),409);
+    const [cancelledBlocked]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,blocked.id));assert.equal(cancelledBlocked.status,'cancelled');assert.deepEqual(cancelledBlocked.data,blocked.data);assert.equal(cancelledBlocked.version,blocked.version+1);
+    check(await req('PATCH',ops+'/'+blocked.id,workerAccount,{expectedVersion:blocked.version,status:'arrived'}),409);
     const listed=check(await req('GET',ops),200).records;
     assert.equal(listed.some((row:any)=>row.kind==='private_booked_handoff_ack'),false);
   }finally{

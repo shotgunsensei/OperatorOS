@@ -11,20 +11,23 @@
 .back { display: inline-flex; align-items: center; gap: 9px; align-self: flex-start; min-height: 44px; color: #bfd0e2; font-size: 13px; text-decoration: none; }
 .back:hover { color: #fff; }
 .formPanel { display: grid; place-items: center; padding: 48px clamp(24px, 5vw, 72px); min-width: 0; border-left: 1px solid var(--ops-border); }
-.formCard { width: 100%; max-width: 440px; }
+.formCard { width: 100%; max-width: 440px; min-width: 0; overflow-wrap: anywhere; }
+.step { display: inline-block; margin: 0 0 14px; padding: 6px 10px; color: #83d9f8; border: 1px solid #32576a; background: #122330; border-radius: 999px; font-size: 12px; font-weight: 700; }
 .header { margin-bottom: 30px; }
 .header .eyebrow { color: var(--ops-text-subtle); margin-bottom: 12px; }
 .header h1 { font-size: clamp(28px, 3vw, 36px); line-height: 1.15; letter-spacing: -.035em; margin: 0; }
 .header > p:last-child { color: var(--ops-text-muted); font-size: 15px; line-height: 1.7; margin: 15px 0 0; }
 .formCard input { min-height: 48px; }
-.formCard button { min-height: 44px; }
+.formCard input:focus-visible, .formCard button:focus-visible, .formCard a:focus-visible, .back:focus-visible { outline: 2px solid #83d9f8 !important; outline-offset: 3px; }
+.formCard button { min-height: 44px; max-width: 100%; white-space: normal; }
 .formCard input::placeholder { color: #8c9caf; opacity: 1; }
 .help { border-top: 1px solid var(--ops-border); margin: 30px 0 0; padding-top: 22px; color: var(--ops-text-subtle); font-size: 13px; line-height: 1.6; }
 .help a { color: #9cc8ff; text-underline-offset: 3px; }
 @media (max-width: 800px) {
-  .screen { grid-template-columns: minmax(0, 1fr); }
+  .screen { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
   .story { padding: 24px; gap: 0; min-height: 90px; }
   .storyContent, .back { display: none; }
-  .formPanel { align-items: start; border-left: 0; border-top: 1px solid var(--ops-border); padding: 36px 24px 48px; }
+  .formPanel { align-items: start; border-left: 0; border-top: 1px solid var(--ops-border); padding: 26px 24px 42px; }
 }
+@media (max-width: 560px) { .formCard input { font-size: 16px !important; } }
 @media (max-width: 380px) { .story { padding: 20px; }.formPanel { padding-inline: 20px; }.header h1 { font-size: 28px; } }

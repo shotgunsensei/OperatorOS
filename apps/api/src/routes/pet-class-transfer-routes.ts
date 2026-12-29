@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest,FastifyReply,preHandlerHookHandler} from 'fastify';
 import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
 import {z} from 'zod';
@@ -62,9 +62,9 @@ async function review(tx:Tx,a:Actor,p:Pin,validate:Validate){
  const witnesses=prior?await tx.select().from(items).where(and(scope(a.tenantId,prefix+'class_enrollment'),eq(items.status,'attended'),sql`${items.data}->>'classId'=${prior.id} and ${items.data}->>'petId'=${pet.id}`)).limit(2).for('share'):[];
  if(prior&&(prior.status!=='completed'||String(prior.data.date)>=String(target.data.date)||witnesses.length!==1))throw changed('Exact attended prerequisite is required for the destination class.');
  const eligibility=await currentPetEligibilityReview(tx,a.tenantId,pet.id,String(target.data.date)),intake=await petIntakeClearanceEvidence(tx,a.tenantId,pet.id);
- const related=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt),
-  inArray(items.itemType,[prefix+'service_booking',prefix+'class_enrollment',prefix+'eligibility_review']),sql`${items.data}->>'petId'=${pet.id}`)).limit(501).for('share');
- if(related.length>500)throw changed('Pet history exceeds bounded transfer review.');
+ const evidenceLimit=500;const related=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt),
+  inArray(items.itemType,[prefix+'service_booking',prefix+'class_enrollment',prefix+'eligibility_review']),sql`${items.data}->>'petId'=${pet.id}`)).limit(evidenceLimit+1).for('share');
+ if(related.length>evidenceLimit)throw changed('Pet history exceeds bounded transfer review.');
  // Invoke exactly the native cancellation guard and target admission before any
  // mutation. Distinct dates allow review without temporarily freeing a seat.
  await validate(tx,a.tenantId,a.userId,{status:'cancelled',data:{classId:source.id,petId:pet.id}},seat);
@@ -89,22 +89,8 @@ async function receipt(tx:Tx,a:Actor,commandId:string,expected?:Pin&{reviewDiges
   replacement.version<d.replacementVersion||replacement.data.classId!==d.targetClassId||replacement.data.petId!==d.petId)throw changed();
  return {...d,receiptId:row.id,currentReplacementStatus:replacement.status,currentReplacementVersion:replacement.version};
 }
-export function registerPetClassTransfer(app:FastifyInstance,path:string,guards:preHandlerHookHandler[],canManage:(r:unknown)=>boolean,lock:(tx:Tx,tenant:string)=>Promise<void>,validate:Validate){
- const options={preHandler:guards,bodyLimit:4096,onRequest:async(_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');}};
- function actor(request:FastifyRequest):Actor{
-  const r=request as FastifyRequest&{tenantContext?:TenantContext;user?:{id:string};authTokenFingerprint?:string;authSession?:{sessionType:string;moduleId?:string}};
-  const c=r.tenantContext;if(!canManage(request)||!c||c.status!=='active'||c.viaPlatformRole||!['owner','admin','member'].includes(String(c.membershipRole))||
-   !r.user||!id.safeParse(r.user.id).success||!r.authTokenFingerprint||(r.authSession?.sessionType!=='platform'&&(r.authSession?.sessionType!=='module'||r.authSession.moduleId!==slug)))throw missing();
-  return {tenantId:c.tenantId,userId:r.user.id};
- }
- function fail(reply:FastifyReply,e:unknown){return e instanceof Refusal?reply.code(e.status).send({error:e.message}):e instanceof z.ZodError?reply.code(400).send({error:'Choose the exact source seat, destination and confirmation.'}):reply.code(503).send({error:'Transfer unavailable. Reopen the exact receipt before another write.'});}
- app.post(path+'/preview',options,async(req,reply)=>{try{const a=actor(req),p=pin.parse(req.body);return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);return (await review(tx,a,p,validate)).view;});}catch(e){return fail(reply,e);}});
- app.post(path+'/commit',options,async(req,reply)=>{try{const a=actor(req),p=command.parse(req.body);
-  const result=await db.transaction(async tx=>{
-   await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);
-   const {commandId,reviewDigest,confirmed,...pin}=p;void confirmed;
-   const prior=await receipt(tx,a,commandId,{...pin,reviewDigest});if(prior)return {receipt:prior,replayed:true};
-   const exact=await review(tx,a,pin,validate);if(exact.view.reviewDigest!==reviewDigest)throw changed();
+// Both single and cohort commands use the same ordinary native mutation and audit.
+async function transfer(tx:Tx,a:Actor,pin:Pin,commandId:string,reviewDigest:string,exact:Awaited<ReturnType<typeof review>>,validate:Validate){
    const [old]=await tx.update(items).set({status:'cancelled',version:exact.seat.version+1,updatedAt:new Date()})
     .where(and(scope(a.tenantId,prefix+'class_enrollment'),eq(items.id,exact.seat.id),eq(items.status,'reserved'),eq(items.version,exact.seat.version))).returning();
    if(!old)throw changed();
@@ -120,7 +106,70 @@ export function registerPetClassTransfer(app:FastifyInstance,path:string,guards:
    const [r]=await tx.insert(items).values({tenantId:a.tenantId,createdByUserId:a.userId,moduleSlug:slug,itemType:kind,title:'Private native class transfer receipt',status:'recorded',data:{...canonical,receiptDigest:hash(canonical)}}).returning();
    await tx.insert(activityFeed).values([{tenantId:a.tenantId,userId:a.userId,action:slug+'_industry_updated',entityType:old.itemType,entityId:old.id,metadata:{moduleSlug:slug,from:'reserved',status:'cancelled',version:old.version,source:'class_transfer',transferId:r.id}},
     {tenantId:a.tenantId,userId:a.userId,action:slug+'_industry_created',entityType:replacement.itemType,entityId:replacement.id,metadata:{moduleSlug:slug,status:'reserved',source:'class_transfer',transferId:r.id}}]);
-   const saved=await receipt(tx,a,commandId,{...pin,reviewDigest});if(!saved)throw changed();return {receipt:saved,replayed:false};
+   const saved=await receipt(tx,a,commandId,{...pin,reviewDigest});if(!saved)throw changed();return saved;
+}
+const cohortKind=prefix+'private_class_transfer_cohort';
+const cohortPin=pin.omit({seatId:true,seatVersion:true}).extend({seats:z.array(z.object({seatId:id,seatVersion:version}).strict()).min(2).max(8)}).strict();
+const cohortCommand=cohortPin.extend({commandId:id,reviewDigest:digest,confirmed:z.literal(true)}).strict();
+const cohortSaved=z.object({commandId:id,reviewDigest:digest,sourceClassId:id,sourceClassVersion:version,targetClassId:id,targetClassVersion:version,children:z.string().max(4096)}).strict();
+const childSchema=z.array(z.object({seatId:id,seatVersion:version,commandId:id,reviewDigest:digest}).strict()).min(2).max(8);
+type CohortPin=z.infer<typeof cohortPin>;
+const ordered=(p:CohortPin)=>[...p.seats].sort((a,b)=>a.seatId.localeCompare(b.seatId));
+async function reviewCohort(tx:Tx,a:Actor,p:CohortPin,validate:Validate){
+ const {seats,...classes}=p;if(new Set(seats.map(x=>x.seatId)).size!==seats.length)throw changed('Select distinct reservations.');
+ const reviews:Awaited<ReturnType<typeof review>>[]=[];
+ for(const seat of ordered(p))reviews.push(await review(tx,a,{...classes,...seat},validate));
+ const first=reviews[0].view;
+ if(new Set(reviews.map(r=>r.view.petId)).size!==seats.length||first.targetReserved+seats.length>first.targetCapacity)throw changed('The complete selected roster cannot fit in the destination.');
+ const views=reviews.map(r=>r.view),reviewDigest=hash(['cohort-transfer-v1',a.userId,views]);
+ return {reviews,view:{tenantId:a.tenantId,...classes,seats:ordered(p),reviewDigest,views}};
+}
+async function cohortReceipt(tx:Tx,a:Actor,commandId:string,expected?:CohortPin&{reviewDigest:string}){
+ const all=await tx.select().from(items).where(and(scope(a.tenantId,cohortKind),sql`${items.data}->>'commandId'=${commandId}`)).limit(2);
+ if(!all.length)return null;const row=all[0],parsed=cohortSaved.safeParse(row.data);
+ if(all.length!==1||row.status!=='recorded'||row.version!==1||row.createdByUserId!==a.userId||!parsed.success||parsed.data.commandId!==commandId)throw changed('Exact actor-bound class cohort receipt unavailable.');
+ const {children,...pins}=parsed.data,entries=childSchema.parse(JSON.parse(children));
+ if(new Set(entries.map(x=>x.seatId)).size!==entries.length||new Set(entries.map(x=>x.commandId)).size!==entries.length)throw changed();
+ if(expected){const {seats,...rest}=expected;if(Object.entries(rest).some(([k,v])=>pins[k as keyof typeof pins]!==v)||JSON.stringify(ordered(expected))!==JSON.stringify(entries.map(({seatId,seatVersion})=>({seatId,seatVersion}))))throw changed();}
+ const receipts:NonNullable<Awaited<ReturnType<typeof receipt>>>[]=[];
+ for(const e of entries){const child=await receipt(tx,a,e.commandId,{sourceClassId:pins.sourceClassId,sourceClassVersion:pins.sourceClassVersion,targetClassId:pins.targetClassId,targetClassVersion:pins.targetClassVersion,seatId:e.seatId,seatVersion:e.seatVersion,reviewDigest:e.reviewDigest});if(!child)throw changed();receipts.push(child);}
+ return {...pins,receiptId:row.id,receipts};
+}
+export function registerPetClassTransfer(app:FastifyInstance,path:string,guards:preHandlerHookHandler[],canManage:(r:unknown)=>boolean,lock:(tx:Tx,tenant:string)=>Promise<void>,validate:Validate){
+ const options={preHandler:guards,bodyLimit:4096,onRequest:async(_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');}};
+ function actor(request:FastifyRequest):Actor{
+  const r=request as FastifyRequest&{tenantContext?:TenantContext;user?:{id:string};authTokenFingerprint?:string;authSession?:{sessionType:string;moduleId?:string}};
+  const c=r.tenantContext;if(!canManage(request)||!c||c.status!=='active'||c.viaPlatformRole||!['owner','admin','member'].includes(String(c.membershipRole))||
+   !r.user||!id.safeParse(r.user.id).success||!r.authTokenFingerprint||(r.authSession?.sessionType!=='platform'&&(r.authSession?.sessionType!=='module'||r.authSession.moduleId!==slug)))throw missing();
+  return {tenantId:c.tenantId,userId:r.user.id};
+ }
+ function fail(reply:FastifyReply,e:unknown){return e instanceof Refusal?reply.code(e.status).send({error:e.message}):e instanceof z.ZodError?reply.code(400).send({error:'Choose the exact source seat, destination and confirmation.'}):reply.code(503).send({error:'Transfer unavailable. Reopen the exact receipt before another write.'});}
+ app.post(path+'/cohort/preview',options,async(req,reply)=>{try{const a=actor(req),p=cohortPin.parse(req.body);return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);return (await reviewCohort(tx,a,p,validate)).view;});}catch(e){return fail(reply,e);}});
+ app.post(path+'/cohort/commit',options,async(req,reply)=>{try{const a=actor(req),p=cohortCommand.parse(req.body),{commandId,reviewDigest,confirmed,...pins}=p;void confirmed;
+ const out=await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);
+ const prior=await cohortReceipt(tx,a,commandId,{...pins,reviewDigest});if(prior)return {receipt:prior,replayed:true};
+ const exact=await reviewCohort(tx,a,pins,validate);if(exact.view.reviewDigest!==reviewDigest)throw changed();
+ const entries:z.infer<typeof childSchema>=[];
+ for(const r of exact.reviews){
+   const {sourceClassId,sourceClassVersion,targetClassId,targetClassVersion,seatId,seatVersion}=r.view,childPin={sourceClassId,sourceClassVersion,targetClassId,targetClassVersion,seatId,seatVersion};
+   // Current cancellation and target guards run again against staged native rows.
+   await validate(tx,a.tenantId,a.userId,{status:'cancelled',data:{classId:sourceClassId,petId:r.view.petId}},r.seat);
+   const childId=randomUUID();await transfer(tx,a,childPin,childId,r.view.reviewDigest,r,validate);
+   entries.push({seatId,seatVersion,commandId:childId,reviewDigest:r.view.reviewDigest});
+ }
+ const {seats,...classes}=pins;void seats;
+ await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:cohortKind,status:'recorded',title:'Private native class cohort transfer',createdByUserId:a.userId,data:cohortSaved.parse({...classes,commandId,reviewDigest,children:JSON.stringify(entries)})});
+ const saved=await cohortReceipt(tx,a,commandId,{...pins,reviewDigest});if(!saved)throw changed();return {receipt:saved,replayed:false};
+ });return reply.code(out.replayed?200:201).send({tenantId:a.tenantId,...out});}catch(e){return fail(reply,e);}});
+ app.get(path+'/cohort/receipt',options,async(req,reply)=>{try{const a=actor(req),p=z.object({commandId:id}).strict().parse(req.query);return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);const saved=await cohortReceipt(tx,a,p.commandId);if(!saved)throw changed();return {tenantId:a.tenantId,receipt:saved};});}catch(e){return fail(reply,e);}});
+ app.post(path+'/preview',options,async(req,reply)=>{try{const a=actor(req),p=pin.parse(req.body);return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);return (await review(tx,a,p,validate)).view;});}catch(e){return fail(reply,e);}});
+ app.post(path+'/commit',options,async(req,reply)=>{try{const a=actor(req),p=command.parse(req.body);
+  const result=await db.transaction(async tx=>{
+   await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);
+   const {commandId,reviewDigest,confirmed,...pin}=p;void confirmed;
+   const prior=await receipt(tx,a,commandId,{...pin,reviewDigest});if(prior)return {receipt:prior,replayed:true};
+   const exact=await review(tx,a,pin,validate);if(exact.view.reviewDigest!==reviewDigest)throw changed();
+   return {receipt:await transfer(tx,a,pin,commandId,reviewDigest,exact,validate),replayed:false};
   });return reply.code(result.replayed?200:201).send({tenantId:a.tenantId,...result});
  }catch(e){return fail(reply,e);}});
  app.get(path+'/receipt',options,async(req,reply)=>{try{const a=actor(req),p=z.object({commandId:id}).strict().parse(req.query);

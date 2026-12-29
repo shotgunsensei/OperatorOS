@@ -1,4 +1,5 @@
 'use client';
+import {ConstructionAssignedFieldWalk} from './ConstructionAssignedFieldWalk';
 import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {ConstructionReturnedPreparation} from './ConstructionReturnedPreparation';
@@ -95,6 +96,7 @@ export function ConstructionPreinspectionPlan({tenantId,projectId,inspectionId,c
  <button type="button" style={button} disabled={working||requirements.length>=12} onClick={()=>setRequirements(old=>[...old,{label:'',category:'report_reference'}])}>Add requirement</button><button type="button" style={button} disabled={working||!title.trim()||!trade.trim()||requirements.some(r=>!r.label.trim())} onClick={templateSave}>{revise?'Save successor template':'Save trade readiness template'}</button></details>}
  {canWrite&&template&&report.head.canPrepare&&<button type="button" style={button} disabled={working||groupOpen} onClick={savePlan}>Record reviewed scheduled readiness plan</button>}
  {plan&&<section aria-label="Exact scheduled inspection plan" style={{minWidth:0}}><h4>{plan.facts.template.trade} · {plan.facts.template.title} V{plan.facts.template.version}</h4><p>{current?.current?'Current exact plan':'Historical plan — native inspection or evidence changed.'}</p>
+ {current?.current&&<ConstructionAssignedFieldWalk tenantId={tenantId} projectId={projectId} inspectionId={inspectionId} canWrite={canWrite}/>}
  {current?.canPrepare&&canWrite&&<>{plan.facts.template.requirements.map((r,i)=><label key={i}>{r.label} · {labels[r.category]}<select style={input} value={sources[i]??''} disabled={working||groupOpen&&captureIndexes.includes(i)} onChange={e=>setSources(old=>({...old,[i]:e.target.value}))}><option value="">Select recorded evidence</option>{report.evidence.filter(e=>e.category===r.category).map(e=><option key={e.id} value={e.id}>{e.title} · {e.reference} · {e.observed}</option>)}</select></label>)}<label>Preparation note<textarea style={input} value={prepNote} maxLength={750} disabled={working} onChange={e=>setPrepNote(e.target.value)}/></label><button type="button" style={buttonStyles.primary} disabled={working||!canSubmit||captureIndex!==null||groupOpen} onClick={prepare}>Submit exact preparation for review</button>
  <details><summary>Record an actual missing field reference and submit</summary>
   <p>Choose one missing checklist line and record its actual observation and reference. Choose saved native evidence above for every other line. This does not upload or verify original files.</p>

@@ -263,6 +263,46 @@ export async function registerChurchSelfAvailabilityRoutes(app:FastifyInstance,h
    const r=request as {authTokenFingerprint?:string;tenantContext:{status:string;membershipRole?:string;viaPlatformRole?:boolean}};
    if(!r.authTokenFingerprint||r.tenantContext.status!=='active'||r.tenantContext.viaPlatformRole||!['owner','admin','member'].includes(r.tenantContext.membershipRole??''))throw missing();
   }
+  // Cancel several previously reported private blocks together, e.g. when
+  // the volunteer's recurring work shift changes. Preserve each block and
+  // receipt; existing duties, roster authority and qualification are untouched.
+  const withdrawBatchKind='church_volunteer_availability_withdrawal_batch';
+  const withdrawBatch=z.object({requestId:uuid,confirmed:z.literal(true),entries:z.array(z.object({
+    blockId:uuid,expectedVersion:version,from:date,through:date
+  }).strict()).min(2).max(12)}).strict().refine(v=>new Set(v.entries.map(e=>e.blockId)).size===v.entries.length);
+  app.post(base+'/withdraw-batch',{...opts,bodyLimit:8192},async(req,reply)=>{try{
+    signedBatch(req);const a=await who(req),p=withdrawBatch.parse(req.body);
+    return await db.transaction(async tx=>{
+      await lock(tx,a.tenantId);const link=await exactLinked(tx,a);
+      const entries=[...p.entries].sort((a,b)=>a.blockId.localeCompare(b.blockId)),hash=digest(entries);
+      const prior=await tx.select().from(items).where(and(...churchScope(a.tenantId,withdrawBatchKind),
+        eq(items.createdByUserId,a.userId),eq(field('requestId'),p.requestId))).limit(2);
+      if(prior.length){
+        if(prior.length!==1||prior[0].data.membershipId!==link.membershipId||prior[0].data.linkId!==link.linkId||prior[0].data.linkVersion!==link.linkVersion||prior[0].data.hash!==hash)throw conflict('Exact withdrawal batch reference changed.');
+        return JSON.parse(String(prior[0].data.result));
+      }
+      if(await previous(tx,a,link,p.requestId)||await findBatch(tx,a,p.requestId)||await replacementUsed(tx,a,p.requestId))throw conflict('Request reference belongs to another availability action.');
+      const active=await blocks(tx,a,link);
+      for(const entry of entries){
+        const origins=await tx.select().from(items).where(and(...churchScope(a.tenantId,receiptKind),eq(items.createdByUserId,a.userId),
+          eq(field('linkId'),link.linkId),eq(field('blockId'),entry.blockId),eq(field('action'),'block'))).limit(2);
+        if(origins.length!==1||origins[0].data.membershipId!==link.membershipId||origins[0].data.linkVersion!==undefined&&origins[0].data.linkVersion!==link.linkVersion)throw missing();
+        if(!active.some(r=>r.id===entry.blockId&&r.version===entry.expectedVersion&&r.data.from===entry.from&&r.data.through===entry.through))throw conflict('An exact date block changed. Review your active dates again.');
+      }
+      const results=[];
+      for(const entry of entries){
+        const [saved]=await tx.update(items).set({status:'withdrawn',version:entry.expectedVersion+1,updatedAt:new Date()}).where(and(...churchScope(a.tenantId,blockKind),eq(items.id,entry.blockId),
+          eq(field('volunteerId'),link.volunteerId),eq(items.version,entry.expectedVersion),eq(items.status,'blocked'))).returning({id:items.id,version:items.version});
+        if(!saved)throw conflict('Exact date block changed.');
+        const record=await evidence(tx,a,link,{action:'withdraw',blockId:saved.id,blockVersion:saved.version,expectedVersion:entry.expectedVersion,
+          requestId:randomUUID(),membershipId:link.membershipId,linkVersion:link.linkVersion,batchRequestId:p.requestId});
+        results.push({...entry,blockVersion:saved.version,receiptId:record.id});
+      }
+      const result={requestId:p.requestId,entries:results};
+      await tx.insert(items).values({tenantId:a.tenantId,createdByUserId:a.userId,moduleSlug:slug,itemType:'industry_v1:'+withdrawBatchKind,title:'Reviewed private availability withdrawal batch',status:'recorded',
+        data:{requestId:p.requestId,membershipId:link.membershipId,linkId:link.linkId,linkVersion:link.linkVersion,hash,result:JSON.stringify(result)}});return result;
+    });
+  }catch(e){return fail(reply,e);}});
   app.post(base+'/batch/review',opts,async(request,reply)=>{try{
    signedBatch(request);const a=await who(request),input=batchDates.parse(request.body);
    return await db.transaction(async tx=>{await lock(tx,a.tenantId);return batchReview(tx,a,await exactLinked(tx,a),input);});

@@ -1,8 +1,9 @@
 import type {FastifyInstance} from 'fastify';
 import {and,asc,desc,eq,inArray,isNull,lt,gt,or,sql} from 'drizzle-orm';
 import {db} from '../db.js';
-import {tradeflowkitJobs,tradeflowkitCustomers,tenantUsers,users} from '../schema.js';
+import {activityFeed,tradeflowkitJobs,tradeflowkitCustomers,tenantUsers,users} from '../schema.js';
 import {requireTenantMember,requireTenantModuleAccess} from '../lib/tenant-auth.js';
+import {currentFieldBlocker} from './tradeflowkit-field-blocker.js';
 const path='/v1/modules/tradeflowkit/dispatch-day',statuses=['quoted','scheduled','in_progress'];
 const iso=(v:unknown):v is string=>typeof v==='string'&&/^20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
 export function registerTradeFlowKitDispatchDay(app:FastifyInstance){
@@ -17,7 +18,10 @@ export function registerTradeFlowKitDispatchDay(app:FastifyInstance){
    // Include carry-in and open-ended appointments; malformed ranges beginning today are also disclosed.
    const scheduled=await query().where(and(active,lt(tradeflowkitJobs.scheduledStart,new Date(through)),or(gt(tradeflowkitJobs.scheduledEnd,new Date(from)),isNull(tradeflowkitJobs.scheduledEnd),sql`${tradeflowkitJobs.scheduledStart} >= ${new Date(from)}`))).orderBy(asc(tradeflowkitJobs.scheduledStart),asc(tradeflowkitJobs.id)).limit(101);
    const unscheduled=await query().where(and(active,isNull(tradeflowkitJobs.scheduledStart))).orderBy(desc(tradeflowkitJobs.updatedAt),asc(tradeflowkitJobs.id)).limit(51);
-   return {from,through,scheduled:scheduled.slice(0,100),unscheduled:unscheduled.slice(0,50),scheduledTruncated:scheduled.length>100,unscheduledTruncated:unscheduled.length>50};
+   const scheduledRows=scheduled.slice(0,100),ids=scheduledRows.filter(j=>j.status==="scheduled").map(j=>j.id);
+   const blockers=ids.length?await tx.select({event:activityFeed}).from(activityFeed).innerJoin(tradeflowkitJobs,and(eq(tradeflowkitJobs.tenantId,tenant),eq(tradeflowkitJobs.id,activityFeed.entityId),sql`${activityFeed.metadata}->>'newVersion'=${tradeflowkitJobs.version}::text`)).where(and(eq(activityFeed.tenantId,tenant),eq(activityFeed.entityType,"tradeflowkit_job"),eq(activityFeed.action,"reviewed_field_blocker"),inArray(activityFeed.entityId,ids))).limit(201):[];
+   const withBlockers=scheduledRows.map(j=>{const rows=blockers.filter(b=>b.event.entityId===j.id);return {...j,currentFieldBlocker:rows.length===1&&blockers.length<=200?currentFieldBlocker(rows[0].event,j,tenant):null};});
+   return {from,through,scheduled:withBlockers,unscheduled:unscheduled.slice(0,50),scheduledTruncated:scheduled.length>100,unscheduledTruncated:unscheduled.length>50};
   },{isolationLevel:'repeatable read',accessMode:'read only'});return result;
  });
 }

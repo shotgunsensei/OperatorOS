@@ -1,5 +1,9 @@
 'use client';
+import {ConstructionSiteLogistics} from './ConstructionSiteLogistics';
+import {ConstructionFieldBlockerTask} from './ConstructionFieldBlockerTask';
+import {ConstructionCrewSameSlotResume} from './ConstructionCrewSameSlotResume';
 
+import {ConstructionCrewVisitObservation} from './ConstructionCrewVisitObservation';
 import {ConstructionCrewCompletionHandoff} from './ConstructionCrewCompletionHandoff';
 import {ConstructionCrewNativeCompletion} from './ConstructionCrewNativeCompletion';
 import {ConstructionCrewScheduleMove} from './ConstructionCrewScheduleMove';
@@ -11,9 +15,9 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Fields=Record<string,string|number|boolean|null>;
 type Milestone=DependencyMilestone;
-type Appointment={id:string;title:string;status:string;version:number;data:Fields;canAcknowledge:boolean;canChange:boolean;canReportBlocker?:boolean;canRecover?:boolean;dependencyBlocked?:boolean};
+type Appointment={id:string;title:string;status:string;version:number;data:Fields;canAcknowledge:boolean;canChange:boolean;canReportBlocker?:boolean;canRecover?:boolean;dependencyBlocked?:boolean;resourceAllocations?:{name:string;code:string;startsAt:string;endsAt:string}[];resourceAllocationUnverified?:boolean};
 type Team={id:string;name:string};
-type WindowReview={startsAt:string;endsAt:string;windowStatus:'recorded_overlap'|'unknown'|'no_recorded_overlap';unverifiedSources:number;limited:boolean;predecessorReady?:boolean;recoveryReady?:boolean;recoverySha256?:string|null;
+type WindowReview={startsAt:string;endsAt:string;windowStatus:'recorded_overlap'|'unknown'|'no_recorded_overlap';unverifiedSources:number;limited:boolean;predecessorReady?:boolean;recoveryReady?:boolean;correctiveReady?:boolean;recoverySha256?:string|null;
   overlaps:{id:string;kind:'crew'|'warranty_service';workTitle:string;projectTitle:string;startsAt:string;endsAt:string;sameJob:boolean}[];
   milestone:{title:string;stage:string;planning:{start:string;due:string}|null}};
 const windowStatus={
@@ -204,7 +208,7 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
         {review.unverifiedSources>0&&<p>{review.limited?'Some recorded assignments were outside this bounded check. ':'Some source records could not be verified. '}Do not treat this as availability.</p>}
         {review.predecessorReady===false&&<p>The current recorded predecessor is incomplete. Worker confirmation remains blocked.</p>}
         <p>{milestoneStatus[review.milestone.stage]}{review.milestone.planning?' · '+review.milestone.planning.start+' to '+review.milestone.planning.due:''}.</p>
-        {prior?.status==='field_blocked'&&<p role="status" style={{border:'1px solid currentColor',padding:space.sm,fontWeight:600}}>{review.recoveryReady?'Ready for internal successor assignment. Original blocker and crew acknowledgment history remain intact.':'Successor withheld until the exact blocker, worker window, and recorded prerequisite are ready.'}</p>}
+        {prior?.status==='field_blocked'&&<p role="status" style={{border:'1px solid currentColor',padding:space.sm,fontWeight:600}}>{review.recoveryReady?'Ready for internal successor assignment. Original blocker and crew acknowledgment history remain intact.':review.correctiveReady===false?'Successor withheld until the recorded corrective work has actual completion proof.':'Successor withheld until the exact blocker, worker window, and recorded prerequisite are ready.'}</p>}
         <p>Official authority appointment and inspection dependencies are unverified. No time was reserved or changed.</p>
       </section>}
       <button type="submit" disabled={working||(prior?.status==='field_blocked'&&(!review?.recoveryReady||!review.recoverySha256))} style={buttonStyles.secondary}>{prior?.status==='field_blocked'?'Assign reviewed successor':prior?'Replace appointment':'Schedule crew appointment'}</button>
@@ -254,8 +258,11 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
         <p>{range?stamp(r.data.startsAt)+' to '+stamp(r.data.endsAt):'Appointment time is unverified.'}</p>
         <p>{String(r.data.crew)} · {String(r.data.workArea)}{member?' · '+member.name:''}</p>
         {r.dependencyBlocked&&<p>Staff confirmation is waiting for recorded predecessor completion.</p>}
-        {r.data.fieldBlockedAt&&<p><strong>{blockLabels[String(r.data.fieldBlockCode) as keyof typeof blockLabels]}</strong> · {String(r.data.fieldBlockReason)}
+        {r.data.fieldBlockResolvedAt&&<p><strong>Prior administrative blocker cleared</strong> · {String(r.data.fieldBlockResolutionReason)} · Reference {String(r.data.fieldBlockResolutionReference)}</p>}
+        {r.data.fieldBlockedAt&&!r.data.fieldBlockResolvedAt&&<p><strong>{blockLabels[String(r.data.fieldBlockCode) as keyof typeof blockLabels]}</strong> · {String(r.data.fieldBlockReason)}
           {' · '}{stamp(r.data.fieldBlockedAt)}</p>}
+        {m&&(canManage||r.canReportBlocker||r.canAcknowledge)&&['scheduled','acknowledged','field_blocked'].includes(r.status)&&<ConstructionSiteLogistics tenantId={tenantId} projectId={projectId} appointmentId={r.id} milestoneId={m.id} appointmentVersion={r.version} milestoneVersion={m.version} canWrite={canWrite} disabled={working} sourceCandidates={canManage&&!focus&&typeof r.data.workArea==='string'&&r.data.workArea.trim()?(appointments??[]).filter(other=>other.id!==r.id&&other.data.workArea===r.data.workArea&&['scheduled','acknowledged','field_blocked'].includes(other.status)).flatMap(other=>{const sourceMilestone=milestones.find(row=>row.id===other.data.milestoneId);return sourceMilestone?[{id:other.id,milestoneId:sourceMilestone.id,appointmentVersion:other.version,milestoneVersion:sourceMilestone.version,label:other.title+' · '+String(other.data.workArea)}]:[];}).slice(0,20):[]}/>}
+        {m&&(canManage||r.canReportBlocker)&&<ConstructionCrewVisitObservation tenantId={tenantId} projectId={projectId} appointmentId={r.id} milestoneId={m.id} appointmentVersion={r.version} milestoneVersion={m.version} canWrite={canWrite} disabled={working}/>}
         {canWrite&&m&&['in_progress','complete'].includes(m.status)&&r.status==='acknowledged'&&(canManage||r.canReportBlocker)&&
           <ConstructionCrewCompletionHandoff key={tenantId+':'+projectId+':'+r.id+':'+r.version+':'+m.version}
             tenantId={tenantId} path={base+'/crew-dispatch/'+encodeURIComponent(r.id)+'/completion-handoff'}
@@ -277,9 +284,13 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
             <label>What needs to change? <textarea name="blockReason" minLength={6} maxLength={300} required/></label>
             <button type="submit" disabled={working} style={buttonStyles.secondary}>Record field blocker</button>
           </form></details>}
+        {canManage&&m&&r.data.fieldBlockedAt&&<ConstructionFieldBlockerTask key={'corrective:'+tenantId+':'+r.id} tenantId={tenantId} projectId={projectId} appointmentId={r.id} milestoneId={m.id} appointmentVersion={r.version} milestoneVersion={m.version} canWrite={canWrite} disabled={working} onCreated={()=>void onMilestoneCompleted?.()}/>}
+        {canWrite&&m&&['scheduled','in_progress'].includes(m.status)&&r.canRecover&&['access_unavailable','materials_required','prior_work_incomplete'].includes(String(r.data.fieldBlockCode))&&<ConstructionCrewSameSlotResume tenantId={tenantId} projectId={projectId} appointmentId={r.id} milestoneId={m.id} appointmentVersion={r.version} milestoneVersion={m.version} canWrite={canWrite} onSaved={()=>{if(!ctrl.current)return;const signal=ctrl.current.signal;void api<{appointments:Appointment[]}>('/crew-dispatch',{signal}).then(current=>{if(!signal.aborted&&getActiveTenantId()===tenantId)setAppointments(focus?current.appointments.filter(a=>a.id===r.id):current.appointments);}).catch(()=>{if(!signal.aborted)setError('Original recovery recorded; reload crew appointments to view it.');});}}/>}
         {canWrite&&m&&['scheduled','in_progress'].includes(m.status)&&r.canRecover&&team.length>0&&<details><summary>Review blocker and plan follow-up</summary>
           <p>The original blocker stays in history. The successor still requires worker acknowledgment.</p>{slot(r)}</details>}
         {r.data.assignmentNote&&<small>{String(r.data.assignmentNote)}</small>}
+        {!!r.resourceAllocations?.length&&<section aria-label="Named resources assigned to this appointment"><strong>Recorded resources for this work</strong><ul>{r.resourceAllocations.map(resource=><li key={resource.code}>{resource.code} / {resource.name} — {stamp(resource.startsAt)} to {stamp(resource.endsAt)}</li>)}</ul><small>Internal allocation only; confirm actual resource condition and handoff separately.</small></section>}
+        {r.resourceAllocationUnverified&&<p>One or more recorded resource allocations could not be verified. Check with the current manager before using them.</p>}
         {r.data.cancellationReason&&<small>Cancelled: {String(r.data.cancellationReason)}</small>}
         {r.data.replacementReason&&<small>Replaced: {String(r.data.replacementReason)}</small>}
         {canWrite&&r.canAcknowledge&&<button type="button" disabled={working} style={buttonStyles.secondary}

@@ -27,6 +27,7 @@ test('Phone Church landing exposes only current scoped work and canonical links,
  const load=page.getByRole('button',{name:'Load my current Church work'});
  await load.click();
  await expect(page.getByRole('article',{name:'Volunteer assignments'})).toContainText('2 planned duties. 1 awaiting my response.');
+ await expect(page.getByRole('region',{name:'Current work priorities'})).toContainText('2 work areas with recorded next steps');
  await expect(page.getByRole('link',{name:'Open my assignments'})).toHaveAttribute('href','/church-volunteer');
  await expect(page.getByRole('link',{name:'Open my assigned groups'})).toHaveAttribute('href','/church-small-groups');
  await expect(page.getByRole('article',{name:'My small groups'})).toContainText('1 active groups I lead. 3 planned meetings.');
@@ -37,6 +38,7 @@ test('Phone Church landing exposes only current scoped work and canonical links,
  // Current access changes clear counts immediately; explicit fresh load required.
  await page.evaluate(()=>window.dispatchEvent(new StorageEvent('storage',{key:'activeTenantId'})));
  await expect(page.getByRole('region',{name:'Assigned workspaces'})).toHaveCount(0);
+ await expect(page.getByRole('region',{name:'Current work priorities'})).toHaveCount(0);
  mode='staff';await load.click();
  await expect(page.getByRole('article',{name:'Service readiness'})).toContainText('2 current readiness duties. 1 available for me to work.');
  await expect(page.getByRole('link',{name:'Open Church Ops',exact:true})).toHaveAttribute('href','/app/apps/church-ops');

@@ -345,7 +345,12 @@ export default function TradeFlowKitShell({ routePath, contextualMessenger }: Tr
           : 'member',
     ]),
   };
-  const currentManifestPath = hrefFor(`/${route.screen}${route.recordId ? `/${route.recordId}` : ''}${route.attachmentId ? `?attachment=${encodeURIComponent(route.attachmentId)}` : ''}`);
+  const currentManifestPath = hrefFor(`/${route.screen==='recurring'?'recurring-jobs':route.screen}${route.recordId ? `/${route.recordId}` : ''}${route.attachmentId ? `?attachment=${encodeURIComponent(route.attachmentId)}` : ''}`);
+  const currentScreen=hasTenantContext&&adapter.tenantId?(
+    <TradeFlowKitScreen screen={route.screen} recordId={route.recordId} attachmentId={route.attachmentId}
+      initialCustomerId={route.initialCustomerId} actorKey={user?.id} intent={route.intent}
+      tenantKey={adapter.tenantId} canWrite={canWriteModule} canManage={canManageModule} hrefFor={hrefFor}/>
+  ):null;
   const pageActions = route.screen === 'dashboard'
     ? null
     : route.screen === 'quotes' && canWriteModule
@@ -391,7 +396,7 @@ export default function TradeFlowKitShell({ routePath, contextualMessenger }: Tr
       ]}
       topActions={(
         <>
-          {contextualMessenger}
+          {contextualMessenger&&<div className={styles.messengerSlot} aria-label="Organization messages">{contextualMessenger}</div>}
           <Link className={styles.iconButton} href={`${hrefFor('/dashboard')}#tradeflowkit-global-search-input`} aria-label="Open TradeFlowKit search"><Search size={17} /></Link>
           <Link className={styles.iconButton} href={hrefFor('/settings')} aria-label="TradeFlowKit settings"><Settings size={17} /></Link>
           <button className={styles.iconButton} type="button" onClick={toggleTheme} aria-label={`Use ${darkThemeActive ? 'light' : 'dark'} TradeFlowKit theme`} title={`Use ${darkThemeActive ? 'light' : 'dark'} TradeFlowKit theme`}>{darkThemeActive ? <Sun size={17} /> : <Moon size={17} />}</button>
@@ -408,8 +413,9 @@ export default function TradeFlowKitShell({ routePath, contextualMessenger }: Tr
       mobileNavigation="bottom"
       collapsibleNavigation
       primaryContent={route.screen === 'dashboard' && hasTenantContext && adapter.tenantId ? (
-        <TradeFlowKitOperations tenantKey={adapter.tenantId} canWrite={canWriteModule} canManage={canManageModule} view="dashboard" routePrefix={hrefFor('')} />
-      ) : undefined}
+        <><TradeFlowKitOperations tenantKey={adapter.tenantId} canWrite={canWriteModule} canManage={canManageModule} view="dashboard" actorKey={user?.id} routePrefix={hrefFor('')} />
+          <TradeFlowKitGlobalSearch tenantKey={adapter.tenantId} hrefFor={hrefFor}/></>
+      ) : currentScreen}
       workflow={hasTenantContext ? <CoreSuiteJourney moduleId="tradeflowkit" path={`/${route.screen}`} hrefFor={hrefFor} /> : undefined}
       mobileItemIds={TRADEFLOWKIT_MOBILE_ROUTE_IDS}
       testId="tradeflowkit-module-shell"
@@ -422,20 +428,7 @@ export default function TradeFlowKitShell({ routePath, contextualMessenger }: Tr
           <AlertTriangle size={19} color="var(--tfk-danger)" />
           <div><strong>Choose an organization</strong><span>TradeFlowKit only loads records for the organization validated by OperatorOS.</span></div>
         </section>
-      ) : adapter.tenantId ? (
-        <TradeFlowKitScreen
-          screen={route.screen}
-          recordId={route.recordId}
-          attachmentId={route.attachmentId}
-          initialCustomerId={route.initialCustomerId}
-          actorKey={user?.id}
-          intent={route.intent}
-          tenantKey={adapter.tenantId}
-          canWrite={canWriteModule}
-          canManage={canManageModule}
-          hrefFor={hrefFor}
-        />
-      ) : null}
+      ) : route.screen==='dashboard' ? currentScreen : null}
     </ModuleApplicationShell>
   );
 }
@@ -454,8 +447,16 @@ function TradeFlowKitScreen({
 }: RouteState & { actorKey?: string; tenantKey: string; canWrite: boolean; canManage: boolean; hrefFor: (href: string) => string }) {
   if (screen === 'dashboard') {
     return <>
-      <TradeFlowKitGlobalSearch tenantKey={tenantKey} hrefFor={hrefFor} />
-      <CoreSuiteSection title="Workspace tools" description="Sales, work management, payments, and reporting.">
+      <section className={styles.workdeskRoutes} aria-label="Core workdesk routes">
+        <div className={styles.workdeskRouteHead}><Image src="/app-brand/tradeflowkit-thumbnail.webp" alt="" width={54} height={54} className={styles.workdeskThumbnail}/><div><strong>Open a workdesk</strong><small>Continue the actual job, sales or office workflow.</small></div></div>
+        <div className={styles.workdeskRouteList}>
+          <Link href={hrefFor('/jobs')}><BriefcaseBusiness size={20}/><span><strong>Jobs</strong><small>Dispatch and field work</small></span></Link>
+          <Link href={hrefFor('/tasks')}><ListChecks size={20}/><span><strong>Team tasks</strong><small>Assignments and blockers</small></span></Link>
+          <Link href={hrefFor('/quotes')}><FileText size={20}/><span><strong>Quotes</strong><small>Accepted scope and follow-up</small></span></Link>
+          <Link href={hrefFor('/invoices')}><Receipt size={20}/><span><strong>Invoices</strong><small>Drafts and recorded balances</small></span></Link>
+        </div>
+      </section>
+      <CoreSuiteSection title="All workspace tools" description="Additional sales, repeat work, payments and reporting.">
       <div className={styles.dashboardGrid} aria-label="TradeFlowKit active workflows">
         <QuickLink href={hrefFor('/leads')} Icon={ClipboardList} title="Lead pipeline" body="Capture and qualify real service opportunities." />
         <QuickLink href={hrefFor('/customers')} Icon={Users} title="Customers" body="Open customer details, active work, and payment history." />

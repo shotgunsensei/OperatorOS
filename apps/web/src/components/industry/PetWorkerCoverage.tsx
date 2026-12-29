@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import {useAuth} from '@/components/AuthProvider';
 import {getActiveTenantId} from '@/lib/auth';
 import {exactOpenCoverageIncident,type CoverageDispatchTarget} from './PetVisitDispatch';
 import type {useIndustryRecords} from './useIndustryRecords';
@@ -14,11 +15,13 @@ const reason={
   account_access_missing:'The assigned account no longer has current worker access.',
   recorded_time_off:'The assigned worker has recorded time off overlapping this visit.',
   unverified_time_off:'Recorded time off could not be verified.',
+  recorded_working_hours:'The assigned worker is outside recorded working hours.',
+  unverified_working_hours:'Recorded working hours could not be verified.',
 };
 type Entry={visitId:string;visitVersion:number;date:string|null;time:string|null;status:string;code:keyof typeof reason;proof:string|null;
   dispatch:'ready'|'already_open'|'unavailable'};
 type View={state:'checked';date:string;evidence:Entry[];checked:number}|{state:'unverified';date:string;reason:'day_limit'};
-const dispatchProofCodes=new Set(['qualification_revoked','outside_qualification','account_access_missing','recorded_time_off']);
+const dispatchProofCodes=new Set(['qualification_revoked','outside_qualification','account_access_missing','recorded_time_off','recorded_working_hours']);
 function coverageView(value:unknown,day:string):value is View{
   if(!value||typeof value!=='object')return false;
   const next=value as View;
@@ -39,16 +42,19 @@ function coverageView(value:unknown,day:string):value is View{
       entry.dispatch==='ready'&&typeof entry.proof==='string'&&/^[a-f0-9]{64}$/.test(entry.proof);
   });
 }
+type Batch={date:string;commandId:string;selection:{visitId:string;visitVersion:number;proof:string}[];confirmed:true};
 type QueueFilter='all'|'ready'|'open'|'review';
 export function PetWorkerCoverage({tenantId,defaultDay,store,canWrite,onReviewIncident}:{
   tenantId:string;defaultDay:string;store:ReturnType<typeof useIndustryRecords>;canWrite:boolean;
   onReviewIncident:(target:CoverageDispatchTarget)=>boolean;
 }){
+  const {user,captureIdentity}=useAuth(),[selected,setSelected]=useState<string[]>([]),[confirmed,setConfirmed]=useState(false),[intent,setIntent]=useState<Batch|null>(null);
   const [day,setDay]=useState(defaultDay),[view,setView]=useState<View|null>(null),[error,setError]=useState(''),
     [busy,setBusy]=useState(false),[notice,setNotice]=useState('');
   const [filter,setFilter]=useState<QueueFilter>('all');
   const pending=useRef<AbortController|null>(null);
-  useEffect(()=>()=>pending.current?.abort(),[]);
+  const scope=JSON.stringify([tenantId,user?.id,day,store.canManage,canWrite]),latest=useRef(scope);latest.current=scope;
+  useEffect(()=>{const clear=()=>{pending.current?.abort();pending.current=null;setSelected([]);setConfirmed(false);setIntent(null);setView(null);setBusy(false);setError('');setNotice('');};clear();const hide=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('offline',clear);window.addEventListener('storage',clear);document.addEventListener('visibilitychange',hide);return()=>{pending.current?.abort();window.removeEventListener('offline',clear);window.removeEventListener('storage',clear);document.removeEventListener('visibilitychange',hide);};},[scope]);
   if(!store.canManage||!canWrite)return null;
   const available=!busy&&!store.loading&&!store.working&&!store.refreshRequired&&!store.error;
   const target=(entry:Entry):CoverageDispatchTarget=>({tenantId,visitId:entry.visitId,visitVersion:entry.visitVersion,date:entry.date,time:entry.time});
@@ -58,9 +64,9 @@ export function PetWorkerCoverage({tenantId,defaultDay,store,canWrite,onReviewIn
   }
   async function scan(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    if(pending.current||!available||getActiveTenantId()!==tenantId)return;
+    if(intent||pending.current||!available||getActiveTenantId()!==tenantId)return;
     const controller=new AbortController();pending.current=controller;
-    setBusy(true);setView(null);setError('');setNotice('');setFilter('all');
+    setBusy(true);setView(null);setSelected([]);setConfirmed(false);setError('');setNotice('');setFilter('all');
     try{
       const res=await fetch('/api/modules/pet-service-manager/industry-operations/worker-coverage?'+new URLSearchParams({date:day}),
         {credentials:'same-origin',headers:{'X-Tenant-Id':tenantId},cache:'no-store',redirect:'error',signal:controller.signal});
@@ -87,7 +93,7 @@ export function PetWorkerCoverage({tenantId,defaultDay,store,canWrite,onReviewIn
   const visible=view?.state==='checked'?view.evidence.filter(entry=>filter==='all'||filter===action(entry)):[];
   async function open(entry:Entry){
     const visit=current(entry);
-    if(!available||!visit||action(entry)!=='ready'||!entry.proof||getActiveTenantId()!==tenantId)return;
+    if(intent||!available||!visit||action(entry)!=='ready'||!entry.proof||getActiveTenantId()!==tenantId)return;
     setBusy(true);setView(null);setNotice('');setError('');
     try{
       await store.create({kind:'visit_dispatch',title:'Visit dispatch incident',status:'open',
@@ -98,15 +104,29 @@ export function PetWorkerCoverage({tenantId,defaultDay,store,canWrite,onReviewIn
     }catch{setError('No new dispatch incident was confirmed. Refresh the workspace and check the current dispatch queue before scanning again.');}
     finally{setBusy(false);}
   }
+  const eligible=view?.state==='checked'?view.evidence.filter(e=>action(e)==='ready'):[];
+  async function openBatch(recover=false){
+    if(!user||!available||pending.current||getActiveTenantId()!==tenantId||!navigator.onLine||recover&&!intent||!recover&&(!!intent||!confirmed||selected.length<2||selected.length>12))return;
+    const selection=eligible.filter(e=>selected.includes(e.visitId)&&e.proof).map(e=>({visitId:e.visitId,visitVersion:e.visitVersion,proof:e.proof!}));
+    if(!recover&&selection.length!==selected.length)return;
+    const p=recover?intent!:{date:day,commandId:crypto.randomUUID(),selection,confirmed:true as const},ctl=new AbortController(),identity=captureIdentity(user),live=()=>!ctl.signal.aborted&&identity()&&latest.current===scope&&getActiveTenantId()===tenantId&&document.visibilityState==='visible';
+    pending.current=ctl;setBusy(true);setIntent(p);setView(null);setSelected([]);setConfirmed(false);setNotice('');setError('');
+    const endpoint='/api/modules/pet-service-manager/industry-operations/worker-coverage/cohort';
+    async function call(write:boolean){if(!live())throw Error();const r=await fetch(endpoint+(write?'':'/receipt?commandId='+p.commandId),{method:write?'POST':'GET',credentials:'same-origin',redirect:'error',cache:'no-store',signal:ctl.signal,headers:{'X-Tenant-Id':tenantId,...(write?{'Content-Type':'application/json'}:{})},...(write?{body:JSON.stringify(p)}:{})});if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||!live())throw Error();return r.json();}
+    try{if(!recover)try{await call(true);}catch{/* Read exact receipt, no retry. */}const v=await call(false),r=v.receipt;if(v.tenantId!==tenantId)throw Error();if(r===null){if(live()){setIntent(null);setError('No exact cohort recorded. Scan current coverage again before starting a fresh action.');}return;}
+      if(!r||r.commandId!==p.commandId||r.date!==p.date||!Array.isArray(r.entries)||r.entries.length!==p.selection.length||r.entries.some((e:{visitId:string;visitVersion:number;proof:string;incidentId:string},i:number)=>e.visitId!==p.selection[i].visitId||e.visitVersion!==p.selection[i].visitVersion||e.proof!==p.selection[i].proof||typeof e.incidentId!=='string'||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(e.incidentId)))throw Error();
+      if(live()){setIntent(null);setNotice('Opened '+p.selection.length+' exact coverage incidents. No appointment or worker assignment changed.');await store.reload();}
+    }catch{if(live())setError('Exact cohort not confirmed. Check its original receipt before another action.');}finally{if(pending.current===ctl){pending.current=null;setBusy(false);}}
+  }
   return <details aria-label="Worker coverage exceptions" style={{...cardStyle,padding:12,minWidth:0,overflowWrap:'anywhere'}}>
     <summary>Worker coverage exceptions</summary>
     <p style={{color:semantic.textMuted}}>Review booked and checked-in visits by their recorded service date. This is not a live availability guarantee. An incident flags the existing visit for separate dispatch review.</p>
     <form onSubmit={event=>void scan(event)}>
       <label>Coverage date <input aria-label="Coverage date" type="date" required value={day} disabled={busy}
         onChange={event=>{setDay(event.target.value);setView(null);setNotice('');setError('');}}/></label>{' '}
-      <button type="submit" disabled={!available} style={buttonStyles.secondary}>Check worker coverage</button>
+      <button type="submit" disabled={!available||!!intent} style={buttonStyles.secondary}>Check worker coverage</button>
     </form>
-    {notice&&<p role="status">{notice}</p>}
+    {intent&&<button type="button" disabled={!available} style={buttonStyles.secondary} onClick={()=>void openBatch(true)}>Check original coverage cohort receipt</button>}{notice&&<p role="status">{notice}</p>}
     {error&&<p role="alert">{error}</p>}
     {view?.state==='unverified'&&<p role="status">Coverage unknown: more than 50 open appointments match this date. No partial result is shown.</p>}
     {view?.state==='checked'&&<>
@@ -121,6 +141,7 @@ export function PetWorkerCoverage({tenantId,defaultDay,store,canWrite,onReviewIn
       </label>}
       {filter!=='all'&&<p role="status">{visible.length} of {view.evidence.length} exceptions shown.</p>}
       {filter!=='all'&&!visible.length&&<p>No scanned exceptions match this filter.</p>}
+      {eligible.length>=2&&<section aria-label="Open selected coverage incidents"><p>Choose 2–12 verified current coverage gaps, then confirm once. All selected gaps must still qualify; no partial batch or assignment change.</p><label><input type="checkbox" checked={confirmed} disabled={!available||selected.length<2||!!intent} onChange={e=>setConfirmed(e.target.checked)}/> Confirm the exact {selected.length} selected exceptions.</label><button type="button" style={buttonStyles.primary} disabled={!available||!!intent||!confirmed||selected.length<2} onClick={()=>void openBatch()}>Open selected coverage incidents together</button></section>}
       {visible.map(entry=><article key={entry.visitId}
         aria-label={'Coverage exception at '+(entry.time??'unverified time')} style={{...cardStyle,marginBlockStart:8,padding:8}}>
         <strong>{entry.time??'Time unknown'} · {entry.status==='arrived'?'Checked in':'Booked'}</strong>
@@ -131,8 +152,8 @@ export function PetWorkerCoverage({tenantId,defaultDay,store,canWrite,onReviewIn
           {action(entry)==='open'&&<button type="button" disabled={!available}
             style={buttonStyles.secondary} onClick={()=>reviewIncident(entry)}>Review open dispatch incident</button>}
         </>}
-        {action(entry)==='ready'&&
-          <button type="button" disabled={!available} style={buttonStyles.primary} onClick={()=>void open(entry)}>Open coverage incident</button>}
+        {action(entry)==='ready'&&eligible.length>=2&&<label><input type="checkbox" checked={selected.includes(entry.visitId)} disabled={!available||!!intent||selected.length>=12&&!selected.includes(entry.visitId)} onChange={e=>{setSelected(old=>e.target.checked?[...old,entry.visitId]:old.filter(x=>x!==entry.visitId));setConfirmed(false);}}/> Include this exact coverage gap</label>}{action(entry)==='ready'&&
+          <button type="button" disabled={!available||!!intent||selected.length>0} style={buttonStyles.primary} onClick={()=>void open(entry)}>Open coverage incident</button>}
       </article>)}
     </>}
   </details>;

@@ -42,6 +42,66 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
   check(await call(manager,'POST',internal+'/owner-lookup',{email:portal.email}),404);
   check(await call(portal,'POST',internal+'/owner-lookup',{email:staff.email}),403);
   const today=new Date().toISOString().slice(0,10),due=new Date(Date.now()-2*86400000).toISOString().slice(0,10);
+  const intakeUnitTwo=await create('unit','Synthetic second location',{propertyName:'Synthetic association',unitCode:'INTAKE-02'});
+  const intakeBatchCommand={requestId:randomUUID(),units:[{unitId:unit.id,unitVersion:unit.version},{unitId:intakeUnitTwo.id,unitVersion:intakeUnitTwo.version}],title:'Synthetic shared grounds problem',category:'grounds',priority:'standard',description:'Fictional observed grounds issue at both locations.',dueDate:today,observedEachConfirmed:true};
+  check(await call(staff,'POST',internal+'/intake-batch',intakeBatchCommand),404);
+  check(await call(portal,'POST',internal+'/intake-batch',intakeBatchCommand),403);
+  check(await call(manager,'POST',internal+'/intake-batch',{...intakeBatchCommand,units:[intakeBatchCommand.units[0],{...intakeBatchCommand.units[1],unitVersion:99}]}),404);
+  const intakeCohort=check(await call(manager,'POST',internal+'/intake-batch',intakeBatchCommand),201).receipt;
+  assert.equal(intakeCohort.orders.length,2);assert.notEqual(intakeCohort.orders[0].workId,intakeCohort.orders[1].workId);
+  assert.deepEqual(check(await call(manager,'POST',internal+'/intake-batch',intakeBatchCommand),200).receipt,intakeCohort);
+  check(await call(manager,'POST',internal+'/intake-batch',{...intakeBatchCommand,requestId:randomUUID()}),409);
+  check(await call(reviewer,'GET',internal+'/intake-batch-receipts/'+intakeBatchCommand.requestId),404);
+  assert.deepEqual(check(await call(manager,'GET',internal+'/intake-batch-receipts/'+intakeBatchCommand.requestId),200).receipt,intakeCohort);
+  for(const order of intakeCohort.orders){const [currentOrder]=await db.select().from(items).where(eq(items.id,order.workId));assert.equal(currentOrder.data.unitId,order.unitId);assert.equal(currentOrder.status,'reported');assert.equal(currentOrder.data.assignee,null);assert.equal(currentOrder.data.resolution,null);}
+  const intakeAssets=[];
+  for(const tag of ['BATCH-FAN-A','BATCH-FAN-B']){
+   const asset=await create('property_asset','Synthetic fan '+tag,{unitId:unit.id,assetTag:tag,locationKind:'common_area',locationDetail:'Synthetic fixture equipment',category:'electrical',manufacturer:null,model:null,serialNumber:null,installedOn:null,condition:'attention',conditionNote:null,retiredReason:null,sourceConfirmed:true});
+   intakeAssets.push({unitId:unit.id,unitVersion:unit.version,assetId:asset.id,assetVersion:asset.version});
+  }
+  const assetIntakeCommand={...intakeBatchCommand,requestId:randomUUID(),units:intakeAssets,title:'Synthetic fan ordinary work',category:'electrical'};
+  check(await call(manager,'POST',internal+'/intake-batch',{...assetIntakeCommand,units:[intakeAssets[0],{...intakeAssets[1],assetVersion:99}]}),404);
+  check(await call(manager,'POST',internal+'/intake-batch',{...assetIntakeCommand,units:[intakeAssets[0],intakeBatchCommand.units[1]]}),409);
+  const assetIntakeProof=check(await call(manager,'POST',internal+'/intake-batch',assetIntakeCommand),201).receipt;
+  assert.equal(assetIntakeProof.orders.length,2);
+  for(const o of assetIntakeProof.orders){const [row]=await db.select().from(items).where(eq(items.id,o.workId));assert.equal(row.data.assetId,o.assetId);assert.equal(row.data.assetVersion,o.assetVersion);assert.equal(row.data.assetReviewConfirmed,true);assert.equal(row.data.unitId,unit.id);}
+  check(await call(manager,'POST',internal+'/intake-batch',{...assetIntakeCommand,requestId:randomUUID()}),409);
+  assert.deepEqual(check(await call(manager,'GET',internal+'/intake-batch-receipts/'+assetIntakeCommand.requestId),200).receipt,assetIntakeProof);
+  const conditionAsset=await create('property_asset','Synthetic condition followup motor',{unitId:unit.id,assetTag:'CONDITION-FOLLOWUP-01',locationKind:'common_area',locationDetail:'Synthetic motor enclosure',category:'electrical',manufacturer:null,model:null,serialNumber:null,installedOn:null,condition:'attention',conditionNote:'Observed fictional vibration requiring ordinary maintenance.',retiredReason:null,sourceConfirmed:true});
+  const conditionTarget={assetId:conditionAsset.id,assetVersion:conditionAsset.version,unitId:unit.id,unitVersion:unit.version};
+  check(await call(staff,'POST',internal+'/asset-condition-followup-review',conditionTarget),404);
+  check(await call(portal,'POST',internal+'/asset-condition-followup-review',conditionTarget),403);
+  const conditionReview=check(await call(manager,'POST',internal+'/asset-condition-followup-review',conditionTarget),200);
+  const conditionFollowupCommand={...conditionTarget,requestId:randomUUID(),observationDigest:conditionReview.observationDigest,priority:'planned',dueDate:today,reviewedRecordedCondition:true};
+  check(await call(manager,'POST',internal+'/asset-condition-followup',{...conditionFollowupCommand,observationDigest:'0'.repeat(64)}),409);
+  const conditionFollowupProof=check(await call(manager,'POST',internal+'/asset-condition-followup',conditionFollowupCommand),201).receipt;
+  const [conditionOrder]=await db.select().from(items).where(eq(items.id,conditionFollowupProof.workId));
+  assert.equal(conditionOrder.data.description,conditionReview.facts.observation);assert.equal(conditionOrder.status,'reported');assert.equal(conditionOrder.data.assetVersion,conditionAsset.version);
+  check(await call(manager,'POST',internal+'/asset-condition-followup',{...conditionFollowupCommand,requestId:randomUUID()}),409);
+  assert.deepEqual(check(await call(manager,'POST',internal+'/asset-condition-followup',conditionFollowupCommand),200).receipt,conditionFollowupProof);
+  assert.deepEqual(check(await call(manager,'GET',internal+'/asset-condition-followup-receipts/'+conditionFollowupCommand.requestId),200).receipt,conditionFollowupProof);
+  const [unchangedCondition]=await db.select().from(items).where(eq(items.id,conditionAsset.id));assert.equal(unchangedCondition.version,conditionAsset.version);
+  const unitImportInput={propertyName:'Synthetic association',unitCodes:['INTAKE-101','INTAKE-102','COMMON-ROOM']};
+  check(await call(staff,'POST',internal+'/unit-directory-intake-review',unitImportInput),404);
+  check(await call(portal,'POST',internal+'/unit-directory-intake-review',unitImportInput),403);
+  check(await call(manager,'POST',internal+'/unit-directory-intake-review',{...unitImportInput,unitCodes:['UNIT-01','INTAKE-101']}),409);
+  check(await call(manager,'POST',internal+'/unit-directory-intake-review',{...unitImportInput,unitCodes:['DUPLICATE','duplicate']}),409);
+  const unitImportReview=check(await call(manager,'POST',internal+'/unit-directory-intake-review',unitImportInput),200);
+  const unitImportCommand={...unitImportInput,requestId:randomUUID(),expectedDigest:unitImportReview.digest,verifiedLocationCodes:true};
+  check(await call(manager,'POST',internal+'/unit-directory-intake',{...unitImportCommand,expectedDigest:'0'.repeat(64)}),409);
+  const unitImportProof=check(await call(manager,'POST',internal+'/unit-directory-intake',unitImportCommand),201).receipt;
+  assert.equal(unitImportProof.units.length,3);assert.deepEqual(check(await call(manager,'POST',internal+'/unit-directory-intake',unitImportCommand),200).receipt,unitImportProof);
+  assert.deepEqual(check(await call(manager,'GET',internal+'/unit-directory-intake-receipts/'+unitImportCommand.requestId),200).receipt,unitImportProof);
+  check(await call(manager,'POST',internal+'/unit-directory-intake',{...unitImportCommand,requestId:randomUUID()}),409);
+  for(const u of unitImportProof.units){const [row]=await db.select().from(items).where(eq(items.id,u.unitId));assert.equal(row.itemType,'industry_v1:unit');assert.equal(row.status,'active');assert.deepEqual(row.data,{propertyName:unitImportInput.propertyName,unitCode:u.unitCode});}
+  const multiPropertyIntake={locations:[{propertyName:'Synthetic north property',unitCode:'COMMON-01'},{propertyName:'Synthetic south property',unitCode:'COMMON-01'}]};
+  check(await call(manager,'POST',internal+'/unit-directory-intake-review',{locations:[multiPropertyIntake.locations[0],{...multiPropertyIntake.locations[0],propertyName:'SYNTHETIC NORTH PROPERTY'}]}),409);
+  const multiPropertyReview=check(await call(manager,'POST',internal+'/unit-directory-intake-review',multiPropertyIntake),200);
+  const multiPropertyCommand={...multiPropertyIntake,requestId:randomUUID(),expectedDigest:multiPropertyReview.digest,verifiedLocationCodes:true};
+  const multiPropertyProof=check(await call(manager,'POST',internal+'/unit-directory-intake',multiPropertyCommand),201).receipt;
+  assert.equal(multiPropertyProof.units.length,2);assert.notEqual(multiPropertyProof.units[0].unitId,multiPropertyProof.units[1].unitId);
+  assert.deepEqual(check(await call(manager,'GET',internal+'/unit-directory-intake-receipts/'+multiPropertyCommand.requestId),200).receipt,multiPropertyProof);
+  check(await call(manager,'POST',internal+'/unit-directory-intake-review',{locations:[multiPropertyIntake.locations[0],{propertyName:'Synthetic new property',unitCode:'NEW-02'}]}),409);
   const planId=randomUUID();
   check(await call(manager,'PUT',root+'/preventive-maintenance/'+planId,{unitId:unit.id,assetLabel:'Synthetic latch',checkScope:'Observe and test fictional latch',firstDue:due,intervalDays:14}),201);
   const occurrence=root+'/preventive-work-orders/'+planId+'/occurrences/'+due;
@@ -176,14 +236,26 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
    check(await patch(manager,order,'awaiting_acceptance',{resolution:'Bypass blocked'}),409);
   }
   // Native acceptance cohort: explicit per-order evidence and independent manager.
-  const submittedBulk=[],staffInputs=[];
+  const submittedBulk=[],staffInputs=[],staffAckInputs=[];
   for(const b of [bulkOne,bulkTwo]){
    const boundNow=batchReceipt.assigned.find((r:any)=>r.workId===b.work.id);
    const current=update(b,{nativeWorkVersion:boundNow.workVersion,nativeStatus:'scheduled'});
-   check(await call(staff,'POST',current.url,command(current,boundNow.taskId,'acknowledge',1)),201);
+   staffAckInputs.push({...current.source,workId:b.work.id,taskId:boundNow.taskId,taskVersion:1,requestId:randomUUID()});
    const resolution='Synthetic cohort completion '+b.work.id;
    staffInputs.push({current,entry:{...current.source,workId:b.work.id,taskId:boundNow.taskId,taskVersion:2,requestId:randomUUID(),resolution}});
   }
+  const myBound=check(await call(staff,'GET',internal+'/my-bound-work'),200).ready;
+  assert.ok(staffAckInputs.every(x=>myBound.some((r:any)=>r.workId===x.workId&&r.taskId===x.taskId)));
+  assert.equal(check(await call(other,'GET',internal+'/my-bound-work'),200).ready.length,0);
+  check(await call(portal,'GET',internal+'/my-bound-work'),403);
+  const staffAckPayload={entries:staffAckInputs,reviewedScheduleConfirmed:true};
+  check(await call(other,'POST',internal+'/acknowledge-staff-batch',staffAckPayload),404);
+  check(await call(staff,'POST',internal+'/acknowledge-staff-batch',{...staffAckPayload,entries:[staffAckInputs[0],{...staffAckInputs[1],taskVersion:2}]}),409);
+  for(const x of staffInputs)assert.equal(check(await view(staff,x.current),200).task.canAcknowledge,true);
+  const staffAckResults=check(await call(staff,'POST',internal+'/acknowledge-staff-batch',staffAckPayload),201).receipts;
+  for(const x of staffAckInputs){const ack=staffAckResults.find((r:any)=>r.workId===x.workId);
+   assert.equal(ack.nativeWorkVersion,x.workVersion);assert.equal(ack.taskVersion,2);
+   assert.deepEqual(check(await call(staff,'GET',internal+'/'+x.workId+'/receipt/'+x.requestId),200).receipt,ack);}
   const myReady=check(await call(staff,'GET',internal+'/my-ready-work'),200).ready;
   assert.ok(staffInputs.every(x=>myReady.some((r:any)=>r.workId===x.entry.workId&&r.taskId===x.entry.taskId)));
   assert.equal(check(await call(other,'GET',internal+'/my-ready-work'),200).ready.length,0);
@@ -270,6 +342,128 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
   const completedBatch=check(await call(manager,'PUT',acceptedBatchPath,batchPayload),201).receipts;assert.equal(completedBatch.length,2);
   for(const e of acceptedEntries){const r=completedBatch.find((r:any)=>r.planId===e.planId);assert.deepEqual(check(await call(manager,'POST',e.path+'/recover',e.inspection),200),r);assert.equal((await databasePool.query('SELECT 1 FROM hoa_preventive_completions WHERE tenant_id=$1 AND plan_id=$2',[tenant,e.planId])).rowCount,1);}
   check(await call(manager,'PUT',acceptedBatchPath,batchPayload),409);
+  let shifted=await make('Synthetic rescheduled internal work');
+  const shiftBinding=check(await call(manager,'POST',shifted.url,bind(shifted)),201).receipt;shifted=update(shifted,shiftBinding);
+  const originalAck=check(await call(staff,'POST',shifted.url,command(shifted,shiftBinding.taskId,'acknowledge',1)),201).receipt;
+  const tomorrow=new Date(Date.now()+86400000).toISOString().slice(0,10);
+  const shift={...command(shifted,shiftBinding.taskId,'reschedule',2),previousScheduledDate:today,newScheduledDate:tomorrow};
+  check(await call(staff,'POST',shifted.url,shift),404);
+  check(await call(manager,'POST',shifted.url,{...shift,previousScheduledDate:tomorrow}),409);
+  check(await call(manager,'POST',shifted.url,{...shift,newScheduledDate:due}),409);
+  const shiftedResults=await Promise.all([call(manager,'POST',shifted.url,shift),call(manager,'POST',shifted.url,shift)]);
+  assert.deepEqual(shiftedResults.map(r=>r.statusCode).sort(),[200,201]);const moved=shiftedResults[0].json().receipt;
+  assert.deepEqual(shiftedResults[1].json().receipt,moved);assert.equal(moved.taskStatus,'bound');assert.equal(moved.newScheduledDate,tomorrow);
+  assert.equal(moved.previousScheduledDate,today);assert.equal(moved.taskVersion,3);
+  assert.deepEqual(check(await call(manager,'GET',shifted.url+'/receipt/'+shift.requestId),200).receipt,moved);
+  check(await call(staff,'GET',shifted.url+'/receipt/'+shift.requestId),404);
+  assert.deepEqual(check(await call(staff,'GET',shifted.url+'/receipt/'+originalAck.requestId),200).receipt,originalAck);
+  shifted=update(shifted,moved);
+  const [shiftedNative]=await db.select().from(items).where(eq(items.id,shifted.work.id));
+  assert.equal(shiftedNative.data.scheduledDate,tomorrow);assert.equal(shiftedNative.data.dueDate,today);assert.equal(shiftedNative.data.resolution,null);
+  assert.equal(check(await view(staff,shifted),200).task.canAcknowledge,true);
+  check(await call(staff,'POST',shifted.url,command(shifted,shiftBinding.taskId,'submit',3,'Unacknowledged new date work.')),409);
+  check(await call(staff,'POST',shifted.url,command(shifted,shiftBinding.taskId,'acknowledge',3)),201);
+  const movedSubmit=check(await call(staff,'POST',shifted.url,command(shifted,shiftBinding.taskId,'submit',4,'Fictional completed rescheduled work.')),201).receipt;shifted=update(shifted,movedSubmit);
+  check(await call(manager,'POST',shifted.url,{...command(shifted,shiftBinding.taskId,'reschedule',5),previousScheduledDate:tomorrow,newScheduledDate:today}),409);
+  check(await call(reviewer,'POST',shifted.url,command(shifted,shiftBinding.taskId,'accept',5)),201);
+  const rescheduleCohortInputs=[];
+  for(const label of ['One','Two']){
+   let visit=await make('Synthetic interrupted visit '+label);
+   const binding=check(await call(manager,'POST',visit.url,bind(visit)),201).receipt;visit=update(visit,binding);
+   const ack=check(await call(staff,'POST',visit.url,command(visit,binding.taskId,'acknowledge',1)),201).receipt;
+   rescheduleCohortInputs.push({visit,ack,entry:{...visit.source,workId:visit.work.id,taskId:binding.taskId,taskVersion:ack.taskVersion,previousScheduledDate:today,requestId:randomUUID()}});
+  }
+  check(await call(staff,'GET',internal+'/reschedulable-staff-work'),404);
+  const rescheduleEligible=check(await call(manager,'GET',internal+'/reschedulable-staff-work'),200).ready;
+  assert.ok(rescheduleCohortInputs.every(x=>rescheduleEligible.some((r:any)=>r.workId===x.entry.workId)));
+  const rescheduleCohortPayload={entries:rescheduleCohortInputs.map(x=>x.entry),newScheduledDate:tomorrow,reviewedSchedulesConfirmed:true};
+  check(await call(staff,'POST',internal+'/reschedule-staff-batch',rescheduleCohortPayload),404);
+  check(await call(manager,'POST',internal+'/reschedule-staff-batch',{...rescheduleCohortPayload,entries:[rescheduleCohortPayload.entries[0],{...rescheduleCohortPayload.entries[1],previousScheduledDate:tomorrow}]}),409);
+  for(const x of rescheduleCohortInputs)assert.equal(check(await view(staff,x.visit),200).task.canSubmit,true);
+  const movedCohort=check(await call(manager,'POST',internal+'/reschedule-staff-batch',rescheduleCohortPayload),201).receipts;
+  for(const x of rescheduleCohortInputs){
+   const result=movedCohort.find((r:any)=>r.workId===x.entry.workId);assert.equal(result.newScheduledDate,tomorrow);
+   const updated=update(x.visit,result);assert.equal(check(await view(staff,updated),200).task.canAcknowledge,true);
+   const [currentVisit]=await db.select().from(items).where(eq(items.id,x.entry.workId));assert.equal(currentVisit.data.dueDate,today);assert.equal(currentVisit.data.scheduledDate,tomorrow);
+   assert.deepEqual(check(await call(manager,'GET',x.visit.url+'/receipt/'+x.entry.requestId),200).receipt,result);
+   assert.deepEqual(check(await call(staff,'GET',x.visit.url+'/receipt/'+x.ack.requestId),200).receipt,x.ack);
+  }
+  let staffReturned=await make('Synthetic incomplete work returned by assigned staff');
+  const releaseBinding=check(await call(manager,'POST',staffReturned.url,bind(staffReturned)),201).receipt;staffReturned=update(staffReturned,releaseBinding);
+  const releaseAck=check(await call(staff,'POST',staffReturned.url,command(staffReturned,releaseBinding.taskId,'acknowledge',1)),201).receipt;
+  assert.equal(check(await view(staff,staffReturned),200).task.canRelease,true);
+  const staffCheckpointCommand={...command(staffReturned,releaseBinding.taskId,'checkpoint',releaseAck.taskVersion),checkpointState:'parts_needed',checkpointNote:'Replacement component needed before work can continue.'};
+  check(await call(manager,'POST',staffReturned.url,staffCheckpointCommand),409);
+  check(await call(portal,'POST',staffReturned.url,staffCheckpointCommand),403);
+  check(await call(staff,'POST',staffReturned.url,{...staffCheckpointCommand,taskVersion:1}),409);
+  const staffCheckpointProof=check(await call(staff,'POST',staffReturned.url,staffCheckpointCommand),201).receipt;
+  assert.equal(staffCheckpointProof.nativeWorkVersion,staffReturned.work.version);
+  assert.equal(staffCheckpointProof.taskStatus,'acknowledged');
+  assert.deepEqual(check(await call(staff,'POST',staffReturned.url,staffCheckpointCommand),200).receipt,staffCheckpointProof);
+  assert.equal(check(await view(manager,staffReturned),200).checkpoint.state,'parts_needed');
+  const checkpointDeskPath=internal+'/staff-checkpoints-awaiting-response';
+  check(await call(staff,'GET',checkpointDeskPath),404);check(await call(portal,'GET',checkpointDeskPath),403);
+  const checkpointDeskWork=check(await call(manager,'GET',checkpointDeskPath),200).ready.find((r:any)=>r.workId===staffReturned.work.id);
+  assert.equal(checkpointDeskWork.taskVersion,staffCheckpointProof.taskVersion);assert.equal(checkpointDeskWork.checkpoint.receiptId,staffCheckpointProof.id);assert.equal(checkpointDeskWork.checkpoint.note,staffCheckpointCommand.checkpointNote);
+  const checkpointDirection={...command(staffReturned,releaseBinding.taskId,'direction',staffCheckpointProof.taskVersion),checkpointReceiptId:staffCheckpointProof.id,directionNote:'Continue only with the component already available in the internal stockroom.'};
+  check(await call(staff,'POST',staffReturned.url,checkpointDirection),404);
+  check(await call(manager,'POST',staffReturned.url,{...checkpointDirection,checkpointReceiptId:randomUUID()}),409);
+  const checkpointDirectionProof=check(await call(manager,'POST',staffReturned.url,checkpointDirection),201).receipt;
+  assert.equal(checkpointDirectionProof.nativeWorkVersion,staffReturned.work.version);
+  const workerDirected=check(await view(staff,staffReturned),200);assert.equal(workerDirected.checkpoint.receiptId,staffCheckpointProof.id);assert.equal(workerDirected.direction.note,checkpointDirection.directionNote);assert.equal(workerDirected.task.canSubmit,true);
+  assert.equal(check(await view(manager,staffReturned),200).canDirect,undefined);
+  assert.ok(!check(await call(manager,'GET',checkpointDeskPath),200).ready.some((r:any)=>r.workId===staffReturned.work.id));
+  const employeeCheckpointDesk=internal+'/my-active-checkpoint-work';
+  const employeeDeskRow=check(await call(staff,'GET',employeeCheckpointDesk),200).ready.find((r:any)=>r.workId===staffReturned.work.id);
+  assert.equal(employeeDeskRow.taskVersion,checkpointDirectionProof.taskVersion);assert.equal(employeeDeskRow.direction.note,checkpointDirection.directionNote);
+  assert.ok(!check(await call(other,'GET',employeeCheckpointDesk),200).ready.some((r:any)=>r.workId===staffReturned.work.id));
+  check(await call(portal,'GET',employeeCheckpointDesk),403);
+  const nextWorkerCheckpoint={...command(staffReturned,releaseBinding.taskId,'checkpoint',employeeDeskRow.taskVersion),checkpointState:'verification_pending',checkpointNote:'Replacement fitted; operational verification still pending.'};
+  const nextWorkerProof=check(await call(staff,'POST',staffReturned.url,nextWorkerCheckpoint),201).receipt;
+  const updatedEmployeeDesk=check(await call(staff,'GET',employeeCheckpointDesk),200).ready.find((r:any)=>r.workId===staffReturned.work.id);
+  assert.equal(updatedEmployeeDesk.checkpoint.receiptId,nextWorkerProof.id);assert.equal(updatedEmployeeDesk.direction,undefined);
+
+  check(await call(manager,'POST',staffReturned.url,{...checkpointDirection,requestId:randomUUID(),taskVersion:checkpointDirectionProof.taskVersion}),409);
+  const releaseCommand={...command(staffReturned,releaseBinding.taskId,'release',nextWorkerProof.taskVersion),releaseReason:'Verified internal worker cannot continue the current scheduled work.'};
+  check(await call(manager,'POST',staffReturned.url,releaseCommand),409);
+  check(await call(portal,'POST',staffReturned.url,releaseCommand),403);
+  check(await call(staff,'POST',staffReturned.url,{...releaseCommand,taskVersion:1}),409);
+  const releaseRace=await Promise.all([call(staff,'POST',staffReturned.url,releaseCommand),call(staff,'POST',staffReturned.url,releaseCommand)]);
+  assert.deepEqual(releaseRace.map(r=>r.statusCode).sort(),[200,201],releaseRace.map(r=>r.body).join('\n'));
+  const releaseProof=releaseRace[0].json().receipt;assert.deepEqual(releaseRace[1].json().receipt,releaseProof);
+  assert.equal(releaseProof.action,'release');assert.equal(releaseProof.taskStatus,'withdrawn');assert.equal(releaseProof.nativeStatus,'scheduled');assert.equal(releaseProof.nativeWorkVersion,staffReturned.work.version);assert.equal(releaseProof.releaseReason,releaseCommand.releaseReason);
+  assert.deepEqual(check(await call(staff,'GET',staffReturned.url+'/receipt/'+releaseCommand.requestId),200).receipt,releaseProof);
+  assert.deepEqual(check(await call(staff,'GET',staffReturned.url+'/receipt/'+releaseAck.requestId),200).receipt,releaseAck);
+  assert.deepEqual(check(await call(staff,'GET',staffReturned.url+'/receipt/'+staffCheckpointCommand.requestId),200).receipt,staffCheckpointProof);
+  assert.deepEqual(check(await call(manager,'GET',staffReturned.url+'/receipt/'+checkpointDirection.requestId),200).receipt,checkpointDirectionProof);
+  check(await call(staff,'POST',staffReturned.url,command(staffReturned,releaseBinding.taskId,'submit',releaseProof.taskVersion,'Cannot submit after returning incomplete work.')),409);
+  const releasedNative=(await list()).find((r:any)=>r.id===staffReturned.work.id);assert.equal(releasedNative.version,staffReturned.work.version);assert.equal(releasedNative.status,'scheduled');assert.equal(releasedNative.data.scheduledDate,today);assert.equal(releasedNative.data.resolution,null);
+  const managerReleased=check(await view(manager,staffReturned),200);assert.equal(managerReleased.canBind,true);assert.equal(managerReleased.task,null);assert.equal(managerReleased.checkpoint,undefined);assert.equal(managerReleased.direction,undefined);assert.equal(managerReleased.staffRelease.reason,releaseCommand.releaseReason);
+  const releaseQueue=internal+'/released-staff-work';
+  check(await call(staff,'GET',releaseQueue),404);
+  const queuedRelease=check(await call(manager,'GET',releaseQueue),200).released.find((r:any)=>r.workId===staffReturned.work.id);
+  assert.equal(queuedRelease.receiptId,releaseProof.id);assert.equal(queuedRelease.workVersion,staffReturned.work.version);assert.equal(queuedRelease.releaseReason,releaseCommand.releaseReason);
+  const rebound=check(await call(manager,'POST',staffReturned.url,bind(staffReturned,second)),201).receipt;staffReturned=update(staffReturned,rebound);
+  assert.notEqual(rebound.taskId,releaseBinding.taskId);assert.equal(check(await view(reviewer,staffReturned),200).task.canAcknowledge,true);
+  assert.ok(!check(await call(manager,'GET',releaseQueue),200).released.some((r:any)=>r.workId===staffReturned.work.id));
+  assert.deepEqual(check(await call(staff,'GET',staffReturned.url+'/receipt/'+releaseCommand.requestId),200).receipt,releaseProof);
+
+  // The exact multi-location intake can be scheduled without separately reentering each assignment.
+  const reportedWorkload={ownerUserId:who.id,ownerMembershipId:who.membershipId,orders:intakeCohort.orders.map((o:any)=>({workId:o.workId,unitId:o.unitId,unitVersion:o.unitVersion,workVersion:o.workVersion,newScheduledDate:today}))};
+  check(await call(manager,'POST',bulkReview,{...reportedWorkload,orders:[reportedWorkload.orders[0],{workId:reportedWorkload.orders[1].workId,unitId:reportedWorkload.orders[1].unitId,unitVersion:reportedWorkload.orders[1].unitVersion,workVersion:reportedWorkload.orders[1].workVersion}]}),409);
+  const reportedReview=check(await call(manager,'POST',bulkReview,reportedWorkload),200).review;assert.ok(reportedReview.selected.every((o:any)=>o.previousStatus==='reported'&&o.currentAssignee===''));
+  const reportedCommand={...reportedWorkload,requestId:randomUUID(),expectedDigest:reportedReview.digest,internalStaffOnlyConfirmed:true};
+  const reportedResult=check(await call(manager,'POST',bulkBind,reportedCommand),201).receipt;
+  assert.deepEqual(check(await call(manager,'POST',bulkBind,reportedCommand),200).receipt,reportedResult);
+  for(const o of reportedWorkload.orders){
+   const r=reportedResult.assigned.find((item:any)=>item.workId===o.workId);assert.equal(r.workVersion,o.workVersion+2);assert.equal(r.previousStatus,'reported');
+   const [savedOrder]=await db.select().from(items).where(eq(items.id,o.workId));assert.equal(savedOrder.status,'scheduled');assert.equal(savedOrder.data.scheduledDate,today);assert.equal(savedOrder.data.dueDate,today);
+   const changes=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,tenant),eq(activityFeed.entityId,o.workId),eq(activityFeed.action,slug+'_industry_updated')));
+   assert.ok(changes.some(e=>e.metadata?.from==='reported'&&e.metadata?.status==='assigned'&&e.metadata?.version===o.workVersion+1));
+   assert.ok(changes.some(e=>e.metadata?.from==='assigned'&&e.metadata?.status==='scheduled'&&e.metadata?.version===o.workVersion+2));
+   const scheduledSource={unitId:o.unitId,unitVersion:o.unitVersion,workVersion:r.workVersion};
+   assert.equal(check(await view(staff,{source:scheduledSource,url:internal+'/'+o.workId}),200).task.canAcknowledge,true);
+  }
   await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),eq(tenantUsers.userId,staff.id)));
   check(await call(staff,'GET',w.url+'/receipt/'+resubmit.requestId),404);
   await db.insert(tenantUsers).values({tenantId:tenant,userId:staff.id,role:'member'});

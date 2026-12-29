@@ -1,5 +1,5 @@
 'use client';
-import { useRef,useState } from 'react';
+import { useEffect,useRef,useState } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
 
 const base='/api/modules/church-ops/industry-operations/free-event-attendance';
@@ -12,6 +12,9 @@ type Receipt={id:string;registrationId:string;registrationVersion:number;eventVe
 type View={event:{id:string;title:string;date:string;status:'open'|'closed';version:number};candidates:Candidate[];confirmedCount:number;receipts:Receipt[];
   correctionLedger?:Array<{originalId:string;effective:NonNullable<Receipt['effective']>;corrections:Correction[]}>};
 type Pending={candidate:Candidate;outcome:Receipt['outcome'];eventVersion:number;eventDate:string;requestId:string};
+type BatchObservation={registrationId:string;registrationVersion:number;rosterId:string;outcome:Receipt['outcome'];adultVerified:true;observedVerified:true;requestId:string};
+type BatchPending={command:{eventVersion:number;batchId:string;observations:BatchObservation[]};eventDate:string};
+
 class Failure extends Error{constructor(readonly status:number,message:string){super(message);}}
 class AttendanceScopeError extends Error{}
 const shouldClearAttendance=(error:unknown)=>error instanceof AttendanceScopeError||
@@ -165,6 +168,14 @@ export default function ChurchFreeEventAttendance({tenantId,eventId,disabled}:{
   const [correctionReview,setCorrectionReview]=useState<{originalId:string;correction:Correction;decision:'approve'|'decline'}|null>(null);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
   const [search,setSearch]=useState(''),[onlyUnrecorded,setOnlyUnrecorded]=useState(false);
+  const [batchMode,setBatchMode]=useState(false),[batchChoices,setBatchChoices]=useState<Record<string,Receipt['outcome']|undefined>>({}),
+    [batchConfirmed,setBatchConfirmed]=useState(false),[batchPending,setBatchPending]=useState<BatchPending|null>(null);
+  useEffect(()=>{
+    const clear=()=>{setBatchMode(false);setBatchChoices({});setBatchConfirmed(false);setBatchPending(null);};
+    const hide=()=>{if(document.visibilityState!=='visible')clear();};
+    window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hide);
+    return()=>{window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hide);};
+  },[tenantId,eventId]);
   const query=search.trim().toLowerCase();
   const visibleCandidates=view?.candidates.filter(row=>
     (!onlyUnrecorded||!row.alreadyRecorded)&&(!query||row.name.toLowerCase().includes(query)))??[];
@@ -176,7 +187,7 @@ export default function ChurchFreeEventAttendance({tenantId,eventId,disabled}:{
     catch(e){
       if(shouldClearAttendance(e)){
         setView(null);setPending(null);setDraft(null);setCorrectionReview(null);
-        setAdult(false);setObserved(false);setMessage('');setSearch('');setOnlyUnrecorded(false);
+        setAdult(false);setObserved(false);setMessage('');setSearch('');setOnlyUnrecorded(false);setBatchMode(false);setBatchChoices({});setBatchConfirmed(false);setBatchPending(null);
       }
       setError(e instanceof Error?e.message:'Could not verify this action.');
     }
@@ -259,21 +270,45 @@ export default function ChurchFreeEventAttendance({tenantId,eventId,disabled}:{
       setCorrectionReview(null);
     }
   }
+  const selectedBatch=view?.candidates.filter(candidate=>!candidate.alreadyRecorded&&!!batchChoices[candidate.registrationId])??[];
+  async function sendBatch(){
+    if(getActiveTenantId()!==tenantId||!navigator.onLine||document.visibilityState!=='visible')throw new AttendanceScopeError('Reload current event evidence before reviewing selected observations.');
+    const work=batchPending??(view?.event.status==='closed'&&batchConfirmed&&selectedBatch.length>=2&&selectedBatch.length<=12?{
+      command:{eventVersion:view.event.version,batchId:crypto.randomUUID(),observations:selectedBatch.map(candidate=>({
+        registrationId:candidate.registrationId,registrationVersion:candidate.registrationVersion,rosterId:candidate.rosterId,
+        outcome:batchChoices[candidate.registrationId]!,adultVerified:true as const,observedVerified:true as const,requestId:crypto.randomUUID()}))},
+      eventDate:view.event.date}:null);
+    if(!work)return;
+    setBatchPending(work);setMessage('');
+    const result=await api<{batchId:string;receipts:Receipt[]}>(tenantId,eventId+'/batch',work.command);
+    if(!navigator.onLine||document.visibilityState!=='visible')throw new AttendanceScopeError('The original response is not current. Reopen saved attendance evidence before acting.');
+    if(result?.batchId!==work.command.batchId||!Array.isArray(result.receipts)||result.receipts.length!==work.command.observations.length||
+      new Set(result.receipts.map(row=>row.id)).size!==result.receipts.length||result.receipts.some((receipt,index)=>{
+        const expected=work.command.observations[index];return !receipt.id||receipt.registrationId!==expected.registrationId||receipt.registrationVersion!==expected.registrationVersion||
+          receipt.rosterId!==expected.rosterId||receipt.eventVersion!==work.command.eventVersion||receipt.date!==work.eventDate||receipt.outcome!==expected.outcome||
+          !Number.isFinite(Date.parse(receipt.recordedAt));}))throw Error('Exact selected attendance receipts were not confirmed. Retry only the original batch or reopen current evidence.');
+    setBatchPending(null);setBatchMode(false);setBatchChoices({});setBatchConfirmed(false);
+    setMessage('Recorded '+result.receipts.length+' independently selected adult attendance receipts. No seats, waitlists or contact changed.');
+    await refresh();
+  }
   return <details>
     <summary>Adult attendance and no-show receipts</summary>
     <p>Use only verified adults with a confirmed seat and an exact active roster link. Attendance does not release the seat or change the waitlist. For a household reservation, an observation applies to the verified adult lead only; companion seats remain unobserved. It is not a child check-in or notification.</p>
-    <button type="button" disabled={disabled||busy||!!pending||!!draft||!!correctionReview} onClick={()=>void run(async()=>{
+    <button type="button" disabled={disabled||busy||!!pending||!!draft||!!correctionReview||batchMode||!!batchPending} onClick={()=>void run(async()=>{
       setView(null);setMessage('');await refresh();
     })}>Load linked confirmed seats</button>
     {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
     {view&&<>
       <p>{view.candidates.length} linked eligible roster entries of {view.confirmedCount} confirmed seats. Staff must still verify adult eligibility.</p>
       {view.event.status==='closed'&&<CompanionSeatObservations key={tenantId+':'+eventId+':'+view.event.version+':'+view.receipts.map(r=>r.effective?.id??r.id).join(',')}
-        tenantId={tenantId} eventId={eventId} eventVersion={view.event.version} candidates={view.candidates} disabled={disabled||busy||!!pending||!!draft||!!correctionReview}/>}
+        tenantId={tenantId} eventId={eventId} eventVersion={view.event.version} candidates={view.candidates} disabled={disabled||busy||!!pending||!!draft||!!correctionReview||batchMode||!!batchPending}/>}
       {view.event.status==='closed'&&<AttendanceCloseout key={tenantId+':'+eventId+':'+view.event.version}
-        tenantId={tenantId} eventId={eventId} disabled={disabled||busy||!!pending||!!draft||!!correctionReview}/>}
+        tenantId={tenantId} eventId={eventId} disabled={disabled||busy||!!pending||!!draft||!!correctionReview||batchMode||!!batchPending}/>}
       {view.event.status!=='closed'&&<p>Close registration before recording outcomes.</p>}
-      {view.candidates.length>0&&<fieldset disabled={disabled||busy||!!pending||!!draft||!!correctionReview}>
+      {view.event.status==='closed'&&view.candidates.filter(row=>!row.alreadyRecorded).length>=2&&!batchMode&&!batchPending&&!pending&&!draft&&!correctionReview&&
+        <button type="button" style={{minHeight:44,whiteSpace:'normal'}} disabled={disabled||busy} onClick={()=>{setBatchMode(true);setBatchChoices({});setBatchConfirmed(false);}}>Review multiple adult outcomes</button>}
+      {batchMode&&!batchPending&&<p>Choose each observed adult outcome independently. Leave anyone not verified unchanged. Review 2–12 current linked adults only; no anonymous companions or children are marked.</p>}
+      {view.candidates.length>0&&<fieldset disabled={disabled||busy||!!pending||!!draft||!!correctionReview||!!batchPending}>
         <legend>Filter loaded adult seats</legend>
         <label>Find linked adult <input type="search" value={search} autoComplete="off" maxLength={160}
           onChange={event=>setSearch(event.target.value)}/></label>
@@ -283,31 +318,48 @@ export default function ChurchFreeEventAttendance({tenantId,eventId,disabled}:{
       {view.candidates.length>0&&visibleCandidates.length===0&&<p>No loaded linked adults match these filters.</p>}
       {visibleCandidates.length>0&&<ul aria-label="Exact confirmed roster links">{visibleCandidates.map(row=><li key={row.registrationId}>
         <strong>{row.name}</strong> · Registration v{row.registrationVersion}
-        {row.alreadyRecorded?<p>Attendance receipt already recorded.</p>:view.event.status==='closed'&&<>
-          <button type="button" disabled={disabled||busy||!!pending} onClick={()=>choose(row,'attended')}>Review attended for {row.name}</button>
-          <button type="button" disabled={disabled||busy||!!pending} onClick={()=>choose(row,'no-show')}>Review no-show for {row.name}</button>
-        </>}
+        {row.alreadyRecorded?<p>Attendance receipt already recorded.</p>:view.event.status==='closed'&&(batchMode?
+          <label style={{display:'grid',gap:4}}>Observed outcome for {row.name}
+            <select style={{minHeight:44,width:'100%',maxWidth:'100%'}} disabled={disabled||busy||!!batchPending||selectedBatch.length>=12&&!batchChoices[row.registrationId]} value={batchChoices[row.registrationId]??''}
+              onChange={e=>{const next=e.target.value;setBatchChoices(previous=>({...previous,[row.registrationId]:next==='attended'||next==='no-show'?next:undefined}));setBatchConfirmed(false);}}>
+              <option value="">Leave unrecorded</option><option value="attended">Verified attended</option><option value="no-show">Verified no-show</option>
+            </select></label>:<>
+          <button type="button" disabled={disabled||busy||!!pending||!!batchPending} onClick={()=>choose(row,'attended')}>Review attended for {row.name}</button>
+          <button type="button" disabled={disabled||busy||!!pending||!!batchPending} onClick={()=>choose(row,'no-show')}>Review no-show for {row.name}</button>
+        </>)}
       </li>)}</ul>}
       {view.receipts.length>0&&<ul aria-label="Locked event attendance receipts">{view.receipts.map(row=>{
         const linked=view.candidates.find(candidate=>candidate.registrationId===row.registrationId&&candidate.registrationVersion===row.registrationVersion&&candidate.rosterId===row.rosterId);
         return <li key={row.id}>
         <p>{linked?<strong>{linked.name} · </strong>:''}{row.date} · Original: {row.outcome} · Registration v{row.registrationVersion} · Receipt {row.id}</p>
         <p>Effective outcome: {row.effective?.outcome??row.outcome}</p>
-        {linked&&view.event.status==='closed'?<button type="button" disabled={disabled||busy||!!pending||!!draft||!!correctionReview}
+        {linked&&view.event.status==='closed'?<button type="button" disabled={disabled||busy||!!pending||!!draft||!!correctionReview||batchMode||!!batchPending}
           onClick={()=>setDraft({receipt:row,reason:'entry-error',checked:false})}>Propose correction to {opposite(row)}</button>:<p>The exact currently linked seat is unavailable for a new correction.</p>}
         {(row.corrections??[]).map(item=><div key={item.id}>
           <p>Correction proposal {item.id} · {item.proposedOutcome} · {item.status} · {item.reason==='entry-error'?'Entry error':'Verified observation update'}
             {item.decisionReceiptId?' · Decision receipt '+item.decisionReceiptId:''}</p>
           {item.status==='proposed'&&(item.ownProposal?<p>A different manager must review this correction.</p>:<>
-            <button type="button" disabled={disabled||busy||!!draft||!!correctionReview}
+            <button type="button" disabled={disabled||busy||!!draft||!!correctionReview||batchMode||!!batchPending}
               onClick={()=>setCorrectionReview({originalId:row.id,correction:item,decision:'approve'})}>Review approval</button>
-            <button type="button" disabled={disabled||busy||!!draft||!!correctionReview}
+            <button type="button" disabled={disabled||busy||!!draft||!!correctionReview||batchMode||!!batchPending}
               onClick={()=>setCorrectionReview({originalId:row.id,correction:item,decision:'decline'})}>Review decline</button>
           </>)}
         </div>)}
       </li>;
       })}</ul>}
     </>}
+    {batchMode&&!batchPending&&<section aria-label="Confirm selected adult attendance outcomes" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere',padding:10,border:'1px solid currentColor',borderRadius:8}}>
+      <strong>{selectedBatch.length} individually selected outcomes for {view?.event.title}</strong>
+      <ul>{selectedBatch.map(candidate=><li key={candidate.registrationId}>{candidate.name}: {batchChoices[candidate.registrationId]} (registration v{candidate.registrationVersion})</li>)}</ul>
+      <p>Only these selected adult outcomes become immutable receipts. Unselected seats remain unobserved; no registration or waitlist change.</p>
+      <label><input type="checkbox" disabled={disabled||busy||selectedBatch.length<2} checked={batchConfirmed} onChange={e=>setBatchConfirmed(e.target.checked)}/> I individually verified each selected adult roster entry and the exact observed outcome for this event.</label>
+      <button type="button" style={{minHeight:44}} disabled={disabled||busy||!batchConfirmed||selectedBatch.length<2||selectedBatch.length>12} onClick={()=>void run(sendBatch)}>Record selected adult attendance outcomes</button>
+      <button type="button" disabled={busy} onClick={()=>{setBatchMode(false);setBatchChoices({});setBatchConfirmed(false);}}>Cancel selected attendance review</button>
+    </section>}
+    {batchPending&&<section aria-label="Uncertain exact attendance batch"><p>Check only the same original selected observations; no additional request is created when the original committed.</p>
+      <button type="button" disabled={disabled||busy} onClick={()=>void run(sendBatch)}>Retry exact selected attendance outcomes</button>
+      <button type="button" disabled={busy} onClick={()=>{setBatchPending(null);setBatchMode(false);setBatchChoices({});setBatchConfirmed(false);setView(null);}}>Close uncertain batch and reload</button>
+    </section>}
     {draft&&<section aria-label="Propose exact attendance correction">
       <p>Propose {opposite(draft.receipt)} for original receipt {draft.receipt.id}. No outcome changes until a different manager approves.</p>
       <label>Correction reason <select value={draft.reason} onChange={e=>setDraft({...draft,reason:e.target.value as Correction['reason']})}>

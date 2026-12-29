@@ -115,6 +115,10 @@ export function registerPropertyBoardFollowthroughRoutes(app:FastifyInstance,ser
     try{empty.parse(request.query);return await service.acknowledgeCohort(actor(request),acknowledgeCohort.parse(request.body).items,true);}
     catch(error){return sendError(reply,request,error);}
   });
+  const officerTransfer=z.object({sourceDigest:digest,basis:digest,previousOfficerId:uuid.nullable(),officerId:uuid,requestId:uuid,reason:z.string().trim().min(5).max(600),acknowledgmentDigest:digest.optional(),confirmed:z.literal(true)}).strict();
+  app.get(base+'/:followId/officer-transfer',read,async(request,reply)=>{try{empty.parse(request.query);const {followId}=trackPath.parse(request.params);return await service.reviewOfficerTransfer(actor(request),followId);}catch(error){return sendError(reply,request,error);}});
+  app.put(base+'/:followId/officer-transfer',write,async(request,reply)=>{try{empty.parse(request.query);const {followId}=trackPath.parse(request.params);const {confirmed,...input}=officerTransfer.parse(request.body);return await service.transferUnavailableOfficer(actor(request),followId,input);}catch(error){return sendError(reply,request,error);}});
+  app.get(base+'/:followId/officer-transfer/:requestId',read,async(request,reply)=>{try{empty.parse(request.query);const {followId,requestId}=trackPath.extend({requestId:uuid}).parse(request.params);return await service.recoverOfficerTransfer(actor(request),followId,requestId);}catch(error){return sendError(reply,request,error);}});
   app.put(base+'/:followId',write,async(request,reply)=>{
     try{
       empty.parse(request.query);const {followId}=trackPath.parse(request.params);
@@ -165,6 +169,12 @@ export function registerPropertyBoardFollowthroughRoutes(app:FastifyInstance,ser
   });
   app.put(base+'/:followId/progress',write,async(request,reply)=>{
     try{empty.parse(request.query);const {followId}=trackPath.parse(request.params);const input=z.object({requestId:uuid,sourceDigest:digest,previousDigest:digest.nullable(),stage:z.enum(['working','blocked','awaiting_input']),note:z.string().trim().min(5).max(600),forecastOn:dateOnly().nullable(),progressConfirmed:z.literal(true)}).strict().parse(request.body);const result=await service.recordProgress(actor(request),followId,input);return reply.code(result.created?201:200).send(result.event);}catch(error){return sendError(reply,request,error);}
+  });
+  const trackingTarget=z.object({sourceDigest:digest,checkpointDigest:digest,directionDigest:digest,requestId:uuid,previousDigest:digest.nullable(),priorDueOn:dateOnly(),targetDueOn:dateOnly(),reason:z.string().trim().min(5).max(600),confirmed:z.literal(true)}).strict();
+  app.put(base+'/:followId/progress/target',write,async(request,reply)=>{try{empty.parse(request.query);const {confirmed,...command}=trackingTarget.parse(request.body);const result=await service.recordTrackingTarget(actor(request),trackPath.parse(request.params).followId,command);return reply.code(result.created?201:200).send(result.event);}catch(error){return sendError(reply,request,error);}});
+  app.post(base+'/:followId/progress/target/recover',{...read,bodyLimit:8192},async(request,reply)=>{try{empty.parse(request.query);const {confirmed,...command}=trackingTarget.parse(request.body);const result=await service.recordTrackingTarget(actor(request),trackPath.parse(request.params).followId,command,true);return result.event;}catch(error){return sendError(reply,request,error);}});
+  app.put(base+'/:followId/progress/direction',write,async(request,reply)=>{
+    try{empty.parse(request.query);const {followId}=trackPath.parse(request.params);const {confirmed,...input}=z.object({requestId:uuid,sourceDigest:digest,checkpointDigest:digest,nextAction:z.string().trim().min(5).max(600),confirmed:z.literal(true)}).strict().parse(request.body);const result=await service.recordDirection(actor(request),followId,input);return reply.code(result.created?201:200).send(result.event);}catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:followId/acknowledge',write,async(request,reply)=>{
     try{

@@ -15,11 +15,11 @@ import { voidRegisterOrder, RegisterVoidError } from '../lib/industry/food-regis
 import { registerCashInDatabase,readRegisterCashPosting,readPartialRegisterCash } from '../lib/industry/food-register-postgres.js';
 import { RegisterSettlementError } from '../lib/industry/food-register-settlement.js';
 import { disposablePilotDatabase, enrollOfflineDrawer, readOfflineDrawerSetup, RegisterOfflineError } from '../lib/industry/food-register-offline.js';
-import { reconcileOfflineCash,readOfflineCashRecovery } from '../lib/industry/food-register-offline-cash.js';
+import { reconcileOfflineCash,readOfflineCashRecovery,findClosedOfflineRecoveryDrawers } from '../lib/industry/food-register-offline-cash.js';
 import {readStationCloseDay,stationCloseDay} from '../lib/industry/food-register-station-day.js';
 import {CashRefundSplitError,cashRefundSplitInput,readCashRefundSplit,recordCashRefundSplit,verifyFoodCashRefundSplit} from '../lib/industry/food-cash-refund-split.js';
 import {readCashRefundAcknowledgment} from '../lib/industry/food-refund-acknowledgment.js';
-import {readCashRefundRequest,createCashRefundRequest,decideCashRefundRequest,cashRefundRequestInput,cashRefundDecisionInput} from '../lib/industry/food-refund-request.js';
+import {readCashRefundRequest,readExactCashRefundRequest,createCashRefundRequest,decideCashRefundRequest,listStationCashRefundRequests,cashRefundRequestInput,cashRefundDecisionInput} from '../lib/industry/food-refund-request.js';
 import { listRegisterCashRefunds, readOwnRegisterCashRefund, recordRegisterCashRefund, registerCashRefundInput, RegisterRefundError } from '../lib/industry/food-register-refunds.js';
 import {
   requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess,
@@ -109,6 +109,7 @@ const closeRefusals = {
   REGISTER_DRAWER_CLOSE_CONFLICT: [409,'This drawer already has a closing count.'],
   REGISTER_DRAWER_ORDERS_PENDING: [409,'Resolve the unfinished tickets before closing the drawer.'],
   REGISTER_DRAWER_PICKUPS_PENDING:[409,'Complete or record reviewed noncollection for active paid pickup codes before closing this drawer.'],
+  REGISTER_DRAWER_REFUND_REQUESTS_PENDING:[409,'Have a different authorized manager resolve the pending cash refund requests before closing this drawer.'],
 } as const satisfies Record<RegisterCloseError['code'],readonly [number,string]>;
 
 function closeFailure(request: FastifyRequest, reply: FastifyReply, error: unknown) {
@@ -266,11 +267,11 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
   });
   app.get(station+'/history/daily-close',read,async(request,reply)=>{
     const p=stationSchema.safeParse(request.params),q=stationCloseDay.safeParse(request.query);
-    if(!p.success||!q.success)return reply.code(400).send({code:'DAILY_CLOSE_INVALID',error:'Choose one exact UTC calendar date.'});
+    if(!p.success||!q.success)return reply.code(400).send({code:'DAILY_CLOSE_INVALID',error:'Choose an exact calendar date and a valid named business time zone with unique day boundaries.'});
     const s=registerReadScope(request,'');
     if(!s.manager)return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required for station-level close comparison.'});
     try{
-      const report=await readStationCloseDay(s,p.data.stationId,q.data.day);
+      const report=await readStationCloseDay(s,p.data.stationId,q.data.day,q.data.timezone);
       if(!report)return reply.code(404).send({code:'DAILY_CLOSE_UNAVAILABLE',error:'This station is not available.'});
       return report;
     }catch(error){return closeFailure(request,reply,error);}
@@ -280,7 +281,14 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
     if (!path.success || !query.success) {
       return reply.code(400).send({ code:'REGISTER_INVALID_HISTORY', error:'Check the station or history reference.' });
     }
-    try { return await listClosedRegisterShifts(registerReadScope(request,''),path.data.stationId,query.data.after); }
+    try {
+      const s=registerReadScope(request,''),page=await listClosedRegisterShifts(s,path.data.stationId,query.data.after);
+      // Normal closed shift response unchanged unless the exact disposable
+      // offline route was mounted and the current cashier has a matching batch.
+      if(s.tenant!==pilotTenant||!disposablePilotDatabase(s.tenant))return page;
+      const available=await findClosedOfflineRecoveryDrawers(s,path.data.stationId,page.shifts.map(r=>r.drawerId));
+      return {...page,shifts:page.shifts.map(r=>available.has(r.drawerId)?{...r,offlineRecoveryAvailable:true as const}:r)};
+    }
     catch (error) { return closeFailure(request,reply,error); }
   });
   app.get(station + '/history/:drawerId/close-export', read,async(request,reply)=>{
@@ -385,10 +393,19 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
     }
     catch(error){return refundFailure(request,reply,error);}
   });
+  app.get(station+'/cash-refund-requests',read,async(request,reply)=>{
+    const p=stationSchema.safeParse(request.params);if(!p.success||!querySchema.safeParse(request.query).success)return invalidRefund(reply);
+    try{return await listStationCashRefundRequests(registerReadScope(request,''),p.data.stationId);}catch(e){return refundFailure(request,reply,e);}
+  });
   const refundRequestPath=refundPath.replace(/cash-refunds$/,'cash-refund-request');
   app.get(refundRequestPath,read,async(request,reply)=>{
     const p=receiptPath.safeParse(request.params);if(!p.success||!querySchema.safeParse(request.query).success)return invalidRefund(reply);
     try{return await readCashRefundRequest(registerReadScope(request,p.data.drawerId),p.data.receiptId);}catch(e){return refundFailure(request,reply,e);}
+  });
+  app.get(refundRequestPath+'/:commandId',read,async(request,reply)=>{
+    const p=receiptPath.extend({commandId:id}).safeParse(request.params),q=z.object({kind:z.enum(['request','decision']),expectedActorId:id.optional()}).strict().safeParse(request.query);
+    if(!p.success||!q.success)return invalidRefund(reply);
+    try{return await readExactCashRefundRequest(registerReadScope(request,p.data.drawerId),p.data.receiptId,p.data.commandId,q.data.kind,q.data.expectedActorId);}catch(e){return refundFailure(request,reply,e);}
   });
   app.put(refundRequestPath+'/:commandId',{...write,bodyLimit:2048},async(request,reply)=>{
     const p=receiptPath.extend({commandId:id}).safeParse(request.params),b=cashRefundRequestInput.safeParse(request.body);

@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import {ConstructionSubcontractorBatchReview} from './ConstructionSubcontractorBatchReview';
 import {ConstructionWorkOrderCompletion} from './ConstructionWorkOrderCompletion';
 type Work={projectId:string;projectTitle:string;id:string;title:string;version:number;editionSha256:string;due:string;assigneeName:string;trade:string;workArea:string;workOn:string;reportedAt:string;receiptId:string};
 const layout={display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
@@ -25,6 +26,7 @@ export function ConstructionSubcontractorReviewDesk({tenantId,canWrite,openJob}:
  }
  return <section aria-label="Subcontractor completion review desk" style={{...cardStyle,...layout,padding:space.md}}>
   <h3>Subcontractor completion review desk</h3>
+  {canWrite&&<ConstructionSubcontractorBatchReview key={tenantId} tenantId={tenantId}/>}
   <p>Work through submitted actual scope across jobs. Review the current exact work and evidence, then independently verify it or return it for correction. This is internal only, not contract acceptance or milestone completion.</p>
   <button style={buttonStyles.secondary} type="button" disabled={busy} onClick={()=>void refresh()}>Refresh submitted subcontractor completions</button>
   {error&&<p role="alert">{error}</p>}

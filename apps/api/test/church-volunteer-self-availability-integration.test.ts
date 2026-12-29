@@ -161,8 +161,26 @@ test('A signed linked adult writes only own unavailable dates without cancelling
     const historic=check(await ownAvailability(staff,'/batch/receipt/'+batchCmd.requestId),200).batch;
     assert.equal(historic.entries[1].currentStatus,'withdrawn');assert.equal(historic.entries[1].date,retainedBlock.date);
     assert.equal(check(await request('GET',staff),200).assignments.length,2);
+    const extraDates={from:'2027-12-24',through:'2027-12-24'};
+    const extraReview=check(await ownAvailability(staff,'/review',extraDates),200);
+    const extra=check(await ownAvailability(staff,'/block',{...extraDates,digest:extraReview.digest,requestId:crypto.randomUUID(),confirmed:true}),201).receipt;
+    const withdrawalBatch={requestId:crypto.randomUUID(),confirmed:true,entries:[
+      {blockId:replaced.blockId,expectedVersion:replaced.blockVersion,from:replaced.from,through:replaced.through},
+      {blockId:extra.blockId,expectedVersion:extra.blockVersion,...extraDates}]};
+    check(await ownAvailability(second,'/withdraw-batch',withdrawalBatch),404);
+    check(await ownAvailability(staff,'/withdraw-batch',{...withdrawalBatch,entries:[withdrawalBatch.entries[0],{...withdrawalBatch.entries[1],expectedVersion:extra.blockVersion+1}]}),409);
+    check(await ownAvailability(staff,'/withdraw-batch',{...withdrawalBatch,entries:[withdrawalBatch.entries[0],{...withdrawalBatch.entries[1],blockId:managerBlock.id,expectedVersion:managerBlock.version}]}),404);
+    assert.ok(check(await ownAvailability(staff),200).blocks.some((r:any)=>r.id===replaced.blockId));
+    const withdrawals=await Promise.all([ownAvailability(staff,'/withdraw-batch',withdrawalBatch),ownAvailability(staff,'/withdraw-batch',withdrawalBatch)]);
+    assert.deepEqual(check(withdrawals[0],200),check(withdrawals[1],200));
+    assert.ok(check(withdrawals[0],200).entries.every((r:any)=>r.blockVersion===r.expectedVersion+1&&r.receiptId));
+    check(await ownAvailability(staff,'/withdraw-batch',{...withdrawalBatch,entries:[withdrawalBatch.entries[0],{...withdrawalBatch.entries[1],through:'2027-12-25'}]}),409);
+    const afterWithdrawal=check(await ownAvailability(staff),200).blocks;
+    assert.ok(afterWithdrawal.some((r:any)=>r.id===managerBlock.id));assert.ok(!afterWithdrawal.some((r:any)=>withdrawalBatch.entries.some(e=>e.blockId===r.id)));
+    assert.equal(check(await request('GET',staff),200).assignments.length,2);
     check(await link(owner,staff,alice.id,'revoke'),200);
     check(await ownAvailability(staff,'/replace/confirm',replacementCmd),404);
+    check(await ownAvailability(staff,'/withdraw-batch',withdrawalBatch),404);
 
     check(await ownAvailability(staff),404);
     check(await ownAvailability(staff,'/batch/receipt/'+batchCmd.requestId),404);

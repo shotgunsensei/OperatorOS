@@ -10,11 +10,11 @@ const field={display:'grid',gap:4,minWidth:0} as const;
 const wrap={overflowWrap:'anywhere',whiteSpace:'pre-wrap'} as const;
 const ref=(id:string)=>'/'+encodeURIComponent(id);
 type Entry={jobId:string;eventId:string;revision:number;kind:'acknowledged'|'declined'|'reassigned';receiptHash:string;recordedAt:string};
-type Offer={id:string;instructions:string;canRespond:boolean;revision?:number;digest?:string;receipt?:Entry};
+type Offer={id:string;instructions:string;canRespond:boolean;progressObserved?:boolean;revision?:number;digest?:string;receipt?:Entry};
 type Job={id:string;offerStatus:string;state:string};
 type Management={jobs:Job[];vendors:Array<{id:string;name:string}>};
 type Detail={id:string;vendorId:string|null;instructions:string;history:Array<Entry&{vendorId:string;nextVendorId:string|null;reason:string|null}>;
-  canReassign:boolean;revision:number;declineHash:string|null;activeReassignDigest?:string|null;reassignmentBlockedByQuote?:boolean};
+  canReassign:boolean;revision:number;declineHash:string|null;activeReassignDigest?:string|null;reassignmentBlockedByQuote?:boolean;reassignmentBlockedByProgress?:boolean};
 type Mode='vendor'|'manager';
 type Pending={id:string;path:string;eventId:string}&(
   {kind:'acknowledged'|'declined';body:{revision:number;offerDigest:string;decision:'acknowledged'|'declined';reason:string|null}}|
@@ -128,7 +128,7 @@ function Desk({tenantId,mode,onAssignmentChanged}:Props){
   }
   const locked=busy||Boolean(retry);
   function respond(event:FormEvent<HTMLFormElement>,offer:Offer,decision:'acknowledged'|'declined'){
-    event.preventDefault();if(!offer.canRespond||offer.revision===undefined||!offer.digest||pending.current)return;
+    event.preventDefault();if(!offer.canRespond||decision==='declined'&&offer.progressObserved||offer.revision===undefined||!offer.digest||pending.current)return;
     const fields=new FormData(event.currentTarget);
     const eventId=crypto.randomUUID();
     send({id:offer.id,eventId,path:ref(offer.id)+'/responses'+ref(eventId),kind:decision,body:{
@@ -170,11 +170,11 @@ function Desk({tenantId,mode,onAssignmentChanged}:Props){
         <form style={field} onSubmit={event=>respond(event,offer,'acknowledged')}>
           <button style={buttonStyles.primary} disabled={locked}>Acknowledge exact assignment</button>
         </form>
-        <form style={field} onSubmit={event=>respond(event,offer,'declined')}>
+        {offer.progressObserved?<p>This assignment has actual work checkpoints. Report a blocker rather than declining it as unstarted.</p>:<form style={field} onSubmit={event=>respond(event,offer,'declined')}>
           <label style={field}>Decline reason<textarea name="reason" rows={3} minLength={5} maxLength={400} required disabled={locked}/></label>
           <small>Decline only if you cannot take this assignment. You will no longer see its work details.</small>
           <button style={buttonStyles.secondary} disabled={locked}>Decline exact assignment</button>
-        </form>
+        </form>}
       </>}
     </article>)}
     {mode==='manager'&&<>
@@ -207,6 +207,7 @@ function Desk({tenantId,mode,onAssignmentChanged}:Props){
         </li>)}</ol>}
         <PropertyVendorVisitPilot tenantId={tenantId} jobId={detail.id}/>
         {detail.reassignmentBlockedByQuote&&<p role="status">This work already has vendor-specific quote evidence. Keep that original record; route a separate work record if needed.</p>}
+        {detail.reassignmentBlockedByProgress&&<p role="status">Actual vendor checkpoints are retained on this assignment. Revoke access separately if necessary, and create a new explicitly scoped job rather than replacing the worker on the original.</p>}
         {replacementAllowed&&replacements.length===0&&<p role="status">No eligible replacement vendor is available in this workspace. Refresh after a manager verifies vendor access.</p>}
         {replacementAllowed&&replacements.length>0&&<form style={field} onSubmit={reassign}>
           <label style={field}>Replacement vendor<select name="vendor" defaultValue="" required disabled={locked}>

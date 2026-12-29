@@ -82,6 +82,16 @@ const recordVersion:Field={max:10,required:true,check:value=>/^[1-9]\d*$/.test(v
 const contactChannel:Field={max:5,required:true,check:value=>value==='email'||value==='sms'};
 const reviewDigest:Field={max:64,check:value=>value===''||/^[0-9a-f]{64}$/.test(value)};
 const audienceCount:Field={max:3,check:value=>value===''||/^[1-9]\d{0,2}$/.test(value)};
+const communicationDraftFields=record({team:required(90),channel:contactChannel,message:required(1200),
+  audienceDigest:reviewDigest,audienceCount,serviceId:optionalId,
+  serviceVersion:{...recordVersion,required:false,check:value=>!value||!!recordVersion.check?.(value)}});
+const communicationDraft=(input:unknown)=>{
+  if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('INDUSTRY_FIELDS_INVALID');
+  const data=communicationDraftFields({serviceId:'',serviceVersion:'',...input});
+  if(!!data.serviceId!==!!data.serviceVersion)throw new Error('INDUSTRY_FIELDS_INVALID');
+  if(!data.serviceId){delete data.serviceId;delete data.serviceVersion;}
+  return data;
+};
 const eventCapacity:Field={max:3,required:true,check:value=>/^[1-9]\d{0,2}$/.test(value)&&Number(value)<=200};
 const smallGroupFields=record({leaderUserId:id,joinRequests:{max:3,required:true,check:value=>value==='on'||value==='off'}});
 const smallGroup=(input:unknown)=>{
@@ -299,14 +309,14 @@ export const churchContract = {
     },
   },
   communication_draft: {
-    parse:record({team:required(90),channel:contactChannel,message:required(1200),audienceDigest:reviewDigest,audienceCount}),
+    parse:communicationDraft,
     initial:'draft',managerOnly:true,transitions:{draft:['reviewed','cancelled'],reviewed:[],cancelled:[]},
     validateState(next,current) {
       if(current&&current.status!=='draft')throw new Error('This communication review is locked. Start a new draft.');
       const reviewed=next.status==='reviewed', hasEvidence=!!next.data.audienceDigest&&!!next.data.audienceCount;
       if(reviewed?!hasEvidence:!!next.data.audienceDigest||!!next.data.audienceCount)
         throw new Error('Review evidence is required only when locking a verified audience.');
-      if(reviewed&&current&&['team','channel','message'].some(key=>current.data[key]!==next.data[key]))
+      if(reviewed&&current&&['team','channel','message','serviceId','serviceVersion'].some(key=>current.data[key]!==next.data[key]))
         throw new Error('Save and review the changed draft before locking it.');
     },
   },

@@ -6,6 +6,7 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Row=Record<string,unknown>;
 type ReviewReport={id:string;caseId:string;title:string;status:string;version:number;contentHash:string;content:Row};
 type Decision='approve'|'reject';
+type DecisionIntent={requestId:string;expectedVersion:number;expectedCaseVersion:number;expectedContentHash:string;decision:Decision;reason:string};
 const object=(v:unknown):v is Row=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const text=(v:unknown)=>typeof v==='string'?v:typeof v==='number'&&Number.isFinite(v)?String(v):'';
 const rows=(v:unknown):Row[]=>Array.isArray(v)?v.filter(object):[];
@@ -24,10 +25,12 @@ function SnapshotRows({title,items,fields}:{title:string;items:Row[];fields:Reco
   {items.length>200&&<p>First 200 of this saved section shown. This preview cannot support a complete review.</p>}
  </details>;
 }
-export function SnapProofReportReview({job,report,canReview,saving,bind,mutate}:{job:Row;report:Row;canReview:boolean;saving:boolean;bind:(jobId:string,needsWrite?:boolean)=>()=>boolean;mutate:(task:()=>Promise<unknown>)=>void}){
+export function SnapProofReportReview({job,report,canReview,canSubmit,saving,bind,mutate,onWorkPending,onDecisionRecorded}:{job:Row;report:Row;canReview:boolean;canSubmit:boolean;saving:boolean;bind:(jobId:string,needsWrite?:boolean)=>()=>boolean;mutate:(task:()=>Promise<unknown>)=>void;onWorkPending?:(value:boolean)=>void;onDecisionRecorded?:(id:string)=>void}){
  const [snapshot,setSnapshot]=useState<ReviewReport>(),[working,setWorking]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState(''),[decision,setDecision]=useState<Decision>('reject'),[reason,setReason]=useState(''),[confirmed,setConfirmed]=useState(false),[uncertain,setUncertain]=useState(false);
+ const [decisionIntent,setDecisionIntent]=useState<DecisionIntent>();
+ useEffect(()=>{onWorkPending?.(working||!!decisionIntent);},[working,decisionIntent,onWorkPending]);useEffect(()=>()=>onWorkPending?.(false),[onWorkPending]);
  const [handoff,setHandoff]=useState(''),[handoffKind,setHandoffKind]=useState<'internal'|'customer'>('internal'),[handoffReady,setHandoffReady]=useState(false);
- const active=useRef<AbortController>(),current=useRef({canReview,saving,report,job});current.current={canReview,saving,report,job};
+ const active=useRef<AbortController>(),current=useRef({canReview,canSubmit,saving,report,job});current.current={canReview,canSubmit,saving,report,job};
  useEffect(()=>()=>active.current?.abort(),[]);
  async function read(signal:AbortSignal,owns:()=>boolean){
   const tenant=getActiveTenantId();if(!tenant||!owns())throw Error('Reopen the current organization and report.');
@@ -35,7 +38,7 @@ export function SnapProofReportReview({job,report,canReview,saving,bind,mutate}:
   const value=await res.json();if(signal.aborted||!owns()||getActiveTenantId()!==tenant||!res.ok||!res.headers.get('cache-control')?.includes('no-store')||!validReport(value.report,job.id,report.id))throw Error('The exact private report could not be verified.');
   return value.report;
  }
- function load(){if(active.current||saving)return;const owns=bind(String(job.id));if(!owns())return;const c=new AbortController();active.current=c;setWorking(true);setError('');setMessage('');setSnapshot(undefined);setConfirmed(false);setHandoff('');setHandoffReady(false);setHandoffKind('internal');
+ function load(){if(active.current||saving||decisionIntent)return;const owns=bind(String(job.id));if(!owns())return;const c=new AbortController();active.current=c;setWorking(true);setError('');setMessage('');setSnapshot(undefined);setConfirmed(false);setHandoff('');setHandoffReady(false);setHandoffKind('internal');
   void (async()=>{try{
    const r=await read(c.signal,owns);if(!same(r,current.current.report)){if(uncertain){setMessage('Current saved status: '+r.status+' (revision '+r.version+'). No repeat action was sent. Refresh the report list.');return;}throw Error('The saved report changed. Refresh the job before reviewing it.');}
    if(r.content.schema!=='operatoros.snapproof.report.v2'||!object(r.content.job)||r.content.job.id!==job.id||sectionKeys.some(k=>!Array.isArray(r.content[k])||rows(r.content[k]).length!==(r.content[k] as unknown[]).length))throw Error('This saved report is not a complete supported field snapshot. Use the original review queue.');
@@ -44,22 +47,46 @@ export function SnapProofReportReview({job,report,canReview,saving,bind,mutate}:
   finally{if(active.current===c){active.current=undefined;if(!c.signal.aborted)setWorking(false);}}})();
  }
  const complete=!!snapshot&&sectionKeys.every(k=>rows(snapshot.content[k]).length<=200);
- function record(){
-  if(!snapshot||!complete||!confirmed||!canReview||saving||working||active.current||uncertain||snapshot.status!=='in_review'||(decision==='approve'&&job.proofStatus!=='approved')||(decision==='reject'&&!reason.trim()))return;
-  const original=snapshot,selected=decision,explanation=reason.trim(),owns=bind(String(job.id),true),c=new AbortController();if(!owns())return;active.current=c;setWorking(true);setError('');setMessage('');
-  mutate(async()=>{try{
-   const fresh=await read(c.signal,owns);const now=current.current;
-   if(!now.canReview||!same(fresh,original)||!same(fresh,now.report)||(selected==='approve'&&now.job.proofStatus!=='approved'))throw Error('The reviewed report or approval eligibility changed. No decision was sent.');
-   const expected=selected==='approve'?'approved':'rejected';let receiptConfirmed=false;setUncertain(true);
-   try{const receipt=await moduleShellApi.snapproofos.decideReport(original.id,{expectedVersion:original.version,decision:selected,reason:explanation||undefined});
-    receiptConfirmed=receipt.id===original.id&&receipt.caseId===original.caseId&&receipt.version===original.version+1&&receipt.status===expected&&receipt.contentHash===original.contentHash;
-   }catch{/* Read the original revision outcome; never send another decision automatically. */}
+ const [submitChecked,setSubmitChecked]=useState(false),[submitIntent,setSubmitIntent]=useState<{expectedVersion:number;expectedContentHash:string;requestId:string}>();
+ function submitSaved(){
+  if(!snapshot||!complete||!canSubmit||saving||working||active.current||(!submitChecked&&!submitIntent)||!['draft','rejected'].includes(snapshot.status))return;
+  const original=snapshot,command=submitIntent??{expectedVersion:original.version,expectedContentHash:original.contentHash,requestId:crypto.randomUUID()},owns=bind(String(job.id),true),c=new AbortController();if(!owns())return;
+  active.current=c;setWorking(true);setError('');setMessage('');setSubmitIntent(command);
+  void(async()=>{try{
+   const fresh=await read(c.signal,owns),now=current.current;
+   const prior= same(fresh,original)&&same(fresh,now.report),recovery=!!submitIntent&&fresh.version===original.version+1&&fresh.status==='in_review'&&fresh.contentHash===original.contentHash;
+   if(!now.canSubmit||!prior&&!recovery)throw Error('The exact draft or review state changed. No new submission was sent. Refresh the original report list.');
+   const receipt=await moduleShellApi.snapproofos.submitReport(original.id,command);
    if(!owns()||c.signal.aborted)return;
-   const after=await read(c.signal,owns);
-   if(after.version!==original.version+1||after.contentHash!==original.contentHash||after.status!==expected)throw Error('Decision unconfirmed. Read the current saved report and original review history before any separate action.');
-   setSnapshot(after);setConfirmed(false);setMessage(receiptConfirmed?'Exact reviewed report decision confirmed. Nothing was shared.':'Current saved report status confirmed; original submission identity or note is not inferred. Nothing was repeated.');
-  }catch(e){if(!c.signal.aborted&&owns())setError(e instanceof Error?e.message:'The reviewed report decision could not be confirmed.');}
-  finally{if(active.current===c){active.current=undefined;if(!c.signal.aborted)setWorking(false);}}});
+   if(receipt.id!==original.id||receipt.caseId!==original.caseId||receipt.version!==original.version+1||receipt.contentHash!==original.contentHash||receipt.status!=='in_review'||receipt.requestId!==command.requestId||!receipt.submissionReceiptId)throw Error('Exact submission receipt unconfirmed. Recover only this original request.');
+   setSubmitIntent(undefined);setSubmitChecked(false);setSnapshot(undefined);setMessage('Exact report submitted for independent review; no report was approved or sent.');mutate(async()=>{});
+  }catch(e){if(!c.signal.aborted&&owns())setError(e instanceof Error?e.message:'Submission unconfirmed. Recover only the original request.');}
+  finally{if(active.current===c){active.current=undefined;if(!c.signal.aborted)setWorking(false);}}})();
+ }
+ const caseVersion=typeof job.version==='number'&&Number.isSafeInteger(job.version)&&job.version>0?job.version:0;
+ function decisionValid(receipt:any,command:DecisionIntent){return typeof receipt?.id==='string'&&!!receipt.id&&receipt.requestId===command.requestId&&receipt.reportId===report.id&&receipt.caseId===job.id&&receipt.previousVersion===command.expectedVersion&&receipt.version===command.expectedVersion+1&&receipt.caseVersion===command.expectedCaseVersion&&receipt.contentHash===command.expectedContentHash&&hash(receipt.snapshotSha256)&&(snapshot?.content.fingerprintEncoding!=='canonical-json-v1'||receipt.snapshotSha256===command.expectedContentHash)&&receipt.status===(command.decision==='approve'?'approved':'rejected')&&typeof receipt.custodyEventId==='string'&&!!receipt.custodyEventId&&hash(receipt.custodyEventHash);}
+ async function decisionCall(command:DecisionIntent,signal:AbortSignal,owns:()=>boolean,recheck:boolean){
+  const tenant=getActiveTenantId();if(!tenant||!owns())throw Error('Current organization changed.');
+  const response=await fetch('/api/modules/snapproofos/reports/'+encodeURIComponent(String(report.id))+(recheck?'/decision-receipts/'+encodeURIComponent(command.requestId):'/decision'),{signal,cache:'no-store',redirect:'error',credentials:'same-origin',method:recheck?'GET':'POST',headers:{'X-Tenant-Id':tenant,'Content-Type':'application/json'},...(recheck?{}:{body:JSON.stringify(command)})});
+  const data=await response.json();if(signal.aborted||!owns()||getActiveTenantId()!==tenant||!response.headers.get('cache-control')?.includes('no-store'))throw Error('Exact original review response unconfirmed.');
+  if(!response.ok)throw Object.assign(Error(data.error??'Original report review receipt unavailable.'),{definite:response.status===400||response.status===403||response.status===404||response.status===409});
+  if(!decisionValid(data.decisionReceipt,command))throw Error('The exact original review receipt could not be verified.');return data.decisionReceipt.id as string;
+ }
+ function record(recheck=false){
+  if(!canReview||saving||working||active.current||(!recheck&&!decisionIntent&&(!snapshot||!complete||!confirmed||!caseVersion||snapshot.status!=='in_review'||(decision==='approve'&&job.proofStatus!=='approved')||(decision==='reject'&&!reason.trim())))||recheck&&!decisionIntent)return;
+  const original=snapshot,command=decisionIntent??{requestId:crypto.randomUUID(),expectedVersion:original!.version,expectedCaseVersion:caseVersion,expectedContentHash:original!.contentHash,decision,reason:reason.trim()},owns=bind(String(job.id),!recheck),c=new AbortController();if(!owns())return;active.current=c;setWorking(true);setError('');setMessage('');
+  void(async()=>{try{
+   if(!decisionIntent){const fresh=await read(c.signal,owns),now=current.current;if(!now.canReview||!original||!same(fresh,original)||!same(fresh,now.report)||now.job.version!==command.expectedCaseVersion||(command.decision==='approve'&&now.job.proofStatus!=='approved'))throw Error('The reviewed report or proof case changed. No decision was sent.');setDecisionIntent(command);setUncertain(true);}
+   let id:string;
+   try{id=await decisionCall(command,c.signal,owns,recheck);}catch(e){
+    if(!recheck&&!decisionIntent&&(e as {definite?:boolean}).definite){setDecisionIntent(undefined);setUncertain(false);setConfirmed(false);throw e;}
+    if(recheck)throw e;
+    // A lost or malformed response is resolved only through the original receipt.
+    id=await decisionCall(command,c.signal,owns,true);
+   }
+   if(!owns()||c.signal.aborted)return;setDecisionIntent(undefined);setUncertain(false);setConfirmed(false);setSnapshot(undefined);setMessage('Exact reviewed report decision confirmed. Custody receipt '+id+'. Nothing was shared.');onDecisionRecorded?.(id);mutate(async()=>{});
+  }catch(e){if(!c.signal.aborted&&owns())setError(e instanceof Error?e.message:'The exact original review decision could not be confirmed.');}
+  finally{if(active.current===c){active.current=undefined;if(!c.signal.aborted)setWorking(false);}}})();
  }
  const c=snapshot?.content,j=object(c?.job)?c.job:{},brand=object(c?.branding)?c.branding:{},customer=object(c?.customer)?c.customer:{},totals=object(c?.totals)?c.totals:{};
  function prepareHandoff(kind:'internal'|'customer'){
@@ -95,9 +122,9 @@ export function SnapProofReportReview({job,report,canReview,saving,bind,mutate}:
 
  return <section aria-label="Private saved report review" style={{...cardStyle,...stack,padding:space.sm,marginTop:space.sm}}>
   <strong>Review saved field report</strong><p>Inspect the stored snapshot, not today's editable job. This is a private review aid, not an exported PDF or a customer share.</p>
-  <button type="button" style={buttonStyles.secondary} disabled={working||saving} onClick={load}>{uncertain?'Recheck current saved report':'Load exact saved report preview'}</button>
+  <button type="button" style={buttonStyles.secondary} disabled={working||saving||!!submitIntent||!!decisionIntent} onClick={()=>{setSubmitChecked(false);load();}}>{uncertain?'Recheck current saved report':'Load exact saved report preview'}</button>
   {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
-  {uncertain&&<button type="button" style={buttonStyles.secondary} disabled={working||saving} onClick={()=>mutate(async()=>{})}>Refresh current report list</button>}
+  {decisionIntent&&<section aria-label="Original report decision awaiting confirmation" style={{...stack,border:'1px solid currentColor',padding:space.sm}}><p>Original decision: {decisionIntent.decision} / report v{decisionIntent.expectedVersion} / proof case v{decisionIntent.expectedCaseVersion}. No different decision is enabled.</p><button type="button" style={buttonStyles.secondary} disabled={working||saving} onClick={()=>record(true)}>Read original decision receipt without writing</button><button type="button" style={buttonStyles.secondary} disabled={working||saving} onClick={()=>record()}>Retry exact original decision request</button></section>}
   {snapshot&&c&&<>
    <div style={{...stack,padding:space.md,borderTop:'3px solid #dc2626',background:'var(--panel-bg,#17191d)'}}>
     <small>PRIVATE FIELD SNAPSHOT / REVISION {snapshot.version}</small><strong>{text(brand.companyName)||'Organization branding not recorded'}</strong>
@@ -124,12 +151,18 @@ export function SnapProofReportReview({job,report,canReview,saving,bind,mutate}:
      <button type="button" style={buttonStyles.secondary} disabled={working||saving} onClick={()=>{setHandoff('');setHandoffReady(false);}}>Discard local draft</button>
     </>}
    </div>}
+   {canSubmit&&complete&&['draft','rejected'].includes(snapshot.status)&&<section aria-label="Submit exact saved report" style={{...stack,padding:space.md,border:'1px solid currentColor',borderRadius:8}}>
+    <strong>Send this exact frozen report to internal review</strong><p>Revision {snapshot.version} / {snapshot.contentHash}. Submission records this saved content; it does not approve the proof or send a customer message.</p>
+    <label><input type="checkbox" checked={submitChecked} disabled={working||saving||!!submitIntent} onChange={e=>setSubmitChecked(e.target.checked)}/> I checked this exact saved report for independent review.</label>
+    <button type="button" style={buttonStyles.primary} disabled={working||saving||!submitChecked&&!submitIntent} onClick={submitSaved}>{submitIntent?'Recover original report submission':'Submit for review'}</button>
+    {submitIntent&&<><small>Keep this original command; no different revision or automatic repeat is sent.</small><button type="button" style={buttonStyles.secondary} disabled={working||saving} onClick={()=>mutate(async()=>{})}>Check current report list without submitting</button></>}
+   </section>}
    {canReview&&snapshot.status==='in_review'&&!uncertain&&<>
     <label>Internal decision<select value={decision} disabled={saving||working} onChange={e=>{setDecision(e.target.value as Decision);setConfirmed(false);}}><option value="reject">Return for changes</option><option value="approve" disabled={job.proofStatus!=='approved'}>Approve exact report</option></select></label>
-    {job.proofStatus!=='approved'&&<p>Approval requires the existing approved proof case; return for changes is still available.</p>}
+    {!caseVersion&&<p>Current proof case revision unavailable; reload the original job before reviewing.</p>}{job.proofStatus!=='approved'&&<p>Approval requires the existing approved proof case; return for changes is still available.</p>}
     <label>Review decision note<textarea style={{width:'100%',boxSizing:'border-box',color:'inherit',background:'transparent'}} maxLength={2000} value={reason} disabled={working||saving} onChange={e=>{setReason(e.target.value);setConfirmed(false);}}/></label>
     <label><input type="checkbox" checked={confirmed} disabled={saving||working||!complete} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact saved report revision and checked the native evidence separately.</label>
-    <button type="button" style={buttonStyles.primary} disabled={working||saving||!complete||!confirmed||(decision==='reject'&&!reason.trim())||(decision==='approve'&&job.proofStatus!=='approved')} onClick={record}>Record exact report review decision</button>
+    <button type="button" style={buttonStyles.primary} disabled={working||saving||!complete||!confirmed||!caseVersion||(decision==='reject'&&!reason.trim())||(decision==='approve'&&job.proofStatus!=='approved')} onClick={()=>record()}>Record exact report review decision</button>
    </>}
   </>}
  </section>;

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {randomUUID} from 'node:crypto';
 import { and, inArray } from 'drizzle-orm';
 import { db } from '../src/db.js';
 import { activityFeed, moduleWorkflowItems, tenantModules, tenantUserModuleAccess, tenantUsers } from '../src/schema.js';
@@ -99,6 +100,31 @@ test('Staffed adult check-in retains exactly one immutable current-role receipt 
     const recordedNight=check(await arrival(nighttimeArrival,owner,'Overnight sound desk'),201);
     assert.deepEqual(recordedNight.data,nighttimeArrival);
     check(await arrival(nighttimeArrival,owner,'Overnight sound desk'),409);
+
+    // Same durable current-role guard for a real manager-observed cohort.
+    const groupDate='2027-12-19',groupService=check(await post('service','Morning adult arrivals',{date:groupDate,time:'10:00',location:'Fixture Hall',handoff:''}),201);
+    const groupRows=[];
+    for(const role of ['Door volunteer','Music volunteer']){
+      const person=check(await post('volunteer','Adult '+role,{team:'Service',roleNotes:''}),201);
+      const slot=check(await post('coverage',role,{serviceId:groupService.id,assignment:'',handoff:'',volunteerId:''}),201);
+      const assignedSlot=check(await patch(slot,'assigned',owner,{assignment:person.title,volunteerId:person.id}),200);
+      const exactSlot=check(await patch(assignedSlot,'confirmed'),200);
+      groupRows.push({coverageId:exactSlot.id,coverageVersion:exactSlot.version,volunteerId:person.id});
+    }
+    const batchPath=base+'/adult-attendance-batch/'+groupService.id;
+    const batch={requestId:randomUUID(),serviceVersion:groupService.version,serviceDate:groupDate,observedEachAdult:true,rows:groupRows};
+    const submit=(payload:unknown,user=owner)=>app.inject({method:'POST',url:batchPath,headers:headers(user),payload});
+    check(await submit(batch,staff),404);check(await submit(batch,outsider),404);
+    check(await submit({...batch,rows:[groupRows[0],{...groupRows[1],coverageVersion:groupRows[1].coverageVersion+1}]}),409);
+    const initialRows=check(await list(),200).records;assert.equal(initialRows.filter((r:{kind:string;data:{serviceId?:string}})=>r.kind==='volunteer_attendance'&&r.data.serviceId===groupService.id).length,0);
+    const groupRaces=await Promise.all([submit(batch),submit(batch)]);assert.deepEqual(groupRaces.map(r=>r.statusCode).sort(),[200,201]);
+    const groupReceipt=groupRaces.find(r=>r.statusCode===201)!.json();assert.equal(groupReceipt.rows.length,2);assert.deepEqual(groupRaces.find(r=>r.statusCode===200)!.json(),groupReceipt);
+    check(await submit({...batch,rows:[...groupRows].reverse()}),409);check(await submit({...batch,requestId:randomUUID()}),409);
+    const recovery=await app.inject({method:'GET',url:batchPath+'/receipts/'+batch.requestId,headers:headers(owner)});assert.deepEqual(check(recovery,200),groupReceipt);
+    check(await app.inject({method:'GET',url:batchPath+'/receipts/'+batch.requestId,headers:headers(staff)}),404);
+    const savedRows=check(await list(),200).records.filter((r:{kind:string;data:{serviceId?:string}})=>r.kind==='volunteer_attendance'&&r.data.serviceId===groupService.id);
+    assert.equal(savedRows.length,2);assert.deepEqual(savedRows.map((r:{id:string})=>r.id).sort(),groupReceipt.rows.map((r:{id:string})=>r.id).sort());
+
   } finally {
     await app.close();
     const ids=actors.map(user=>user.currentTenantId);

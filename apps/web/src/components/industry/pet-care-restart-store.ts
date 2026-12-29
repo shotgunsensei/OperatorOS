@@ -1,4 +1,17 @@
 import {validCareObservations,type CareObservations} from './PetCareChecklist';
+import {validReturnObservations,type ReturnObservations} from './PetVisitReturnChecklist';
+export type SealedChecklistChoices={care:CareObservations|null;handback:ReturnObservations|null};
+const valid=(v:SealedChecklistChoices)=>Boolean(v.care||v.handback)&&(!v.care||validCareObservations(v.care))&&(!v.handback||validReturnObservations(v.handback));
+const careTuple=(v:CareObservations)=>[v.careWater,v.careActivity,v.careCondition];
+const handbackTuple=(v:ReturnObservations)=>[v.returnPet,v.returnEntry,v.returnEquipment];
+function decodeChoices(raw:unknown):SealedChecklistChoices|null{
+ if(!Array.isArray(raw))return null;
+ const care=(v:unknown)=>Array.isArray(v)&&v.length===3?{careWater:v[0],careActivity:v[1],careCondition:v[2]}:null;
+ const handback=(v:unknown)=>Array.isArray(v)&&v.length===3?{returnPet:v[0],returnEntry:v[1],returnEquipment:v[2]}:null;
+ if(raw.length===3){const c=care(raw);return validCareObservations(c)?{care:c,handback:null}:null;}
+ if(raw.length!==2||raw[0]!==null&&!Array.isArray(raw[0]))return null;const c=raw[0]===null?null:care(raw[0]),h=handback(raw[1]);
+ if(raw[0]!==null&&!validCareObservations(c)||!validReturnObservations(h))return null;return {care:c,handback:h};
+}
 
 const DATABASE='opos-pet-care-restart-v1',STORE='sealed',SLOT='one',TTL=20*60*1000;
 type Sealed={id:string;key:CryptoKey;iv:Uint8Array;created:number;expires:number;cipher:ArrayBuffer};
@@ -38,8 +51,8 @@ export async function discardPetCareRestart(expected?:string){
     got.onsuccess=()=>{if(got.result?.id===expected)store.delete(SLOT);finish();};
   });
 }
-export async function sealPetCareRestart(scope:string,choices:CareObservations,validUntil?:number){
-  if(!/^[a-f0-9]{64}$/.test(scope)||!validCareObservations(choices))throw new Error('Invalid sealed choices');
+export async function sealPetCareRestart(scope:string,choices:SealedChecklistChoices,validUntil?:number){
+  if(!/^[a-f0-9]{64}$/.test(scope)||!valid(choices))throw new Error('Invalid sealed choices');
   const created=Date.now(),expires=Math.min(created+TTL,validUntil??created+TTL),id=crypto.randomUUID();
   if(!Number.isSafeInteger(expires)||expires<=created)throw new Error('Offline preparation expired');
   const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
@@ -47,7 +60,7 @@ export async function sealPetCareRestart(scope:string,choices:CareObservations,v
   // Only the exact fixed-choice tuple is plaintext before sealing. Nothing
   // about account, visit, tenant, access, notes or sharing is serialized.
   const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:keyBinding(scope,created,expires)},key,
-    encode.encode(JSON.stringify([choices.careWater,choices.careActivity,choices.careCondition])));
+    encode.encode(JSON.stringify(choices.handback?[choices.care?careTuple(choices.care):null,handbackTuple(choices.handback)]:careTuple(choices.care!))));
   if(Date.now()>=expires)throw new Error('Offline preparation expired');
   await transact<void>('readwrite',(store,finish)=>{store.put({id,key,iv,created,expires,cipher} satisfies Sealed,SLOT);finish();});
   return id;
@@ -73,9 +86,8 @@ export async function openPetCareRestart(scope:string){
       throw err;
     }
     const raw:unknown=JSON.parse(new TextDecoder().decode(bytes));
-    if(!Array.isArray(raw)||raw.length!==3)throw new Error('Malformed sealed choices');
-    const choices={careWater:raw[0],careActivity:raw[1],careCondition:raw[2]};
-    if(!validCareObservations(choices)||Date.now()>=saved.expires)throw new Error('Malformed or expired sealed choices');
+    const choices=decodeChoices(raw);
+    if(!choices||!valid(choices)||Date.now()>=saved.expires)throw new Error('Malformed or expired sealed choices');
     return {id:saved.id,expires:saved.expires,choices};
   }catch{
     // Only remove this generation; another tab may just have saved a different one.

@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useRef,useState,type CSSProperties} from 'react';
 import StudyForgePlanPlanner from './StudyForgePlanPlanner';
+import StudyForgePlanReschedule from './StudyForgePlanReschedule';
 import {CalendarClock,CheckCircle2,BookOpen} from 'lucide-react';
 import {getActiveTenantId} from '@/lib/auth';
 type Session={id:string;tenantId?:string;planId:string;title:string;focus:string;position:number;scheduledFor?:string|null;estimatedMinutes:number;completedAt?:string|null;completedByUserId?:string|null;activityCountedAt?:string|null;version:number};
@@ -52,6 +53,7 @@ export default function StudyForgePlanWorkday({setId,planId,title,sessions,tenan
    {canWrite&&!pending&&<><label><input type="checkbox" checked={reviewed} disabled={busy||disabled} onChange={e=>setReviewed(e.currentTarget.checked)}/> {focus.completedAt?'I want to reopen this exact session for further study.':'I completed the work described in this exact session.'}</label><button style={button} disabled={busy||disabled||!reviewed} onClick={()=>operate({id:focus.id,version:focus.version,completed:!focus.completedAt},true)}>{focus.completedAt?'Reopen':'Complete'}</button></>}
   </article>}
   {canWrite&&<StudyForgePlanPlanner tenantId={tenantId} setId={setId} planId={planId} sessions={current} disabled={busy||disabled||!!pending} canWrite={canWrite} onChanged={row=>{setCurrent(previous=>previous.some(s=>s.id===row.id)?previous.map(s=>s.id===row.id?row:s):[...previous,row]);setSelected(row.id);setReviewed(false);onSaved();}}/>}
+  {canWrite&&<StudyForgePlanReschedule key={tenantId+':'+setId+':'+planId} tenantId={tenantId} setId={setId} planId={planId} sessions={current} disabled={busy||disabled||!!pending} onChanged={rows=>{setCurrent(previous=>previous.map(s=>rows.find(row=>row.id===s.id)??s));setReviewed(false);onSaved();}}/>}
   <nav aria-label="Saved study sessions" style={panel}><strong>Plan itinerary</strong>{ordered.map(s=><button key={s.id} style={{...button,textAlign:'left',borderColor:focus?.id===s.id?'#f5f3ff':'#635abe'}} aria-pressed={focus?.id===s.id} disabled={busy||!!pending} onClick={()=>{setSelected(s.id);setReviewed(false);setNotice('');}}>{s.completedAt?'✓':'○'} {s.position+1}. {s.title} / {s.estimatedMinutes} min</button>)}</nav>
  </section>;
 }

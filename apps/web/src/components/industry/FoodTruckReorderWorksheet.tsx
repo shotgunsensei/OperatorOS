@@ -1,6 +1,6 @@
 'use client';
 
-import {useRef,useState,type CSSProperties,type FormEvent} from 'react';
+import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {foodRegisterApi as api,getActiveTenantId,type FoodReorderDesk,type FoodReorderDraft,type FoodReorderWorksheet} from '@/lib/auth';
 import {compareSupplierPackEstimates,supplierPackEstimate} from './food-supplier-pack-cost';
 import {previousReviewedReorderTarget} from './food-reorder-target-reuse';
@@ -50,7 +50,8 @@ function ReviewedReorderGuide(){
   </details>;
 }
 
-export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{tenant:string;station:string;ingredient:string}){
+export type PrepReorderTarget={requestId:string;ingredientId:string;name:string;unit:string;revision:number;onHand:number;required:number};
+export default function FoodTruckReorderWorksheet({tenant,station,ingredient,prepTarget}:{tenant:string;station:string;ingredient:string;prepTarget?:PrepReorderTarget}){
   const [desk,setDesk]=useState<FoodReorderDesk|null>(null);
   const [target,setTarget]=useState('');
   const [packSize,setPackSize]=useState('');
@@ -65,6 +66,12 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
   const lock=useRef(false);
   const section=useRef<HTMLElement>(null);
   const targetInput=useRef<HTMLInputElement>(null);
+  const disclosure=useRef<HTMLDetailsElement>(null);
+  useEffect(()=>{if(prepTarget&&disclosure.current){disclosure.current.open=true;disclosure.current.querySelector('summary')?.focus();}},[prepTarget?.requestId]);
+  const eligiblePrepTarget=prepTarget&&prepTarget.ingredientId===ingredient&&desk?.eligible&&desk.basis&&
+    desk.current.name===prepTarget.name&&desk.current.unit===prepTarget.unit&&desk.current.revision===prepTarget.revision&&desk.current.onHand===prepTarget.onHand&&
+    desk.current.lowStockAt!==null&&Number.isSafeInteger(prepTarget.required)&&prepTarget.required>desk.current.lowStockAt&&prepTarget.required>prepTarget.onHand&&prepTarget.required<=999999999;
+
   const reusableTarget=desk?.eligible&&desk.basis?previousReviewedReorderTarget(desk.current,desk.worksheets):null;
   const disabled=busy||!!pending;
   const run=async(task:Work)=>{
@@ -181,7 +188,7 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
       setNotice('Downloaded the verified plan. Nothing was ordered or sent.');
     });
   }
-  return <details><summary>Private reorder worksheet</summary>
+  return <details ref={disclosure}><summary>Private reorder worksheet</summary>
     <section ref={section} aria-label="Private reorder worksheet" style={panel}>
       <h4>Private reorder worksheet</h4>
       <p>Plan a replenishment from measured stock and a private source reference. This never places an order, sends a message, or adds stock.</p>
@@ -191,13 +198,19 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
       <button type="button" style={button} disabled={disabled} onClick={()=>void run(load)}>
         {desk?'Refresh reorder worksheets':'Load reorder worksheets'}
       </button>
+      {prepTarget&&<p>Reviewed prep requirement: {prepTarget.required} {prepTarget.unit}; recorded balance at plan {prepTarget.onHand} {prepTarget.unit}. Load the current worksheet before using this as a replenishment target.</p>}
       {desk&&<>
+        {prepTarget&&!eligiblePrepTarget&&<p>Current reorder eligibility or stock basis does not support copying this target. Recalculate the prep plan, or review a valid current target separately.</p>}
         <p>Current ledger stock: {desk.current.onHand===null?'Not counted':desk.current.onHand+' '+desk.current.unit}</p>
         {desk.basis&&<p>Latest physical count: {desk.basis.countedQuantity} {desk.current.unit} · {local(desk.basis.countedAt)}</p>}
         {!desk.eligible&&<p>Draft unavailable: a physical count and a current balance at or below the low-stock threshold are required.</p>}
         {desk.eligible&&<form aria-label="Build reorder worksheet" key={epoch} style={panel} onSubmit={draft}>
           <label>Target quantity ({desk.current.unit})<input ref={targetInput} style={input} value={target} inputMode="numeric" maxLength={9} required disabled={disabled}
             onChange={e=>setTarget(e.currentTarget.value)}/></label>
+          {eligiblePrepTarget&&prepTarget&&String(prepTarget.required)!==target&&<button type="button" style={button} disabled={disabled}
+            onClick={()=>{if(getActiveTenantId()===tenant){setTarget(String(prepTarget.required));targetInput.current?.focus();}}}>
+            Use reviewed prep requirement ({prepTarget.required} {prepTarget.unit}) as target
+          </button>}
           {reusableTarget!==null&&String(reusableTarget)!==target&&<button type="button" style={button} disabled={disabled}
             onClick={()=>{if(getActiveTenantId()!==tenant)return;setTarget(String(reusableTarget));targetInput.current?.focus();}}>
             Copy prior reviewed target ({reusableTarget} {desk.current.unit})

@@ -1,7 +1,23 @@
+import {registerPetHouseholdServiceHold} from './pet-household-service-hold-routes.js';
+import {registerPetUnlinkedVisitAssignment} from './pet-unlinked-visit-assignment-routes.js';
+import {registerPetWorkerQualificationRenewal} from './pet-worker-qualification-renewal-routes.js';
+import {registerPetCoverageBackupCohort} from './pet-coverage-backup-cohort-routes.js';
+import {registerPetCoverageCohort} from './pet-coverage-cohort-routes.js';
+import {registerPetWorkerHoursReplacement} from './pet-worker-hours-replacement-routes.js';
+import {registerPetArrivalCancellation} from './pet-arrival-cancellation-routes.js';
+import {registerPetPracticeProposal} from './pet-practice-proposal-routes.js';
+import {registerPetMakeupCohort} from './pet-makeup-cohort-routes.js';
+import {registerPetFindVisitSlot} from './pet-find-visit-slot-routes.js';
+import {registerPetHouseholdCancellation} from './pet-household-cancellation-routes.js';
+import {registerPetGoalSuccessor} from './pet-goal-successor-routes.js';
 import {registerPropertyAssetIntake} from './property-asset-intake-routes.js';
+import {assertConsignorReferenceAvailable,registerConsignmentNewConsignor} from '../lib/industry/consignment-new-consignor.js';
+import {registerConsignmentMixedBinMovement} from '../lib/industry/consignment-mixed-bin-movement.js';
 import {registerConsignmentUnpaidHoldBatch} from '../lib/industry/consignment-unpaid-hold-batch.js';
 import {registerConsignmentOwnedMissing} from '../lib/industry/consignment-owned-missing.js';
 import {registerConsignmentOwnedBinCount} from '../lib/industry/consignment-owned-bin-count.js';
+import {registerMixedShelfCount} from '../lib/industry/consignment-mixed-shelf-count.js';
+import {registerConsignmentExpiryWorklist} from '../lib/industry/consignment-expiry-worklist.js';
 import {registerConsignmentManualFloorRelease} from '../lib/industry/consignment-manual-floor-release.js';
 import {registerConsignmentPrivateIntakePhoto} from '../lib/industry/consignment-private-intake-photo.js';
 import {registerConsignmentReceivedCatalogCorrection} from '../lib/industry/consignment-received-catalog-correction.js';
@@ -19,10 +35,16 @@ import {registerPetMultipetBooking} from './pet-multipet-booking-routes.js';
 import {registerConsignmentPickupFollowupBatch} from '../lib/industry/consignment-pickup-followup-batch.js';
 import {registerConsignmentBinBatch} from '../lib/industry/consignment-bin-batch.js';
 import {registerConsignmentAgreementBatch} from '../lib/industry/consignment-agreement-batch.js';
+import {registerConsignmentAgreementDocument} from '../lib/industry/consignment-agreement-document.js';
+import {registerPetSlotSwap} from './pet-slot-swap-routes.js';
+import {registerPetIrregularVisits} from './pet-irregular-visits-routes.js';
 import {registerPetDayMove} from './pet-day-move-routes.js';
+import {registerPetTerminalRebook} from './pet-terminal-rebook-routes.js';
 import {registerPetReadinessVisitRelease} from './pet-readiness-visit-release-routes.js';
+import {registerPetStaleRequestBatch} from './pet-stale-request-batch-routes.js';
 import {registerPetRenewalBatch} from './pet-renewal-batch-routes.js';
 import {registerPetWorkerAbsence} from './pet-worker-absence-routes.js';
+import {registerPetVisitTimeDispute} from './pet-visit-time-dispute-routes.js';
 import {registerPetWorkerPeriod} from './pet-worker-period-routes.js';
 import {registerPetFreezeReplacement} from './pet-package-freeze-replacement-routes.js';
 import {registerPetSeriesExtension} from './pet-series-extension-routes.js';
@@ -30,6 +52,7 @@ import {recordPayoutApprovalRequest,recordPayoutApprovalDecision} from '../lib/i
 import {consignmentPayoutApprovalEnabled} from '../lib/industry/consignment-payout-approval.js';
 import {registerPetSummaryRevision} from './pet-summary-revision-routes.js';
 import {registerPosSaleBatch,registerPosReconciliation,recordPosRefundAssociation,recordPosReconciliationReceipt,consignmentPosReconciliationEnabled} from '../lib/industry/consignment-pos-reconciliation.js';
+import {registerPetWaitlistRequeue} from './pet-class-waitlist-requeue-routes.js';
 import {registerPetWaitlistTransfer} from './pet-class-waitlist-transfer-routes.js';
 import {registerPetClassReadinessRelease} from './pet-class-readiness-release-routes.js';
 import {registerPetClassTransfer} from './pet-class-transfer-routes.js';
@@ -42,6 +65,8 @@ import {consignmentOwnedIntakeEnabled,recordConsignmentOwnedIntake} from '../lib
 import {registerPetOwnerReports,Refusal as PetPrivateRefusal} from './pet-owner-report-routes.js';
 import {registerPetOwnerWaiver} from './pet-owner-waiver-routes.js';
 import {registerPetOwnerTiming} from './pet-owner-timing-routes.js';
+import {registerPetStaffNewVisit} from './pet-staff-new-visit-routes.js';
+import {registerPetStaffTimingAmendment} from './pet-staff-timing-amendment-routes.js';
 import {registerPetNewVisitRequest} from './pet-new-visit-request-routes.js';
 import {registerPetClassCloseout} from './pet-class-closeout-routes.js';
 import {registerPetSeriesCancellation} from './pet-series-cancellation-routes.js';
@@ -52,6 +77,7 @@ import {registerPetClassScheduleCorrection} from './pet-class-schedule-correctio
 import {registerPetClassStaffing} from './pet-class-staffing-routes.js';
 import {listPetWorkerCoverage,validCoverageDate} from '../lib/industry/pet-worker-coverage.js';
 import { registerChurchStaffingCloseoutRoutes } from './church-staffing-closeout-routes.js';
+import {registerPetReturnFollowthrough} from './pet-return-followthrough-routes.js';
 import {registerPetActiveCareSupport} from './pet-active-care-support-routes.js';
 import {registerPetActiveCareTimeline} from './pet-active-care-timeline-routes.js';
 import {registerPetWorkerDispatch} from './pet-worker-dispatch-routes.js';
@@ -72,8 +98,11 @@ import {readPetClassReadiness} from '../lib/industry/pet-class-readiness.js';
 import { enforceChurchCampusSchedule } from '../lib/industry/church-campus-schedule.js';
 import { registerChurchCampusScheduleRoutes } from './church-campus-schedule-routes.js';
 import { enforceChurchProducerCueFence } from '../lib/industry/church-producer-integrity.js';
+import {registerFoodCrewPrepBriefRoutes} from './food-crew-prep-brief-routes.js';
+import {registerFoodPrepItemBatchRoutes} from './food-prep-item-batch-routes.js';
 import {registerChurchBlockerBatchRoutes} from './church-readiness-create-batch-routes.js';
 import {registerChurchCueBatchRoutes} from './church-cue-batch-routes.js';
+import {registerChurchAdultAttendanceBatch,ChurchAttendanceBatchRefusal} from './church-adult-attendance-batch-routes.js';
 import { registerChurchProducerRoutes } from './church-producer-routes.js';
 import { enforceChurchNoShow } from '../lib/industry/church-no-show.js';
 import { enforceChurchQualificationWrite } from '../lib/industry/church-volunteer-qualification.js';
@@ -123,6 +152,7 @@ import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContr
 import { registerConstructionCloseoutRoutes } from './construction-closeout-routes.js';
 import { consignmentManagerPricingEnabled,recordConsignmentCheckout } from '../lib/industry/consignment-checkout.js';
 import {registerConsignmentCheckoutRecovery} from './consignment-checkout-recovery-routes.js';
+import {registerConsignmentMarkdownBatchWithdrawal} from '../lib/industry/consignment-markdown-batch-withdrawal.js';
 import { applyConsignmentMarkdown, applyConsignmentMarkdownBatch, scheduleConsignmentMarkdown, scheduleConsignmentMarkdownBatch, withdrawConsignmentMarkdown } from '../lib/industry/consignment-markdowns.js';
 import { registerConsignmentIntakeReceipt } from '../lib/industry/consignment-intake-receipt.js';
 import { registerConsignmentStockCsv } from '../lib/industry/consignment-stock-csv.js';
@@ -153,11 +183,11 @@ import {registerConsignmentOverrideReview} from '../lib/industry/consignment-ove
 import { registerConsignmentReturnQuarantine } from '../lib/industry/consignment-return-quarantine.js';
 import { recordReturnMediumReview } from '../lib/industry/consignment-return-medium-review.js';
 import { recordConsignmentCheckoutLineReturn } from '../lib/industry/consignment-checkout-line-return.js';
-import { assertConsignmentBatchSkuAvailable,recordConsignmentBatchIntake } from '../lib/industry/consignment-batch-intake.js';
+import { assertConsignmentBatchSkuAvailable,recordConsignmentBatchIntake,registerConsignmentBatchIntakePreparation } from '../lib/industry/consignment-batch-intake.js';
 import { recordConsignmentSplitException,recordConsignmentSplitCohort,consignmentSplitCohortEnabled } from '../lib/industry/consignment-split-exception.js';
 import {assertConsignmentIntakeCanMoveToFloor,recordConsignmentIntakeFloorResolution} from '../lib/industry/consignment-intake-resolution.js';
 import { recordConsignmentIntakeReview } from '../lib/industry/consignment-intake-review.js';
-import { recordConsignmentPosUnknownResolution } from '../lib/industry/consignment-pos-unknown-resolution.js';
+import { recordConsignmentPosUnknownResolution,registerConsignmentPosUnknownBatch } from '../lib/industry/consignment-pos-unknown-resolution.js';
 import { recordConsignmentPosAssociation } from '../lib/industry/consignment-pos-association.js';
 import { recordConsignmentPickupReview } from '../lib/industry/consignment-pickup-queue.js';
 import { recordConsignmentDiscrepancyReview } from '../lib/industry/consignment-discrepancy-review.js';
@@ -197,7 +227,7 @@ const dataSchema = z.record(z.string().regex(/^[a-z][a-zA-Z0-9_]{0,49}$/), z.uni
 ])).refine(data => Object.keys(data).length <= 30 && JSON.stringify(data).length <= 12000);
 const createSchema = z.object({ kind: z.string().min(1).max(40), title: titleSchema, status: z.string().max(40).optional(), data: dataSchema }).strict();
 const patchSchema = z.object({ expectedVersion: z.number().int().positive(),
-  title: titleSchema.optional(), status: z.string().max(40).optional(), data: dataSchema.optional(),
+  title: titleSchema.optional(), status: z.string().max(40).optional(), data: dataSchema.optional(), propertyTriageReason:z.string().trim().min(8).max(500).optional(), propertyAssetCorrectionReason:z.string().trim().min(8).max(500).optional(),
 }).strict().refine(body => body.title !== undefined || body.status !== undefined || body.data !== undefined);
 const querySchema = z.object({ after: idSchema.optional() }).strict();
 const validId = (id: unknown): id is string => idSchema.safeParse(id).success;
@@ -390,8 +420,11 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentBinBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentFutureTermsCohort(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentAgreementBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
+  registerConsignmentNewConsignor(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
+  registerConsignmentAgreementDocument(app,hasManagerAccess);
   registerConsignmentLocationCount(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentPosSourceReplacement(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
+  registerConsignmentPosUnknownBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerPosReconciliation(app,hasManagerAccess);
   registerPosSaleBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentIntakeReceipt(app,hasManagerAccess);
@@ -403,10 +436,15 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentOverrideReview(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerOwnedMovementBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentOwnedBinCount(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
+  registerMixedShelfCount(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
+  registerConsignmentExpiryWorklist(app,hasManagerAccess);
   registerConsignmentOwnedMissing(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentTagReprint(app,hasManagerAccess);
+  registerConsignmentBatchIntakePreparation(app,hasManagerAccess);
   registerConsignmentReceivedCatalogCorrection(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentTagPrintBatch(app,hasManagerAccess);
+  registerConsignmentMixedBinMovement(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
+  registerConsignmentMarkdownBatchWithdrawal(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentCashShift(app,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentDrawerReview(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentDrawerSourceReview(app,hasManagerAccess);
@@ -452,7 +490,15 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchCampusScheduleRoutes(app,hasManagerAccess);
   await registerChurchProducerRoutes(app,hasManagerAccess);
   registerChurchCueBatchRoutes(app,hasManagerAccess);
+  registerChurchAdultAttendanceBatch(app,hasManagerAccess,async(tx,tenantId,actorId,title,data)=>{
+    const kind='volunteer_attendance',slug='church-ops',contract=churchContract.volunteer_attendance,next={status:contract.initial,data};
+    try{await enforce(tx,tenantId,slug,kind,contract,next,actorId,undefined,true);
+      await enforceChurchAdultAttendance({tx,tenantId,slug,kind,title,next,badState,notFound});
+    }catch(e){if(e instanceof IndustryError)throw new ChurchAttendanceBatchRefusal(e.status,e.message);throw e;}
+  });
   registerChurchBlockerBatchRoutes(app,hasManagerAccess);
+  registerFoodPrepItemBatchRoutes(app,hasManagerAccess);
+  registerFoodCrewPrepBriefRoutes(app,hasManagerAccess);
   for (const [slug, kinds] of Object.entries(contracts)) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
@@ -460,6 +506,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
     if(slug==='hoa-property-management'){registerPropertyInternalMaintenance(app,path+'/internal-maintenance',writeGuards,hasManagerAccess);registerNativeVendorCloseout(app,path+'/native-vendor-closeout',writeGuards,hasManagerAccess);registerPropertyAssetIntake(app,path+'/asset-intake',writeGuards,hasManagerAccess);}
     if (slug === 'pet-service-manager') {
       registerPetTrainingFollowup(app,path+'/training-followup',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetPracticeProposal(app,path+'/practice-proposal',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetGoalSuccessor(app,path+'/training-goal-successor',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetFreezeReplacement(app,path+'/freeze-replacement',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next,current)=>{
           try{
@@ -468,6 +516,13 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             await enforce(tx,tenantId,slug,'package_freeze',contract,next,actorId,current,true);
           }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
+      registerPetVisitTimeDispute(app,path+'/visit-time-dispute',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetWorkerQualificationRenewal(app,path+'/worker-qualification-renewal',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,kind,next,current)=>{try{await enforce(tx,tenantId,slug,kind,kinds[kind],next,actorId,current,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});
+      registerPetWorkerHoursReplacement(app,path+'/worker-hours-replacement',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next,current)=>{try{await enforce(tx,tenantId,slug,'worker_availability',kinds.worker_availability,next,actorId,current,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});
       registerPetWorkerPeriod(app,path+'/worker-period',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetRenewalScheduleReplacement(app,path+'/renewal-schedule-replacement',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next,current)=>{
@@ -475,20 +530,34 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             await enforce(tx,tenantId,slug,'package_renewal',contract,next,actorId,current,true);}
           catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
+      registerPetStaffTimingAmendment(app,path+'/staff-timing-amendment',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next,current)=>{
+          try{const contract=kinds.staff_request_intake;
+            if(current?current.status!=='pending'||next.status!=='declined':next.status!=='pending')throw badState('Only exact pending staff timing amendment is allowed.');
+            contract.validateState?.(next,current);await enforce(tx,tenantId,slug,'staff_request_intake',contract,next,actorId,current,true);
+          }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
+        });
+      registerPetStaleRequestBatch(app,path+'/stale-request-batch',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next,current)=>{
+          try{const contract=kinds.staff_request_intake;if(!contract.transitions[current.status]?.includes(next.status)||next.status!=='closed_stale')throw badState('The exact pending request changed.');
+            contract.validateState?.(next,current);await enforce(tx,tenantId,slug,'staff_request_intake',contract,next,actorId,current,true);
+          }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
+        });
       registerPetRenewalBatch(app,path+'/renewal-batch',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next,current)=>{
           try{
             const contract=kinds.package_renewal;
-            if(!contract.transitions[current.status]?.includes(next.status)||!['paused','voided'].includes(next.status))throw badState('Exact non-issuing renewal disposition changed.');
+            if(!contract.transitions[current.status]?.includes(next.status)||!['draft','paused','voided'].includes(next.status))throw badState('Exact non-issuing renewal disposition changed.');
             contract.validateState?.(next,current);
             await enforce(tx,tenantId,slug,'package_renewal',contract,next,actorId,current,true);
           }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetWorkerAbsence(app,path+'/worker-absence',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
-        async(tx,tenantId,actorId,next)=>{
+        async(tx,tenantId,actorId,next,current)=>{
           try{
             const contract=kinds.worker_time_off;
-            await enforce(tx,tenantId,slug,'worker_time_off',contract,next,actorId,undefined,true);
+            if(current){if(!contract.transitions[current.status]?.includes(next.status)||next.status!=='withdrawn')throw badState('Exact time-off release changed.');contract.validateState?.(next,current);}
+            await enforce(tx,tenantId,slug,'worker_time_off',contract,next,actorId,current,true);
           }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetProspectIntake(app,path+'/prospect-intake',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
@@ -514,6 +583,15 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         });
       registerPetVisitContacts(app,path+'/visit-contacts',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetUnlinkedVisitAssignment(app,path+'/unlinked-visit-assignment',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next,current)=>{try{await enforce(tx,tenantId,slug,'service_booking',kinds.service_booking,next,actorId,current,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});
+      registerPetCoverageBackupCohort(app,path+'/worker-coverage/backup-cohort',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next,current)=>{try{await enforce(tx,tenantId,slug,'visit_dispatch',kinds.visit_dispatch,next,actorId,current,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});
+      registerPetCoverageCohort(app,path+'/worker-coverage/cohort',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next)=>{try{await enforce(tx,tenantId,slug,'visit_dispatch',kinds.visit_dispatch,next,actorId,undefined,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});
       app.get(path + '/worker-coverage', {preHandler:writeGuards}, async(request,reply)=>{
         reply.header('Cache-Control','private, no-store');
         if(!hasManagerAccess(request))return reply.code(404).send({error:'Worker coverage review not found.'});
@@ -526,6 +604,9 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           return reply.code(503).send({error:'Worker coverage could not be verified.'});}
       });
       registerPetProactiveRenewal(app,path+'/proactive-renewal',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetHouseholdServiceHold(app,path+'/household-service-hold',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next,current)=>{try{await enforce(tx,tenantId,slug,'service_eligibility_hold',kinds.service_eligibility_hold,next,actorId,current,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});
       registerPetEligibilityRenewal(app,path+'/eligibility-renewal',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetClassScheduleCorrection(app,path+'/class-schedule-correction',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
@@ -534,6 +615,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
       registerPetWorkerDispatch(app,path+'/worker-dispatch',writeGuards,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetArrivalException(app,path+'/arrival-exception',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetActiveCareTimeline(app,path+'/active-care-timeline',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetReturnFollowthrough(app,path+'/return-followthrough',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetActiveCareSupport(app,path+'/active-care-support',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetBookedHandoff(app,path+'/booked-handoff',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
@@ -579,12 +661,53 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           try{await enforce(tx,tenantId,slug,'service_booking',kinds.service_booking,next,actorId,undefined,true);}
           catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
+      registerPetTerminalRebook(app,path+'/terminal-rebook',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next)=>{
+          try{await enforce(tx,tenantId,slug,'service_booking',kinds.service_booking,next,actorId,undefined,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
+        });
+      registerPetSlotSwap(app,path+'/slot-swap',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next,current)=>{
+          try{await enforce(tx,tenantId,slug,'service_booking',kinds.service_booking,next,actorId,current,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
+        });
+      registerPetFindVisitSlot(app,path+'/find-visit-slot',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next)=>{try{await enforce(tx,tenantId,slug,'service_booking',kinds.service_booking,next,actorId,undefined,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});
+      registerPetIrregularVisits(app,path+'/irregular-visits',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next)=>{try{await enforce(tx,tenantId,slug,'service_booking',kinds.service_booking,next,actorId,undefined,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});
       registerPetDayMove(app,path+'/day-move',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next,current)=>{
           try{
             const contract=kinds.service_booking;
             if(current.status!=='booked'||next.status!=='booked'||(current.data.packageId??null)!==(next.data.packageId??null))throw badState('Only current booked appointments retaining the exact original package may move.');
             await enforce(tx,tenantId,slug,'service_booking',contract,next,actorId,current,true);
+          }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
+        },async(tx,tenantId,actorId,next)=>{
+          try{await enforce(tx,tenantId,slug,'pet_room_closure',kinds.pet_room_closure,next,actorId,undefined,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
+        });
+      registerPetHouseholdCancellation(app,path+'/household-cancellation',writeGuards,hasManagerAccess,
+        (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,current)=>{
+          try{
+            const contract=kinds.service_booking;
+            if(current.status!=='booked'||(current.data.packageId??null)!==null||!contract.transitions[current.status]?.includes('cancelled'))throw badState('Only current ordinary uncredited visits can be cancelled.');
+            const data=parseRecordData(contract,current.data);
+            await enforce(tx,tenantId,slug,'service_booking',contract,{status:'cancelled',data},actorId,current,true);
+            const entries=(value:Data)=>Object.entries(value).sort(([a],[b])=>a.localeCompare(b));
+            if(JSON.stringify(entries(data))!==JSON.stringify(entries(current.data)))throw badState('This visit requires an independent ordinary cancellation.');
+          }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
+        });
+      registerPetArrivalCancellation(app,path+'/arrival-cancellation',writeGuards,hasManagerAccess,
+        (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,current)=>{
+          try{
+            const contract=kinds.service_booking;
+            if(current.status!=='booked'||(current.data.packageId??null)!==null||!contract.transitions[current.status]?.includes('cancelled'))throw badState('Only current ordinary uncredited visits can be cancelled.');
+            const data=parseRecordData(contract,current.data);
+            await enforce(tx,tenantId,slug,'service_booking',contract,{status:'cancelled',data},actorId,current,true);
+            const entries=(value:Data)=>Object.entries(value).sort(([a],[b])=>a.localeCompare(b));
+            if(JSON.stringify(entries(data))!==JSON.stringify(entries(current.data)))throw badState('This visit requires an independent ordinary cancellation.');
           }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetReadinessVisitRelease(app,path+'/readiness-visit-release',writeGuards,hasManagerAccess,
@@ -621,6 +744,9 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             await enforce(tx,tenantId,slug,'class_waitlist',contract,next,actorId,current,true);}
           catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
+      registerPetWaitlistRequeue(app,path+'/waitlist-requeue',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next)=>{try{await enforce(tx,tenantId,slug,'class_waitlist',kinds.class_waitlist,next,actorId,undefined,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});
       registerPetWaitlistTransfer(app,path+'/waitlist-transfer',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next,current)=>{
           try{
@@ -648,6 +774,11 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             throw error;
           }
         });
+      registerPetMakeupCohort(app,path+'/makeup-cohort',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next,current)=>{
+          try{const contract=kinds.class_makeup;if(current.status!=='draft'||next.status!=='approved'||!contract.transitions[current.status]?.includes(next.status))throw badState('Choose current draft makeup reviews.');await enforce(tx,tenantId,slug,'class_makeup',contract,next,actorId,current,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
+        });
       registerPetClassCloseout(app,path+'/class-closeout',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,current,status)=>{
           try{
@@ -665,6 +796,9 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             throw error;
           }
         });
+      registerPetStaffNewVisit(app,path+'/staff-new-visit',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next)=>{try{await enforce(tx,tenantId,slug,'service_booking',kinds.service_booking,next,actorId,undefined,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});
       registerPetNewVisitRequest(app,path+'/owner-new-visit',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,title,input)=>{
           try{
@@ -962,6 +1096,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         const { id: userId } = (request as any).user as { id: string };
         const row = await db.transaction(async tx => {
           await lockScope(tx, tenantId, slug);
+          if(slug==='consignment'&&input.kind==='consignor')await assertConsignorReferenceAvailable(tx,tenantId,data.reference,null,badState);
           if (slug === 'pet-service-manager' && input.kind === 'class_drop_in') {
             const [prior] = await tx.select().from(items).where(and(...scope(tenantId,slug),
               eq(items.itemType,typeName('class_drop_in')),sql`${items.data}->>'classId'=${data.classId}`,
@@ -1148,6 +1283,10 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='recorded_cart')throw badState('A recorded checkout receipt cannot be rewritten.');
           if(slug==='consignment'&&(kind==='markdown_batch_application'||kind==='markdown_batch_plan'||kind==='markdown_plan'||kind==='markdown_application'||kind==='markdown_withdrawal'))
             throw badState('Markdown plans, withdrawals and applications cannot be rewritten.');
+          if(slug==='consignment'&&kind==='stock_item'&&current.status==='received'&&
+            ((input.title!==undefined&&input.title!==current.title)||
+             (input.data?.askingPriceCents!==undefined&&input.data.askingPriceCents!==current.data.askingPriceCents)))
+            throw badState('Use the reviewed manager receiving catalog correction to change the original title or asking price.');
           if(slug==='consignment'&&kind==='stock_item'&&current.status==='on_floor'&&
             input.data?.askingPriceCents!==undefined&&input.data.askingPriceCents!==current.data.askingPriceCents)
             throw badState('Use a reviewed markdown to lower an on-floor asking price.');
@@ -1198,6 +1337,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&
             ['returnConsignorCents','returnShopCents'].some(key=>Object.hasOwn(input.data!,key)))
             throw invalid('The workspace calculates the accounting reversal.');
+          if(slug==='consignment'&&kind==='stock_item'&&status==='settled'&&!hasManagerAccess(request))
+            throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can record an already completed settlement.');
           if(slug==='consignment'&&kind==='stock_item'&&status==='sale_returned'&&!hasManagerAccess(request))
             throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can record sale returns.');
           if(slug==='consignment'&&kind==='stock_item'&&(isConsignmentCustodyStage(status)||isConsignmentCustodyStage(current.status))
@@ -1207,6 +1348,32 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='stock_item'&&current.status==='received'&&status==='on_floor')
             await assertConsignmentIntakeCanMoveToFloor(tx,tenantId,current,badState);
           const data = parseRecordData(contract, { ...current.data, ...input.data });
+          if(slug==='consignment'&&kind==='consignor'&&data.reference!==current.data.reference)await assertConsignorReferenceAvailable(tx,tenantId,data.reference,current.id,badState);
+          const assetCorrectionFields=['manufacturer','model','serialNumber','installedOn'];
+          const assetMetadataChanged=slug==='hoa-property-management'&&kind==='property_asset'&&assetCorrectionFields.some(key=>data[key]!==current.data[key]);
+          if(assetMetadataChanged||input.propertyAssetCorrectionReason){
+            if(!input.propertyAssetCorrectionReason||slug!=='hoa-property-management'||kind!=='property_asset'||!assetMetadataChanged||
+              current.status!=='active'||status!=='active'||input.title!==undefined||!input.data||
+              Object.keys(input.data).some(key=>!assetCorrectionFields.includes(key)))throw badState('Use a verified same-asset transcription correction with a reason.');
+            if(!hasManagerAccess(request))throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','A manager must review this asset correction.');
+            const [open]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,slug),
+              eq(items.itemType,typeName('maintenance')),sql`${items.data}->>'assetId'=${id}`,sql`${items.status}<>'accepted'`)).limit(1);
+            if(open)throw badState('Resolve the linked open work before correcting asset identification details.');
+          }
+          if(input.propertyTriageReason){
+            if(slug!=='hoa-property-management'||kind!=='maintenance')throw invalid('Property triage is only available for native maintenance.');
+            if(!hasManagerAccess(request))throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','A manager must review current maintenance triage.');
+            const fields=['category','priority','dueDate',...(current.status==='assigned'?['assignee']:[])];
+            if(!['reported','assigned'].includes(current.status)||status!==current.status||input.title!==undefined||current.data.assetId||!input.data||
+              Object.keys(input.data).some(key=>!fields.includes(key))||!fields.some(key=>data[key]!==current.data[key]))throw badState('Only an exact ordinary unstarted work order can be re-triaged.');
+            const table=await tx.execute(sql`select to_regclass('hoa_preventive_work_order_receipts') is not null as present`);
+            if(table.rows[0]?.present===true){
+              const linked=await tx.execute(sql`select 1 from hoa_preventive_work_order_receipts where tenant_id=${tenantId} and work_key=${id}`);
+              if(linked.rows.length)throw badState('Review the original preventive occurrence instead of changing its generated work triage.');
+            }
+            if(['Preventive inspection work order','Corrective follow-up after preventive inspection'].includes(current.title))throw badState('Review the original preventive occurrence instead.');
+          }
+
           if(slug==='consignment'&&kind==='stock_item'&&data.sku!==current.data.sku){
             if(current.data.batchIntakeId)throw badState('A reviewed batch stock SKU cannot be rewritten.');
             await assertConsignmentBatchSkuAvailable(tx,tenantId,data.sku,current.id,badState);
@@ -1275,6 +1442,18 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
                 replacement: String(updated.data.assignment ?? ''), previousVolunteerId: current.data.volunteerId || null,
                 replacementVolunteerId: updated.data.volunteerId || null, version: updated.version },
             });
+          }
+          if(input.propertyAssetCorrectionReason){
+            await tx.insert(items).values({tenantId,createdByUserId:userId,moduleSlug:slug,itemType:'private_hoa_asset_metadata_correction_v1',title:'Verified asset identification correction',status:'recorded',
+              data:{assetId:id,unitId:String(current.data.unitId),beforeVersion:current.version,afterVersion:updated.version,reason:input.propertyAssetCorrectionReason,
+                before:JSON.stringify(Object.fromEntries(assetCorrectionFields.map(k=>[k,current.data[k]??null]))),
+                after:JSON.stringify(Object.fromEntries(assetCorrectionFields.map(k=>[k,updated.data[k]??null])))}});
+          }
+          if(input.propertyTriageReason){
+            const fields=['category','priority','dueDate','assignee'];
+            await tx.insert(items).values({tenantId,createdByUserId:userId,moduleSlug:slug,itemType:'private_hoa_ordinary_maintenance_triage_v1',title:'Reviewed ordinary maintenance triage',status:'recorded',
+              data:{workId:id,unitId:String(current.data.unitId),beforeVersion:current.version,afterVersion:updated.version,reason:input.propertyTriageReason,
+                before:JSON.stringify(Object.fromEntries(fields.map(k=>[k,current.data[k]??null]))),after:JSON.stringify(Object.fromEntries(fields.map(k=>[k,updated.data[k]??null])))}});
           }
           await tx.insert(activityFeed).values({ tenantId, userId, action: `${slug}_industry_updated`,
             entityType: updated.itemType, entityId: id,

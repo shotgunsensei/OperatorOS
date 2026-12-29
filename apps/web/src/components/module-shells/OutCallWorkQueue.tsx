@@ -14,6 +14,7 @@ const groups:Record<Category,{label:string;next:string}>={
 };
 const validTime=(v:unknown):v is string=>typeof v==='string'&&Number.isFinite(Date.parse(v));
 const field={minHeight:44,whiteSpace:'normal' as const};
+const statusAccent:Record<Category,string>={unconfirmed:'#fbbf24',processing:'#c4b5fd',due:'#fdba74',upcoming:'#6ee7b7'};
 export function OutCallWorkQueue({tenantId,userId,openRecord}:{tenantId:string;userId:string;openRecord:(id:string)=>void}){
  const [queue,setQueue]=useState<Queue>(),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const scope=JSON.stringify([tenantId,userId]),latest=useRef(scope);latest.current=scope;
@@ -43,7 +44,7 @@ export function OutCallWorkQueue({tenantId,userId,openRecord}:{tenantId:string;u
  }
  const shown=queue&&getActiveTenantId()===tenantId&&queue.tenantId===tenantId&&queue.userId===userId?queue:undefined;
  return <section aria-label="Outstanding callback work" style={{...cardStyle,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere'}}>
-  <h2 style={{margin:0}}>Outstanding callback work</h2>
+  <header style={{display:'grid',gap:4}}><small style={{color:'#c4b5fd',fontWeight:850,letterSpacing:'.12em'}}>SAVED WORK / PRIORITY QUEUE</small><h2 style={{margin:0}}>Outstanding callback work</h2></header>
   <p style={{margin:0,color:semantic.textMuted}}>Find your still-pending callbacks and uncertain deliveries, including older requests outside the recent history page.</p>
   <button type="button" style={{...buttonStyles.primary,...field}} disabled={busy} onClick={()=>void load()}>{busy?'Reading saved requests':'Review current outstanding callbacks'}</button>
   {error&&<p role="alert">{error}</p>}
@@ -53,9 +54,8 @@ export function OutCallWorkQueue({tenantId,userId,openRecord}:{tenantId:string;u
    {!shown.rows.length&&<p>No outstanding scheduled, processing or unconfirmed requests were found for this owner.</p>}
    {(Object.keys(groups) as Category[]).map(category=>{
     const rows=shown.rows.filter(r=>r.category===category);if(!rows.length)return null;
-    return <section key={category} aria-label={groups[category].label} style={{display:'grid',gap:space.xs}}>
-     <h3 style={{margin:0}}>{groups[category].label} ({rows.length})</h3>
-     {rows.map(row=><article key={row.id} style={{...cardStyle,padding:space.sm,display:'grid',gap:space.xs}}>
+    return <section key={category} aria-label={groups[category].label} style={{display:'grid',gap:space.xs,minWidth:0}}><header style={{borderLeft:'4px solid '+statusAccent[category],padding:'8px 10px',background:'#171426'}}><h3 style={{margin:0,fontSize:16,color:statusAccent[category]}}>{groups[category].label} ({rows.length})</h3></header>
+     {rows.map(row=><article key={row.id} style={{...cardStyle,padding:space.sm,display:'grid',gap:space.xs,minWidth:0,borderInlineStart:'3px solid '+statusAccent[category]}}>
       <strong>{new Date(row.scheduledAt).toLocaleString()} / {row.id.slice(-8)}</strong>
       <span>{row.currentProfileName?'Current linked profile: '+row.currentProfileName:'Current linked profile unavailable'}</span>
       <small>Last updated {new Date(row.updatedAt).toLocaleString()}. {groups[category].next}</small>

@@ -1,6 +1,7 @@
 'use client';
 
 import {useState,useRef} from 'react';
+import { ClipboardCheck, Users, DoorOpen, ListMusic, ListChecks } from 'lucide-react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import type {IndustryRecord} from './useIndustryRecords';
@@ -41,20 +42,20 @@ export default function ChurchServiceDay({service,records,tenantId,disabled,canW
     catch(e){setError(e instanceof Error?e.message:'The service outcome could not be confirmed. Refresh before retrying.');setReview(null);setAck(false);}
     finally{gate.current=false;setBusy(false);}
   }
-  const stages:{key:Stage;heading:string;description:string;available:boolean}[]=[
-    {key:'readiness',heading:'1. Readiness',description:blockers?blockers+' open blockers':'No open blockers in loaded records',available:true},
-    {key:'coverage',heading:'2. Staffing',description:confirmed+' of '+roles.length+' confirmed'+(coverageReviewCount?' / '+coverageReviewCount+' need review':''),available:true},
-    {key:'arrival',heading:'3. Arrival and attendance',description:'Observe authorized adult attendance at the door',available:canWrite&&canManage},
-    {key:'cues',heading:'4. Run of show',description:done+' of '+cues.length+' cues done'+(skipped?' / '+skipped+' skipped':''),available:true},
-    {key:'after-action',heading:'5. After-action',description:active?'Available after service is recorded as held':service.status==='completed'?'Review closeout and assign follow-up':'Cancelled service; no held-service closeout',available:canWrite&&canManage&&service.status==='completed'},
+  const stages:{key:Stage;heading:string;description:string;available:boolean;icon:typeof ClipboardCheck;attention:boolean}[]=[
+    {key:'readiness',heading:'1. Readiness',description:blockers?blockers+' open blockers':'No open blockers in loaded records',available:true,icon:ClipboardCheck,attention:blockers>0},
+    {key:'coverage',heading:'2. Staffing',description:confirmed+' of '+roles.length+' confirmed'+(coverageReviewCount?' / '+coverageReviewCount+' need review':''),available:true,icon:Users,attention:roles.length===0||confirmed<roles.length||coverageReviewCount>0},
+    {key:'arrival',heading:'3. Arrival and attendance',description:'Observe authorized adult attendance at the door',available:canWrite&&canManage,icon:DoorOpen,attention:false},
+    {key:'cues',heading:'4. Run of show',description:done+' of '+cues.length+' cues done'+(skipped?' / '+skipped+' skipped':''),available:true,icon:ListMusic,attention:done+skipped<cues.length},
+    {key:'after-action',heading:'5. After-action',description:active?'Available after service is recorded as held':service.status==='completed'?'Review closeout and assign follow-up':'Cancelled service; no held-service closeout',available:canWrite&&canManage&&service.status==='completed',icon:ListChecks,attention:false},
   ];
   return <section aria-label="Service day desk" style={{...cardStyle,padding:12,display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'}}>
     <h4 style={{margin:0}}>Service day desk</h4>
     <p style={{margin:0,color:semantic.textMuted}}>One selected service. Open the actual operational desk for each step; these counts are from loaded records, not physical readiness or safeguarding clearance.</p>
     <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,160px),1fr))',gap:8}}>
-      {stages.map(stage=><button key={stage.key} type="button" style={{...buttonStyles.secondary,textAlign:'left',minHeight:68,whiteSpace:'normal'}}
+      {stages.map(stage=><button key={stage.key} type="button" style={{...buttonStyles.secondary,textAlign:'left',minHeight:92,whiteSpace:'normal',display:'grid',gap:5,justifyItems:'start',borderLeft:stage.attention?'4px solid #a98be8':undefined}}
         disabled={!current||!stage.available||busy} onClick={()=>go(stage.key)}>
-        <strong>{stage.heading}</strong><span style={{display:'block',fontSize:12,marginTop:4}}>{stage.description}</span></button>)}
+        <stage.icon aria-hidden="true" size={20} color="#b8a0f2"/><strong>{stage.heading}</strong><span style={{display:'block',fontSize:12,marginTop:4}}>{stage.description}</span></button>)}
     </div>
     {canWrite&&active&&<div style={{display:'grid',gap:8}}>
       <p style={{margin:0}}>Finish the day only when the service was actually held, or record a cancellation. Existing service history remains.</p>

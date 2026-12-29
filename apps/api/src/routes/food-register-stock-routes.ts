@@ -1,3 +1,4 @@
+import {readReceiptConfigurationCost} from '../lib/industry/food-stop-item-trace.js';
 import type { FastifyInstance,FastifyReply,FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext } from '../lib/tenant-auth.js';
@@ -231,6 +232,10 @@ export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
     const {stationId,drawerId,receiptId}=path.data;
     try{return await readReceiptCostEstimate({...scope(request,stationId),drawer:drawerId,receipt:receiptId});}
     catch(error){return fail(request,reply,error);}
+  });
+  app.get(costRoute+'/configurations',guard,async(request,reply)=>{
+    const p=receiptCost.safeParse(request.params);if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);if(isPlatform(request))return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    const {stationId,drawerId,receiptId}=p.data;try{return await readReceiptConfigurationCost({...scope(request,stationId),drawer:drawerId,receipt:receiptId});}catch(error){return fail(request,reply,error);}
   });
   app.put(costRoute+'-batches/:commandId',guard,async(request,reply)=>{
     const p=receiptCost.extend({commandId:stockId}).safeParse(request.params),b=receiptCostBatchInput.safeParse(request.body);

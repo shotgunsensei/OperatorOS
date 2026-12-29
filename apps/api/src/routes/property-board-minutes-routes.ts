@@ -59,6 +59,15 @@ export function registerPropertyBoardMinutesRoutes(app:FastifyInstance,service=p
     try{empty.parse(request.query);return await service.options(actor(request));}
     catch(error){return sendError(reply,request,error);}
   });
+  app.get(base+'/maintenance-agenda-sources',read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.maintenanceAgenda(actor(request));}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/maintenance-agenda-preview',read,async(request,reply)=>{
+    try{empty.parse(request.query);const p=z.object({works:z.array(z.object({workId:uuid,workVersion:z.number().int().positive(),unitId:uuid,unitVersion:z.number().int().positive()}).strict()).min(1).max(20)}).strict().parse(request.body);
+      return await service.maintenanceAgenda(actor(request),p.works);}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.get(base+'/:meetingId',read,async(request,reply)=>{
     try{
       empty.parse(request.query);

@@ -24,7 +24,7 @@ function actor(request:FastifyRequest):PropertyActor{
 }
 function sendError(reply:FastifyReply,request:FastifyRequest,error:unknown){
   if(error instanceof z.ZodError)return reply.code(400).send({code:'HOA_VISIT_PROPOSAL_INVALID',error:'Check the work fields.'});
-  if(error instanceof PropertyVisitOverlapError)return reply.code(409).send({code:'HOA_VISIT_WINDOW_OVERLAP',error:'This overlaps another current internal window for the assigned vendor. Choose a different time.'});
+  if(error instanceof PropertyVisitOverlapError)return reply.code(409).send(error.scope==='unit'?{code:'HOA_VISIT_UNIT_WINDOW_OVERLAP',error:'This overlaps another current internal coordination window at the exact managed unit. Choose a different time.'}:{code:'HOA_VISIT_WINDOW_OVERLAP',error:'This overlaps another current internal window for the assigned vendor. Choose a different time.'});
   if(error instanceof PropertyCaseError){
     if(error.code==='HOA_MANAGER_REQUIRED')return reply.code(403).send({code:error.code,error:'Manager access is required.'});
     if(error.code==='HOA_CASE_CONFLICT')return reply.code(409).send({code:'HOA_VISIT_PROPOSAL_CONFLICT',error:'Refresh the source. Pick an unambiguous future local start and end.'});

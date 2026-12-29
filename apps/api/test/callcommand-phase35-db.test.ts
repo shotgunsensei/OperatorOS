@@ -245,9 +245,42 @@ test('customer live inbound and outbound history filters before limit and retain
  await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key,summary,created_at)
  SELECT ${tenantId},${cid},${pid},${'a'.repeat(64)},'***1234','+15550001234','inbound','support','twilio','CA'||lpad(n::text,32,'0'),'completed','history-page-'||n,'Synthetic continuity archive',NOW()-interval '1 day' FROM generate_series(100,154) n`);
  const first=await read('?line='+cid+'&search=continuity');assert.equal(first.calls.length,50);assert.ok(first.nextCursor);
+ const continuityCreated=new Date(String((await db.execute(sql`SELECT created_at FROM callcommand_calls WHERE tenant_id=${tenantId} AND idempotency_key='history-page-100'`)).rows[0].created_at));
+ const from=new Date(continuityCreated.getTime()-1000).toISOString(),before=new Date(continuityCreated.getTime()+1000).toISOString();
+ const dateQuery='?line='+cid+'&search=continuity&from='+encodeURIComponent(from)+'&before='+encodeURIComponent(before);
+ const datePage=await read(dateQuery);assert.equal(datePage.calls.length,50);assert.ok(datePage.nextCursor);
+ assert.equal((await read(dateQuery+'&after='+datePage.nextCursor)).calls.length,5);
+ assert.equal((await read('?line='+cid+'&before='+encodeURIComponent(from)+'&search=continuity')).calls.length,0);
+ assert.equal((await read(dateQuery,ownerB)).calls.length,0);
+ assert.equal((await app.inject({method:'GET',url:history+'?from='+encodeURIComponent(before)+'&before='+encodeURIComponent(from),headers:headers(ownerA)})).statusCode,400);
  const second=await read('?line='+cid+'&search=continuity&after='+first.nextCursor);assert.equal(second.calls.length,5);assert.equal(second.nextCursor,null);
  assert.equal(new Set([...first.calls,...second.calls].map((r:any)=>r.id)).size,55);
  assert.ok(!JSON.stringify(first).includes('providerCallSid'));assert.ok(!JSON.stringify(first).includes('+15550001234'));
  assert.equal((await read('?line='+cid+'&search=continuity&after='+failed)).calls.length,0);
  assert.equal((await app.inject({method:'GET',url:history,headers:{}})).statusCode,401);
+ // A real completed carrier call with a signed unsuccessful transfer must
+ // remain findable as failed, even after the original line was retired.
+ const noAnswer=await insert('twilio','inbound','CA'+'8'.repeat(32),'completed','history-no-answer');
+ await db.execute(sql`INSERT INTO callcommand_events(tenant_id,call_id,event_type,safe_payload) VALUES(${tenantId},${noAnswer},'provider.twilio.transfer_result','{"carrierConnectionConfirmed":false,"humanConnectionConfirmed":false,"outcome":"no-answer"}'::jsonb)`);
+ const failedRows=(await read('?line='+cid+'&outcome=failed')).calls;
+ assert.deepEqual(new Set(failedRows.map((r:any)=>r.id)),new Set([failed,noAnswer]));
+ assert.equal(failedRows.find((r:any)=>r.id===noAnswer).transferOutcome,'no-answer');
+ await db.execute(sql`UPDATE callcommand_channels SET deleted_at=NOW(),status='archived' WHERE tenant_id=${tenantId} AND id=${cid}`);
+ const archived=(await read('?line='+cid+'&outcome=failed')).calls.find((r:any)=>r.id===noAnswer);
+ assert.equal(archived.historicalLineRetired,true);assert.equal(archived.transferOutcome,'no-answer');
+ const original=await app.inject({method:'GET',url:base+'/calls/'+noAnswer+'?history=live',headers:headers(ownerA)});
+ assert.equal(original.statusCode,200,original.body);assert.equal(original.json().call.generalHistoryVerified,true);assert.equal(original.json().call.historicalLineRetired,true);
+ assert.equal(original.json().call.transferOutcome,'no-answer');
+ assert.equal((await app.inject({method:'GET',url:base+'/calls/'+noAnswer+'?history=live',headers:headers(ownerB)})).statusCode,404);
+ const retained=await app.inject({method:'GET',url:base+'/workspace?history=live',headers:headers(ownerA)});
+ assert.equal(retained.statusCode,200,retained.body);
+ assert.ok(retained.json().calls.some((r:any)=>r.id===noAnswer&&r.generalHistoryVerified&&r.transferOutcome==='no-answer'));
+ // The same retained provider record is not a general-history record if
+ // its original line belongs to the protected MSP workspace.
+ await db.execute(sql`UPDATE callcommand_channels SET product_mode='msp',routing_mode='msp' WHERE tenant_id=${tenantId} AND id=${cid}`);
+ assert.deepEqual((await read('?line='+cid)).calls,[]);
+ assert.equal((await app.inject({method:'GET',url:base+'/calls/'+noAnswer+'?history=live',headers:headers(ownerA)})).statusCode,404);
+ const excluded=await app.inject({method:'GET',url:base+'/workspace?history=live',headers:headers(ownerA)});
+ assert.equal(excluded.statusCode,200,excluded.body);assert.ok(!excluded.json().calls.some((r:any)=>r.channelId===cid));
+
 });

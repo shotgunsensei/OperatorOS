@@ -2,10 +2,10 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {readShiftDiscrepancy,recordShiftDiscrepancy,ShiftDiscrepancyError} from '../lib/industry/food-shift-discrepancy.js';
-import {readShiftJournal,recordShiftJournal,shiftJournalInput,ShiftJournalError,readShiftHandoff,receiveShiftHandoff,shiftHandoffInput,receiveShiftHandoffBatch,shiftHandoffBatchInput,readShiftHandoffFollowups,recordShiftHandoffFollowup,shiftHandoffFollowupInput} from '../lib/industry/food-shift-journal.js';
+import {readShiftJournal,recordShiftJournal,shiftJournalInput,ShiftJournalError,readShiftHandoff,receiveShiftHandoff,shiftHandoffInput,receiveShiftHandoffBatch,shiftHandoffBatchInput,readShiftHandoffFollowups,recordShiftHandoffFollowup,shiftHandoffFollowupInput,readCashCustodyManifest,recordCashCustodyManifest,cashCustodyManifestInput} from '../lib/industry/food-shift-journal.js';
 import {discrepancyReview} from '../lib/industry/food-shift-discrepancy-basis.js';
 
-import {listFoodSafeDrops,recordFoodSafeDrop,SafeDropError,safeDropInput,summarizeFoodSafeDropHandoffs} from '../lib/industry/food-safe-drop-receipt.js';
+import {listFoodSafeDrops,readFoodSafeDropCommand,recordFoodSafeDrop,SafeDropError,safeDropInput,summarizeFoodSafeDropHandoffs} from '../lib/industry/food-safe-drop-receipt.js';
 
 import {listFoodVoidReviews,recordFoodVoidReview,VoidReviewError,voidReviewInput} from '../lib/industry/food-void-review.js';
 
@@ -86,6 +86,17 @@ export async function registerFoodShiftDiscrepancyRoutes(app:FastifyInstance){
     if(!s?.manager)return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required to receive sealed drawer cash.'});
     try{const out=await receiveShiftHandoff(s,p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return fail(request,reply,e);}
   });
+  const manifest=path.replace(/discrepancy$/,'custody-manifest');
+  app.get(manifest,read,async(request,reply)=>{
+    const p=base.safeParse(request.params);if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=scope(request,p.data.stationId,p.data.drawerId);if(!s?.manager)return fail(request,reply,new ShiftJournalError('SHIFT_JOURNAL_NOT_FOUND'));
+    try{return await readCashCustodyManifest(s);}catch(e){return fail(request,reply,e);}
+  });
+  app.put(manifest+'/:commandId',write,async(request,reply)=>{
+    const p=review.safeParse(request.params),b=cashCustodyManifestInput.safeParse(request.body);if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=scope(request,p.data.stationId,p.data.drawerId);if(!s?.manager)return fail(request,reply,new ShiftJournalError('SHIFT_JOURNAL_NOT_FOUND'));
+    try{const out=await recordCashCustodyManifest(s,p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return fail(request,reply,e);}
+  });
   app.put('/v1/modules/'+slug+'/register/stations/:stationId/history/drawer-handoff-batches/:commandId',{...write,bodyLimit:8192},async(request,reply)=>{
     const p=z.object({stationId:id,commandId:id}).strict().safeParse(request.params),b=shiftHandoffBatchInput.safeParse(request.body);
     if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
@@ -136,6 +147,12 @@ export async function registerFoodShiftDiscrepancyRoutes(app:FastifyInstance){
     if(!s.manager)return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required to review drawer handoffs.'});
     try{return await summarizeFoodSafeDropHandoffs(s);}
     catch(e){return fail(request,reply,e);}
+  });
+  app.get(drops+'/:movementId/:commandId',read,async(request,reply)=>{
+    const p=dropCommand.safeParse(request.params);if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=scope(request,p.data.stationId,p.data.drawerId);
+    if(!s?.manager)return fail(request,reply,new SafeDropError('DROP_NOT_FOUND'));
+    try{return await readFoodSafeDropCommand(s,p.data.movementId,p.data.commandId);}catch(e){return fail(request,reply,e);}
   });
   app.put(drops+'/:movementId/:commandId',write,async(request,reply)=>{
     const p=dropCommand.safeParse(request.params),body=safeDropInput.safeParse(request.body);

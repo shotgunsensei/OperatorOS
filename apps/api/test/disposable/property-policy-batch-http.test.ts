@@ -90,5 +90,20 @@ test('Signed native policy batch opens all current private preparation requests 
   assert.doesNotMatch(JSON.stringify(closed[0].json()),/PREP-|Separately prepared/);
   ok(await call(officer,'POST',startPath+'/recover',startGroup),409);
   for(const x of chosen)assert.equal(ok(await call(officer,'GET',base+'/requests/'+x.requestId),200).request.state,'closed');
+  const packetPath=base+'/board-preparation-packet',packetEntries=entries.map(e=>({requestId:e.requestId,expectedVersion:3,documentDigest:e.documentDigest,closedEventId:e.eventId}));
+  const packet=ok(await call(manager,'POST',packetPath,{entries:packetEntries}),200);
+  assert.equal(packet.state,'internal-board-preparation-index');assert.equal(packet.records.length,2);assert.match(packet.packetDigest,/^[a-f0-9]{64}$/);
+  assert.deepEqual(ok(await call(manager,'POST',packetPath,{entries:[...packetEntries].reverse()}),200),packet);
+  assert.doesNotMatch(JSON.stringify(packet),/PREP-|Separately prepared|Private synthetic|REF-/);
+  ok(await call(officer,'POST',packetPath,{entries:packetEntries}),404);
+  ok(await call(other,'POST',packetPath,{entries:packetEntries}),404);
+  ok(await call(foreign,'POST',packetPath,{entries:packetEntries}),404);
+  ok(await call(portal,'POST',packetPath,{entries:packetEntries}),403);
+  ok(await call(manager,'POST',packetPath,{entries:[packetEntries[0],packetEntries[0]]}),409);
+  ok(await call(manager,'POST',packetPath,{entries:[packetEntries[0],{...packetEntries[1],closedEventId:randomUUID()}]}),409);
+  const recalled=packetEntries[0];
+  ok(await call(manager,'PUT',base+'/requests/'+recalled.requestId+'/recalls/'+randomUUID(),{expectedVersion:3,documentDigest:recalled.documentDigest,closedEventId:recalled.closedEventId,reason:'Remove withdrawn preparation from private index.',recallConfirmed:true}),201);
+  ok(await call(manager,'POST',packetPath,{entries:packetEntries}),409);
+  assert.equal(await count(),3);
  }finally{try{await app.close();for(const u of users.reverse())await cleanupUser(u.id);}finally{if(catalogStatus)await db.update(modules).set({status:catalogStatus.status}).where(eq(modules.id,catalogStatus.id));}}
 });

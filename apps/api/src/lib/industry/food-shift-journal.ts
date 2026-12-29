@@ -292,3 +292,58 @@ export async function recordShiftHandoffFollowup(s:Scope,commandId:string,input:
     ON CONFLICT DO NOTHING RETURNING ${fields}`)).rows[0];
   if(!inserted)throw fail('SHIFT_JOURNAL_CONFLICT');return {created:true,value:readFollowup(inserted)};
 });}
+
+// Internal custody preparation only: a sealed drawer's remaining cash and its
+// preceding independently received safe drops are distinct source receipts.
+// Never claim a bank deposit, reconcile a bank account, or change the ledger.
+const manifestKind='private_food_cash_custody_manifest_v1';
+const dropEvidence=z.object({movementId:id,commandId:id,reference,amountCents:cents.min(1),acceptedAt:at,movedAt:at}).strict();
+const manifestSnapshot=z.object({stationId:id,drawerId:id,closedAt:at,countedCents:cents,closeVarianceCents:signed,
+  remainingDrawer:z.object({id,reference,receivedCents:cents,receivedAt:at}).strict(),drops:z.array(dropEvidence).max(500),preparedCents:total}).strict();
+type ManifestSnapshot=z.infer<typeof manifestSnapshot>;
+const manifestHash=(v:ManifestSnapshot)=>createHash('sha256').update(JSON.stringify(manifestSnapshot.parse(v))).digest('hex');
+export const cashCustodyManifestInput=z.object({expectedActorId:id,basis:digest,reference,note:handoffNote,reviewed:z.literal(true)}).strict();
+type ManifestInput=z.infer<typeof cashCustodyManifestInput>;
+const manifestRecord=z.object({stationId:id,drawerId:id,actorId:id,basis:digest,reference,note:handoffNote,recordedAt:at,snapshot:manifestSnapshot}).strict();
+const manifestScope=(s:Scope)=>sql`tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${manifestKind} AND deleted_at IS NULL`;
+function readManifestRecord(row:Row){const p=manifestRecord.safeParse(row.data);if(!p.success||row.status!=='prepared'||row.version!==1||row.actorId!==p.data.actorId||p.data.stationId!==p.data.snapshot.stationId||p.data.drawerId!==p.data.snapshot.drawerId||p.data.basis!==manifestHash(p.data.snapshot))throw fail('SHIFT_JOURNAL_UNVERIFIED');
+ const v=p.data.snapshot;
+ if(v.remainingDrawer.receivedCents!==v.countedCents||v.remainingDrawer.receivedAt<v.closedAt||v.remainingDrawer.receivedAt>p.data.recordedAt||v.drops.some(d=>d.movedAt>v.closedAt||d.acceptedAt<v.closedAt||d.acceptedAt>p.data.recordedAt)||new Set(v.drops.map(d=>d.movementId)).size!==v.drops.length||new Set([v.remainingDrawer.id,...v.drops.map(d=>d.commandId)]).size!==1+v.drops.length||new Set([v.remainingDrawer.reference,...v.drops.map(d=>d.reference)]).size!==1+v.drops.length||v.preparedCents!==v.remainingDrawer.receivedCents+v.drops.reduce((n,d)=>n+d.amountCents,0))throw fail('SHIFT_JOURNAL_UNVERIFIED');
+ return {id:row.id,...p.data};}
+async function currentManifest(tx:Tx,s:Scope){const rows=(await tx.execute<Row>(sql`SELECT ${fields} FROM module_workflow_items WHERE ${manifestScope(s)} AND data->>'stationId'=${s.station} AND data->>'drawerId'=${s.drawer} LIMIT 2`)).rows;if(rows.length>1)throw fail('SHIFT_JOURNAL_UNVERIFIED');return rows[0]?readManifestRecord(rows[0]):null;}
+async function manifestSource(tx:Tx,s:Scope,close:Awaited<ReturnType<typeof authorization>>){
+ const native=await source(tx,s,close),h=await currentHandoff(tx,s),dropMoves=native.movements.filter(m=>m.kind==='drop');
+ if(!h)return {state:'awaiting-drawer-custody' as const,snapshot:null,waitingDrops:null};
+ if(!close.cashierId||h.basis!==evidenceHash(evidence.parse({...handoffSnapshot.parse(native),cashierId:close.cashierId})))throw fail('SHIFT_JOURNAL_UNVERIFIED');
+ if(h.differenceCents!==0)return {state:'custody-difference' as const,snapshot:null,waitingDrops:null};
+ const rows=(await tx.execute<{movementId:string;commandId:string|null;reference:string|null;amountCents:number;movedAt:Date|string;acceptedAt:Date|string|null;validMove:boolean;validReceipt:boolean}>(sql`
+  SELECT m.operation_id AS "movementId",r.command_id AS "commandId",r.source_ref AS reference,m.amount_cents AS "amountCents",m.moved_at AS "movedAt",r.accepted_at AS "acceptedAt",
+    (m.kind='drop' AND m.actor_id IS NOT NULL AND m.moved_at<=c.closed_at) AS "validMove",
+    coalesce(r.amount_cents=m.amount_cents AND r.moved_at=m.moved_at AND r.sealed_at=c.closed_at AND r.accepted_at>=c.closed_at AND r.accepted_by<>m.actor_id AND r.accepted_by<>c.cashier_id,false) AS "validReceipt"
+  FROM food_register_movements m JOIN food_register_closes c ON c.tenant_id=m.tenant_id AND c.drawer_id=m.drawer_id
+  LEFT JOIN food_safe_drop_receipts r ON r.tenant_id=m.tenant_id AND r.drawer_id=m.drawer_id AND r.movement_id=m.operation_id
+  WHERE m.tenant_id=${s.tenant} AND m.drawer_id=${s.drawer} AND (m.kind='drop' OR r.movement_id IS NOT NULL) ORDER BY m.operation_id LIMIT 501`)).rows;
+ if(rows.length!==dropMoves.length||new Set(rows.map(r=>r.movementId)).size!==rows.length||rows.some(r=>!r.validMove||!dropMoves.some(m=>m.movementId===r.movementId&&m.amountCents===r.amountCents&&m.movedAt===iso(r.movedAt))||r.commandId!==null&&!r.validReceipt))throw fail('SHIFT_JOURNAL_UNVERIFIED');
+ const waitingDrops=rows.filter(r=>r.commandId===null).length;if(waitingDrops)return {state:'awaiting-safe-drops' as const,snapshot:null,waitingDrops};
+ const drops=rows.map(r=>dropEvidence.parse({movementId:r.movementId,commandId:r.commandId,reference:r.reference,amountCents:r.amountCents,movedAt:iso(r.movedAt),acceptedAt:iso(r.acceptedAt!)}));
+ if(new Set([h.reference,...drops.map(d=>d.reference)]).size!==1+drops.length||new Set([h.id,...drops.map(d=>d.commandId)]).size!==1+drops.length)return {state:'duplicate-reference' as const,snapshot:null,waitingDrops:0};
+ const value=manifestSnapshot.parse({stationId:s.station,drawerId:s.drawer,closedAt:native.closedAt,countedCents:native.countedCents,closeVarianceCents:native.varianceCents,
+  remainingDrawer:{id:h.id,reference:h.reference,receivedCents:h.receivedCents,receivedAt:h.receivedAt},drops,preparedCents:h.receivedCents+drops.reduce((n,d)=>n+d.amountCents,0)});
+ return {state:'ready' as const,snapshot:value,waitingDrops:0};
+}
+export async function readCashCustodyManifest(s:Scope){return db.transaction(async tx=>{
+ const close=await authorization(tx,s,false),basis=await manifestSource(tx,s,close),receipt=await currentManifest(tx,s);
+ if(receipt&&(!basis.snapshot||manifestHash(basis.snapshot)!==receipt.basis))throw fail('SHIFT_JOURNAL_UNVERIFIED');
+ return {...basis,stationId:s.station,drawerId:s.drawer,actorId:s.actor,basis:basis.snapshot?manifestHash(basis.snapshot):null,canPrepare:!!basis.snapshot&&!receipt&&close.cashierId!==s.actor,receipt};
+},{isolationLevel:'repeatable read'});}
+export async function recordCashCustodyManifest(s:Scope,commandId:string,input:ManifestInput){return db.transaction(async tx=>{
+ if(input.expectedActorId!==s.actor)throw fail('SHIFT_JOURNAL_NOT_FOUND');const close=await authorization(tx,s,true);
+ const previous=(await tx.execute<Row>(sql`SELECT ${fields} FROM module_workflow_items WHERE ${manifestScope(s)} AND id=${commandId}`)).rows[0];
+ if(previous){const v=readManifestRecord(previous);if(v.actorId!==s.actor||v.stationId!==s.station||v.drawerId!==s.drawer||v.basis!==input.basis||v.reference!==input.reference||v.note!==input.note)throw fail('SHIFT_JOURNAL_CONFLICT');return {created:false,value:v};}
+ if(await currentManifest(tx,s))throw fail('SHIFT_JOURNAL_CONFLICT');const v=await manifestSource(tx,s,close);if(!v.snapshot||manifestHash(v.snapshot)!==input.basis)throw fail('SHIFT_JOURNAL_CHANGED');
+ if([v.snapshot.remainingDrawer.reference,...v.snapshot.drops.map(d=>d.reference)].includes(input.reference))throw fail('SHIFT_JOURNAL_CONFLICT');
+ const data={stationId:s.station,drawerId:s.drawer,actorId:s.actor,basis:input.basis,reference:input.reference,note:input.note,recordedAt:new Date().toISOString(),snapshot:v.snapshot};
+ const row=(await tx.execute<Row>(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+   VALUES(${commandId},${s.tenant},${s.actor},'food-truck-ops',${manifestKind},'Internal cash custody preparation manifest','prepared',${JSON.stringify(data)}::jsonb,1) ON CONFLICT DO NOTHING RETURNING ${fields}`)).rows[0];
+ if(!row)throw fail('SHIFT_JOURNAL_CONFLICT');return {created:true,value:readManifestRecord(row)};
+});}

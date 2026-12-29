@@ -153,6 +153,15 @@ export default function BillingPage() {
   const extraSeats = applicationSubscription ? Math.max(0, applicationSubscription.additionalSeats ?? ((seatLimit ?? 5) - 5)) : 0;
   const displayName = coreProductName ?? legacyContract?.planName ?? (legacyAddonContracts.length > 0 ? 'Grandfathered individual add-on access' : 'Free OperatorOS account');
   const billingStatus = applicationSubscriptionRecord?.status ?? legacyContract?.status ?? null;
+  // Entitlement access is distinct from a provider subscription record.
+  const subscriptionHeadline=hasPendingCheckout?'Application Stack payment pending':
+    applicationSubscriptionRecord?.status==='active'?'Active Application Stack':
+    applicationSubscriptionRecord?.status==='trialing'?'Application Stack trial':
+    applicationSubscriptionRecord?.status==='past_due'?'Application Stack payment needed':
+    applicationSubscriptionRecord?.status==='canceling'?'Application Stack pending cancellation':
+    applicationSubscriptionRecord?'Previous Application Stack':
+    legacyContract||legacyAddonContracts.length>0?'Grandfathered paid access':
+    coreEntitlement?'Application access · subscription not established':'Free account access';
   const periodEnd = readableDate(applicationSubscriptionRecord?.currentPeriodEnd ?? legacyContract?.currentPeriodEnd);
 
   return (
@@ -172,12 +181,18 @@ export default function BillingPage() {
       <section className="billing-stack-hero" data-testid="billing-ecosystem-stack" style={{ marginBottom: 28, borderRadius: 18, border: `1px solid ${brand.borderStrong}`, background: 'linear-gradient(135deg, rgba(0,229,255,.09), rgba(124,58,237,.08) 54%, rgba(13,17,23,.98))', overflow: 'hidden', boxShadow: '0 24px 70px rgba(0,0,0,.24)' }}>
         <div style={{ padding: 'clamp(22px, 4vw, 34px)' }}>
           <div style={{ color: brand.accentCyan, fontSize: 11, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '.08em' }}>
-            {hasPendingCheckout ? 'Application Stack payment pending' : applicationSubscription ? 'Active Application Stack' : applicationSubscriptionRecord ? 'Previous Application Stack' : legacyContract || legacyAddonContracts.length > 0 ? 'Grandfathered paid access' : 'Free account access'}
+            {subscriptionHeadline}
           </div>
           <h2 style={{ margin: '9px 0 8px', color: '#fff', fontSize: 28, fontWeight: 800, letterSpacing: '-.03em' }}>{displayName}</h2>
           <p style={{ margin: 0, color: brand.textSecondary, fontSize: 14, lineHeight: 1.6, maxWidth: 620 }}>
             {hasPendingCheckout
               ? 'Resume the saved selection in secure checkout. Paid application access and team capacity begin only after payment is confirmed.'
+              : applicationSubscription?.status==='trialing'
+              ? 'The provider contract is recorded as trialing. Check the current period and actual application access; this is separate from a confirmed payment.'
+              : applicationSubscription?.status==='past_due'
+              ? 'The provider contract is recorded as past due. Review the current subscription in secure billing; payment success is not established.'
+              : applicationSubscription?.status==='canceling'
+              ? 'The provider contract is recorded as canceling. Review its current end date and billing details before making any changes.'
               : applicationSubscription
               ? 'One flagship application, five included seats, and one eligible companion cover the whole organization. Paid capacity stays on one monthly subscription.'
               : applicationSubscriptionRecord
@@ -189,7 +204,7 @@ export default function BillingPage() {
 
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 9, marginTop: 18 }}>
             <StackMetric icon={<CheckCircle2 size={14} />} label={`${FREE_WITH_ANY_ACCOUNT.length} free applications`} />
-            {applicationSubscription && <StackMetric icon={<Users size={14} />} label={`${seatLimit ?? 5} seats`} />}
+            {applicationSubscription && <StackMetric icon={<Users size={14} />} label={`${seatLimit ?? 5} ${hasPendingCheckout?'recorded workspace seats':'seats'}`} />}
             {applicationSubscription && <StackMetric icon={<Layers3 size={14} />} label={includedCompanionKey ? '1 included companion' : 'Included companion not selected'} />}
             {applicationSubscription && <StackMetric icon={<Layers3 size={14} />} label={`${paidCompanionKeys.length} ${hasPendingCheckout ? 'selected' : 'paid'} companion${paidCompanionKeys.length === 1 ? '' : 's'}`} />}
             {extraSeats > 0 && <StackMetric icon={<Users size={14} />} label={`${extraSeats} extra seat${extraSeats === 1 ? '' : 's'}`} />}
@@ -211,16 +226,17 @@ export default function BillingPage() {
         </div>
       </section>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 24, marginBottom: 32 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%,300px), 1fr))', gap: 24, marginBottom: 32 }}>
         <div style={{ background: colors.bgSecondary, border: `1px solid ${colors.border}`, borderRadius: 12, padding: 24 }}>
           <div style={{ fontSize: 12, color: colors.textMuted, marginBottom: 5, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-            {applicationSubscriptionRecord ? 'Application subscription' : legacyContract ? 'Grandfathered legacy contract' : legacyAddonContracts.length > 0 ? 'Grandfathered individual add-on' : 'No paid subscription'}
+            {applicationSubscriptionRecord ? 'Application subscription' : legacyContract ? 'Grandfathered legacy contract' : legacyAddonContracts.length > 0 ? 'Grandfathered individual add-on' : coreEntitlement ? 'Application entitlement only' : 'No paid subscription'}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
             <span style={{ fontSize: 22, fontWeight: 700, color: '#fff' }}>{displayName}</span>
             {legacyContract && typeof workspacePlan?.price === 'number' && workspacePlan.price > 0 && <span style={{ padding: '3px 10px', borderRadius: 20, fontSize: 11, fontWeight: 700, background: 'rgba(210,153,34,.12)', color: colors.accentYellow }}>${(workspacePlan.price / 100).toFixed(0)}/month legacy price</span>}
           </div>
-          {billingStatus && <div style={{ marginTop: 10, fontSize: 12, color: colors.textMuted }}>Status: <span style={{ color: billingStatus === 'active' ? colors.accentGreen : colors.accentYellow }}>{readableBillingStatus(billingStatus)}{(applicationSubscriptionRecord?.cancelAtPeriodEnd || legacyContract?.cancelAtPeriodEnd) ? ' (ends after current period)' : ''}</span></div>}
+          {billingStatus && <div style={{ marginTop: 10, fontSize: 12, color: colors.textMuted }}>Recorded status: <strong style={{ display:'inline-flex',padding:'4px 9px',borderRadius:99,border:'1px solid '+(billingStatus==='active'?colors.accentGreen:colors.accentYellow),background:billingStatus==='active'?'#163629':'#3a2a1c',color: billingStatus === 'active' ? colors.accentGreen : colors.accentYellow }}>{readableBillingStatus(billingStatus)}{(applicationSubscriptionRecord?.cancelAtPeriodEnd || legacyContract?.cancelAtPeriodEnd) ? ' (ends after current period)' : ''}</strong></div>}
+          {!billingStatus&&coreEntitlement&&<p style={{margin:'10px 0',fontSize:12,color:colors.textMuted}}>Application entitlement is recorded; no subscription status was established by this response.</p>}
           {periodEnd && <div style={{ marginTop: 5, fontSize: 12, color: colors.textDim }}>{(applicationSubscriptionRecord?.cancelAtPeriodEnd || legacyContract?.cancelAtPeriodEnd) ? 'Access until' : 'Current period ends'}: {periodEnd}</div>}
           {legacyContract && <p style={{ margin: '13px 0 0', padding: '10px 12px', borderRadius: 8, border: `1px solid ${colors.accentYellow}55`, background: 'rgba(210,153,34,.08)', color: colors.textMuted, fontSize: 12, lineHeight: 1.5 }}>This explicit grandfathered contract remains available for provider management and invoices. It is not offered to new customers and cannot be switched into another legacy plan.</p>}
           {!hasManagedBilling && <p style={{ margin: '12px 0 0', color: colors.textMuted, fontSize: 12, lineHeight: 1.5 }}>No paid plan is inferred from the workspace-capacity record. The account still includes OperatorOS, TorqueShed, FaultlineLab, and Operator Pool Hall.</p>}

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../src/db.js';
@@ -262,6 +262,18 @@ test('signed named warranty service preserves arrival, repair and acknowledgment
     const reopenedClaim=expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:{id:string})=>r.id===original.id);
     assert.equal(reopenedClaim.status,'reported');assert.equal(reopenedClaim.version,resolvedClaim.version+1);
     assert.equal(followUp.data.priorResolutionReceiptId,resolution.id);assert.equal(followUp.data.recurrenceReference,recurring.reportReference);
+    const historyPath=scope+'/private-history?expectedClaimVersion='+reopenedClaim.version;
+    expectStatus(await call(staff,'GET',historyPath),404);
+    expectStatus(await call(other,'GET',historyPath),404);
+    expectStatus(await call(owner,'GET',scope+'/private-history?expectedClaimVersion='+resolvedClaim.version),409);
+    const serviceHistory=expectStatus(await call(owner,'GET',historyPath),200);
+    assert.equal(serviceHistory.visitCount,2);assert.equal(serviceHistory.closureCount,1);
+    assert.equal(createHash('sha256').update(serviceHistory.content).digest('hex'),serviceHistory.sha256);
+    const historyBody=JSON.parse(serviceHistory.content);
+    assert.equal(historyBody.claimStatus,'reported');assert.equal(historyBody.visits[0].closure.id,resolution.id);
+    assert.equal(historyBody.visits[0].repairReference,'REPAIR-REFERENCE-1');assert.equal(historyBody.visits[1].recurrenceReference,recurring.reportReference);
+    for(const secret of ['commandDigest','requestId','Private generic claim note','Synthetic customer',staff.id,owner.id])assert.ok(!serviceHistory.content.includes(secret));
+
     expectStatus(await call(owner,'POST',close,{...command,requestId:randomUUID(),expectedClaimVersion:reopenedClaim.version}),409);
     assert.equal(followUp.data.reopensVisitId,accepted.id);
     assert.equal(followUp.data.assigneeId,unassigned.id);
@@ -369,6 +381,21 @@ test('signed named warranty service preserves arrival, repair and acknowledgment
     assert.ok([dailyA.id,dailyB.id].every(id=>resolved.find((r:any)=>r.id===id).status==='resolved'));
     assert.equal(expectStatus(await call(owner,'GET',path(job.id,dailyA.id)),200).visits[0].version,doneA.version);
     assert.ok(!expectStatus(await call(owner,'GET',dailyPath),200).work.some((r:any)=>[dailyA.id,dailyB.id].includes(r.claimId)));
+    const combinedClaim=expectStatus(await claim(job.id,'Actual combined acceptance and closure'),201),combinedBase=path(job.id,combinedClaim.id);
+    const combinedVisit=expectStatus(await call(owner,'POST',combinedBase,{requestId:randomUUID(),assigneeId:staff.id,startsAt:offset(-10*60_000),endsAt:offset(15*60_000),workNote:'Actual synthetic combined repair'}),201).visit;
+    const combinedArrived=expectStatus(await call(staff,'PATCH',combinedBase+'/'+combinedVisit.id,{action:'arrive',expectedVersion:combinedVisit.version}),200).visit;
+    const combinedProof=expectStatus(await call(staff,'PATCH',combinedBase+'/'+combinedVisit.id,{action:'submit_proof',expectedVersion:combinedArrived.version,repairSummary:'Actual repair and retest confirmed.',proofReference:'COMBINED-PROOF'}),200).visit;
+    const combinedCommand={requestId:randomUUID(),expectedVisitVersion:combinedProof.version,expectedClaimVersion:combinedClaim.version,expectedAssigneeId:staff.id,expectedProofReference:combinedProof.data.proofReference,expectedRepairSummary:combinedProof.data.repairSummary,expectedProofSubmittedAt:combinedProof.data.proofSubmittedAt,ackReference:'ACTUAL-ACCEPTED-COMBINED',ackDate:String(combinedProof.data.proofSubmittedAt).slice(0,10),confirmedActualResponse:true,confirmedInternalClosure:true};
+    const combinedPath=combinedBase+'/'+combinedVisit.id+'/accept-and-close';
+    expectStatus(await call(staff,'POST',combinedPath,combinedCommand),403);expectStatus(await call(other,'POST',combinedPath,combinedCommand),404);expectStatus(await call(owner,'POST',combinedPath,{...combinedCommand,expectedClaimVersion:combinedClaim.version+1}),409);expectStatus(await call(owner,'POST',combinedPath,{...combinedCommand,expectedRepairSummary:'Different proof'}),409);expectStatus(await call(owner,'POST',combinedPath,{...combinedCommand,ackDate:'2000-01-01'}),409);
+    assert.equal(expectStatus(await call(owner,'GET',combinedBase),200).visits[0].status,'proof_submitted');assert.equal(expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:any)=>r.id===combinedClaim.id).status,'reported');
+    const combinedRace=await Promise.all([call(reviewer,'POST',combinedPath,combinedCommand),call(reviewer,'POST',combinedPath,combinedCommand)]);assert.deepEqual(combinedRace.map(r=>r.statusCode).sort(),[200,201]);const combinedReceipt=combinedRace[0].json().receipt;assert.deepEqual(combinedRace[1].json().receipt,combinedReceipt);
+    assert.equal(combinedReceipt.visitStatus,'accepted');assert.equal(combinedReceipt.claimStatus,'resolved');assert.equal(combinedReceipt.coverageChanged,false);assert.equal(combinedReceipt.ackReference,combinedCommand.ackReference);assert.equal(combinedReceipt.visitVersion,combinedProof.version+1);assert.equal(combinedReceipt.claimVersion,combinedClaim.version+1);
+    assert.deepEqual(expectStatus(await call(reviewer,'GET',combinedPath+'/receipts/'+combinedCommand.requestId),200).receipt,combinedReceipt);expectStatus(await call(owner,'GET',combinedPath+'/receipts/'+combinedCommand.requestId),404);expectStatus(await call(reviewer,'POST',combinedPath,{...combinedCommand,ackReference:'Changed response'}),409);
+    const actualVisit=expectStatus(await call(owner,'GET',combinedBase),200).visits[0];assert.equal(actualVisit.data.acceptedBy,reviewer.id);assert.equal(actualVisit.data.proofReference,combinedProof.data.proofReference);assert.equal(actualVisit.data.arrivedAt,combinedArrived.data.arrivedAt);
+    const actualClaim=expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:any)=>r.id===combinedClaim.id);assert.equal(actualClaim.status,'resolved');assert.equal(actualClaim.data.resolution,'Resolved from independently accepted service. Receipt '+combinedReceipt.resolutionReceiptId+'.');assert.equal(actualClaim.data.contact,combinedClaim.data.contact);assert.equal(actualClaim.data.note,combinedClaim.data.note);
+    expectStatus(await call(owner,'POST',combinedBase+'/'+combinedVisit.id+'/resolve-callback',{requestId:randomUUID(),expectedClaimVersion:combinedClaim.version+1,expectedVisitVersion:combinedProof.version+1}),409);
+
   }finally{
     await app.close();
     for(const membership of memberships){

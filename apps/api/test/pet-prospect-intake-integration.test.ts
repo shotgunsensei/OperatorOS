@@ -59,6 +59,25 @@ test('signed new household and multiple pets with exact pending waiver intake an
   assert.doesNotMatch(JSON.stringify(added),/PRIVATE|919-555/);
   const nowNative=await createdNative();assert.equal(nowNative.length,7);for(const previous of originalNative)assert.deepEqual(nowNative.find(x=>x.id===previous.id),previous);
   check(await call('POST',endpoint+'/preview',manager,add),409);
+  const existingPet=nowNative.find(x=>x.id===r.receipt.pets[0].petId)!;
+  const otherHome=await post('household','Synthetic unrelated family',{handoff:''}),otherPet=await post('pet_profile','Unrelated pet',{householdId:otherHome.id,species:'Dog',handling:''});
+  const mixed={...add,pets:[{name:'Maple',species:'Dog'}],existingPets:[{id:existingPet.id,version:existingPet.version}]};
+  check(await call('POST',endpoint+'/preview',manager,{...mixed,existingPets:[{id:existingPet.id,version:existingPet.version+1}]}),409);
+  check(await call('POST',endpoint+'/preview',manager,{...mixed,existingPets:[mixed.existingPets[0],mixed.existingPets[0]]}),409);
+  check(await call('POST',endpoint+'/preview',manager,{...mixed,existingPets:[{id:otherPet.id,version:otherPet.version}]}),409);
+  const beforeMixed=await createdNative(),mixedPreview=check(await call('POST',endpoint+'/preview',manager,mixed),200);
+  assert.deepEqual(mixedPreview.existingPets,[{id:existingPet.id,version:existingPet.version,name:existingPet.title,species:existingPet.data.species}]);
+  assert.doesNotMatch(JSON.stringify(mixedPreview),/PRIVATE|919-555/);
+  const mixedCmd={...mixed,commandId:randomUUID(),reviewDigest:mixedPreview.reviewDigest,confirmed:true};
+  const concurrentMixed=await Promise.all([call('POST',endpoint,manager,mixedCmd),call('POST',endpoint,manager,mixedCmd)]);
+  const mixedResult=check(concurrentMixed[0],200);assert.deepEqual(check(concurrentMixed[1],200),mixedResult);
+  assert.equal(mixedResult.receipt.pets.length,2);assert.equal(mixedResult.receipt.pets[1].petId,existingPet.id);assert.equal(mixedResult.receipt.pets[1].existingVersion,existingPet.version);
+  assert.deepEqual(check(await call('GET',endpoint+'/receipt?commandId='+mixedCmd.commandId),200),mixedResult);
+  const afterMixed=await createdNative();assert.equal(afterMixed.length,beforeMixed.length+2);
+  for(const previous of beforeMixed)assert.deepEqual(afterMixed.find(x=>x.id===previous.id),previous);
+  const mixedIntake=afterMixed.find(x=>x.id===mixedResult.receipt.intakeId)!;assert.equal(mixedIntake.status,'pending');assert.equal(mixedIntake.data.ackActorId,undefined);
+  assert.deepEqual(JSON.parse(String(mixedIntake.data.petIds)),mixedResult.receipt.pets.map((x:any)=>x.petId).sort());
+
   const booking={petId:r.receipt.pets[0].petId,date:date(3),startTime:'10:00',duration:30,staff:'Staff',location:'Training',instruction:'',followUp:'',serviceType:'training'};
   check(await call('POST',ops,manager,{kind:'service_booking',title:'Attempt before acknowledgement',data:booking}),409);
   const listed=check(await call('GET',ops),200).records;assert.equal(listed.filter((x:any)=>x.kind==='private_prospect_intake_receipt').length,0);

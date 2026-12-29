@@ -28,6 +28,7 @@ test('390px manager downloads exact sealed cash then changed evidence withholds 
       expect(req.method()).toBe('GET');
       expect(req.headers()['x-tenant-id']).toBe(tenant);
       checks++;
+      if(url.searchParams.get('timezone')==='America/New_York')return route.fulfill({json:{...report,localDay:day,timezone:'America/New_York',start:day+'T05:00:00.000Z',end:'2027-01-03T05:00:00.000Z'}});
       return route.fulfill({json:checks===1?report:{...report,totals:{...amounts,variance:'0'}}});
     }
     return route.abort();
@@ -52,6 +53,15 @@ test('390px manager downloads exact sealed cash then changed evidence withholds 
   await expect(desk.getByRole('region',{name:'Drawer discrepancies'})).toHaveCount(0);
   await expect(desk.getByText('Blind-close discrepancy',{exact:true})).toHaveCount(0);
   expect(checks).toBe(2);
+  await desk.getByLabel('Close calendar basis').selectOption('local');
+  await desk.getByRole('button',{name:'New York',exact:true}).click();
+  await desk.getByLabel('Close date (business time zone)').fill(day);
+  await expect(desk).toContainText('Reviewed UTC window: 2027-01-02 05:00:00 UTC to 2027-01-03 05:00:00 UTC');
+  await desk.getByRole('button',{name:'Compare sealed drawers'}).click();
+  await expect(desk).toContainText('Business day 2027-01-02 · America/New_York');
+  const pendingLocal=page.waitForEvent('download');await download.click();const localFile=await pendingLocal;
+  expect(localFile.suggestedFilename()).toBe('station-cash-close-'+day+'-America_New_York.csv');
+  expect(await readFile((await localFile.path())!,'utf8')).toContain('2027-01-02T05:00:00.000Z,2027-01-03T05:00:00.000Z');
 });
 
 test('390px manager documents an offsetting sealed shortage without changing the station close',async({page})=>{
@@ -186,4 +196,37 @@ test('390px closed-shift audit keeps the original command after a mismatched sav
   await expect(desk.getByText('Audit entry saved. The sealed drawer variance is unchanged.')).toBeVisible();
   await expect(desk.getByText('Review 1 · Follow-up required')).toBeVisible();
   expect([reads,writes.length]).toEqual([2,2]);expect(writes[1]).toBe(writes[0]);
+});
+
+test('manager reviews two stations in one local close window without offsetting drawer differences',async({page})=>{
+ const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:41996',tenant='synthetic-fleet-close',day='2027-01-02';
+ const stations=[{id:'00000000-0000-4000-8000-000000000011',label:'Park truck'},{id:'00000000-0000-4000-8000-000000000012',label:'Market truck'}];
+ const amounts={opening:'1000',cash:'500',movements:'-100',refunds:'50',expected:'1350'};
+ const reports=stations.map((s,i)=>{const counted=i?'1400':'1300',variance=i?'50':'-50';return {stationId:s.id,localDay:day,timezone:'America/New_York',
+  start:day+'T05:00:00.000Z',end:'2027-01-03T05:00:00.000Z',observedAt:day+'T23:30:00.000Z',status:'sealed_only',
+  totals:{...amounts,counted,variance},sealed:[{drawerId:'00000000-0000-4000-8000-00000000002'+i,openedAt:day+'T10:00:00.000Z',closedAt:day+'T22:00:00.000Z',...amounts,counted,variance}],open:[],unverified:[]};});
+ const code=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+  import React from 'react';import {createRoot} from 'react-dom/client';
+  import Desk from './src/components/industry/FoodTruckFleetDayClose';
+  localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
+  createRoot(document.getElementById('root')!).render(<Desk tenant={${JSON.stringify(tenant)}} stations={${JSON.stringify(stations)}}/>);
+ `},bundle:true,write:false,outfile:'fleet-close-fixture.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},alias:{'@':resolve(web,'src')}});
+ let bad=false,reads=0;
+ await page.route('**/*',route=>{const req=route.request(),url=new URL(req.url());
+  if(url.origin!==origin)return route.abort();if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+  const i=stations.findIndex(s=>url.pathname.includes('/'+s.id+'/history/daily-close'));
+  if(i<0)return route.abort();expect(req.method()).toBe('GET');expect(req.headers()['x-tenant-id']).toBe(tenant);expect(url.searchParams.get('day')).toBe(day);expect(url.searchParams.get('timezone')).toBe('America/New_York');reads++;
+  return route.fulfill({json:bad&&i===1?{...reports[i],totals:{...reports[i].totals,variance:'0'}}:reports[i]});
+ });
+ await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:code.outputFiles[0].text});
+ await page.getByText('Multi-station daily close review',{exact:true}).click();const desk=page.getByRole('region',{name:'Multi-station daily close review'});
+ await desk.getByLabel('Fleet close date').fill(day);await desk.getByRole('button',{name:'New York',exact:true}).click();
+ await desk.getByLabel('Park truck',{exact:true}).check();await desk.getByLabel('Market truck',{exact:true}).check();
+ await desk.getByRole('button',{name:'Review selected station closes'}).click();
+ const park=desk.getByRole('article',{name:'Close review Park truck'}),market=desk.getByRole('article',{name:'Close review Market truck'});
+ await expect(park).toContainText('discrepancy −$0.50');await expect(market).toContainText('discrepancy $0.50');
+ const download=desk.getByRole('button',{name:'Download verified multi-station cash CSV'});await expect(download).toBeVisible();
+ const pending=page.waitForEvent('download');await download.click();const file=await pending;
+ const csv=await readFile((await file.path())!,'utf8');expect(csv.split('\r\n').filter(Boolean)).toHaveLength(3);expect(csv).toContain(stations[0].id+','+reports[0].sealed[0].drawerId);expect(csv).toContain(stations[1].id+','+reports[1].sealed[0].drawerId);
+ bad=true;await desk.getByRole('button',{name:'Review selected station closes'}).click();await expect(market).toContainText('No exportable sealed comparison');await expect(download).toHaveCount(0);expect(reads).toBe(4);
 });

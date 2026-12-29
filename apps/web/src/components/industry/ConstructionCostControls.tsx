@@ -1,5 +1,8 @@
 'use client';
 
+import {ConstructionApprovedMilestoneGroup} from './ConstructionApprovedMilestoneGroup';
+import {ConstructionTradeReceiving} from './ConstructionTradeReceiving';
+import {ConstructionApprovedCombinedSchedule} from './ConstructionApprovedCombinedSchedule';
 import {ConstructionApprovedCrewImpact} from './ConstructionApprovedCrewImpact';
 import {ConstructionApprovedTurnover} from './ConstructionApprovedTurnover';
 
@@ -144,6 +147,8 @@ export function ConstructionCostControls({tenantId,projectId,estimateId,canWrite
         {' · '}{String(row.data.scheduleDeltaDays)} planned days · {String(row.data.approvalReference)} · {String(row.data.occurredOn)}
         {typeof row.data.beforeAuthorizedCents==='number'&&typeof row.data.afterAuthorizedCents==='number'&&
           <p>Recorded authorized total: {money(row.data.beforeAuthorizedCents)} → {money(row.data.afterAuthorizedCents)} · Reviewed fingerprint <code>{String(row.data.comparisonSha256)}</code></p>}
+        {typeof row.version==='number'&&<ConstructionApprovedMilestoneGroup key={'approved-dependency:'+row.id+':'+row.version} tenantId={tenantId} projectId={projectId} estimateId={estimateId} approvalId={row.id} approvalVersion={row.version} canWrite={canWrite} onSaved={onTargetRefresh}/>}
+        {typeof row.version==='number'&&<ConstructionApprovedCombinedSchedule key={'combined:'+row.id+':'+row.version} tenantId={tenantId} projectId={projectId} estimateId={estimateId} approvalId={row.id} approvalVersion={row.version} canWrite={canWrite} onSaved={onTargetRefresh}/>}
         {typeof row.version==='number'&&<ConstructionApprovedTurnover key={'turnover:'+row.id+':'+row.version} tenantId={tenantId} projectId={projectId} estimateId={estimateId} approvalId={row.id} approvalVersion={row.version} canWrite={canWrite} onRefresh={onTargetRefresh}/>}
         {typeof row.version==='number'&&<ConstructionApprovedCrewImpact key={JSON.stringify([tenantId,projectId,estimateId,row.id,row.version])}
           tenantId={tenantId} projectId={projectId} estimateId={estimateId} approvalId={row.id} approvalVersion={row.version} canWrite={canWrite} onRefresh={onTargetRefresh}/>}
@@ -199,6 +204,7 @@ export function ConstructionCostControls({tenantId,projectId,estimateId,canWrite
         <p>{String(r.data.description)} · {String(r.data.sourceReference)}</p>
         <p>Originally committed {money(Number(r.data.amountCents))} · Incurred {money(r.actualCents??0)}</p>
         {historicalBid(r)}
+        <ConstructionTradeReceiving key={tenantId+projectId+estimateId+r.id} tenantId={tenantId} projectId={projectId} estimateId={estimateId} commitmentId={r.id} canWrite={canWrite}/>
         {r.release&&<p>Internal release: {money(Number(r.release.data.releasedCents))} released after {money(Number(r.release.data.actualCentsAtReview))}
           {' '}recorded incurred at review · {String(r.release.data.sourceReference)}. Actual costs, including late receipts, remain in exposure.</p>}
         {canWrite&&r.version!==undefined&&r.releaseSourceSha256&&!r.release&&Number(r.data.amountCents)>(r.actualCents??0)&&<details>

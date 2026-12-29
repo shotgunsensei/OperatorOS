@@ -5,7 +5,10 @@ import { getActiveTenantId, foodRegisterApi as api, type FoodKitchenLane, type F
 import {clearKitchenActionMarker,markerLane,pendingKitchenCommand,readKitchenActionMarker,retainKitchenActionMarker,
   verifyKitchenActionReceipt,verifyKitchenReceiptState,type KitchenActionMarker,type KitchenActionRecovery} from './food-kitchen-action-recovery';
 import FoodTruckKitchenExpedite from './FoodTruckKitchenExpedite';
+import FoodTruckKitchenPrepSlip from './FoodTruckKitchenPrepSlip';
 import FoodTruckKitchenDelay from './FoodTruckKitchenDelay';
+import FoodTruckKitchenDelayBatch from './FoodTruckKitchenDelayBatch';
+import FoodTruckKitchenStaffSwap from './FoodTruckKitchenStaffSwap';
 import FoodTruckKitchenReadyBatch from './FoodTruckKitchenReadyBatch';
 import {readReadyBatch,type KitchenReadyBatchMarker} from './food-kitchen-ready-batch';
 import FoodTruckExpo from './FoodTruckExpo';
@@ -118,6 +121,7 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
   const [retryAllowed,setRetryAllowed]=useState(false);
   const [busy,setBusy]=useState(false);
   const [readyBatchBlocked,setReadyBatchBlocked]=useState(false);
+  const [staffEpoch,setStaffEpoch]=useState(0);
   const [actionError,setActionError]=useState('');
   const [status,setStatus]=useState('');
   const writing=useRef(false);
@@ -301,7 +305,7 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
   }
   return <section aria-label={team(active.lane)+' queue'} style={panel}>
     <header><h3 style={{margin:0}}>{team(active.lane)} queue</h3><span>{active.label}</span></header>
-    {canManage&&!pending&&!storageBlocked&&!readyBatchBlocked&&<PrepAssignment tenant={tenant} active={active}/>}
+    {canManage&&!pending&&!storageBlocked&&!readyBatchBlocked&&<><PrepAssignment key={'staff-'+staffEpoch} tenant={tenant} active={active}/><FoodTruckKitchenStaffSwap tenant={tenant} station={active.stationId} disabled={busy||offline} onBusy={onActionBusy} onRecorded={()=>{setStaffEpoch(v=>v+1);go(null);}}/></>}
     <div role="group" aria-label="Ticket status" style={{display:'flex',gap:8,flexWrap:'wrap'}}>
       <button type="button" style={state==='active'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='active'} disabled={!!pending||busy||readyBatchBlocked} onClick={()=>pick('active')}>Active tickets</button>
       <button type="button" style={state==='ready'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='ready'} disabled={!!pending||busy||readyBatchBlocked} onClick={()=>pick('ready')}>Ready tickets</button>
@@ -382,7 +386,8 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
     {!search&&!itemSearch&&!waitBand&&showingAllergyNotes&&currentView&&visibleTickets.length===0&&<p>No tickets with allergy notes on this page.</p>}
     {!search&&!itemSearch&&!showingAllergyNotes&&view?.tickets.length===0&&<p>{{active:'No active tickets on this page.',ready:'No ready tickets on this page.',
       'offline-review':'No offline tickets need review on this page.'}[state]}</p>}
-    <FoodTruckKitchenReadyBatch tenant={tenant} active={active} tickets={state==='active'&&currentView?visibleTickets:[]} canStart={state==='active'&&currentView&&!pending&&!busy&&!storageBlocked}
+    {canManage&&<FoodTruckKitchenDelayBatch tenant={tenant} active={active} tickets={state==='active'&&currentView?visibleTickets:[]} disabled={!!pending||busy||storageBlocked||readyBatchBlocked||offline||!currentView||state!=='active'} isCurrent={isCurrent} onRecorded={()=>go(null,false,true)}/>}
+    <FoodTruckKitchenReadyBatch tenant={tenant} active={active} tickets={(state==='active'||state==='ready')&&currentView?visibleTickets:[]} mode={state==='ready'?'recall':'ready'} canStart={(state==='active'||state==='ready')&&currentView&&!pending&&!busy&&!storageBlocked}
       canRetry={!pending&&!busy&&!storageBlocked&&!offline} isCurrent={isCurrent} onBlocked={setReadyBatchBlocked} onMarker={onBatchMarker} onRecorded={()=>go(null)}/>
     {visibleTickets.map((ticket,index)=><article key={ticket.drawerId+'/'+ticket.orderId} style={panel}>
       <h4 tabIndex={-1} ref={node=>{
@@ -402,10 +407,11 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
         {line.modifiers.length>0&&<div>{line.modifiers.join(' · ')}</div>}
         {line.allergyNotes&&<div><strong>Allergy note:</strong> {line.allergyNotes}</div>}
       </li>)}</ul>
-      {!pending&&!storageBlocked&&!readyBatchBlocked&&state==='active'&&!offline&&<FoodTruckKitchenDelay key={exactIdentity(ticket)}
+      {state==='active'&&currentView&&!offline&&!pending&&!storageBlocked&&!readyBatchBlocked&&<FoodTruckKitchenPrepSlip key={'prep-slip:'+exactIdentity(ticket)} tenant={tenant} active={active} ticket={ticket} disabled={busy||!currentView} isCurrent={isCurrent}/>}
+      {!pending&&!storageBlocked&&!readyBatchBlocked&&state==='active'&&!offline&&<FoodTruckKitchenDelay key={'delay:'+exactIdentity(ticket)}
         tenant={tenant} active={active} ticket={ticket} canManage={canManage} currentView={currentView} isCurrent={isCurrent}
         refresh={()=>{if(isCurrent())go(null,false,true);}}/>}
-      {canManage&&!pending&&!storageBlocked&&!readyBatchBlocked&&state==='active'&&!offline&&<FoodTruckKitchenExpedite key={exactIdentity(ticket)}
+      {canManage&&!pending&&!storageBlocked&&!readyBatchBlocked&&state==='active'&&!offline&&<FoodTruckKitchenExpedite key={'expedite:'+exactIdentity(ticket)}
         tenant={tenant} active={active} ticket={ticket} currentView={currentView} isCurrent={isCurrent}
         refresh={()=>{if(isCurrent())go(null,false,true);}}/>}
       {state==='offline-review'?<div style={{display:'flex',gap:8,flexWrap:'wrap'}}>

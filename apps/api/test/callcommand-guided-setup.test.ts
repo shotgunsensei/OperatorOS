@@ -150,6 +150,19 @@ test('exact line activation succeeds and released or unpaid lines cannot be acti
   await db.execute(sql`UPDATE callcommand_setup_orders SET status='attention' WHERE tenant_id=${owner.currentTenantId} AND id=${firstOrder}`);
   assert.equal((await activate()).statusCode,200);
   assert.equal((await getOrder()).status,'ready');
+  const selected=(await db.execute(sql`SELECT c.version AS channel_version,p.version AS profile_version,f.active_version AS flow_version FROM callcommand_channels c
+    JOIN callcommand_profiles p ON p.tenant_id=c.tenant_id AND p.id=c.profile_id JOIN callcommand_flows f ON f.tenant_id=c.tenant_id AND f.id=c.active_flow_id
+    WHERE c.tenant_id=${owner.currentTenantId} AND c.id=${firstChannel}`)).rows[0];
+  const reviewed={realtimeEnabled:true,activationChannelId:firstChannel,reviewedExistingLineActivation:true,confirmed:true,
+    expectedChannelVersion:Number(selected.channel_version),expectedProfileVersion:Number(selected.profile_version),expectedFlowVersion:Number(selected.flow_version)};
+  const reviewActivate=(payload:object)=>app.inject({method:'PATCH',url:`${base}/runtime-settings`,headers:headers(),payload});
+  await db.execute(sql`UPDATE callcommand_tenant_runtime_settings SET overflow_policy='queue',default_lease_seconds=123,maximum_lease_seconds=456 WHERE tenant_id=${owner.currentTenantId}`);
+  assert.equal((await reviewActivate({...reviewed,expectedChannelVersion:reviewed.expectedChannelVersion+1})).statusCode,409);
+  assert.equal((await reviewActivate({...reviewed,overflowPolicy:'refuse'})).statusCode,409);
+  const exactActivation=await reviewActivate(reviewed);assert.equal(exactActivation.statusCode,200,exactActivation.body);assert.equal(exactActivation.json().activationChannelId,firstChannel);assert.equal(exactActivation.json().providerActionConfirmed,false);
+  assert.equal(exactActivation.json().runtime.overflowPolicy,'queue');assert.equal(exactActivation.json().runtime.defaultLeaseSeconds,123);assert.equal(exactActivation.json().runtime.maximumLeaseSeconds,456);
+  assert.equal((await reviewActivate(reviewed)).statusCode,409);
+  await db.execute(sql`UPDATE callcommand_tenant_runtime_settings SET overflow_policy='refuse',default_lease_seconds=900,maximum_lease_seconds=14400 WHERE tenant_id=${owner.currentTenantId}`);
 });
 test('additional number waits for payment and retries do not duplicate checkout or provision capacity', async () => {
   const chosen=await post('/setup/orders',selection('+19105550602',500,'setup-second-test')); assert.equal(chosen.statusCode,201,chosen.body); secondOrder=chosen.json().orderId;

@@ -1,21 +1,23 @@
 import {sql} from 'drizzle-orm';
 import {z} from 'zod';
 import {db} from '../../db.js';
+import {foodBusinessDayWindow} from '@operatoros/sdk/food-register-pricing';
 
 export const stationCloseDay=z.object({day:z.string().regex(/^20\d{2}-\d{2}-\d{2}$/).refine(day=>{
   const d=new Date(day+'T00:00:00.000Z');return Number.isFinite(d.valueOf())&&d.toISOString().slice(0,10)===day;
-})}).strict();
+}) ,timezone:z.string().max(64).optional()}).strict().superRefine(({day,timezone},ctx)=>{if(!foodBusinessDayWindow(day,timezone))ctx.addIssue({code:'custom',message:'Choose a valid named business time zone with unique day boundaries.'});});
 type Scope={tenant:string;actor:string;manager:boolean};
 type Fact={id:string;openedAt:Date|string;closedAt:Date|string|null;drawerOpen:boolean;valid:boolean;isCarryIn:boolean;
   opening:string|null;cash:string|null;movements:string|null;refunds:string|null;expected:string|null;counted:string|null;variance:string|null};
 const keys=['opening','cash','movements','refunds','expected','counted','variance'] as const;
 type Amounts=Record<(typeof keys)[number],string>;
 const iso=(d:Date|string)=>new Date(d).toISOString();
-const dayWindow=(day:string)=>[day+'T00:00:00.000Z',new Date(Date.parse(day+'T00:00:00.000Z')+86_400_000).toISOString()] as const;
 
-export async function readStationCloseDay(s:Scope,station:string,day:string){
+
+export async function readStationCloseDay(s:Scope,station:string,day:string,timezone?:string){
   if(!s.manager)return null;
-  const [start,end]=dayWindow(day);
+  const range=foodBusinessDayWindow(day,timezone);if(!range)return null;
+  const {start,end}=range;
   const rs=await db.execute<{observedAt:Date|string;drawers:Fact[]}>(sql`
     WITH visible AS (
       SELECT st.tenant_id,st.id FROM food_register_stations st JOIN tenant_users m
@@ -63,7 +65,7 @@ export async function readStationCloseDay(s:Scope,station:string,day:string){
     FROM visible`);
   const row=rs.rows[0];
   if(!row)return null;
-  const window={stationId:station,start,end,observedAt:iso(row.observedAt)};
+  const window={stationId:station,start,end,observedAt:iso(row.observedAt),...(timezone?{localDay:day,timezone:range.timezone}:{})};
   if(row.drawers.length>200)return {...window,status:'too_many_drawers' as const,sealed:[],open:[],unverified:[],totals:null};
   const sealed:Array<Amounts&{drawerId:string;openedAt:string;closedAt:string}>=[];
   const open:Array<{drawerId:string;openedAt:string;isCarryIn:boolean}>=[];

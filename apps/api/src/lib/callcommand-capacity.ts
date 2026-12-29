@@ -412,6 +412,35 @@ export interface AcquireLaneInput {
   now?: Date;
 }
 
+/** Redacted local evidence for the administrator diagnosing "all assistants
+ * busy". Uses the same entitlement projection and expiry predicate as actual
+ * admission, but never expires/releases a lease, contacts a carrier, or
+ * exposes another caller's identity. */
+export async function inspectCallCommandAdmissionCapacity(tenantId:string,now=new Date()){
+  return db.transaction(async tx=>{
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`callcommand-capacity:${tenantId}`},0))`);
+    const entitlement=first(await tx.execute(sql`SELECT base_lanes,additional_lanes,pending_additional_lanes,billing_status,current_period_end FROM callcommand_capacity_entitlements WHERE tenant_id=${tenantId} LIMIT 1`));
+    const admitted=entitlement?calculateCallCommandCapacity({baseLanes:Number(entitlement.base_lanes),additionalLanes:Number(entitlement.additional_lanes),pendingAdditionalLanes:Number(entitlement.pending_additional_lanes),
+      billingStatus:String(entitlement.billing_status) as CapacityProjectionInput['billingStatus'],currentPeriodEnd:entitlement.current_period_end as Date|string|null,now}).admittedLanes:1;
+    const settings=first(await tx.execute(sql`SELECT overflow_policy FROM callcommand_tenant_runtime_settings WHERE tenant_id=${tenantId} LIMIT 1`));
+    const policy=String(settings?.overflow_policy??'refuse');
+    const bound=250;
+    const leases=await tx.execute(sql`SELECT lease.lane_number,lease.expires_at,
+      EXISTS(SELECT 1 FROM callcommand_calls unresolved WHERE unresolved.tenant_id=lease.tenant_id AND unresolved.id=lease.call_id
+        AND unresolved.capacity_lease_id=lease.id AND unresolved.openai_realtime_call_id IS NOT NULL
+        AND unresolved.status IN ('ringing','in_progress','answered','connected') AND unresolved.terminal_reconciled_at IS NULL AND unresolved.ended_at IS NULL) AS unresolved
+      FROM callcommand_lane_leases lease WHERE lease.tenant_id=${tenantId} AND lease.status='active' ORDER BY lease.lane_number LIMIT ${bound+1}`);
+    if(leases.rows.length>bound||leases.rows.some(row=>!Number.isSafeInteger(Number(row.lane_number))||Number(row.lane_number)<1||!Number.isFinite(new Date(row.expires_at as Date|string).getTime()))||
+      new Set(leases.rows.map(row=>Number(row.lane_number))).size!==leases.rows.length)return null;
+    const inScope=leases.rows.filter(row=>Number(row.lane_number)<=admitted);
+    const expired=inScope.filter(row=>new Date(row.expires_at as Date|string).getTime()<=now.getTime());
+    const unresolvedExpired=expired.filter(row=>row.unresolved===true).length,locallyExpirable=expired.length-unresolvedExpired;
+    return {checkedAt:now.toISOString(),admittedLanes:admitted,occupiedLanes:inScope.length,unresolvedExpired,locallyExpirable,
+      availableWithoutExpiry:Math.max(0,admitted-inScope.length),availableAfterLocalExpiry:Math.max(0,admitted-inScope.length+locallyExpirable),
+      overflowPolicy:['refuse','forward','queue','voicemail'].includes(policy)?policy:'refuse'};
+  });
+}
+
 export async function acquireCallCommandLane(input: AcquireLaneInput) {
   const now = input.now ?? new Date();
   if (!input.idempotencyKey.trim() || input.idempotencyKey.length > 200) {

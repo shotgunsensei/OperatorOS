@@ -122,5 +122,28 @@ test('signed Pet service-specific hold blocks exact services and preserves unrel
   check(await post('service_booking',booking('training','12:00')),201);check(await post('class_enrollment',{classId:cls.id,petId:pet.id}),201);
   check(await post('eligibility_review',{petId:pet.id,decision:'hold',effectiveFrom:date,validThrough:null,reviewNote:'General hold still applies'}),201);check(await post('service_booking',booking('walking','14:00')),409);
   const records=check(await req('GET',path),200).records;for(const row of [prior,other]){const actual=records.find((r:any)=>r.id===row.id);assert.equal(actual.version,row.version);assert.equal(actual.status,'booked');}
+  const newHouse=check(await post('household',{handoff:''}),201),p1=check(await post('pet_profile',{householdId:newHouse.id,species:'Dog',handling:''}),201),p2=check(await post('pet_profile',{householdId:newHouse.id,species:'Dog',handling:''}),201);
+  const blockedAlready=check(await post('service_eligibility_hold',{petId:p2.id,serviceType:'training',from:date,through,reason:'documents_pending'}),201);
+  const cohortPath=path+'/household-service-hold',cohort={householdId:newHouse.id,householdVersion:newHouse.version,commandId:'dc04b2cf-be2d-4561-87f7-77b7252b5396',serviceType:'training',from:date,through,reason:'documents_pending',selection:[{petId:p1.id,petVersion:p1.version},{petId:p2.id,petVersion:p2.version}],confirmed:true};
+  check(await req('POST',cohortPath,member,cohort),404);check(await req('POST',cohortPath,manager,cohort),409);
+  assert.equal(check(await req('GET',path),200).records.some((r:any)=>r.kind==='service_eligibility_hold'&&r.data.petId===p1.id),false);
+  check(await req('PATCH',path+'/'+blockedAlready.id,manager,{expectedVersion:blockedAlready.version,status:'released'}),200);
+  const batch=check(await req('POST',cohortPath,manager,cohort),200).receipt;assert.equal(batch.entries.length,2);assert.deepEqual(check(await req('POST',cohortPath,manager,cohort),200).receipt,batch);
+  check(await req('POST',cohortPath,manager,{...cohort,serviceType:'walking'}),409);
+  for(const e of batch.entries){check(await post('service_booking',{...booking('training','15:00'),petId:e.petId}),409);check(await post('service_booking',{...booking('walking','15:00'),petId:e.petId,staff:'Separate '+e.petId}),201);}
+  const firstHold=batch.entries[0];check(await req('PATCH',path+'/'+firstHold.holdId,manager,{expectedVersion:1,status:'released'}),200);
+  assert.deepEqual(check(await req('GET',cohortPath+'/receipt?commandId='+cohort.commandId),200).receipt,batch);
+  check(await post('service_booking',{...booking('training','16:00'),petId:firstHold.petId}),201);check(await post('service_booking',{...booking('training','16:00'),petId:batch.entries[1].petId}),409);
+  const releasePath=cohortPath+'/release',releaseInput={householdId:newHouse.id,householdVersion:newHouse.version,serviceType:'training',commandId:'6b9f943b-8f10-4899-a3ab-b93af06f1a7e',selection:[{petId:batch.entries[1].petId,petVersion:batch.entries[1].petVersion,holdId:batch.entries[1].holdId,holdVersion:1,disposition:'documents_reviewed'}],confirmed:true};
+  check(await req('POST',releasePath,member,releaseInput),404);
+  check(await req('POST',releasePath,manager,{...releaseInput,selection:[{...releaseInput.selection[0],disposition:'operational_review_complete'}]}),409);
+  check(await post('service_booking',{...booking('training','16:00'),petId:batch.entries[1].petId}),409);
+  const releaseReceipt=check(await req('POST',releasePath,manager,releaseInput),200).receipt;assert.equal(releaseReceipt.entries[0].releasedVersion,2);
+  assert.deepEqual(check(await req('POST',releasePath,manager,releaseInput),200).receipt,releaseReceipt);
+  check(await req('POST',releasePath,manager,{...releaseInput,commandId:'b04d8adb-60ce-4355-b794-607afc92b9fd'}),409);
+  check(await post('service_booking',{...booking('training','17:00'),petId:batch.entries[1].petId}),201);
+  assert.deepEqual(check(await req('GET',cohortPath+'/receipt?commandId='+cohort.commandId),200).receipt,batch);
+
+
  }finally{await app.close();const ids=people.map(p=>p.currentTenantId);if(ids.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));if(moduleId)await db.delete(tenantModules).where(inArray(tenantModules.tenantId,ids));}for(const p of people.reverse())await cleanupUser(p.id);if(moduleId)await cleanupModule(moduleId);}
 });

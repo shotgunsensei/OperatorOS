@@ -45,3 +45,15 @@ test('exact unsent draft line can be replaced or split without changing other ch
  assert.strictEqual(helper.reviseFoodDraftEntry(entries,original,item,{...line,quantity:2},true),entries);
  assert.strictEqual(helper.reviseFoodDraftEntry(entries,original,item,{...line,variantId:'unknown'},false),entries);
 });
+
+test('simple duplicate draft rows compact exactly without grouping reviewed choices or overflowing a line',async()=>{
+ const {compactSimpleFoodDraft}=await import('../src/components/industry/food-draft-line.ts');
+ const simple={label:'Tea',choiceLabel:'',line:{itemId:'tea',variantId:'regular',modifierIds:[],quantity:1}};
+ const review={label:'Burger',choiceLabel:'Double · Toppings: Cheese',line};
+ const many={...simple,line:{...simple.line,quantity:99}};
+ const entries=[simple,review,many,simple];
+ const grouped=compactSimpleFoodDraft(entries,new Set(['tea','burger']));
+ assert.deepEqual(grouped,[{...simple,line:{...simple.line,quantity:100}},review,simple]);
+ assert.strictEqual(grouped[1],review);
+ assert.strictEqual(compactSimpleFoodDraft(entries,new Set()),entries);
+});

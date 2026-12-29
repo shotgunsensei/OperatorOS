@@ -7,6 +7,7 @@ import { databasePool, db } from '../../src/db.js';
 import { moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../../src/schema.js';
 import { applyPropertyCasesSchema } from '../../src/lib/industry/property-cases-db.js';
 import {applyPropertyArcSchema,verifyPropertyArcSchema} from '../../src/lib/industry/property-arc.js';
+import {applyPropertyPolicyRecordsSchema} from '../../src/lib/industry/property-policy-records.js';
 import {applyPropertyOwnershipSchema} from '../../src/lib/industry/property-ownership.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from '../_setup.js';
 
@@ -26,7 +27,7 @@ test('HOA ARC requires a conflict-free assigned reviewer and an exact versioned 
   assert.equal(safety.rows[0]?.safe,true);
   await applyPropertyCasesSchema(databasePool);
   await applyPropertyOwnershipSchema(databasePool);
-  await applyPropertyArcSchema(databasePool);
+  await applyPropertyArcSchema(databasePool);await applyPropertyPolicyRecordsSchema(databasePool);
   await applyPropertyArcSchema(databasePool);
   await verifyPropertyArcSchema(databasePool);
   process.env.SESSION_SECRET ||= 'hoa-private-case-disposable-test-only';
@@ -67,7 +68,7 @@ test('HOA ARC requires a conflict-free assigned reviewer and an exact versioned 
       authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
       'x-tenant-id':tenantId,
     });
-    const call=(method:'GET'|'PUT',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
+    const call=(method:'GET'|'PUT'|'POST',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
       api.inject({method,url:base+path,payload,headers:signed(user,tenantId)});
     const restricted=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/private-cases/portal-only/'+vendor.id,headers:signed(manager),payload:{}});
     assert.equal(restricted.statusCode,200,restricted.body);
@@ -227,10 +228,53 @@ test('HOA ARC requires a conflict-free assigned reviewer and an exact versioned 
     assert.equal((await call('GET',unavailablePath,alternate)).json().current.summary,undefined);
     assert.equal((await call('PUT',unavailablePath+'/revisions/1/decide',alternate,{digest:before.current.digest,internalOnlyConfirmed:true,outcome:'recommended',reason:'Old version cannot be decided.'})).statusCode,409);
     assert.equal((await call('GET',unavailablePath,reviewer)).json().canDecide,true);
+    const guidelineId=randomUUID(),guidelineVersion=randomUUID(),policyPath='/v1/modules/'+slug+'/policy-records/documents/'+guidelineId+'/versions/';
+    const policyBody={title:'Synthetic architectural guidance',expectedRevision:null,sourceRef:'GUIDE-1',note:'Current indexed internal exterior fixture guidance.'};
+    const policySaved=await api.inject({method:'PUT',url:policyPath+guidelineVersion,headers:signed(manager),payload:policyBody});assert.equal(policySaved.statusCode,201,policySaved.body);
+    const directoryGuideline=(await call('GET','/routing-options',manager)).json().guidelines.find((g:any)=>g.documentId===guidelineId);assert.equal(directoryGuideline.digest,policySaved.json().digest);
+    const guidelinePin={documentId:guidelineId,revision:1,digest:directoryGuideline.digest},pinnedPath='/'+randomUUID(),pinnedDraftId=randomUUID(),pinnedDraftPath=pinnedPath+'/drafts/'+pinnedDraftId;
+    const pinnedCommand={...body,title:'Synthetic guideline-bound proposal',guideline:guidelinePin};
+    assert.equal((await call('PUT',pinnedDraftPath,manager,{...pinnedCommand,guideline:{...guidelinePin,digest:'0'.repeat(64)}})).statusCode,409);
+    const pinned=await call('PUT',pinnedDraftPath,manager,pinnedCommand);assert.equal(pinned.statusCode,201,pinned.body);assert.ok(pinned.json().summary.includes(guidelinePin.digest));assert.ok(pinned.json().summary.endsWith(body.summary));
+    const revisedPolicy=await api.inject({method:'PUT',url:policyPath+randomUUID(),headers:signed(manager),payload:{...policyBody,expectedRevision:1,sourceRef:'GUIDE-2',note:'New indexed edition with different fixture guidance.'}});assert.equal(revisedPolicy.statusCode,201,revisedPolicy.body);
+    assert.deepEqual((await call('PUT',pinnedDraftPath,manager,pinnedCommand)).json(),pinned.json());
+    assert.equal((await call('PUT','/'+randomUUID()+'/drafts/'+randomUUID(),manager,pinnedCommand)).statusCode,409);
+    assert.equal((await call('PUT',pinnedPath+'/revisions/1/assign',manager,{reviewerId:reviewer.id})).statusCode,200);
+    const pinnedReview=(await call('GET',pinnedPath,reviewer)).json().current;assert.equal(pinnedReview.summary,pinned.json().summary);assert.ok(!pinnedReview.summary.includes('GUIDE-2'));
+    const approvedPinned=await call('PUT',pinnedPath+'/revisions/1/decide',reviewer,{digest:pinnedReview.digest,internalOnlyConfirmed:true,outcome:'recommended',reason:'Independently reviewed the original recorded guideline edition.'});assert.equal(approvedPinned.statusCode,200,approvedPinned.body);assert.equal(approvedPinned.json().summary,pinnedReview.summary);
+    const staffCaseId=randomUUID(),staffCasePath='/'+staffCaseId,staffDraftId=randomUUID(),staffDraftPath=staffCasePath+'/drafts/'+staffDraftId,staffDraft={...body,title:'Synthetic staff-only duplicate proposal'};
+    const staffPacket=await call('PUT',staffDraftPath,manager,staffDraft);assert.equal(staffPacket.statusCode,201,staffPacket.body);
+    assert.equal((await call('PUT',staffCasePath+'/revisions/1/assign',manager,{reviewerId:reviewer.id})).statusCode,200);
+    const staffReview=(await call('GET',staffCasePath,reviewer)).json();assert.equal(staffReview.canDecide,true);assert.equal(staffReview.current.summary,staffDraft.summary);
+    const staffWithdrawalPath=staffCasePath+'/withdraw-staff-packet',staffWithdrawal={requestId:randomUUID(),revision:1,packetDigest:staffReview.current.digest,reason:'Verified duplicate staff proposal; no resident request or decision exists.',internalOnlyConfirmed:true};
+    assert.equal((await call('GET',staffCasePath,manager)).json().canWithdraw,true);
+    assert.equal((await call('PUT',staffWithdrawalPath,reviewer,staffWithdrawal)).statusCode,404);
+    assert.equal((await call('POST',staffWithdrawalPath+'/recover',manager,staffWithdrawal)).statusCode,409);
+    assert.equal((await call('PUT',staffWithdrawalPath,manager,{...staffWithdrawal,packetDigest:'0'.repeat(64)})).statusCode,409);
+    const staffWithdrawRace=await Promise.all([call('PUT',staffWithdrawalPath,manager,staffWithdrawal),call('PUT',staffWithdrawalPath,manager,staffWithdrawal)]);
+    assert.deepEqual(staffWithdrawRace.map(r=>r.statusCode).sort(),[200,201],staffWithdrawRace.map(r=>r.body).join('\n'));assert.deepEqual(staffWithdrawRace[0].json(),staffWithdrawRace[1].json());
+    const staffWithdrawalProof=staffWithdrawRace[0].json();assert.equal(staffWithdrawalProof.packetDigest,staffReview.current.digest);assert.equal(staffWithdrawalProof.reviewerId,reviewer.id);
+    assert.deepEqual((await call('POST',staffWithdrawalPath+'/recover',manager,staffWithdrawal)).json(),staffWithdrawalProof);
+    assert.equal((await call('PUT',staffWithdrawalPath,manager,{...staffWithdrawal,reason:'Another reason may not replace the retained withdrawal.'})).statusCode,409);
+    const formerStaffReview=(await call('GET',staffCasePath,reviewer)).json();assert.equal(formerStaffReview.current.status,'withdrawn');assert.equal(formerStaffReview.current.summary,undefined);assert.equal(formerStaffReview.canDecide,false);assert.equal(formerStaffReview.withdrawal,undefined);
+    const retainedStaff=(await call('GET',staffCasePath,manager)).json();assert.equal(retainedStaff.current.summary,staffDraft.summary);assert.equal(retainedStaff.current.revision,1);assert.deepEqual(retainedStaff.withdrawal,staffWithdrawalProof);assert.equal(retainedStaff.canEdit,false);
+    assert.equal((await call('PUT',staffCasePath+'/revisions/1/decide',reviewer,{digest:staffReview.current.digest,internalOnlyConfirmed:true,outcome:'recommended',reason:'Cannot review after native staff withdrawal.'})).statusCode,409);
+    assert.equal((await call('PUT',staffCasePath+'/revisions/1/recuse',reviewer,{reason:'Cannot recuse after retained withdrawal.'})).statusCode,409);
+    assert.equal((await call('PUT',staffDraftPath,manager,staffDraft)).statusCode,409);
+    assert.equal((await call('PUT',staffCasePath+'/drafts/'+randomUUID(),manager,{...staffDraft,expectedRevision:1,amendmentReason:'Cannot reopen withdrawn staff packet.'})).statusCode,409);
+    assert.ok(!(await call('GET','/decision-round',reviewer)).json().packets.some((p:{id:string})=>p.id===staffCaseId));
+    assert.equal((await call('GET','',manager)).json().requests.find((p:{id:string})=>p.id===staffCaseId).status,'withdrawn');
+    assert.equal((await call('PUT',pinnedPath+'/withdraw-staff-packet',manager,{...staffWithdrawal,requestId:randomUUID(),packetDigest:pinnedReview.digest})).statusCode,409);
+    const linkedCaseId=randomUUID(),linkedCasePath='/'+linkedCaseId,linkedPacket=await call('PUT',linkedCasePath+'/drafts/'+randomUUID(),manager,{...body,title:'Synthetic retained resident origin guard'});
+    assert.equal(linkedPacket.statusCode,201,linkedPacket.body);
+    await db.insert(moduleWorkflowItems).values({id:linkedCaseId,tenantId:tenant,createdByUserId:resident.id,moduleSlug:slug,itemType:'private_hoa_arc_resident_intake_v1',title:'Synthetic resident origin guard',status:'forwarded',data:{}}); // Presence alone fences the staff-only action, even if source evidence is invalid.
+    assert.equal((await call('PUT',linkedCasePath+'/withdraw-staff-packet',manager,{...staffWithdrawal,requestId:randomUUID(),packetDigest:linkedPacket.json().digest})).statusCode,409);
+
+
   } finally {
     await app?.close();
     if(tenants.length){
-      for(const table of ['hoa_arc_cases','hoa_unit_ownership_events','hoa_case_audit','hoa_private_cases','hoa_case_residents','hoa_case_portal_principals']){
+      for(const table of ['hoa_arc_cases','hoa_policy_index','hoa_unit_ownership_events','hoa_case_audit','hoa_private_cases','hoa_case_residents','hoa_case_portal_principals']){
         await databasePool.query('DELETE FROM '+table+' WHERE tenant_id=ANY($1)',[tenants]);
       }
       await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,tenants));

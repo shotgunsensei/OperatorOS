@@ -270,6 +270,7 @@ export async function bulkRestoreTradeFlowKitInvoices(
       isNotNull(tradeflowkitInvoices.deletedAt),
     )).orderBy(asc(tradeflowkitInvoices.id)).for('update');
     if (!rowsMatchRequest(invoices, input.records)) return recordConflict();
+    if(invoices.some(invoice=>invoice.sourceId?.startsWith('tfk_field_closeout_invoice_v1:')))return recordConflict();
 
     const customerIds = [...new Set(invoices.map(invoice => invoice.customerId))];
     const jobIds = [...new Set(invoices.map(invoice => invoice.jobId).filter((id): id is string => !!id))];

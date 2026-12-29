@@ -151,6 +151,26 @@ export function propertyBoardMinutesService(pool:Pick<Pool,'connect'>){
         return {owners:result.rows};
       });
     },
+    maintenanceAgenda(actor:PropertyActor,selected?:{workId:string;workVersion:number;unitId:string;unitVersion:number}[]){
+      return managed(actor,async db=>{
+        if(selected&&new Set(selected.map(x=>x.workId)).size!==selected.length)throw conflict();
+        const result=await db.query<{work_id:string;work_version:number;unit_id:string;unit_version:number;title:string;unit_code:string;status:string;due_date:string}>(`
+          SELECT w.id AS work_id,w.version AS work_version,u.id AS unit_id,u.version AS unit_version,w.title,u.data->>'unitCode' AS unit_code,w.status,w.data->>'dueDate' AS due_date
+          FROM module_workflow_items w JOIN module_workflow_items u ON u.tenant_id=w.tenant_id AND u.id=w.data->>'unitId'
+          WHERE w.tenant_id=$1 AND w.module_slug='hoa-property-management' AND u.module_slug=w.module_slug
+            AND w.item_type='industry_v1:maintenance' AND u.item_type='industry_v1:unit'
+            AND w.deleted_at IS NULL AND u.deleted_at IS NULL AND u.status='active'
+            AND w.status IN ('reported','assigned','scheduled','awaiting_acceptance')
+            AND ($2::varchar[] IS NULL OR w.id=ANY($2::varchar[]))
+          ORDER BY w.data->>'dueDate',w.id LIMIT 51 FOR SHARE OF w,u
+        `,[actor.tenantId,selected?selected.map(x=>x.workId):null]);
+        if(selected&&(selected.length!==result.rows.length||selected.some(x=>!result.rows.some(r=>r.work_id===x.workId&&r.work_version===x.workVersion&&r.unit_id===x.unitId&&r.unit_version===x.unitVersion))))throw conflict();
+        return {tenantId:actor.tenantId,more:result.rows.length>50,works:result.rows.slice(0,50).map(r=>({workId:r.work_id,workVersion:r.work_version,unitId:r.unit_id,unitVersion:r.unit_version,title:r.title,unitCode:r.unit_code,status:r.status,dueDate:r.due_date,
+          // A neutral discussion topic, never a copied resolution, board decision,
+          // resident statement, prior owner or result. No actual minutes yet.
+          topic:('Maintenance review: '+r.unit_code+' · reference '+r.work_id+' v'+r.work_version).slice(0,150)}))};
+      });
+    },
     list(actor:PropertyActor){
       return managed(actor,async db=>{
         const result=await db.query<Meeting>(`

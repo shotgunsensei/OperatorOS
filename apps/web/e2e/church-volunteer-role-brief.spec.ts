@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
+import {readFile} from 'node:fs/promises';
 import {churchRoleMaterialPack} from '@operatoros/sdk/church-role-material-packs';
 
 const web=resolve(import.meta.dirname,'..');
@@ -94,6 +95,11 @@ test('Private role brief opens only beside the current accepted assignment on a 
   await acknowledge.click();
   await expect(review.getByRole('status')).toContainText('Receipt ack-private');
   expect(acknowledgeWrites).toEqual([{briefId:firstBrief,coverageVersion:3,serviceVersion:1,acknowledged:true}]);
+  const savedGuide=page.waitForEvent('download');await review.getByRole('button',{name:'Download printable operational role guide'}).click();
+  const guide=await savedGuide;expect(guide.suggestedFilename()).toBe('church-operational-role-guide.html');
+  const html=await readFile((await guide.path())!,'utf8');expect(html).toContain('Reset your station before you leave');expect(html).toContain('not current approval');expect(html).not.toContain(row.coverageId);expect(html).not.toContain(firstBrief);expect(html).not.toContain('Sanctuary');expect(html).not.toContain('ack-private');
+  expect(acknowledgeWrites).toHaveLength(1);
+
   await review.getByText('Prepare for my assigned role',{exact:true}).click();
   const prepDesk=review.getByRole('region',{name:'Exact role preparation'});await prepDesk.getByRole('button',{name:'Load exact role preparation'}).click();
   await prepDesk.getByRole('button',{name:'Needs coordinator help: Check in with the service coordinator'}).click();
@@ -119,6 +125,8 @@ test('Private role brief opens only beside the current accepted assignment on a 
   await expect(review.getByRole('status')).toContainText('Receipt ack-private');
   expect(acknowledgeWrites[1]).toEqual({briefId:laterBrief,coverageVersion:4,serviceVersion:2,acknowledged:true,materialPackId:'audio-station-v1'});
   published=false;
+  await review.getByRole('button',{name:'Download printable operational role guide'}).click();
+  await expect(page.getByRole('region',{name:'Current role brief'})).toHaveCount(0);
   await page.getByRole('button',{name:'Open my role brief'}).click();
   await expect(page.getByRole('alert')).toContainText('No current role brief');
   await expect(page.getByRole('region',{name:'Current role brief'})).toHaveCount(0);

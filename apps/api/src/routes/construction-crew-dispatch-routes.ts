@@ -1,7 +1,8 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
+import {readConstructionResources,writeConstructionResource,recordConstructionResourceCustody,readConstructionResourceCustody,ResourceScheduleError} from '../lib/industry/construction-resource-scheduling.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {applyCrewScheduleMove,listBatchDispatchCandidates,reviewBatchDispatch,applyBatchDispatch,listCrewScheduleMoves,previewCrewScheduleMove,crewFinalizeCommand,finalizeCrewHandoff,readCrewFinalization,completeReviewedCrewMilestone,changeCrew,crewFieldBlockReasons,DispatchError,listCrewDependencies,listCrewDispatch,listPersonalCrewWork,listCrewCompletionReviewWork,recordBatchCrewReviews,previewCrewWindow,readCrewAgenda,readCrewWeek,readCrewCompletionHandoff,recordCrewDependency,scheduleCrew,writeCrewCompletionHandoff} from '../lib/industry/construction-crew-dispatch.js';
+import {siteLogisticsCommand,readSiteLogistics,writeSiteLogistics,fieldTakeoffCommand,readFieldTakeoff,writeFieldTakeoff,fieldProductionCommand,readFieldProduction,writeFieldProduction,fieldBlockerTaskCommand,readBlockerTask,createBlockerTask,readBlockerTaskReceipt,crewLaborCommand,readCrewLabor,writeCrewLabor,applyCrewScheduleMove,listBatchDispatchCandidates,reviewBatchDispatch,applyBatchDispatch,listCrewScheduleMoves,previewCrewScheduleMove,crewFinalizeCommand,finalizeCrewHandoff,readCrewFinalization,completeReviewedCrewMilestone,changeCrew,crewFieldBlockReasons,DispatchError,listCrewDependencies,listCrewDispatch,listPersonalCrewWork,listCrewCompletionReviewWork,recordBatchCrewReviews,previewCrewWindow,readCrewAgenda,readCrewWeek,readCrewCompletionHandoff,recordCrewDependency,scheduleCrew,writeCrewCompletionHandoff,crewVisitObservationCommand,readCrewVisitObservation,writeCrewVisitObservation,sameSlotResumeBasis,sameSlotResumeCommand,previewSameSlotResume,applySameSlotResume,readSameSlotResume} from '../lib/industry/construction-crew-dispatch.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/crew-dispatch';
@@ -44,6 +45,16 @@ const handoff=z.discriminatedUnion('action',[
 const reviewedCompletion=handoffBase.extend({offerId:uuid,offerSha256:z.string().regex(/^[a-f0-9]{64}$/),
   reviewId:uuid,reviewSha256:z.string().regex(/^[a-f0-9]{64}$/),workOn:handoffDay,
   reference:z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{2,79}$/),note:z.string().trim().min(1).max(550)});
+const allocation=z.object({requestId:uuid,resourceId:uuid,expectedResourceVersion:version,appointmentId:uuid,expectedAppointmentVersion:version,startsAt:instant,endsAt:instant}).strict();
+const resourceCommand=z.discriminatedUnion('action',[
+ z.object({action:z.literal('register'),requestId:uuid,code:z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$/).transform(v=>v.toUpperCase()),name:z.string().trim().min(2).max(120),category:z.enum(['equipment','vehicle','shared_space'])}).strict(),
+ allocation.extend({action:z.literal('reserve')}),allocation.extend({action:z.literal('replace'),previousSlotId:uuid,expectedSlotVersion:version,reason}),
+ z.object({action:z.literal('maintenance_after_return'),requestId:uuid,slotId:uuid,expectedSlotVersion:version,resourceId:uuid,expectedResourceVersion:version,startsAt:instant,endsAt:instant,reason}).strict(),
+ z.object({action:z.literal('unavailable'),requestId:uuid,resourceId:uuid,expectedResourceVersion:version,startsAt:instant,endsAt:instant,reason}).strict(),
+ z.object({action:z.literal('release'),requestId:uuid,slotId:uuid,expectedSlotVersion:version,reason}).strict(),
+ z.object({action:z.literal('retire'),requestId:uuid,resourceId:uuid,expectedResourceVersion:version,reason}).strict(),
+]);
+function resourceFailure(reply:FastifyReply,e:unknown){if(e instanceof ResourceScheduleError)return reply.code(e.status).send({error:e.message,code:'PERMIT_RESOURCE_SCHEDULE_REJECTED'});throw e;}
 const noStore=async (_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
 const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'PERMIT_CREW_DISPATCH_INVALID',error:'Check the crew appointment request.'});
 function failure(reply:FastifyReply,e:unknown){
@@ -126,6 +137,29 @@ export function registerConstructionCrewDispatchRoutes(app:FastifyInstance,manag
       return reply.code(500).send({error:'The recorded crew week could not be checked.'});
     }
   });
+  const custody=z.object({requestId:uuid,action:z.enum(['issue','return']),expectedSlotVersion:version,expectedResourceVersion:version,expectedAppointmentId:uuid,observedAt:instant,reference:z.string().trim().min(2).max(240),condition:z.string().trim().min(6).max(400),confirmedActualObservation:z.literal(true)}).strict();
+  app.post(base+'/resources/:id/custody',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    const p=path.safeParse(r.params),c=custody.safeParse(r.body),ctx=batchScope(r).tenantContext;
+    if(!manager(r)||ctx.viaPlatformRole)return reply.code(404).send({error:'Resource custody not found.'});
+    if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{const result=await recordConstructionResourceCustody(scope(r,p.data.projectId),p.data.id,c.data);return reply.code(result.replayed?200:201).send(result);}catch(e){return resourceFailure(reply,e);}
+  });
+  app.get(base+'/resources/:id/custody/:requestId',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    const p=path.extend({requestId:uuid}).strict().safeParse(r.params),ctx=batchScope(r).tenantContext;
+    if(!manager(r)||ctx.viaPlatformRole)return reply.code(404).send({error:'Resource custody not found.'});
+    if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{return await readConstructionResourceCustody(scope(r,p.data.projectId),p.data.id,p.data.requestId);}catch(e){return resourceFailure(reply,e);}
+  });
+  app.get(base+'/resources',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+   const p=project.safeParse(r.params),ctx=(r as any).tenantContext;
+   if(!manager(r)||ctx.viaPlatformRole)return reply.code(404).send({error:'Resource scheduling unavailable.'});
+   if(!p.success||!query.safeParse(r.query).success)return invalid(reply);try{return await readConstructionResources(scope(r,p.data.projectId));}catch(e){return resourceFailure(reply,e);}
+  });
+  app.post(base+'/resources',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+   const p=project.safeParse(r.params),c=resourceCommand.safeParse(r.body),ctx=(r as any).tenantContext;
+   if(!manager(r)||ctx.viaPlatformRole)return reply.code(404).send({error:'Resource scheduling unavailable.'});
+   if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);try{return await writeConstructionResource(scope(r,p.data.projectId),c.data);}catch(e){return resourceFailure(reply,e);}
+  });
   app.get(base,{onRequest:noStore,preHandler:read},async(r,reply)=>{
     const p=project.safeParse(r.params);
     if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
@@ -172,6 +206,36 @@ export function registerConstructionCrewDispatchRoutes(app:FastifyInstance,manag
       return reply.code(500).send({code:'PERMIT_CREW_PREFLIGHT_UNAVAILABLE',error:'The recorded window could not be checked.'});
     }
   });
+  for(const method of ['GET','POST'] as const)app.route({method,url:base+'/:id/visit-observation',onRequest:noStore,preHandler:method==='POST'?write:read,...(method==='POST'?{bodyLimit:4096}:{}),handler:async(r,reply)=>{
+    if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Visit observations unavailable.'});
+    const p=path.safeParse(r.params),c=method==='POST'?crewVisitObservationCommand.safeParse(r.body):undefined;
+    if(!p.success||!query.safeParse(r.query).success||c?.success===false)return invalid(reply);
+    try{return c?.success?await writeCrewVisitObservation(scope(r,p.data.projectId),p.data.id,c.data):await readCrewVisitObservation(scope(r,p.data.projectId),p.data.id);}catch(e){return failure(reply,e);}
+  }});
+  for(const method of ['GET','POST'] as const)app.route({method,url:base+'/:id/labor-reconciliation',onRequest:noStore,preHandler:method==='POST'?write:read,...(method==='POST'?{bodyLimit:4096}:{}),handler:async(r,reply)=>{
+    if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Internal field labor unavailable.'});
+    const p=path.safeParse(r.params),c=method==='POST'?crewLaborCommand.safeParse(r.body):undefined;
+    if(!p.success||!query.safeParse(r.query).success||c?.success===false)return invalid(reply);
+    try{return c?.success?await writeCrewLabor(scope(r,p.data.projectId),p.data.id,c.data):await readCrewLabor(scope(r,p.data.projectId),p.data.id);}catch(e){return failure(reply,e);}
+  }});
+  for(const method of ['GET','POST'] as const)app.route({method,url:base+'/:id/corrective-task',onRequest:noStore,preHandler:method==='POST'?write:read,...(method==='POST'?{bodyLimit:4096}:{}),handler:async(r,reply)=>{
+    if(!manager(r)||(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Corrective work unavailable.'});const p=path.safeParse(r.params),c=method==='POST'?fieldBlockerTaskCommand.safeParse(r.body):undefined;
+    if(!p.success||!query.safeParse(r.query).success||c?.success===false)return invalid(reply);try{return c?.success?await createBlockerTask(scope(r,p.data.projectId),p.data.id,c.data):await readBlockerTask(scope(r,p.data.projectId),p.data.id);}catch(e){return failure(reply,e);}
+  }});
+  app.get(base+'/:id/corrective-task/:requestId',{onRequest:noStore,preHandler:read},async(r,reply)=>{if(!manager(r)||(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Corrective work unavailable.'});const p=path.extend({requestId:uuid}).strict().safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);try{return await readBlockerTaskReceipt(scope(r,p.data.projectId),p.data.id,p.data.requestId);}catch(e){return failure(reply,e);}});
+  for(const method of ['GET','POST'] as const)app.route({method,url:base+'/:id/production-report',onRequest:noStore,preHandler:method==='POST'?write:read,...(method==='POST'?{bodyLimit:8192}:{}),handler:async(r,reply)=>{
+    if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Field production report unavailable.'});
+    const p=path.safeParse(r.params),c=method==='POST'?fieldProductionCommand.safeParse(r.body):undefined;if(!p.success||!query.safeParse(r.query).success||c?.success===false)return invalid(reply);
+    try{return c?.success?await writeFieldProduction(scope(r,p.data.projectId),p.data.id,c.data):await readFieldProduction(scope(r,p.data.projectId),p.data.id);}catch(e){return failure(reply,e);}
+  }});
+  for(const method of ['GET','POST'] as const)app.route({method,url:base+'/:id/field-takeoff',onRequest:noStore,preHandler:method==='POST'?write:read,...(method==='POST'?{bodyLimit:8192}:{}),handler:async(r,reply)=>{
+    if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Field measurements unavailable.'});const p=path.safeParse(r.params),c=method==='POST'?fieldTakeoffCommand.safeParse(r.body):undefined;
+    if(!p.success||!query.safeParse(r.query).success||c?.success===false)return invalid(reply);try{return c?.success?await writeFieldTakeoff(scope(r,p.data.projectId),p.data.id,c.data):await readFieldTakeoff(scope(r,p.data.projectId),p.data.id);}catch(e){return failure(reply,e);}
+  }});
+  for(const method of ['GET','POST'] as const)app.route({method,url:base+'/:id/site-logistics',onRequest:noStore,preHandler:method==='POST'?write:read,...(method==='POST'?{bodyLimit:4096}:{}),handler:async(r,reply)=>{
+    if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Site logistics unavailable.'});const p=path.safeParse(r.params),c=method==='POST'?siteLogisticsCommand.safeParse(r.body):undefined;
+    if(!p.success||!query.safeParse(r.query).success||c?.success===false)return invalid(reply);try{return c?.success?await writeSiteLogistics(scope(r,p.data.projectId),p.data.id,c.data):await readSiteLogistics(scope(r,p.data.projectId),p.data.id);}catch(e){return failure(reply,e);}
+  }});
   app.get(base+'/:id/completion-handoff',{onRequest:noStore,preHandler:read},async(r,reply)=>{
     const p=path.safeParse(r.params);
     if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
@@ -212,6 +276,18 @@ export function registerConstructionCrewDispatchRoutes(app:FastifyInstance,manag
     if(!normalManager(r))return reply.code(404).send({error:'Exact native completion is unavailable.'});
     try{const result=await finalizeCrewHandoff(scope(r,p.data.projectId),p.data.id,c.data);return reply.code(result.replayed?200:201).send(result);}
     catch(e){return dependencyFailure(r,reply,e);}
+  });
+  app.post(base+'/:id/resume-same-slot/preview',{onRequest:noStore,preHandler:read,bodyLimit:1024},async(r,reply)=>{
+   if(!normalManager(r))return reply.code(404).send({error:'Original slot recovery unavailable.'});const p=path.safeParse(r.params),c=sameSlotResumeBasis.safeParse(r.body);if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+   try{return await previewSameSlotResume(scope(r,p.data.projectId),p.data.id,c.data);}catch(e){return failure(reply,e);}
+  });
+  app.post(base+'/:id/resume-same-slot',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+   if(!normalManager(r))return reply.code(404).send({error:'Original slot recovery unavailable.'});const p=path.safeParse(r.params),c=sameSlotResumeCommand.safeParse(r.body);if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+   try{return await applySameSlotResume(scope(r,p.data.projectId),p.data.id,c.data);}catch(e){return failure(reply,e);}
+  });
+  app.get(base+'/:id/resume-same-slot/:requestId',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+   if(!normalManager(r))return reply.code(404).send({error:'Original slot recovery unavailable.'});const p=path.extend({requestId:uuid}).safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+   try{return await readSameSlotResume(scope(r,p.data.projectId),p.data.id,p.data.requestId);}catch(e){return failure(reply,e);}
   });
   app.post(base+'/:id/replace',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
     const p=path.safeParse(r.params),c=replacement.safeParse(r.body);

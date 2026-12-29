@@ -3,7 +3,7 @@ import {useMemo,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {decodeConsignmentPosEvidence,CONSIGNMENT_MAPPED_POS_MAPPING} from '@operatoros/sdk/consignment-pos-evidence';
-import {MAX_BYTES,positivePosReferences,negativePosReferences} from './pos-reconciliation';
+import {MAX_BYTES,positivePosReferences,negativePosReferences,consignedPosSkus} from './pos-reconciliation';
 import type {MappedPosShape} from './PosHeaderMapping';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 const box={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
@@ -13,7 +13,7 @@ export type ReopenedMappedPos={bytes:Uint8Array;proof:MappedPosShape};
 function matchingCandidates(bytes:Uint8Array,source:IndustryRecord,records:IndustryRecord[],refund:boolean){
    const stock=records.filter(r=>r.kind==='stock_item'),links=records.filter(r=>r.kind==='pos_sale_association'||r.kind==='pos_refund_association');
    const saved=decodeConsignmentPosEvidence(source.data).lines;
-   const refs=positivePosReferences(bytes,stock.map(r=>String(r.data.sku)));const matches:Selection[]=[];
+   const refs=positivePosReferences(bytes,consignedPosSkus(records));const matches:Selection[]=[];
    if(!refund)for(const line of refs){
     if(!saved.some(r=>r.line===line.rowNumber&&r.reason==='matched'&&r.basis===line.basisCents)||links.some(r=>(r.data.sourceId===source.id&&r.data.rowNumber===line.rowNumber)))continue;
     const exact=stock.filter(r=>['sold','settled'].includes(r.status)&&r.data.sku===line.sku&&r.data.saleDate===line.sourceSaleOn&&r.data.saleCents===line.basisCents&&r.data.checkoutTenderRef===line.externalReference&&typeof r.data.checkoutReceiptId==='string'&&!links.some(l=>l.kind==='pos_sale_association'&&l.data.stockId===r.id));
@@ -21,7 +21,7 @@ function matchingCandidates(bytes:Uint8Array,source:IndustryRecord,records:Indus
    }
    if(refund){
     const returns=records.filter(r=>r.kind==='checkout_line_return'&&r.status==='recorded'&&r.tenantId===source.tenantId);
-    for(const line of negativePosReferences(bytes,stock.map(r=>String(r.data.sku)))){
+    for(const line of negativePosReferences(bytes,consignedPosSkus(records))){
      if(!saved.some(r=>r.line===line.rowNumber&&r.reason==='matched'&&r.basis===line.basisCents)||links.some(r=>r.data.sourceId===source.id&&r.data.rowNumber===line.rowNumber))continue;
      const exact=returns.filter(r=>r.data.sku===line.sku&&r.data.returnDate===line.sourceRefundOn&&r.data.refundedItemCents===-line.basisCents&&r.data.refundReference===line.refundReference&&r.data.originalReference===line.originalReference&&typeof r.data.stockId==='string'&&!links.some(l=>l.kind==='pos_refund_association'&&l.data.returnId===r.id));
      if(exact.length===1)matches.push({rowNumber:line.rowNumber,stockId:String(exact[0].data.stockId),expectedVersion:0,sourceSku:line.sku,sourceSaleOn:line.sourceRefundOn,externalReference:line.refundReference,basisCents:line.basisCents,returnId:exact[0].id,expectedReturnVersion:exact[0].version,sourceRefundOn:line.sourceRefundOn,refundReference:line.refundReference,originalReference:line.originalReference});

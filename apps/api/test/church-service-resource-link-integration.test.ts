@@ -121,6 +121,19 @@ test('Materialized service exact resource link checks campus, whole elapsed use 
     const reconcile=(step:string,payload:Record<string,unknown>,user=owner)=>app.inject({method:'POST',url:base+'/room-reconciliation/'+step,headers:headers(user),payload});
     const selected=[{serviceId:a.id,serviceVersion:a.version,roomId:ar.id,roomVersion:ar.version},{serviceId:b.id,serviceVersion:b.version,roomId:br.id,roomVersion:br.version}];
     const roomDraft={selections:selected,setupMinutes:15,resetMinutes:30};
+    const arBlocked=check(await room(main.id,'RECON-BLOCKED'),201);
+    const priorMorning=check(await reserve('Existing morning reservation',{resourceId:arBlocked.id,date,setupStart:'09:45',useStart:'10:00',useEnd:'11:30',resetEnd:'12:00'}),201);
+    check(await patch(priorMorning,'approved'),200);
+    const compared={serviceId:a.id,serviceVersion:a.version,setupMinutes:15,resetMinutes:30,rooms:[{roomId:ar.id,roomVersion:ar.version},{roomId:arBlocked.id,roomVersion:arBlocked.version}]};
+    const countBefore=(await read()).filter(row=>row.kind==='resource_reservation').length;
+    check(await reconcile('options',compared,staff),404);check(await reconcile('options',compared,outsider),404);
+    check(await reconcile('options',{...compared,rooms:[compared.rooms[0],{...compared.rooms[1],roomVersion:arBlocked.version+1}]}),409);
+    const optionResult=check(await reconcile('options',compared),200);
+    assert.equal(optionResult.tenantId,tenant);assert.equal(optionResult.serviceId,a.id);
+    assert.equal(optionResult.options.find((o:any)=>o.roomId===ar.id).available,true);
+    assert.equal(optionResult.options.find((o:any)=>o.roomId===arBlocked.id).available,false);
+    assert.equal((await read()).filter(row=>row.kind==='resource_reservation').length,countBefore);
+
     check(await reconcile('review',roomDraft,staff),404);
     check(await reconcile('review',roomDraft,outsider),404);
     const r=check(await reconcile('review',roomDraft),200).review;

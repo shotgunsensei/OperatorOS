@@ -42,3 +42,23 @@ export function reviseFoodDraftEntry(entries:FoodDraftEntry[],original:FoodDraft
  if(!remaining)return entries;
  return entries.flatMap(entry=>entry===original?[remaining,replacement]:[entry]);
 }
+
+/** Group only uncustomized, single-variant rows explicitly eligible under the current menu.
+ * Preserve the first row position and all other entries; never exceed the native line limit. */
+export function compactSimpleFoodDraft(entries:FoodDraftEntry[],eligible:ReadonlySet<string>):FoodDraftEntry[]{
+ const result:FoodDraftEntry[]=[];
+ const open=new Map<string,number>();
+ let changed=false;
+ for(const entry of entries){
+  const line=entry.line;
+  if(!eligible.has(line.itemId)||line.modifierIds.length||entry.choiceLabel||!validQuantity(line.quantity)){result.push(entry);continue;}
+  const key=JSON.stringify([line.itemId,line.variantId,entry.label]);
+  const at=open.get(key);
+  const prior=at===undefined?undefined:result[at];
+  if(prior&&at!==undefined&&prior.line.quantity+line.quantity<=100){
+   result[at]={...prior,line:{...prior.line,quantity:prior.line.quantity+line.quantity}};
+   changed=true;
+  }else{open.set(key,result.length);result.push(entry);}
+ }
+ return changed?result:entries;
+}

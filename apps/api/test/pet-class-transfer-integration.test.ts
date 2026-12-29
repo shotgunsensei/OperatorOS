@@ -68,6 +68,28 @@ test('signed ordinary group class seat transfer preserves original on full, queu
   const chained=check(await call('POST',endpoint+'/commit',manager,{...chainPin,commandId:randomUUID(),reviewDigest:chainedPreview.reviewDigest,confirmed:true}),201).receipt;
   assert.equal((await current(chained.replacementId)).status,'reserved');
   const historic=check(await call('GET',url),200).receipt;assert.equal(historic.currentReplacementStatus,'cancelled');assert.equal(historic.replacementId,receipt.replacementId);
+  // Move a selected exact ordinary roster together without using the single-seat API loop.
+  const groupSource=await makeClass(12,3),groupTarget=await makeClass(14,2),tooSmall=await makeClass(15,1);
+  const groupSeatA=await seat(groupSource,pet),groupSeatB=await seat(groupSource,other),untouched=await seat(groupSource,third);
+  const group=(d:any)=>({sourceClassId:groupSource.id,sourceClassVersion:groupSource.version,targetClassId:d.id,targetClassVersion:d.version,seats:[{seatId:groupSeatB.id,seatVersion:groupSeatB.version},{seatId:groupSeatA.id,seatVersion:groupSeatA.version}]});
+  const cohort=endpoint+'/cohort';
+  check(await call('POST',cohort+'/preview',worker,group(groupTarget)),404);
+  check(await call('POST',cohort+'/preview',manager,group(tooSmall)),409);
+  assert.equal((await current(groupSeatA.id)).status,'reserved');
+  const gp=check(await call('POST',cohort+'/preview',manager,group(groupTarget)),200);
+  const groupCmd={...group(groupTarget),commandId:randomUUID(),reviewDigest:gp.reviewDigest,confirmed:true};
+  const competing=await seat(groupTarget,third);
+  check(await call('POST',cohort+'/commit',manager,groupCmd),409);
+  assert.equal((await current(groupSeatA.id)).status,'reserved');assert.equal((await current(groupSeatB.id)).status,'reserved');
+  await patch(competing,'cancelled');
+  const revised=check(await call('POST',cohort+'/preview',manager,group(groupTarget)),200);
+  const exactGroup={...groupCmd,reviewDigest:revised.reviewDigest,commandId:randomUUID()};
+  const gr=check(await call('POST',cohort+'/commit',manager,exactGroup),201).receipt;
+  assert.equal(gr.receipts.length,2);assert.deepEqual(check(await call('POST',cohort+'/commit',manager,exactGroup),200).receipt,gr);
+  assert.deepEqual(check(await call('GET',cohort+'/receipt?commandId='+exactGroup.commandId),200).receipt,gr);
+  check(await call('GET',cohort+'/receipt?commandId='+exactGroup.commandId,secondManager),409);
+  for(const r of gr.receipts){assert.equal((await current(r.seatId)).status,'cancelled');const added=await current(r.replacementId);assert.equal(added.status,'reserved');assert.equal(added.data.classId,groupTarget.id);}
+  assert.equal((await current(untouched.id)).status,'reserved');
  }finally{
   await app.close();const ids=people.map(p=>p.currentTenantId);
   if(ids.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));

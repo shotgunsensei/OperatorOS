@@ -5,7 +5,7 @@ import { checkPersistentAuthRateLimit } from '../lib/auth-request-limits.js';
 import { requireSessionSecret } from '../lib/session-secret.js';
 import { getRequestHostRole,getRequestPublicOrigin } from '../lib/public-url.js';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext } from '../lib/tenant-auth.js';
-import { admitRegisterPickup,endRegisterPickup,readRegisterPickupBoard,readRegisterPickupStaffQueue,readRegisterPickupStatus,readRegisterPickupDisposition,RegisterPickupError,readCustomerPickupGrant,issueCustomerPickupGrant,
+import { admitRegisterPickup,endRegisterPickup,readRegisterPickupBoard,readRegisterPickupStaffQueue,readUnadmittedRegisterPickups,readRegisterPickupStatus,readRegisterPickupDisposition,RegisterPickupError,readCustomerPickupGrant,issueCustomerPickupGrant,
   verifyCustomerPickupGrant,revokeCustomerPickupGrant,verifyCustomerPickupRevoked,readCustomerPickupStatus,endRegisterPickupBatch,pickupDispositionBatchInput,removeReviewedPickup,reviewedPickupRemovalInput,readReviewedPickupRemoval } from '../lib/industry/food-register-pickup.js';
 import { isSelectedPickupPilotTenant,pickupPilotAuthority,validPickupPilotTenant } from '../lib/industry/food-register-pickup-pilot.js';
 
@@ -72,6 +72,12 @@ export async function registerFoodRegisterPickupRoutes(app:FastifyInstance,optio
     try{return await readRegisterPickupStaffQueue(scope(request,path.data.stationId));}
     catch(error){return fail(request,reply,error);}
   });
+  app.get(root+'/unadmitted-paid',guard,async(request,reply)=>{
+    const path=station.safeParse(request.params);
+    if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{return await readUnadmittedRegisterPickups(scope(request,path.data.stationId));}
+    catch(error){return fail(request,reply,error);}
+  });
   app.put(root+'/receipts/:receiptId',guard,async(request,reply)=>{
     const path=receipt.safeParse(request.params),query=admission.safeParse(request.query);
     if(!path.success||!query.success||!empty.safeParse(request.body).success)return invalid(reply);
@@ -101,7 +107,7 @@ export async function registerFoodRegisterPickupRoutes(app:FastifyInstance,optio
     }catch(error){return fail(request,reply,error);}
   });
   app.get(root+'/entries/:code/reviewed-removal/:commandId',guard,async(request,reply)=>{
-    const p=entry.extend({commandId:id}).safeParse(request.params),q=z.object({expectedActorId:id,expectedState:z.enum(['ready','preparing'])}).strict().safeParse(request.query);
+    const p=entry.extend({commandId:id}).safeParse(request.params),q=z.object({expectedActorId:id,expectedState:z.enum(['ready','preparing','refunded','drawer-closed','expired'])}).strict().safeParse(request.query);
     if(!p.success||!q.success)return invalid(reply);
     try{return await readReviewedPickupRemoval(scope(request,p.data.stationId),p.data.code,p.data.commandId,q.data);}catch(e){return fail(request,reply,e);}
   });

@@ -2,13 +2,14 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import PropertyAdvisoryReviewerRecovery,{type ReviewerRecoveryReceipt} from './PropertyAdvisoryReviewerRecovery';
 type Choice={id:string;label:string};
 type Officer={id:string;name:string};
 type FollowUp={pollId:string;digest:string};
-type Draft={followUpOf?:FollowUp;id:string;version:number;status:'draft'|'reviewed'|'returned'|'frozen';question:string;choices:Choice[];officerIds:string[];reviewerId:string;digest:string;
-  canEdit:boolean;canReview:boolean;canFreeze:boolean;returnReason?:string};
+type Draft={followUpOf?:FollowUp;id:string;version:number;status:'draft'|'reviewed'|'returned'|'frozen'|'withdrawn';question:string;choices:Choice[];officerIds:string[];reviewerId:string;digest:string;
+  canEdit:boolean;canReview:boolean;canFreeze:boolean;returnReason?:string;canWithdraw?:boolean;withdrawalReason?:string;canReplaceUnavailable?:boolean;reviewerRecoveryHistory?:ReviewerRecoveryReceipt[]};
 type Content={followUpOf?:FollowUp;question:string;choices:Choice[];officerIds:string[];reviewerId:string};
-type Command={id:string;version:number;kind:'save'|'review'|'return'|'freeze';content:Content;digest?:string;reason?:string;path:string;body:unknown};
+type Command={id:string;version:number;kind:'save'|'review'|'return'|'freeze'|'withdraw';content:Content;digest?:string;reason?:string;path:string;body:unknown};
 const card={...cardStyle,display:'grid',gridTemplateColumns:'minmax(0, 1fr)',gap:space.sm,minWidth:0,maxWidth:'100%',boxSizing:'border-box',overflowWrap:'anywhere',padding:space.md} as const;
 const field={display:'grid',gridTemplateColumns:'minmax(0, 1fr)',gap:4,minWidth:0,maxWidth:'100%',overflowWrap:'anywhere'} as const;
 const control={minWidth:0,width:'100%',maxWidth:'100%',boxSizing:'border-box'} as const;
@@ -60,17 +61,17 @@ export default function PropertyReviewedAdvisoryDrafts({tenantId,officers,onFroz
       const result=await request<Draft|{draft:Draft;poll:{id:string;question:string;choices:Choice[];status:string}}>(tenantId,command.path,signal,command.body);
       const resultDraft='draft' in result?result.draft:result;
       if(resultDraft.id!==command.id||resultDraft.version!==command.version+1||!same(resultDraft,command.content)||
-        resultDraft.status!==({save:'draft',review:'reviewed',return:'returned',freeze:'frozen'}[command.kind])||
-        (command.digest!==undefined&&resultDraft.digest!==command.digest)||(command.kind==='return'&&resultDraft.returnReason!==command.reason)||
+        resultDraft.status!==({save:'draft',review:'reviewed',return:'returned',freeze:'frozen',withdraw:'withdrawn'}[command.kind])||
+        (command.digest!==undefined&&resultDraft.digest!==command.digest)||(command.kind==='return'&&resultDraft.returnReason!==command.reason)||(command.kind==='withdraw'&&resultDraft.withdrawalReason!==command.reason)||
         (command.kind==='freeze'&&(!('draft' in result)||result.poll.id!==command.id||result.poll.question!==command.content.question||
           JSON.stringify(result.poll.choices)!==JSON.stringify(command.content.choices))))throw new Error('Exact draft receipt mismatch.');
       const refreshed=await load(signal);
       if(signal.aborted)return;
       const found=refreshed.find(row=>row.id===command.id);
-      if(!found||found.version!==resultDraft.version||found.digest!==resultDraft.digest||found.status!==resultDraft.status||!same(found,command.content)||(command.kind==='return'&&found.returnReason!==command.reason))
+      if(!found||found.version!==resultDraft.version||found.digest!==resultDraft.digest||found.status!==resultDraft.status||!same(found,command.content)||(command.kind==='return'&&found.returnReason!==command.reason)||(command.kind==='withdraw'&&found.withdrawalReason!==command.reason))
         throw new Error('Current draft not confirmed.');
       setSelected(found.id);setEdit(null);setConfirmed(false);setReturnReason('');setPending(null);
-      setNote(({save:'Private draft saved. No poll is open.',review:'Independent draft review recorded.',return:'Exact draft returned for correction. No poll is open.',freeze:'Reviewed advisory poll opened and eligibility frozen.'})[command.kind]);
+      setNote(({save:'Private draft saved. No poll is open.',review:'Independent draft review recorded.',return:'Exact draft returned for correction. No poll is open.',freeze:'Reviewed advisory poll opened and eligibility frozen.',withdraw:'Exact private draft withdrawn. No poll was opened; the former reviewer no longer has draft access.'})[command.kind]);
       if(command.kind==='freeze')onFrozen();
     });
   }
@@ -93,6 +94,11 @@ export default function PropertyReviewedAdvisoryDrafts({tenantId,officers,onFroz
     send({id:current.id,version:current.version,kind,content:current,digest:current.digest,...(kind==='return'?{reason:returnReason.trim()}:{}),path:'/'+current.id+'/'+kind,
       body:{expectedVersion:current.version,digest:current.digest,advisoryOnlyConfirmed:true,...(kind==='return'?{reason:returnReason.trim()}: {})}});
   }
+  function withdraw(e:FormEvent<HTMLFormElement>){
+    e.preventDefault();if(!current?.canWithdraw||locked)return;
+    const form=new FormData(e.currentTarget),reason=String(form.get('reason')??'').trim();if(reason.length<8||form.get('confirm')!=='on')return;
+    send({id:current.id,version:current.version,kind:'withdraw',content:current,digest:current.digest,reason,path:'/'+current.id+'/withdraw',body:{expectedVersion:current.version,digest:current.digest,reason,withdrawalConfirmed:true}});
+  }
   function change(patch:Partial<Content>){setEdit(v=>v?{...v,...patch}:v);setConfirmed(false);}
   return <details style={card}><summary>Reviewed advisory poll drafts</summary>
     <p>Save a private proposal first. A different eligible officer reviews its exact question, choices and proposed roster; only the author can then open the actual nonbinding poll. No ballots or participation counts are visible here.</p>
@@ -109,6 +115,9 @@ export default function PropertyReviewedAdvisoryDrafts({tenantId,officers,onFroz
       <p>Proposed eligible officers: {current.officerIds.length}</p>
       <ul>{current.officerIds.map(id=><li key={id}>{officers.find(o=>o.id===id)?.name??'Previously selected officer'}</li>)}</ul>
       <p>Review officer: {officers.find(o=>o.id===current.reviewerId)?.name??'Previously selected officer'}</p>
+      {current.reviewerRecoveryHistory?.map(r=><p key={r.requestId} style={{overflowWrap:'anywhere'}}>Retained reviewer recovery v{r.previousVersion} → v{r.newVersion}: {r.reason}. Prior {r.previousStatus==='reviewed'?'approval':'pending draft'} retained; fresh review required.</p>)}
+      {current.canReplaceUnavailable&&<PropertyAdvisoryReviewerRecovery key={current.id+':'+current.version} tenantId={tenantId} draftId={current.id} version={current.version} digest={current.digest} reviewerId={current.reviewerId} officers={officers} disabled={locked} onChanged={()=>run(async signal=>{await load(signal);})}/>}
+
       {current.canEdit&&<button type="button" disabled={locked} style={buttons.secondary} onClick={()=>{setEdit({question:current.question,choices:current.choices,officerIds:current.officerIds,reviewerId:current.reviewerId,...(current.followUpOf?{followUpOf:current.followUpOf}:{})});setConfirmed(false);}}>Revise poll draft</button>}
       {(current.canReview||current.canFreeze)&&<label><input type="checkbox" checked={confirmed} disabled={locked} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed the exact nonbinding question, choices and proposed eligible roster.</label>}
       {current.status==='returned'&&current.returnReason&&<p style={{overflowWrap:'anywhere'}}>Correction requested: {current.returnReason}</p>}
@@ -117,6 +126,8 @@ export default function PropertyReviewedAdvisoryDrafts({tenantId,officers,onFroz
           onChange={e=>{setReturnReason(e.target.value);setConfirmed(false);}}/></label>
         <button disabled={locked||!confirmed||returnReason.trim().length<8} type="button" style={buttons.secondary} onClick={()=>action('return')}>Return exact draft for correction</button></>}
 
+      {current.status==='withdrawn'&&<p>Withdrawn privately. {current.withdrawalReason} No poll was opened.</p>}
+      {current.canWithdraw===true&&<form key={'withdraw:'+current.version} style={field} onSubmit={withdraw}><h4>Withdraw exact proposal</h4><p>Keep this draft in your private history, remove reviewer access, and permanently prevent it from opening.</p><label style={field}>Withdrawal reason<textarea style={control} name="reason" required minLength={8} maxLength={500} rows={3} disabled={locked}/></label><label><input type="checkbox" name="confirm" required disabled={locked}/> Confirm withdrawal; no ballots or open poll are affected.</label><button type="submit" disabled={locked} style={buttons.secondary}>Withdraw private draft</button></form>}
       {current.canFreeze&&<button disabled={locked||!confirmed} type="button" style={buttons.primary} onClick={()=>action('freeze')}>Open reviewed poll</button>}
     </section>}
     {edit&&<form style={field} onSubmit={submit}>{edit.followUpOf&&<p>Fresh proposal from a verified closed poll. Select a new current roster and independent reviewer; no prior responses were copied.</p>}

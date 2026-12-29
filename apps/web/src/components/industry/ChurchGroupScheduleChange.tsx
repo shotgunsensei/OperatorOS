@@ -94,19 +94,77 @@ export function ChurchGroupScheduleChangeLeader({tenant,groupId,meeting,disabled
   {message&&<p role="status">{message}</p>}{error&&<p role="alert">{error}</p>}
  </details>;
 }
+type CancellationCandidate={meetingId:string;meetingVersion:number;title:string;date:string;time:string};
+type CancellationCandidates={groupId:string;groupVersion:number;candidates:CancellationCandidate[]};
+type CancellationBatch={groupId:string;groupVersion:number;batchId:string;entries:Array<Omit<CancellationCandidate,'title'>&{requestId:string;cancelReason:CancelReason;confirmed:true}>};
+export function ChurchGroupCancellationBatch({tenant,groupId,disabled}:{tenant:string;groupId:string;disabled:boolean}){
+ const [data,setData]=useState<CancellationCandidates|null>(null),[choices,setChoices]=useState<Record<string,CancelReason>>({});
+ const [pending,setPending]=useState<CancellationBatch|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const gate=useRef(false),selected=Object.keys(choices),blocked=disabled||busy;
+ async function run(work:()=>Promise<void>){
+  if(disabled||gate.current||getActiveTenantId()!==tenant)return;
+  gate.current=true;setBusy(true);setMessage('');
+  try{await work();}catch(e){setMessage(e instanceof Error?e.message:'Exact cancellation proposals could not be verified.');}
+  finally{gate.current=false;setBusy(false);}
+ }
+ async function load(){
+  const v=await api<CancellationCandidates>(tenant,'/leader/cancellation-candidates/'+groupId);
+  if(v.groupId!==groupId||!Number.isInteger(v.groupVersion)||!Array.isArray(v.candidates)||new Set(v.candidates.map(x=>x.meetingId)).size!==v.candidates.length)throw Error('Wrong group schedule returned.');
+  setData(v);setChoices({});
+ }
+ function submit(){
+  if(!data||blocked||pending||selected.length<2||selected.length>12)return;
+  const entries=data.candidates.filter(r=>choices[r.meetingId]).map(({meetingId,meetingVersion,date,time})=>({meetingId,meetingVersion,date,time,requestId:crypto.randomUUID(),cancelReason:choices[meetingId],confirmed:true as const}));
+  const command={groupId,groupVersion:data.groupVersion,batchId:crypto.randomUUID(),entries};setPending(command);void run(()=>save(command));
+ }
+ async function save(command:CancellationBatch){
+  const v=await api<{groupId:string;groupVersion:number;batchId:string;changes:Change[]}>(tenant,'/leader/cancellation-batch',command);
+  if(v.groupId!==groupId||v.groupVersion!==command.groupVersion||v.batchId!==command.batchId||!Array.isArray(v.changes)||v.changes.length!==command.entries.length||
+    command.entries.some(e=>!v.changes.some(c=>c.id&&c.groupId===groupId&&c.groupVersion===command.groupVersion&&c.meetingId===e.meetingId&&c.meetingVersion===e.meetingVersion&&c.requestId===e.requestId&&c.date===e.date&&c.time===e.time&&c.cancelReason===e.cancelReason)))throw Error('Original proposals unconfirmed. Retry only this exact batch.');
+  setPending(null);setData(null);setChoices({});setMessage('Recorded '+v.changes.length+' separate cancellation proposals. Each still requires independent coordinator review; no meeting was cancelled and no notice was sent by this submission.');
+ }
+ return <details><summary>Request several meeting cancellations</summary><section aria-label="Review multiple future group cancellations" style={{display:'grid',gap:8,minWidth:0}}>
+  <p>When a venue or leader is unavailable over several dates, review each eligible future meeting and select its own cancellation reason. No attendance, schedule or member response changes until independent coordinator approval.</p>
+  {!pending&&<><button type="button" disabled={blocked} onClick={()=>void run(load)}>Load cancellable future meetings</button>
+  {data?.candidates.length===0&&<p>No eligible future meetings without attendance or pending changes.</p>}
+  {data?.candidates.map(r=><article key={r.meetingId} style={{display:'grid',gap:4,border:'1px solid currentColor',padding:8,borderRadius:8}}>
+   <strong>{r.title}</strong><span>{when(r.date,r.time)}</span>
+   <label>Reviewed cancellation reason <select value={choices[r.meetingId]??''} disabled={blocked||(!choices[r.meetingId]&&selected.length>=12)} style={{minHeight:44,width:'100%'}}
+     onChange={e=>{const reason=e.target.value;setChoices(current=>{const next={...current};if(!reason)delete next[r.meetingId];else if(Object.hasOwn(cancellationText,reason))next[r.meetingId]=reason as CancelReason;return next;});}}>
+    <option value="">Do not request cancellation</option>{Object.entries(cancellationText).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
+  </article>)}
+  {data&&<button type="button" disabled={blocked||selected.length<2||selected.length>12} onClick={submit}>Submit {selected.length} individually reviewed cancellation proposals</button>}</>}
+  {pending&&<><p>Original batch awaiting verification. Do not submit fresh requests.</p><button type="button" disabled={blocked} onClick={()=>void run(()=>save(pending))}>Check or retry original cancellation proposals</button></>}
+  {message&&<p role="status">{message}</p>}
+ </section></details>;
+}
 export function ChurchGroupScheduleChangeManager({disabled,onChanged}:{disabled:boolean;onChanged:()=>void}){
  const [rows,setRows]=useState<Review[]|null>(null),[review,setReview]=useState<Review|null>(null),[decision,setDecision]=useState<Decision|null>(null);
+ const [batchRows,setBatchRows]=useState<Review[]>([]),[batchConfirmed,setBatchConfirmed]=useState(false);
+ const [batch,setBatch]=useState<{batchId:string;entries:Decision[];originals:Review[]}|null>(null),[batchNotice,setBatchNotice]=useState('');
+
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[receipt,setReceipt]=useState<Receipt|null>(null),[confirmed,setConfirmed]=useState(false);
  const gate=useRef(false),scope=useRef('');
  async function run(work:(tenant:string)=>Promise<void>){
   if(gate.current||disabled)return;
   const tenant=getActiveTenantId();if(!tenant){setError('Select an organization first.');return;}
-  if(scope.current&&scope.current!==tenant){setRows(null);setReview(null);setDecision(null);setReceipt(null);scope.current='';setError('Organization changed. Reload.');return;}
+  if(scope.current&&scope.current!==tenant){setRows(null);setReview(null);setDecision(null);setReceipt(null);setBatchRows([]);setBatchConfirmed(false);setBatch(null);setBatchNotice('');scope.current='';setError('Organization changed. Reload.');return;}
   scope.current=tenant;gate.current=true;setBusy(true);setError('');
   try{await work(tenant);}catch(e){setError(e instanceof Error?e.message:'Could not verify the schedule decision.');}
   finally{gate.current=false;setBusy(false);}
  }
- async function load(tenant:string){const result=await api<{changes:Review[]}>(tenant,'/manager');setRows(result.changes);}
+ async function load(tenant:string){const result=await api<{changes:Review[]}>(tenant,'/manager');setRows(result.changes);setBatchRows([]);setBatchConfirmed(false);}
+ async function saveBatch(tenant:string,command:NonNullable<typeof batch>){
+  const result=await api<{batchId:string;receipts:Receipt[]}>(tenant,'/manager/approval-batch',{batchId:command.batchId,entries:command.entries});
+  if(result.batchId!==command.batchId||!Array.isArray(result.receipts)||result.receipts.length!==command.entries.length||new Set(result.receipts.map(r=>r.id)).size!==command.entries.length||!command.entries.every((e,i)=>result.receipts.some(r=>exactReceipt(command.originals[i],e,r))))throw Error('The exact cancellation group is unconfirmed. Retry this same reviewed group only.');
+  setBatch(null);setBatchRows([]);setBatchConfirmed(false);setBatchNotice('Cancelled '+command.entries.length+' reviewed future meetings. Original records retained; no notices sent.');onChanged();await load(tenant);
+ }
+ function submitBatch(){
+  if(busy||disabled||decision||review||batch||!batchConfirmed||batchRows.length<2||batchRows.length>12||!rows||!batchRows.every(r=>rows.some(x=>x.id===r.id&&x.version===r.version&&x.canApprove&&x.cancelReason===r.cancelReason)))return;
+  const command={batchId:crypto.randomUUID(),entries:batchRows.map(r=>({changeId:r.id,changeVersion:r.version,requestId:crypto.randomUUID(),action:'approve' as const,confirmed:true as const})),originals:batchRows};
+  setBatch(command);setBatchNotice('');void run(tenant=>saveBatch(tenant,command));
+ }
+
  async function recover(tenant:string,row:Review,command:Decision){
   const {receipt:saved}=await api<{receipt:Receipt}>(tenant,'/manager/receipt/'+command.requestId);
   if(!exactReceipt(row,command,saved))throw Error('Exact schedule decision receipt not verified.');
@@ -114,11 +172,22 @@ export function ChurchGroupScheduleChangeManager({disabled,onChanged}:{disabled:
  }
  return <section aria-label="Coordinator meeting schedule proposals" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
   <h5>Meeting schedule proposals</h5>
-  <button type="button" disabled={busy||disabled||!!decision} onClick={()=>void run(load)}>Load group schedule proposals</button>
+  <button type="button" disabled={busy||disabled||!!decision||!!batch} onClick={()=>void run(load)}>Load group schedule proposals</button>
   {rows?.length===0&&<p>No pending schedule proposals.</p>}
   {rows?.map(row=><article key={row.id}><h6>{row.group}: {row.meeting}</h6><p>{row.cancelReason?'Cancel '+when(row.oldDate,row.oldTime)+' - '+cancellationText[row.cancelReason]:when(row.oldDate,row.oldTime)+' to '+when(row.date,row.time)}</p>
-    <button type="button" disabled={busy||disabled||!!decision} onClick={()=>{setReview(row);setConfirmed(false);setReceipt(null);}}>Review schedule proposal</button>
+    <button type="button" disabled={busy||disabled||!!decision||!!batch} onClick={()=>{setReview(row);setConfirmed(false);setReceipt(null);setBatchRows([]);setBatchConfirmed(false);}}>Review schedule proposal</button>
+    {row.cancelReason&&row.canApprove&&!review&&!decision&&!batch&&<label style={{display:'flex',gap:8,minHeight:44,alignItems:'center'}}><input type="checkbox" checked={batchRows.some(x=>x.id===row.id&&x.version===row.version)} disabled={busy||disabled||batchRows.length>=12&&!batchRows.some(x=>x.id===row.id)} onChange={e=>{setBatchConfirmed(false);setBatchNotice('');setBatchRows(old=>e.target.checked?[...old,row]:old.filter(x=>x.id!==row.id));}}/> Include this exact cancellation in a reviewed group</label>}
+
   </article>)}
+  {!review&&!decision&&!batch&&batchRows.length>0&&<section aria-label="Review several group cancellations">
+   <h6>{batchRows.length} exact future meetings selected</h6><p>Each meeting must still have the same proposal, current independent leader, planned date and no attendance. All selected cancellations are approved together or none are.</p>
+   <ul>{batchRows.map(row=><li key={row.id}>{row.group}: {row.meeting} — {when(row.oldDate,row.oldTime)} — {row.cancelReason?cancellationText[row.cancelReason]:''}</li>)}</ul>
+   <label><input type="checkbox" checked={batchConfirmed} disabled={busy||disabled||batchRows.length<2} onChange={e=>setBatchConfirmed(e.target.checked)}/> I independently reviewed every selected cancellation.</label>
+   <button type="button" style={{minHeight:44}} disabled={busy||disabled||!batchConfirmed||batchRows.length<2} onClick={submitBatch}>Approve {batchRows.length} reviewed cancellations together</button>
+   <button type="button" disabled={busy||disabled} onClick={()=>{setBatchRows([]);setBatchConfirmed(false);}}>Clear review</button>
+  </section>}
+  {batch&&<section aria-label="Original cancellation group"><p>Original request {batch.batchId}. No fresh selection is allowed while the result is unconfirmed.</p><button type="button" disabled={busy||disabled} onClick={()=>void run(tenant=>saveBatch(tenant,batch))}>Check or retry exact original cancellations</button></section>}
+  {batchNotice&&<p role="status">{batchNotice}</p>}
   {review&&<section aria-label="Review meeting schedule decision">
     <p>{review.group}: {review.meeting}. {review.cancelReason?'Cancel '+when(review.oldDate,review.oldTime)+' - '+cancellationText[review.cancelReason]:when(review.oldDate,review.oldTime)+' to '+when(review.date,review.time)}.</p>
     <p>{review.cancelReason?'Approval marks this exact future planned meeting cancelled, retains the historical record, invalidates date-specific member responses, and sends no notice. Existing attendance prevents approval.':'Approval changes only the exact planned meeting, invalidates prior date-specific responses, and sends no notice. Existing attendance prevents approval.'}</p>

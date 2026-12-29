@@ -4,15 +4,17 @@ import type {FoodQuickPickBadge} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import FoodTruckQuickPick,{foodQuickPickIcons,quickPickName} from './FoodTruckQuickPick';
 import {orderedFoodQuickPicks} from './food-quick-pick-order';
-import {badgeKey,quickPickOwner,type LayoutItem} from './food-quick-pick-layout';
+import {badgeKey,quickPickOwner,planFoodQuickPickBatch,type QuickPickBatch,type QuickPickBatchMode,type LayoutItem} from './food-quick-pick-layout';
 const panel={...cardStyle,display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'} satisfies CSSProperties;
 const button={...buttonStyles.secondary,minHeight:44,whiteSpace:'normal'} satisfies CSSProperties;
 const field={display:'block',minHeight:44,width:'100%',boxSizing:'border-box',color:semantic.text,background:semantic.bg} satisfies CSSProperties;
 const options:FoodQuickPickBadge[]=[...Array.from({length:99},(_,i)=>({kind:'number' as const,value:i+1})),
  ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map(value=>({kind:'letter' as const,value})),
  ...Object.keys(foodQuickPickIcons).map(value=>({kind:'icon' as const,value:value as keyof typeof foodQuickPickIcons}))];
-export default function FoodTruckQuickPickLayout({items,apply}:{items:LayoutItem[];apply:(id:string,expected:string,badge:FoodQuickPickBadge|undefined,owner:string|null)=>void}){
+export default function FoodTruckQuickPickLayout({items,apply,applyBatch}:{items:LayoutItem[];applyBatch:(batch:QuickPickBatch)=>void;apply:(id:string,expected:string,badge:FoodQuickPickBadge|undefined,owner:string|null)=>void}){
  const [selected,setSelected]=useState(''),[proposed,setProposed]=useState(''),[notice,setNotice]=useState('');
+ const [batchIds,setBatchIds]=useState<string[]>([]),[batchMode,setBatchMode]=useState<QuickPickBatchMode>('number'),[batchStart,setBatchStart]=useState('1');
+ const batch=planFoodQuickPickBatch(items,batchIds,batchMode,batchStart);
  const item=items.find(x=>x.id===selected),badge=options.find(x=>badgeKey(x)===proposed);
  const owners=quickPickOwner(items,badge,selected),owner=owners.length===1?owners[0]:null;
  const sorted=orderedFoodQuickPicks(items.flatMap(x=>x.badge?[{badge:x.badge,item:x}]:[]));
@@ -38,6 +40,18 @@ export default function FoodTruckQuickPickLayout({items,apply}:{items:LayoutItem
    {owners.length>1&&<p role="alert">Multiple items already use this marker. Clear the duplicates before assigning it.</p>}
    <button type="button" style={{...buttonStyles.primary,minHeight:44}} disabled={owners.length>1||badgeKey(item.badge)===proposed} onClick={commit}>{owner?'Swap draft quick picks':'Apply draft quick pick'}</button>
   </>}
+  <details><summary>Program several quick picks together</summary><section aria-label="Program several quick picks together" style={{display:'grid',gap:8}}>
+   <p>Tap items in the order you ring them. Numbers and letters skip occupied keys on unselected items; a generic icon may be shared. Only the selected draft markers change.</p>
+   <div style={{display:'flex',flexWrap:'wrap',gap:8}}>{items.map(x=><button type="button" key={x.id} style={{...button,minHeight:44}} aria-pressed={batchIds.includes(x.id)} onClick={()=>{setNotice('');setBatchIds(old=>old.includes(x.id)?old.filter(id=>id!==x.id):[...old,x.id]);}}>
+    {batchIds.includes(x.id)?(batchIds.indexOf(x.id)+1)+'. ':''}{x.name||'Unnamed item'}{x.badge?' · '+quickPickName(x.badge):''}</button>)}</div>
+   <label>Marker series<select style={field} value={batchMode} onChange={e=>{const mode=e.target.value as QuickPickBatchMode;setBatchMode(mode);setBatchStart(mode==='number'?'1':mode==='letter'?'A':'meal');setNotice('');}}>
+    <option value="number">Sequential numbers</option><option value="letter">Sequential letters</option><option value="icon">Shared food or drink icon</option></select></label>
+   <label>{batchMode==='icon'?'Shared icon':'First available marker'}<select style={field} value={batchStart} onChange={e=>{setBatchStart(e.target.value);setNotice('');}}>
+    {options.filter(x=>x.kind===batchMode).map(x=><option key={badgeKey(x)} value={String(x.value)}>{quickPickName(x)}</option>)}</select></label>
+   {batch?<div role="group" aria-label="Reviewed batch marker assignments">{batch.map(row=><div key={row.id}><FoodTruckQuickPick badge={row.badge}/>{items.find(x=>x.id===row.id)?.name||'Unnamed item'}</div>)}</div>:
+    <p>{batchIds.length<2?'Select at least two items.':'Not enough available markers from that start. Choose another series or fewer items.'}</p>}
+   <button type="button" style={{...buttonStyles.primary,minHeight:44}} disabled={!batch} onClick={()=>{if(!batch)return;applyBatch(batch);setBatchIds([]);}}>Apply reviewed marker series to draft</button>
+  </section></details>
   {notice&&<p role="status">{notice}</p>}
  </section></details>;
 }

@@ -16,12 +16,14 @@ const keys={groupId:id,meetingId:id,meetingVersion:version,requestId:id};
 const command=z.discriminatedUnion('action',[
   z.object({...keys,action:z.literal('close')}).strict(),
   z.object({...keys,action:z.literal('mark'),memberId:id,state:z.enum(['present','absent'])}).strict(),
+  z.object({...keys,action:z.literal('late-mark'),memberId:id,state:z.enum(['present','absent']),reason:z.enum(['observed-outcome-omitted','subsequently-confirmed-outcome']),confirmed:z.literal(true)}).strict(),
   z.object({...keys,action:z.literal('correct'),memberId:id,state:z.enum(['present','absent']),
     previousId:id,reason:z.string().trim().min(3).max(180)}).strict(),
 ]);
 const rollCall=z.object({...keys,confirmed:z.literal(true),entries:z.array(z.object({memberId:id,previousId:id.nullable(),
   state:z.enum(['present','absent','unmarked'])}).strict()).max(200)}).strict();
 const rollCallKind='church_group_roll_call_close';
+const unmarkedSnapshot=z.array(z.object({memberId:id,memberVersion:version,volunteerId:id,volunteerVersion:version}).strict()).max(200);
 const rollCallDigest=(input:z.infer<typeof rollCall>)=>createHash('sha256').update(JSON.stringify({...input,entries:[...input.entries].sort((a,b)=>a.memberId.localeCompare(b.memberId))})).digest('hex');
 const release=z.object({groupId:id,groupVersion:version,memberId:id,memberVersion:version,approvedRequestId:id,
   approvedRequestVersion:version,requestId:id,reason:z.enum(['member-request','assignment-ended']),confirmed:z.literal(true)}).strict();
@@ -55,15 +57,29 @@ async function assignedGroup(tx:Tx,actor:Actor,groupId:string) {
   return group;
 }
 async function groupRoster(tx:Tx,actor:Actor,groupId:string) {
-  const assigned=await tx.select({id:items.id,data:items.data}).from(items).where(and(...scope(actor.tenantId,'church_small_group_member'),
+  const assigned=await tx.select({id:items.id,version:items.version,data:items.data}).from(items).where(and(...scope(actor.tenantId,'church_small_group_member'),
     eq(items.status,'assigned'),eq(field('groupId'),groupId))).limit(201);
   if(assigned.length>200)throw conflict('This group has too many members for this view.');
   if(!assigned.length)return [];
-  const people=await tx.select({id:items.id,name:items.title}).from(items).where(and(...scope(actor.tenantId,'volunteer'),
+  const people=await tx.select({id:items.id,name:items.title,version:items.version}).from(items).where(and(...scope(actor.tenantId,'volunteer'),
     eq(items.status,'active'),inArray(items.id,assigned.map(row=>String(row.data.volunteerId)))));
   return assigned.flatMap(row=>{const person=people.find(candidate=>candidate.id===row.data.volunteerId);
-    return person?[{id:row.id,name:person.name}]:[];}).sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
+    return person?[{id:row.id,name:person.name,memberVersion:row.version,volunteerId:person.id,volunteerVersion:person.version}]:[];}).sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
 }
+// A late observation is permitted only for an explicitly unmarked adult
+// pinned to the original closed roll-call receipt. Legacy/simple closure
+// cannot establish the original roster and never allows new historical marks.
+async function lateObservationMembers(tx:Tx,actor:Actor,groupId:string,meeting:typeof items.$inferSelect,roster:Awaited<ReturnType<typeof groupRoster>>){
+  if(meeting.status!=='closed')return [];
+  const retained=await tx.select().from(items).where(and(...scope(actor.tenantId,rollCallKind),eq(items.status,'recorded'),
+    eq(field('groupId'),groupId),eq(field('meetingId'),meeting.id),sql`${items.data}->>'resultVersion'=${String(meeting.version)}`)).limit(2);
+  if(retained.length!==1||typeof retained[0].data.unmarkedSnapshot!=='string')return [];
+  let parsed:ReturnType<typeof unmarkedSnapshot.safeParse>;
+  try{parsed=unmarkedSnapshot.safeParse(JSON.parse(retained[0].data.unmarkedSnapshot));}catch{return [];}
+  if(!parsed.success||new Set(parsed.data.map(r=>r.memberId)).size!==parsed.data.length||parsed.data.length!==retained[0].data.unmarked)return [];
+  return roster.filter(row=>parsed.data.some(pin=>pin.memberId===row.id&&pin.memberVersion===row.memberVersion&&pin.volunteerId===row.volunteerId&&pin.volunteerVersion===row.volunteerVersion)).map(row=>row.id);
+}
+const publicRoster=(rows:Awaited<ReturnType<typeof groupRoster>>)=>rows.map(({id,name})=>({id,name}));
 function released(row:typeof items.$inferSelect,leaderProof=false){
   return {id:row.id,memberId:row.data.memberId,formerMembershipVersion:row.data.memberVersion,
     releasedMembershipVersion:row.data.releasedMembershipVersion,releasedAt:row.createdAt,
@@ -241,7 +257,7 @@ export async function registerChurchSmallGroupRoutes(app:FastifyInstance,hasMana
         const rows=await tx.select().from(items).where(and(...scope(actor.tenantId,'church_group_meeting'),
           eq(field('groupId'),groupId))).orderBy(desc(sql`${items.data} ->> 'date'`),desc(sql`${items.data} ->> 'time'`),desc(items.id)).limit(100);
         const meetings=rows.map(row=>({id:row.id,version:row.version,title:row.title,date:row.data.date,time:row.data.time,status:row.status}));
-        return {group:{id:group.id,title:group.title},members,meetings};
+        return {group:{id:group.id,title:group.title},members:publicRoster(members),meetings};
       });
     } catch(e) {return fail(reply,e);}
   });
@@ -258,9 +274,10 @@ export async function registerChurchSmallGroupRoutes(app:FastifyInstance,hasMana
           eq(field('meetingId'),meetingId),inArray(field('memberId'),members.map(row=>row.id)))).orderBy(asc(field('memberId')),asc(sql`(${items.data} ->> 'sequence')::integer`),asc(items.id)).limit(1001):[];
         if(rows.length>1000)throw conflict('This meeting is over the attendance audit view limit.');
         const releasedHistory=meeting.status==='closed'?await retainedReleaseHistory(tx,actor.tenantId,groupId,meetingId):[];
-        return {releasedHistory,meeting:{id:meeting.id,version:meeting.version,title:meeting.title,date:meeting.data.date,time:meeting.data.time,status:meeting.status},
-          members,history:rows.map(row=>({id:row.id,memberId:row.data.memberId,state:row.data.state,previousId:row.data.previousId,
-            reason:row.data.reason,sequence:row.data.sequence,createdAt:row.createdAt}))};
+        const lateObservationEligibleIds=(await lateObservationMembers(tx,actor,groupId,meeting,members)).filter(id=>!rows.some(r=>r.data.memberId===id));
+        return {releasedHistory,lateObservationEligibleIds,meeting:{id:meeting.id,version:meeting.version,title:meeting.title,date:meeting.data.date,time:meeting.data.time,status:meeting.status},
+          members:publicRoster(members),history:rows.map(row=>({id:row.id,memberId:row.data.memberId,state:row.data.state,previousId:row.data.previousId,
+            reason:row.data.reason,sequence:row.data.sequence,createdAt:row.createdAt,...(row.data.lateObservation===true?{lateObservation:true}:{})}))};
       });
     } catch(e) {return fail(reply,e);}
   });
@@ -398,7 +415,7 @@ export async function registerChurchSmallGroupRoutes(app:FastifyInstance,hasMana
         if(!closed)throw conflict('The exact meeting changed before close.');
         const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
           itemType:'industry_v1:'+receiptKind,title:closing?'Small group roll call closure receipt':'Small group observed attendance checkpoint',status:'recorded',
-          data:{groupId:input.groupId,meetingId:meeting.id,meetingVersion:meeting.version,resultVersion:closed.version,requestId:input.requestId,digest,...totals}}).returning();
+          data:{groupId:input.groupId,meetingId:meeting.id,meetingVersion:meeting.version,resultVersion:closed.version,requestId:input.requestId,digest,...totals,...(closing?{unmarkedSnapshot:JSON.stringify(roster.filter(row=>selected.get(row.id)?.state==='unmarked').map(({id,memberVersion,volunteerId,volunteerVersion})=>({memberId:id,memberVersion,volunteerId,volunteerVersion})))}:{})}}).returning();
         await tx.insert(activityFeed).values({tenantId:actor.tenantId,userId:actor.userId,action:closing?'church_small_group_close':'church_small_group_attendance_checkpoint',
           entityType:meeting.itemType,entityId:meeting.id,metadata:{moduleSlug:slug}});
         return receipt(saved);
@@ -412,9 +429,10 @@ export async function registerChurchSmallGroupRoutes(app:FastifyInstance,hasMana
         await lock(tx,actor.tenantId);await member(tx,actor);await assignedGroup(tx,actor,input.groupId);
         const [prior]=await tx.select().from(items).where(and(...scope(actor.tenantId,'church_group_action_receipt'),
           eq(items.createdByUserId,actor.userId),eq(field('requestId'),input.requestId))).limit(1);
+        const result=(receiptId:string)=>({receiptId,action:input.action,...(input.action==='late-mark'?{groupId:input.groupId,meetingId:input.meetingId,meetingVersion:input.meetingVersion,requestId:input.requestId,memberId:input.memberId,state:input.state,reason:input.reason}:{})});
         if(prior) {
           if(Object.entries(input).some(([key,value])=>prior.data[key]!==value))throw conflict('This request reference was already used.');
-          return {receiptId:prior.id,action:input.action};
+          return result(prior.id);
         }
         const [meeting]=await tx.select().from(items).where(and(...scope(actor.tenantId,'church_group_meeting'),
           eq(items.id,input.meetingId),eq(field('groupId'),input.groupId))).limit(1);
@@ -428,23 +446,24 @@ export async function registerChurchSmallGroupRoutes(app:FastifyInstance,hasMana
           const roster=await groupRoster(tx,actor,input.groupId);
           if(!roster.some(row=>row.id===input.memberId))throw missing();
           if(input.action==='mark'&&meeting.status!=='planned')throw conflict('This meeting is closed. Use a reasoned correction for an existing entry.');
+          if(input.action==='late-mark'&&!(await lateObservationMembers(tx,actor,input.groupId,meeting,roster)).includes(input.memberId))throw conflict('This adult was not explicitly unmarked on the exact retained roll call or the roster changed.');
           const where=[...scope(actor.tenantId,'church_group_attendance'),eq(field('meetingId'),meeting.id)];
           const [latest]=await tx.select().from(items).where(and(...where,eq(field('memberId'),input.memberId)))
             .orderBy(desc(sql`(${items.data} ->> 'sequence')::integer`),desc(items.id)).limit(1);
-          if(input.action==='mark'?!!latest:!latest||latest.id!==input.previousId||latest.data.state===input.state)
+          if(input.action==='mark'||input.action==='late-mark'?!!latest:!latest||latest.id!==input.previousId||latest.data.state===input.state)
             throw conflict('Review the latest entry before marking or correcting attendance.');
           const [count]=await tx.select({total:sql<number>`count(*)::int`}).from(items).where(and(...where));
           if((count?.total??0)>=1000)throw conflict('This meeting is at its attendance audit limit.');
           await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
             itemType:'industry_v1:church_group_attendance',title:'Small group attendance evidence',status:'recorded',
             data:{groupId:input.groupId,meetingId:meeting.id,memberId:input.memberId,state:input.state,sequence:Number(latest?.data.sequence??0)+1,
-              previousId:input.action==='correct'?input.previousId:null,reason:input.action==='correct'?input.reason:''}});
+              previousId:input.action==='correct'?input.previousId:null,reason:input.action==='correct'||input.action==='late-mark'?input.reason:'',...(input.action==='late-mark'?{lateObservation:true}:{})}});
         }
         const [receipt]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
           itemType:'industry_v1:church_group_action_receipt',title:'Small group action receipt',status:'recorded',data:input}).returning();
         await tx.insert(activityFeed).values({tenantId:actor.tenantId,userId:actor.userId,action:'church_small_group_'+input.action,
           entityType:meeting.itemType,entityId:meeting.id,metadata:{moduleSlug:slug}});
-        return {receiptId:receipt.id,action:input.action};
+        return result(receipt.id);
       });
     } catch(e) {return fail(reply,e);}
   });

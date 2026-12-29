@@ -1,14 +1,19 @@
 'use client';
+import {ConstructionTriageDispatch} from './ConstructionTriageDispatch';
+import {ConstructionWarrantyParts} from './ConstructionWarrantyParts';
+import {ConstructionWarrantyProofReturn} from './ConstructionWarrantyProofReturn';
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {reviewWarrantyServiceWindow} from './construction-warranty-service-window';
+import {ConstructionWarrantyAcceptClose} from './ConstructionWarrantyAcceptClose';
+import {ConstructionWarrantyServiceHistory} from './ConstructionWarrantyServiceHistory';
 import {confirmsWarrantyAcceptance,confirmsWarrantyDecline} from './permit-warranty-acceptance-receipt';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Fields=Record<string,string|number|boolean|null>;
 type Hold={id:string;createdAt:string;action:'hold'|'release';reviewOn:string|null;reason:string};
-type Visit={id:string;status:string;version:number;data:Fields;reviewActorId?:string|null;canAcknowledgeDispatch?:boolean;canArrive:boolean;canHandBack?:boolean;canReportMissedWindow?:boolean;canSubmit:boolean;canAccept:boolean;canDecline?:boolean;canResolve?:boolean;canReviewHold?:boolean;canAmendHold?:boolean;canReleaseHold?:boolean;holdReview?:Hold|null;holdHistory?:Hold[];canReopen:boolean;canReplaceUnstarted?:boolean};
+type Visit={partsPending?:boolean;proofReturns?:{id:string;proofReference:string;repairSummary:string;proofSubmittedAt:string;reason:string;recordedAt:string;returnedVersion:number}[];id:string;status:string;version:number;data:Fields;reviewActorId?:string|null;canAcknowledgeDispatch?:boolean;canArrive:boolean;canHandBack?:boolean;canReportMissedWindow?:boolean;canSubmit:boolean;canAccept:boolean;canDecline?:boolean;canResolve?:boolean;canReviewHold?:boolean;canAmendHold?:boolean;canReleaseHold?:boolean;holdReview?:Hold|null;holdHistory?:Hold[];canReopen:boolean;canReplaceUnstarted?:boolean};
 type Team={id:string;name:string};
 type ServiceUpdate=Record<string,string|number|null>;
 class ServiceRejected extends Error {
@@ -69,18 +74,28 @@ const stamp=(v:unknown)=>new Date(String(v)).toLocaleString(undefined,{year:'num
 const reasons={access_unavailable:'Access unavailable',parts_required:'Parts needed',unsafe_to_continue:'Unsafe to continue',
   outside_assigned_scope:'Outside assigned scope',scheduled_window_missed:'Scheduled visit window missed'};
 const statuses:Record<string,string>={assigned:'Assigned',arrived:'Arrival recorded',proof_submitted:'Repair proof submitted',accepted:'Service acceptance recorded',declined:'Homeowner declined repair — internal record',handed_back:'Handed back for manager review',reopened:'Reopened for follow-up'};
-function WarrantyRepairProofForm({busy,submit}:{busy:boolean;submit:(e:FormEvent<HTMLFormElement>)=>void}){
- const [guided,setGuided]=useState(false),[observed,setObserved]=useState(''),[action,setAction]=useState(''),[verified,setVerified]=useState(''),[remaining,setRemaining]=useState(''),[summary,setSummary]=useState('');
+type ReturnedProof=NonNullable<Visit['proofReturns']>[number];
+function WarrantyRepairProofForm({busy,submit,returned,priorReferences=[]}:{busy:boolean;submit:(e:FormEvent<HTMLFormElement>)=>void;returned?:ReturnedProof;priorReferences?:string[]}){
+ const [guided,setGuided]=useState(false),[observed,setObserved]=useState(''),[action,setAction]=useState(''),[verified,setVerified]=useState(''),[remaining,setRemaining]=useState(''),[summary,setSummary]=useState(''),[reference,setReference]=useState(''),[correctionOpen,setCorrectionOpen]=useState(false),[priorWork,setPriorWork]=useState(''),[correction,setCorrection]=useState(''),[correctionRetest,setCorrectionRetest]=useState(''),[builtCorrection,setBuiltCorrection]=useState(false),[verifiedCorrection,setVerifiedCorrection]=useState(false);
  const draft=[['Observed defect',observed],['Work performed',action],['Retest / observed result',verified],['Remaining limitation',remaining]].filter(([,v])=>v.trim()).map(([label,v])=>label+': '+v.trim()).join('\n');
  const complete=!!observed.trim()&&!!action.trim()&&!!verified.trim()&&draft.length<=750;
- return <form style={formStyle} onSubmit={submit}>
+ const correctionDraft=[['Prior actual work (retained record)',priorWork],['Actual correction / additional evidence',correction],['Actual recheck or remaining limitation',correctionRetest]].filter(([,v])=>v.trim()).map(([k,v])=>k+': '+v.trim()).join('\n');
+ const correctionReady=!!returned&&!!priorWork.trim()&&correction.trim().length>=3&&correctionRetest.trim().length>=3&&correctionDraft.length<=750;
+ const normalized=(v:string)=>v.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
+ const repeatedReference=!!returned&&!!reference.trim()&&priorReferences.some(x=>normalized(x)===normalized(reference));
+ function submitActual(e:FormEvent<HTMLFormElement>){if(builtCorrection&&(!verifiedCorrection||repeatedReference)){e.preventDefault();return;}submit(e);}
+
+ return <form style={formStyle} onSubmit={submitActual}>
+  {returned&&<section aria-label="Correct actual returned warranty proof" style={{...formStyle,border:'1px solid currentColor',borderRadius:8,padding:10}}><strong>Correct the exact returned repair documentation</strong><p>Manager return: {returned.reason}</p><p>Original reference: {returned.proofReference}</p><details><summary>Original actual repair report</summary><p>{returned.repairSummary}</p></details><button type="button" style={buttonStyles.secondary} disabled={busy||!!summary.trim()||correctionOpen} onClick={()=>{setPriorWork(returned.repairSummary);setCorrectionOpen(true);setGuided(false);}}>Use prior actual work as a correction draft</button>
+  {correctionOpen&&<><label>Retained actual work context (editable)<textarea value={priorWork} maxLength={750} disabled={busy||builtCorrection} onChange={e=>setPriorWork(e.target.value)}/></label><label>Actual correction or additional evidence<textarea value={correction} maxLength={350} disabled={busy||builtCorrection} onChange={e=>setCorrection(e.target.value)}/></label><label>Actual recheck or remaining limitation<textarea value={correctionRetest} maxLength={300} disabled={busy||builtCorrection} onChange={e=>setCorrectionRetest(e.target.value)}/></label><small>{correctionDraft.length}/750 characters. Shorten retained context if needed; original full report remains in native history.</small><button type="button" style={buttonStyles.secondary} disabled={busy||builtCorrection||!!summary.trim()||!correctionReady} onClick={()=>{setSummary(correctionDraft);setBuiltCorrection(true);setVerifiedCorrection(false);}}>Build editable corrected repair report</button><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>{setCorrectionOpen(false);setBuiltCorrection(false);setVerifiedCorrection(false);setPriorWork('');setCorrection('');setCorrectionRetest('');setSummary('');}}>Discard correction draft</button></>}
+ </section>}
   <section aria-label="Guided actual warranty repair" style={{...formStyle,border:'1px solid currentColor',borderRadius:8,padding:10}}><strong>Actual repair and retest</strong><p>Record observed condition, actual work, and actual check or why a retest was unavailable. No customer acceptance is inferred.</p>
-   <button type="button" style={buttonStyles.secondary} aria-expanded={guided} disabled={busy} onClick={()=>setGuided(old=>!old)}>{guided?'Hide repair guide':'Use guided repair report'}</button>
+   <button type="button" style={buttonStyles.secondary} aria-expanded={guided} disabled={busy||correctionOpen} onClick={()=>setGuided(old=>!old)}>{guided?'Hide repair guide':'Use guided repair report'}</button>
    {guided&&<><label>Observed defect<textarea value={observed} maxLength={180} disabled={busy} onChange={e=>setObserved(e.target.value)}/></label><label>Work actually performed<textarea value={action} maxLength={220} disabled={busy} onChange={e=>setAction(e.target.value)}/></label><label>Actual retest or reason unavailable<textarea value={verified} maxLength={180} disabled={busy} onChange={e=>setVerified(e.target.value)}/></label><label>Remaining limitation (optional)<textarea value={remaining} maxLength={100} disabled={busy} onChange={e=>setRemaining(e.target.value)}/></label><button type="button" style={buttonStyles.secondary} disabled={!complete||!!summary.trim()||busy} onClick={()=>{setSummary(draft);setGuided(false);}}>Build editable repair summary</button>{summary.trim()&&<small>Clear the existing editable summary before rebuilding it.</small>}</>}
   </section>
-  <label>Repair work completed <textarea name="repair" maxLength={750} required disabled={busy} value={summary} onChange={e=>setSummary(e.target.value)}/></label>
-  <label>Repair proof reference <input name="reference" minLength={2} maxLength={240} required disabled={busy}/></label>
-  <button type="submit" style={buttonStyles.secondary} disabled={busy||!summary.trim()}>Submit repair proof</button>
+  <label>Repair work completed <textarea name="repair" maxLength={750} required disabled={busy} value={summary} onChange={e=>{setSummary(e.target.value);setVerifiedCorrection(false);}}/></label>
+  <label>Repair proof reference <input name="reference" minLength={2} maxLength={240} required disabled={busy} value={reference} onChange={e=>{setReference(e.target.value);setVerifiedCorrection(false);}}/></label>{repeatedReference&&<p role="note">This reference was previously returned. Use a distinct actual corrected proof reference; the original remains in history.</p>}{builtCorrection&&<label><input type="checkbox" checked={verifiedCorrection} disabled={busy} onChange={e=>setVerifiedCorrection(e.target.checked)}/> I verified the actual corrected work, recheck or limitation and distinct new evidence reference.</label>}
+  <button type="submit" style={buttonStyles.secondary} disabled={busy||!summary.trim()||builtCorrection&&(!verifiedCorrection||repeatedReference)}>Submit repair proof</button>
  </form>;
 }
 export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,canManage,canWrite,claimVersion,claimStatus,onResolved,focusVisitId,onWorkPending}:{
@@ -90,7 +105,8 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
   const [team,setTeam]=useState<Team[]>([]);
   const [error,setError]=useState('');
   const [message,setMessage]=useState('');
-  const [working,setWorking]=useState(false);
+  const [nativeWorking,setWorking]=useState(false),[compoundPending,setCompoundPending]=useState(false),[proofReturnPending,setProofReturnPending]=useState(false),[triagePending,setTriagePending]=useState(false);
+  const working=nativeWorking||compoundPending||proofReturnPending||triagePending;
   const [unverifiedArrival,setUnverifiedArrival]=useState<Visit>();
   const [unverifiedProof,setUnverifiedProof]=useState<{visit:Visit;attempt:ServiceUpdate}>();
   const [unverifiedAcceptance,setUnverifiedAcceptance]=useState<{visit:Visit;attempt:ServiceUpdate}>();
@@ -178,7 +194,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
   }
   async function save(path:string,method:'POST'|'PATCH',body:()=>ServiceUpdate,success:string,
     target?:HTMLFormElement,onSaved?:()=>void,recoverableVisit?:Visit){
-    if(saving.current||!ctrl.current)return;
+    if(saving.current||compoundPending||proofReturnPending||!ctrl.current)return;
     const {signal}=ctrl.current;saving.current=true;setWorking(true);setError('');setMessage('');
     const refresh=async()=>{
       const data=await api<{visits:Visit[]}>(base,{signal});
@@ -355,7 +371,9 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     {unverifiedProof&&<section aria-label="Original repair proof awaiting confirmation" style={{...card,border:'1px solid currentColor'}}><strong>Original repair proof awaiting confirmation</strong><p>The submitted repair reference and summary are retained while the native receipt is checked. Do not submit a second repair report.</p><p>{String(unverifiedProof.attempt.proofReference)}: {String(unverifiedProof.attempt.repairSummary)}</p><button type="button" style={buttonStyles.secondary} disabled={working} onClick={()=>void recheckProof()}>Check original repair proof</button></section>}
     {unverifiedAcceptance&&<button type="button" style={buttonStyles.secondary} disabled={working}
       onClick={()=>void recheckAcceptance()} >{unverifiedAcceptance.attempt.action==='decline'?'Check original declined response':'Check original acceptance'}</button>}
+    {canManage&&claimVersion!==undefined&&<ConstructionWarrantyServiceHistory key={tenantId+':'+projectId+':'+claimId+':'+claimVersion} tenantId={tenantId} projectId={projectId} claimId={claimId} claimVersion={claimVersion} disabled={working||!!unverifiedArrival||!!unverifiedProof||!!unverifiedAcceptance}/> }
     {visits?.length===0&&<p>{canManage?'No assigned service visits for this claim yet.':'No service visits assigned to you on this claim.'}</p>}
+    {canWrite&&canManage&&team.length>0&&visits?.length===0&&claimStatus==='reported'&&claimVersion!==undefined&&<ConstructionTriageDispatch tenantId={tenantId} projectId={projectId} claimId={claimId} claimVersion={claimVersion} team={team} disabled={nativeWorking||compoundPending||proofReturnPending} onPending={setTriagePending} onSaved={id=>{setMessage('Confirmed native technician visit '+id+' and scheduled callback from exact triage. No message sent or coverage decision.');const c=ctrl.current;if(c)void api<{visits:Visit[]}>(base,{signal:c.signal}).then(result=>{if(ctrl.current===c&&!c.signal.aborted)setVisits(result.visits);}).catch(()=>{if(ctrl.current===c&&!c.signal.aborted){setVisits(undefined);setError('Linked dispatch confirmed. Reopen this claim to see the actual visit before another action.');}});onResolved?.();}}/>}
     {canWrite&&canManage&&team.length>0&&visits?.length===0&&<details><summary>Dispatch a service visit</summary>{dispatch()}</details>}
     {canManage&&visits?.[0]?.status==='handed_back'&&<p><strong>Manager review needed:</strong> The most recent visit was handed back. Review the reason before assigning a follow-up.</p>}
     {focusVisitId&&visits&&!visits.some(v=>v.id===focusVisitId)&&<p>Exact assigned visit is no longer visible. Refresh your assigned work before another action.</p>}
@@ -369,9 +387,13 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
         <h5>{replaced?'Replaced before arrival':statuses[visit.status]??visit.status}</h5>
         <p>{stamp(visit.data.startsAt)} to {stamp(visit.data.endsAt)}{assignee?' · '+assignee.name:''}</p>
         {visit.data.workNote&&<p>{String(visit.data.workNote)}</p>}
+        {visit.data.triageCompletionId&&<p><strong>Native first visit assigned from completed internal callback triage.</strong> Coverage remains separate.</p>}
+        {visit.data.preparedPartsReviewId&&<p><strong>Independently reviewed internal parts preparation:</strong> {String(visit.data.preparedPartsSummary||'No additional parts listed after documented count correction.')}</p>}
         {visit.data.dispatchAcknowledgedAt&&<p><strong>Technician acknowledged dispatch</strong> {stamp(visit.data.dispatchAcknowledgedAt)}. Arrival is separate.</p>}
         {canWrite&&visit.canAcknowledgeDispatch&&<button type="button" style={buttonStyles.primary} disabled={working} onClick={()=>void save('/'+visit.id,'PATCH',()=>({action:'acknowledge_dispatch',expectedVersion:visit.version}),'Acknowledged current dispatch instructions. No arrival recorded.',undefined,undefined,visit)}>Acknowledge my dispatch instructions</button>}
         {visit.data.arrivedAt&&<small>Arrival: {stamp(visit.data.arrivedAt)}</small>}
+        {visit.data.proofReturnId&&visit.status==='arrived'&&<p><strong>Manager requested corrected repair documentation:</strong> {String(visit.data.proofReturnReason)}. Your original arrival stays recorded; submit a distinct actual corrected reference.</p>}
+        {!!visit.proofReturns?.length&&<details><summary>Earlier repair documentation returned ({visit.proofReturns.length})</summary>{visit.proofReturns.map(h=><article key={h.id}><p>{h.proofReference} · {h.repairSummary}</p><p>Internal return: {h.reason} ({stamp(h.recordedAt)}). No homeowner decline.</p></article>)}</details>}
         {visit.data.repairSummary&&<p>{String(visit.data.repairSummary)} · Repair reference: {String(visit.data.proofReference)}</p>}
         {visit.data.ackReference&&<p>Recorded acknowledgment: {String(visit.data.ackReference)} · {String(visit.data.ackDate)}</p>}
         {visit.data.declinedAt&&<p><strong>Recorded homeowner-declined response:</strong> {String(visit.data.declineReference)} · {String(visit.data.declineDate)} · {String(visit.data.declineReason)}. No service acceptance or coverage decision.</p>}
@@ -387,7 +409,9 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
             <label>Internal detail <textarea name="detail" minLength={6} maxLength={300} required/></label>
             <button type="submit" style={buttonStyles.secondary} disabled={working}>Send to internal review</button>
           </form></details>}
-        {canWrite&&visit.canSubmit&&<WarrantyRepairProofForm key={visit.id+':'+visit.version} busy={working} submit={e=>proof(e,visit)}/>}
+        {canWrite&&visit.canSubmit&&<WarrantyRepairProofForm key={visit.id+':'+visit.version} busy={working} submit={e=>proof(e,visit)} returned={visit.proofReturns?.find(h=>h.id===visit.data.proofReturnId&&h.returnedVersion===visit.version)} priorReferences={visit.proofReturns?.map(h=>h.proofReference)??[]}/>}
+        {canWrite&&canManage&&visit.id===visits[0]?.id&&visit.canAccept&&claimVersion!==undefined&&['reported','scheduled'].includes(claimStatus??'')&&<ConstructionWarrantyProofReturn tenantId={tenantId} projectId={projectId} claimId={claimId} claimVersion={claimVersion} visit={visit} disabled={nativeWorking||compoundPending||!!unverifiedArrival||!!unverifiedProof||!!unverifiedAcceptance} onPending={setProofReturnPending} onSaved={async()=>{if(!ctrl.current)return;const signal=ctrl.current.signal;setMessage('Exact repair documentation returned internally to technician. No homeowner response or new visit recorded.');try{const result=await api<{visits:Visit[]}>(base,{signal});if(!signal.aborted)setVisits(result.visits);}catch{if(!signal.aborted){setVisits(undefined);setError('Return confirmed. Reopen this warranty claim to see its current visit before recording another action.');}}}}/>}
+        {canWrite&&canManage&&visit.id===visits[0]?.id&&visit.canAccept&&claimVersion!==undefined&&['reported','scheduled'].includes(claimStatus??'')&&<ConstructionWarrantyAcceptClose key={'accept-close:'+visit.id+':'+visit.version+':'+claimVersion} tenantId={tenantId} projectId={projectId} claimId={claimId} claimVersion={claimVersion} visit={visit} disabled={nativeWorking||proofReturnPending||!!unverifiedArrival||!!unverifiedProof||!!unverifiedAcceptance} onPending={setCompoundPending} onRecorded={id=>{setMessage('Confirmed independent repair acceptance and internal callback closure. Receipt '+id+'. Coverage did not change.');setVisits(undefined);onResolved?.();}}/>}
         {canWrite&&canManage&&visit.canAccept&&<details><summary>Record service acceptance</summary>
           <form style={formStyle} onSubmit={e=>accept(e,visit)}>
             <label>External acknowledgment reference <input name="ack" minLength={2} maxLength={240} required/></label>
@@ -415,6 +439,8 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
             <label><input type="checkbox" required/> I reviewed this repair and want to close the internal callback.</label>
             <button type="submit" style={buttonStyles.secondary} disabled={working}>Resolve from accepted repair</button>
           </form></details>}
+        {visit.partsPending&&<p><strong>Actual parts preparation pending.</strong> Follow-up dispatch is blocked until the exact plan is independently reviewed.</p>}
+        {canManage&&visit.data.handbackReasonCode==='parts_required'&&['handed_back','reopened'].includes(visit.status)&&<ConstructionWarrantyParts key={'parts:'+tenantId+':'+visit.id} tenantId={tenantId} projectId={projectId} claimId={claimId} visitId={visit.id} canWrite={canWrite} disabled={working} onChanged={()=>{const c=ctrl.current;if(c)void api<{visits:Visit[]}>(base,{signal:c.signal}).then(result=>{if(ctrl.current===c&&!c.signal.aborted)setVisits(result.visits);}).catch(()=>{if(ctrl.current===c&&!c.signal.aborted){setVisits(undefined);setError('Parts action confirmed. Reopen this claim to see current dispatch availability.');}});}}/>}
         {visit.holdReview&&<p><strong>{visit.holdReview.action==='hold'?'Manager hold · review on '+visit.holdReview.reviewOn:'Manager hold released'}</strong>
           {' · '}{visit.holdReview.reason}</p>}
         {!!visit.holdHistory?.length&&<details><summary>Manager hold history</summary><ol>{visit.holdHistory.map(h=><li key={h.id}>

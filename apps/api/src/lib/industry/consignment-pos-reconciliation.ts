@@ -45,6 +45,8 @@ export async function recordPosRefundAssociation(tx:Tx,{tenantId,actorId}:{tenan
  const [receipt]=await tx.select().from(items).where(and(...scope,eq(items.itemType,checkoutType),eq(items.id,ret.data.checkoutId),eq(items.status,'recorded'))).limit(1);
  const [item]=await tx.select().from(items).where(and(...scope,eq(items.itemType,stockType),eq(items.id,ret.data.stockId),eq(items.status,'sale_returned'))).limit(1);
  if(!receipt||!item||ret.version!==data.expectedReturnVersion||!nativeRefundMatches(ret.data,receipt.data,item.data,data,basis))throw conflict('Native return, exact original checkout, stock reversal, dates, references or cents did not match. No import association was recorded.');
+ const exactTags=await tx.select({id:items.id}).from(items).where(and(...scope,inArray(items.itemType,[stockType,'industry_v1:owned_stock_item']),sql`upper(btrim(${items.data}->>'sku'))=upper(btrim(${String(item.data.sku)}))`)).limit(2);
+ if(exactTags.length!==1||exactTags[0].id!==item.id)throw conflict('The original returned physical tag is ambiguous. No import association was recorded.');
  const [record]=await tx.insert(items).values({tenantId,createdByUserId:actorId,moduleSlug:slug,itemType:negativeLink,status:'recorded',title:'Manager-attested POS native refund association',data:{...data,stockId:item.id,checkoutId:receipt.id,basisCents:basis,managerId:actorId}}).returning();
  await tx.insert(activityFeed).values({tenantId,userId:actorId,action:'consignment_pos_refund_associated',entityType:negativeLink,entityId:record.id,metadata:{moduleSlug:slug,sourceId:source.id,rowNumber:data.rowNumber,returnId:ret.id,stockId:item.id,basisCents:basis}});return {record,replay:false};
 }

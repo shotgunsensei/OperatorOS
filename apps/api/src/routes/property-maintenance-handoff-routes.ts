@@ -25,7 +25,7 @@ const evidence=z.object({reference:z.string().trim().min(4).max(100).regex(/^[A-
   note:z.string().trim().min(8).max(600)}).strict();
 const finish=z.object({snapshotDigest:digest,outcome:z.enum(['accepted','superseded']),
   reason:z.string().trim().min(8).max(600),internalOnlyConfirmed:z.literal(true)}).strict();
-const correction=z.object({snapshotDigest:digest,scope:z.string().trim().min(8).max(600),dueOn:dateOnly(),
+const correction=z.object({snapshotDigest:digest,scope:z.string().trim().min(8).max(600),dueOn:dateOnly(),assigneeId:uuid.optional(),
   reason:z.string().trim().min(8).max(600),returnConfirmed:z.literal(true)}).strict();
 const publication=z.object({sourceVersion:z.number().int().min(1).max(2147483646),snapshotDigest:digest,reviewDigest:digest,
   residentVisibleConfirmed:z.literal(true)}).strict();

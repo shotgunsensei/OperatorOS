@@ -1,6 +1,7 @@
 import type {FastifyInstance} from 'fastify';
 import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
+import {matchesOriginalIntakeSnapshot} from './consignment-intake-condition.js';
 import {ownedIntakeBasisMatches,type OwnedIntakeLine} from './consignment-owned-intake.js';
 import {moduleWorkflowItems as items} from '../../schema.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../tenant-auth.js';
@@ -113,6 +114,71 @@ export function registerConsignmentTagReprint(app:FastifyInstance,hasManagerAcce
       const tag=validateStockTagSnapshot(c.input,rows);if(!tag||rows[0].itemType!==stockType||rows[0].status!=='on_floor'||tag.askingCents!==c.askingCents)return null;
       result.push({...tag,ownership:'consigned',checkoutAllowed:true});}return result;},{isolationLevel:'repeatable read',accessMode:'read only'});
     return lines?{lines}:reply.code(409).send({error:'At least one original floor tag, price or owned custody basis changed or is ambiguous. Nothing was prepared for printing.'});
+  });
+  // Receiving staff need attachable labels before the original physical handoff.
+  // This is a custody-only document, never a floor release or checkout tag.
+  app.post('/v1/modules/consignment/industry-operations/intake-custody-labels',{
+    preHandler:[requireTenantMember,requireTenantModuleAccess(moduleSlug),requireTenantModuleWriteAccess],bodyLimit:4096,
+  },async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    if(!hasManagerAccess(request))return reply.code(403).send({error:'Receiving custody labels require manager access.'});
+    const body=request.body as Record<string,unknown>|null;
+    if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==5||
+      typeof body.batchId!=='string'||!idPattern.test(body.batchId)||!versionValid(body.batchVersion)||
+      body.reviewed!==true||!['standard','thermal','letter','wide128'].includes(String(body.format))||
+      !Array.isArray(body.selection)||body.selection.length<1||body.selection.length>8)
+      return reply.code(400).send({error:'Review one to eight exact original received tags.'});
+    const selection=body.selection.map(parseStockTagSnapshot),format=String(body.format);
+    if(selection.some(r=>!r||r.markdownApplicationId||(format==='wide128'?(!/^[\x20-\x7e]{1,48}$/.test(r.sku)||r.sku.trim()!==r.sku):!(format==='standard'?/^[A-Z0-9. $/+%\-]{1,32}$/:/^[A-Z0-9. $/+%\-]{1,20}$/).test(r.sku)))||
+      new Set(selection.map(r=>r?.id)).size!==selection.length||new Set(selection.map(r=>r?.sku.trim().toUpperCase())).size!==selection.length)
+      return reply.code(400).send({error:'Use distinct exact tags that fit the selected label format.'});
+    const {tenantId}=(request as unknown as {tenantContext:{tenantId:string}}).tenantContext;
+    const lines=await db.transaction(async tx=>{
+      const lane=[eq(items.tenantId,tenantId),eq(items.moduleSlug,moduleSlug),isNull(items.deletedAt)];
+      const [batch]=await tx.select().from(items).where(and(...lane,eq(items.itemType,'industry_v1:batch_intake'),eq(items.id,String(body.batchId)),eq(items.status,'recorded'))).limit(1);
+      if(!batch||batch.version!==body.batchVersion||batch.version!==1)return null;
+      const result=[];
+      for(const input of selection){
+        if(!input)return null;
+        const rows=await tx.select().from(items).where(and(...lane,inArray(items.itemType,[stockType,ownedType]),
+          sql`upper(regexp_replace(${items.data}->>'sku','^[[:space:]]+|[[:space:]]+$','','g')) = ${input.sku.trim().toUpperCase()}`)).limit(2);
+        const item=rows[0];
+        if(rows.length!==1||!item||item.itemType!==stockType||item.status!=='received'||item.id!==input.id||item.version!==input.version||
+          item.data.sku!==input.sku||!matchesOriginalIntakeSnapshot(batch,{batchId:batch.id,batchVersion:batch.version},item))return null;
+        const originals=JSON.parse(String(batch.data.receiptRows)) as Array<Record<string,unknown>>,original=originals.find(line=>line.id===item.id);
+        if(!original||original.title!==item.title||typeof item.title!=='string'||!item.title.trim()||/[\x00-\x1f\x7f]/.test(item.title))return null;
+        result.push({id:item.id,version:item.version,sku:input.sku,title:item.title,condition:item.data.batchCondition,checkoutAllowed:false});
+      }
+      return result;
+    },{isolationLevel:'repeatable read',accessMode:'read only'});
+    return lines?{batchId:body.batchId,batchVersion:body.batchVersion,...(format==='wide128'?{format}:{}),lines}:reply.code(409).send({error:'At least one original receiving tag or custody basis changed or is ambiguous. Nothing was prepared for printing.'});
+  });
+  // Manual single-item intake has no batch receipt. Select actual current
+  // receiving tags together before physical placement; never print a sale price.
+  app.post('/v1/modules/consignment/industry-operations/manual-receiving-labels',{
+    preHandler:[requireTenantMember,requireTenantModuleAccess(moduleSlug),requireTenantModuleWriteAccess],bodyLimit:4096,
+  },async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    if(!hasManagerAccess(request))return reply.code(403).send({error:'Receiving custody labels require manager access.'});
+    const body=request.body as Record<string,unknown>|null;
+    if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==3||body.reviewed!==true||!['thermal','standard','letter','wide128'].includes(String(body.format))||!Array.isArray(body.selection)||body.selection.length<1||body.selection.length>8)return reply.code(400).send({error:'Review one to eight exact manual receiving tags.'});
+    const format=String(body.format),selection=body.selection.map(parseStockTagSnapshot);
+    if(selection.some(r=>!r||r.markdownApplicationId||(format==='wide128'?(!/^[\x20-\x7e]{1,48}$/.test(r.sku)||r.sku.trim()!==r.sku):!(format==='standard'?/^[A-Z0-9. $/+%\-]{1,32}$/:/^[A-Z0-9. $/+%\-]{1,20}$/).test(r.sku.trim().toUpperCase())))||new Set(selection.map(r=>r?.id)).size!==selection.length||new Set(selection.map(r=>r?.sku.trim().toUpperCase())).size!==selection.length)return reply.code(400).send({error:'Select distinct original tags that fit the chosen format.'});
+    const {tenantId}=(request as unknown as {tenantContext:{tenantId:string}}).tenantContext;
+    const lines=await db.transaction(async tx=>{
+      const lane=[eq(items.tenantId,tenantId),eq(items.moduleSlug,moduleSlug),isNull(items.deletedAt)],result=[];
+      for(const input of selection){
+        if(!input)return null;
+        const rows=await tx.select().from(items).where(and(...lane,inArray(items.itemType,[stockType,ownedType]),sql`upper(regexp_replace(${items.data}->>'sku','^[[:space:]]+|[[:space:]]+$','','g'))=${input.sku.trim().toUpperCase()}`)).limit(2);
+        const row=rows[0],tag=validateStockTagSnapshot(input,rows);
+        if(!tag||!row||row.itemType!==stockType||row.status!=='received'||row.data.batchIntakeId||row.data.intakeSplitExceptionId||row.data.binCode!=null||row.data.binTransferId!=null||row.data.saleCents!==null||typeof row.data.consignorId!=='string'||!idPattern.test(row.data.consignorId)||!row.title.trim()||/[\x00-\x1f\x7f]/.test(row.title))return null;
+        const [party]=await tx.select({id:items.id}).from(items).where(and(...lane,eq(items.itemType,'industry_v1:consignor'),eq(items.id,row.data.consignorId))).limit(1);
+        if(!party)return null;
+        result.push({id:tag.id,version:tag.version,sku:tag.sku,title:tag.title,checkoutAllowed:false});
+      }
+      return result;
+    },{isolationLevel:'repeatable read',accessMode:'read only'});
+    return lines?{format,lines}:reply.code(409).send({error:'At least one current original manual receiving tag changed, was placed or is ambiguous. Nothing was prepared for printing.'});
   });
   // Original acquisition cohort, all current custody tags proven together in one read snapshot.
   app.post('/v1/modules/consignment/industry-operations/owned-tag-print-batch',{

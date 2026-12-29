@@ -106,6 +106,15 @@ test('HOA private policy index supersedes versions and distinct people control r
     assert.deepEqual((await call('GET','',manager)).json().preparationQueue,[]);
     assert.deepEqual((await call('GET','',outsider,undefined,outsider.currentTenantId)).json().preparationQueue,[]);
     const state=(id:string,key:string,actor:FixtureUser,detail:Record<string,unknown>)=>call('PUT',req(id)+'/events/'+key,actor,detail);
+    const targetPath=req(firstRequest)+'/preparation-targets/'+randomUUID(),targetDate=new Date(Date.now()+86400000).toISOString().slice(0,10);
+    const targetInput={expectedVersion:1,documentDigest:open.digest,expectedSequence:0,dueOn:targetDate,reason:'Internal preparation needed for the next work session.',internalTargetConfirmed:true};
+    assert.equal((await call('PUT',targetPath,reviewer,targetInput)).statusCode,404);
+    assert.equal((await call('PUT',targetPath,manager,{...targetInput,documentDigest:'0'.repeat(64)})).statusCode,409);
+    const targetProof=await call('PUT',targetPath,manager,targetInput);assert.equal(targetProof.statusCode,201,targetProof.body);
+    assert.equal(targetProof.json().sequence,1);assert.deepEqual((await call('PUT',targetPath,manager,targetInput)).json(),targetProof.json());
+    assert.equal((await call('GET',req(firstRequest),reviewer)).json().preparationTarget.dueOn,targetDate);
+    assert.equal((await call('GET','',reviewer)).json().preparationQueue[0].preparationTarget.dueOn,targetDate);
+    assert.equal((await call('PUT',req(firstRequest)+'/preparation-targets/'+randomUUID(),manager,{...targetInput,dueOn:new Date(Date.now()+172800000).toISOString().slice(0,10)})).statusCode,409);
     const start={expectedVersion:1,state:'working',note:'Began internal preparation.',responseRef:null};
     const startKey=randomUUID();
     assert.equal((await state(firstRequest,startKey,manager,start)).statusCode,409);
@@ -113,6 +122,9 @@ test('HOA private policy index supersedes versions and distinct people control r
     assert.equal(started.statusCode,201,started.body);
     assert.deepEqual((await state(firstRequest,startKey,reviewer,start)).json(),started.json());
     assert.deepEqual((await call('GET','',reviewer)).json().preparationQueue.map((row:{state:string;version:number})=>[row.state,row.version]),[['working',2]]);
+    const revisedTargetPath=req(firstRequest)+'/preparation-targets/'+randomUUID(),revisedTarget={...targetInput,expectedVersion:2,expectedSequence:1,dueOn:new Date(Date.now()+172800000).toISOString().slice(0,10),reason:'Revised internal work session after preparation started.'};
+    const revisedTargetProof=await call('PUT',revisedTargetPath,manager,revisedTarget);assert.equal(revisedTargetProof.statusCode,201,revisedTargetProof.body);
+    assert.equal(revisedTargetProof.json().sequence,2);assert.equal((await call('GET',req(firstRequest),reviewer)).json().preparationTarget.dueOn,revisedTarget.dueOn);
     const withdraw={expectedVersion:2,state:'withdrawn',note:'Internal follow-up is no longer needed.',responseRef:null};
     assert.equal((await state(firstRequest,randomUUID(),reviewer,withdraw)).statusCode,409);
     assert.equal((await state(firstRequest,randomUUID(),manager,{...withdraw,expectedVersion:1})).statusCode,409);
@@ -125,7 +137,8 @@ test('HOA private policy index supersedes versions and distinct people control r
     const ownerHistory=await call('GET',req(firstRequest),manager);
     assert.equal(ownerHistory.statusCode,200,ownerHistory.body);
     assert.deepEqual(ownerHistory.json().events.map((event:{state:string})=>event.state),['working','withdrawn']);
-    assert.equal(ownerHistory.json().canWithdraw,false);
+    assert.equal(ownerHistory.json().canWithdraw,false);assert.equal(ownerHistory.json().preparationTarget,undefined);
+    assert.deepEqual((await call('PUT',targetPath,manager,targetInput)).json(),targetProof.json());
     const revoked=await call('GET',req(firstRequest),reviewer);
     assert.equal(revoked.statusCode,404,revoked.body);
     assert.doesNotMatch(revoked.body,/historical synthetic reference|Began internal preparation|Internal follow-up/);
@@ -288,6 +301,89 @@ test('HOA private policy index supersedes versions and distinct people control r
     const next=(await call('GET',req(replaced.json().newRequestId),reviewer)).json();assert.equal(next.request.state,'open');assert.equal(next.request.requestedRevision,3);assert.equal(next.request.requestedDigest,v3.json().digest);assert.equal(next.request.purpose,open.purpose);
     assert.deepEqual((await call('GET',req(outdated),manager)).json().events.map((e:{state:string})=>e.state),['working','withdrawn']);
     assert.equal((await call('POST',replacementPath+'/recover',manager,{...replace,reason:'A different reason cannot alter the receipt.'})).statusCode,409);
+    const closedOutdated=randomUUID(),closedReplacementPath=req(closedOutdated)+'/replace-source/'+randomUUID(),closedPurpose='Review the outdated historically prepared maintenance policy.';
+    assert.equal((await call('PUT',req(closedOutdated),manager,{...open,purpose:closedPurpose})).statusCode,201);
+    assert.equal((await state(closedOutdated,randomUUID(),reviewer,start)).statusCode,201);
+    const oldClosureId=randomUUID();assert.equal((await state(closedOutdated,oldClosureId,reviewer,{expectedVersion:2,state:'closed',note:'Prepared original version after review.',responseRef:'OLD-PREP-EXACT'})).statusCode,201);
+    const closedPrior=(await call('GET',req(closedOutdated),manager)).json();assert.equal(closedPrior.replacementSource.revision,3);
+    const closedReplace={...replace,expectedVersion:3,closedEventId:oldClosureId};
+    assert.equal((await call('PUT',closedReplacementPath,reviewer,closedReplace)).statusCode,404);
+    assert.equal((await call('PUT',closedReplacementPath,manager,{...closedReplace,closedEventId:randomUUID()})).statusCode,409);
+    assert.equal((await call('PUT',closedReplacementPath,manager,{...replace,expectedVersion:3})).statusCode,409);
+    const closedReplaced=await Promise.all([1,2].map(()=>call('PUT',closedReplacementPath,manager,closedReplace)));assert.deepEqual(closedReplaced.map(r=>r.statusCode).sort(),[200,201],closedReplaced.map(r=>r.body).join('\n'));
+    const closedSuccessor=closedReplaced[0].json();assert.equal(closedSuccessor.closedEventId,oldClosureId);assert.deepEqual((await call('POST',closedReplacementPath+'/recover',manager,closedReplace)).json(),closedSuccessor);
+    assert.equal((await call('GET',req(closedOutdated),reviewer)).statusCode,404);assert.deepEqual((await call('GET',req(closedOutdated),manager)).json().events.map((e:{state:string})=>e.state),['working','closed','withdrawn']);
+    const freshVersion=(await call('GET',req(closedSuccessor.newRequestId),reviewer)).json();assert.equal(freshVersion.request.state,'open');assert.equal(freshVersion.request.requestedRevision,3);assert.deepEqual(freshVersion.events,[]);
+    const intakeRows=[{documentId:randomUUID(),versionId:randomUUID(),title:'Synthetic collection reference one',sourceRef:'INTAKE-REF-1',note:'Verified synthetic internal source description.'},
+      {documentId:randomUUID(),versionId:randomUUID(),title:'Synthetic collection reference two',sourceRef:'INTAKE-REF-2',note:'Verified separate fictional source description.'}];
+    const intakePreviewPath='/index-import/preview';
+    assert.equal((await call('POST',intakePreviewPath,vendor,{rows:intakeRows})).statusCode,403);
+    assert.equal((await call('POST',intakePreviewPath,manager,{rows:[intakeRows[0],{...intakeRows[1],title:body.title}]})).statusCode,409);
+    assert.equal((await call('POST',intakePreviewPath,manager,{rows:[intakeRows[0],{...intakeRows[1],sourceRef:'https://example.test/private'}]})).statusCode,400);
+    const initialImportPreview=await call('POST',intakePreviewPath,manager,{rows:intakeRows});
+    assert.equal(initialImportPreview.statusCode,200,initialImportPreview.body);
+    assert.equal((await call('GET','/documents/'+intakeRows[0].documentId,manager)).statusCode,404);
+    const competingIndex=await call('PUT','/documents/'+randomUUID()+'/versions/'+randomUUID(),manager,{title:intakeRows[1].title,sourceRef:'COMPETING-REF',note:'Verified competing fictional source.',expectedRevision:null});
+    assert.equal(competingIndex.statusCode,201,competingIndex.body);
+    const indexImportPath='/index-import/'+randomUUID(),staleIndexCommand={...initialImportPreview.json(),sourceConfirmed:true};
+    assert.equal((await call('PUT',indexImportPath,manager,staleIndexCommand)).statusCode,409);
+    assert.equal((await call('GET','/documents/'+intakeRows[0].documentId,manager)).statusCode,404);
+    const correctedIntake=[intakeRows[0],{...intakeRows[1],title:'Synthetic replacement collection reference'}];
+    const approvedIntake=await call('POST',intakePreviewPath,manager,{rows:correctedIntake});
+    assert.equal(approvedIntake.statusCode,200,approvedIntake.body);
+    const exactIndexCommand={...approvedIntake.json(),sourceConfirmed:true};
+    assert.equal((await call('POST',indexImportPath+'/recover',manager,exactIndexCommand)).statusCode,409);
+    const exactIntakePair=await Promise.all([1,2].map(()=>call('PUT',indexImportPath,manager,exactIndexCommand)));
+    assert.deepEqual(exactIntakePair.map(r=>r.statusCode).sort(),[200,201],exactIntakePair.map(r=>r.body).join(' '));
+    assert.deepEqual(exactIntakePair[0].json(),exactIntakePair[1].json());
+    assert.equal(exactIntakePair[0].json().documents.length,2);
+    const importedDoc=await call('PUT','/documents/'+correctedIntake[0].documentId+'/versions/'+randomUUID(),manager,{title:correctedIntake[0].title,expectedRevision:1,sourceRef:'INTAKE-REF-NEW',note:'Verified later fictional version.'});
+    assert.equal(importedDoc.statusCode,201,importedDoc.body);
+    assert.deepEqual((await call('POST',indexImportPath+'/recover',manager,{...exactIndexCommand,rows:[...exactIndexCommand.rows].reverse()})).json(),exactIntakePair[0].json());
+    assert.equal((await call('POST',indexImportPath+'/recover',reviewer,exactIndexCommand)).statusCode,409);
+    assert.equal((await call('POST',indexImportPath+'/recover',manager,{...exactIndexCommand,rows:[exactIndexCommand.rows[0],{...exactIndexCommand.rows[1],note:'Different proposed note.'}]})).statusCode,409);
+    const editionA=importedDoc.json(),editionB=exactIntakePair[0].json().documents.find((d:{id:string})=>d.id===correctedIntake[1].documentId);
+    const preparationBeforeBatch=randomUUID(),preparationBody={documentId:editionA.id,revision:editionA.revision,digest:editionA.digest,officerId:reviewer.id,purpose:'Prepare this original verified internal source for separate review.'};
+    assert.equal((await call('PUT',req(preparationBeforeBatch),manager,preparationBody)).statusCode,201);
+    const editionRows=[editionA,editionB].map((d:{id:string;revision:number;digest:string},i:number)=>({documentId:d.id,versionId:randomUUID(),expectedRevision:d.revision,expectedDigest:d.digest,sourceRef:'EDITION-BATCH-'+(i+1),note:'Verified successor reference in the fictional policy collection.'}));
+    const editionPreviewPath='/edition-batches/preview',editionBatchPath='/edition-batches/'+randomUUID();
+    assert.equal((await call('POST',editionPreviewPath,vendor,{rows:editionRows})).statusCode,403);
+    assert.equal((await call('POST',editionPreviewPath,reviewer,{rows:editionRows})).statusCode,404);
+    assert.equal((await call('POST',editionPreviewPath,manager,{rows:[editionRows[0],{...editionRows[1],expectedDigest:'0'.repeat(64)}]})).statusCode,409);
+    const editionPreview=await call('POST',editionPreviewPath,manager,{rows:editionRows});assert.equal(editionPreview.statusCode,200,editionPreview.body);
+    assert.equal((await call('GET','/documents/'+editionA.id,manager)).json().versions[0].revision,editionA.revision);
+    const competingEdition=await call('PUT','/documents/'+editionB.id+'/versions/'+randomUUID(),manager,{title:editionB.title,expectedRevision:editionB.revision,sourceRef:'EDITION-INDIVIDUAL',note:'Verified separately advanced fictional index edition.'});assert.equal(competingEdition.statusCode,201,competingEdition.body);
+    const staleEditionCommand={rows:editionPreview.json().rows,previewDigest:editionPreview.json().previewDigest,eachEditionReviewed:true};
+    assert.equal((await call('PUT',editionBatchPath,manager,staleEditionCommand)).statusCode,409);
+    assert.equal((await call('GET','/documents/'+editionA.id,manager)).json().versions[0].revision,editionA.revision);
+    const freshRows=[editionRows[0],{...editionRows[1],expectedRevision:competingEdition.json().revision,expectedDigest:competingEdition.json().digest}];
+    const refreshedEditions=await call('POST',editionPreviewPath,manager,{rows:freshRows});assert.equal(refreshedEditions.statusCode,200,refreshedEditions.body);
+    const editionCommand={rows:refreshedEditions.json().rows,previewDigest:refreshedEditions.json().previewDigest,eachEditionReviewed:true};
+    assert.equal((await call('POST',editionBatchPath+'/recover',manager,editionCommand)).statusCode,409);
+    const editionRace=await Promise.all([call('PUT',editionBatchPath,manager,editionCommand),call('PUT',editionBatchPath,manager,editionCommand)]);
+    assert.deepEqual(editionRace.map(r=>r.statusCode).sort(),[200,201],editionRace.map(r=>r.body).join('\n'));assert.deepEqual(editionRace[0].json(),editionRace[1].json());
+    const editionProof=editionRace[0].json();assert.equal(editionProof.documents.length,2);
+    assert.ok(freshRows.every(r=>editionProof.documents.some((d:{id:string;revision:number;versionId:string;sourceRef:string})=>d.id===r.documentId&&d.revision===r.expectedRevision+1&&d.versionId===r.versionId&&d.sourceRef===r.sourceRef)));
+    const heldPreparation=(await call('GET',req(preparationBeforeBatch),reviewer)).json();assert.equal(heldPreparation.request.requestedRevision,editionA.revision);assert.equal(heldPreparation.request.requestedDigest,editionA.digest);assert.equal(heldPreparation.request.state,'open');
+    const latestEdition=editionProof.documents.find((d:{id:string})=>d.id===editionA.id);
+    assert.equal((await call('PUT','/documents/'+latestEdition.id+'/versions/'+randomUUID(),manager,{title:latestEdition.title,expectedRevision:latestEdition.revision,sourceRef:'EDITION-LATER-REF',note:'Verified later independent fictional edition.'})).statusCode,201);
+    assert.deepEqual((await call('POST',editionBatchPath+'/recover',manager,{...editionCommand,rows:[...editionCommand.rows].reverse()})).json(),editionProof);
+    assert.equal((await call('POST',editionBatchPath+'/recover',reviewer,editionCommand)).statusCode,409);
+    assert.equal((await call('PUT',editionBatchPath,manager,{...editionCommand,rows:[editionCommand.rows[0],{...editionCommand.rows[1],note:'Altered request cannot change retained batch.'}]})).statusCode,409);
+    const targetBatchRequests=[randomUUID(),randomUUID()];
+    for(const [i,id] of targetBatchRequests.entries()){const openedTarget=await call('PUT',req(id),manager,{...open,documentId,revision:3,digest:v3.json().digest,purpose:'Separate fictional preparation target request '+i});assert.equal(openedTarget.statusCode,201,openedTarget.body);}
+    const targetBatchPath='/preparation-target-batches/'+randomUUID(),targetBatchInput={entries:targetBatchRequests.map(requestId=>({requestId,eventId:randomUUID(),expectedVersion:1,documentDigest:v3.json().digest,expectedSequence:0})),dueOn:new Date(Date.now()+259200000).toISOString().slice(0,10),reason:'Prepare separate records for the internal working session.',eachInternalTargetConfirmed:true};
+    assert.equal((await call('PUT',targetBatchPath,reviewer,targetBatchInput)).statusCode,404);
+    assert.equal((await call('PUT',targetBatchPath,manager,{...targetBatchInput,entries:[targetBatchInput.entries[0],{...targetBatchInput.entries[1],expectedVersion:99}]})).statusCode,409);
+    assert.equal((await call('GET',req(targetBatchRequests[0]),manager)).json().preparationTarget,undefined);
+    const targetBatchProof=await call('PUT',targetBatchPath,manager,targetBatchInput);assert.equal(targetBatchProof.statusCode,201,targetBatchProof.body);
+    assert.equal(targetBatchProof.json().receipts.length,2);
+    for(const id of targetBatchRequests)assert.equal((await call('GET',req(id),reviewer)).json().preparationTarget.dueOn,targetBatchInput.dueOn);
+    assert.deepEqual((await call('POST',targetBatchPath+'/recover',manager,targetBatchInput)).json(),targetBatchProof.json());
+
+
+
+
   } finally {
     await app?.close();
     if(tenants.length){

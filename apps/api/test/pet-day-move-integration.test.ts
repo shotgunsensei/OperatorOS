@@ -127,6 +127,107 @@ test('signed manager moves exact standalone uncredited appointments atomically u
     assert.deepEqual(check(await req('POST',endpoint,manager,replacementCommand),200).receipt,coverageReceipt);
     const afterReplacement=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[coverageOne.id,coverageTwo.id,coverageCredit.id]));
     for(const r of afterReplacement){const original=beforeReplacement.find(v=>v.id===r.id)!;if(r.id===coverageCredit.id){assert.deepEqual(r,original);continue;}assert.equal(r.version,2);assert.deepEqual(r.data,{...original.data,workerQualificationId:backup.id,staff:backupName});}
+    // Coverage can substitute the qualified account and explicitly shift start times in one guarded move.
+    const lateOne=await booking(pet,day(14),'09:00'),lateTwo=await booking(pet2,day(14),'11:00');
+    const laterCoverage={...coverage,from:day(14),to:day(14),minutes:60},laterQuery='?'+new URLSearchParams(Object.entries(laterCoverage).map(([k,v])=>[k,String(v)]));
+    assert.equal(check(await req('GET',endpoint+laterQuery),200).entries.length,0); // No recorded backup hours yet.
+    const backupHoursData={qualificationId:backup.id,qualificationVersion:backup.version,workerId:manager.id,from:day(14),through:day(14),weekdayMask:127,opens:'10:00',closes:'17:00'};
+    const backupHours=await post('worker_availability','Synthetic backup hours',backupHoursData);
+    const laterReview=check(await req('GET',endpoint+laterQuery),200);assert.equal(laterReview.entries.length,2);assert.deepEqual(laterReview.entries.map((e:any)=>e.targetStartTime),['10:00','12:00']);
+    const laterCommand={...laterCoverage,commandId:randomUUID(),selected:choose(laterReview),confirmed:true};
+    await patch(backupHours,{status:'released'});check(await req('POST',endpoint,manager,laterCommand),409);
+    assert.ok((await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[lateOne.id,lateTwo.id]))).every(r=>r.version===1));
+    await post('worker_availability','Synthetic replacement backup hours',backupHoursData);check(await req('POST',endpoint,manager,laterCommand),409);
+    const freshLater=check(await req('GET',endpoint+laterQuery),200),freshLaterCommand={...laterCommand,commandId:randomUUID(),selected:choose(freshLater)};
+    const laterReceipt=check(await req('POST',endpoint,manager,freshLaterCommand),200).receipt;assert.equal(laterReceipt.minutes,60);assert.equal(laterReceipt.replacementQualificationId,backup.id);assert.deepEqual(laterReceipt.entries.map((e:any)=>[e.originalStartTime,e.startTime]),[['09:00','10:00'],['11:00','12:00']]);
+    assert.deepEqual(check(await req('POST',endpoint,manager,freshLaterCommand),200).receipt,laterReceipt);
+    const laterRows=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[lateOne.id,lateTwo.id]));for(const r of laterRows){const old=r.id===lateOne.id?lateOne:lateTwo;assert.deepEqual(r.data,{...old.data,startTime:r.id===lateOne.id?'10:00':'12:00',workerQualificationId:backup.id,staff:backupName});assert.equal(r.version,2);}
+    // Relocate exact selected uncredited visits while preserving original workers, pets and time.
+    const roomOne=await booking(pet,day(11),'09:00'),roomTwo=await booking(pet2,day(11),'09:45'),roomCredit=await booking(pet,day(11),'11:00',pack.id);
+    const destination=await post('pet_room','Replacement room',{roomLabel:'Replacement room',capacity:1,turnaroundMinutes:30});
+    let relocation={from:day(11),to:day(11),timeZone:range.timeZone,sourceRoomId:room.id,sourceRoomVersion:room.version,replacementRoomId:destination.id,replacementRoomVersion:destination.version};
+    const roomQuery=()=>'?'+new URLSearchParams(Object.entries(relocation).map(([k,v])=>[k,String(v)]));
+    const available=check(await req('GET',endpoint+roomQuery()),200);assert.equal(available.entries.length,2);assert.equal(available.excluded,1);assert.ok(available.entries.every((r:any)=>r.originalRoomId===room.id&&r.replacementRoomId===destination.id&&r.targetTurnaround===30));
+    const roomCommand={...relocation,commandId:randomUUID(),selected:choose(available),confirmed:true};
+    check(await req('POST',endpoint,assigned,roomCommand),404);
+    check(await req('POST',endpoint,manager,roomCommand),409); // combined destination turnaround conflict
+    const originalRooms=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[roomOne.id,roomTwo.id,roomCredit.id]));
+    assert.ok(originalRooms.every(r=>r.version===1&&r.data.roomId===room.id));
+    const changedRoom=await patch(destination,{data:{...destination.data,turnaroundMinutes:5}});
+    check(await req('POST',endpoint,manager,{...roomCommand,commandId:randomUUID()}),409);
+    relocation={...relocation,replacementRoomVersion:changedRoom.version};
+    const freshRooms=check(await req('GET',endpoint+roomQuery()),200);assert.equal(freshRooms.entries.length,2);
+    const roomMove={...relocation,commandId:randomUUID(),selected:choose(freshRooms),confirmed:true};
+    const roomReceipt=check(await req('POST',endpoint,manager,roomMove),200).receipt;
+    assert.equal(roomReceipt.replacementRoomId,destination.id);assert.equal(roomReceipt.replacementRoomVersion,changedRoom.version);
+    assert.deepEqual(check(await req('POST',endpoint,manager,roomMove),200).receipt,roomReceipt);
+    assert.deepEqual(check(await req('GET',endpoint+'/receipt?commandId='+roomMove.commandId),200).receipt,roomReceipt);
+    const relocated=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[roomOne.id,roomTwo.id,roomCredit.id]));
+    for(const r of relocated){const original=originalRooms.find(v=>v.id===r.id)!;if(r.id===roomCredit.id){assert.deepEqual(r,original);continue;}assert.equal(r.version,2);assert.deepEqual(r.data,{...original.data,roomId:destination.id,location:'Replacement room'});}
+    // A room closure with any untouched linked/credited visit cannot proceed.
+    const blockedClosure={...relocation,closureReason:'maintenance'};
+    check(await req('GET',endpoint+'?'+new URLSearchParams(Object.entries(blockedClosure).map(([k,v])=>[k,String(v)]))),409);
+    const closeA=await booking(pet,day(18),'09:00'),closeB=await booking(pet2,day(18),'10:00');
+    const closeInput={...relocation,from:day(18),to:day(18),closureReason:'maintenance'};
+    const closeQuery='?'+new URLSearchParams(Object.entries(closeInput).map(([k,v])=>[k,String(v)]));
+    const closePreview=check(await req('GET',endpoint+closeQuery),200);assert.equal(closePreview.entries.length,2);
+    const closeCmd={...closeInput,commandId:randomUUID(),selected:choose(closePreview),confirmed:true};
+    check(await req('POST',endpoint,assigned,closeCmd),404);
+    check(await req('POST',endpoint,manager,{...closeCmd,selected:closeCmd.selected.slice(0,1)}),409);
+    const beforeClosure=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[closeA.id,closeB.id]));
+    assert.ok(beforeClosure.every(r=>r.version===1&&r.data.roomId===room.id));
+    const closureReceipt=check(await req('POST',endpoint,manager,closeCmd),200).receipt;
+    assert.equal(closureReceipt.closureStatus,'closed_for_booking');assert.equal(closureReceipt.closureVersion,1);
+    assert.deepEqual(check(await req('POST',endpoint,manager,closeCmd),200).receipt,closureReceipt);
+    const [newClosure]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,closureReceipt.closureId));
+    assert.equal(newClosure.data.roomId,room.id);assert.equal(newClosure.data.fromDate,day(18));assert.equal(newClosure.data.throughDate,day(18));
+    const relocatedClosure=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[closeA.id,closeB.id]));
+    assert.ok(relocatedClosure.every(r=>r.version===2&&r.data.roomId===destination.id));
+    check(await req('POST',ops,manager,{kind:'service_booking',title:'Blocked room appointment',data:{...closeA.data,startTime:'13:00'}}),409);
+    await patch(newClosure,{status:'released'});
+    const historicalClosure=check(await req('GET',endpoint+'/receipt?commandId='+closeCmd.commandId),200).receipt;
+    assert.equal(historicalClosure.closureStatus,'released');assert.equal(historicalClosure.closureVersion,2);assert.equal(historicalClosure.closureId,closureReceipt.closureId);
+    // Two exact same-day slots can exchange even when a sequential move would conflict.
+    const slotBooking=(p:any,startTime:string,duration:number)=>post('service_booking','Synthetic slot exchange',{petId:p.id,date:day(12),startTime,duration,staff:assigned.name,workerQualificationId:worker.id,serviceType:'walking',location:'Synthetic location',instruction:'PRIVATE operational note',followUp:''});
+    const swapA=await slotBooking(pet,'09:00',30),swapB=await slotBooking(pet2,'10:00',60),swapConflict=await slotBooking(thirdPet,'09:45',10);
+    const swapEndpoint=ops+'/slot-swap',swapPin={first:{visitId:swapA.id,version:swapA.version},second:{visitId:swapB.id,version:swapB.version},timeZone:range.timeZone};
+    check(await req('POST',swapEndpoint+'/preview',assigned,swapPin),404);
+    const proposed=check(await req('POST',swapEndpoint+'/preview',manager,swapPin),200);assert.deepEqual(proposed.entries.map((r:any)=>[r.from,r.to]),[['09:00','10:00'],['10:00','09:00']]);assert.doesNotMatch(JSON.stringify(proposed),/PRIVATE operational note|workerQualificationId|householdId/);
+    const swapCommand={...swapPin,reviewDigest:proposed.reviewDigest,commandId:randomUUID(),confirmed:true};
+    check(await req('POST',swapEndpoint,manager,swapCommand),409); // second longer visit overlaps third only after exchange
+    const beforeSwap=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[swapA.id,swapB.id]));assert.ok(beforeSwap.every(r=>r.version===1));assert.deepEqual(beforeSwap.find(r=>r.id===swapA.id)?.data,swapA.data);assert.deepEqual(beforeSwap.find(r=>r.id===swapB.id)?.data,swapB.data);
+    assert.equal(check(await req('GET',swapEndpoint+'/receipt?commandId='+swapCommand.commandId),200).receipt,null);
+    await patch(swapConflict,{status:'cancelled'});
+    const rechecked=check(await req('POST',swapEndpoint+'/preview',manager,swapPin),200),exactSwap={...swapCommand,commandId:randomUUID(),reviewDigest:rechecked.reviewDigest};
+    const swapReceipt=check(await req('POST',swapEndpoint,manager,exactSwap),200).receipt;
+    assert.deepEqual(check(await req('POST',swapEndpoint,manager,exactSwap),200).receipt,swapReceipt);
+    assert.deepEqual(check(await req('GET',swapEndpoint+'/receipt?commandId='+exactSwap.commandId),200).receipt,swapReceipt);
+    const afterSwap=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[swapA.id,swapB.id]));
+    for(const row of afterSwap){assert.equal(row.version,2);assert.equal(row.status,'booked');assert.deepEqual(row.data,{...(row.id===swapA.id?swapA.data:swapB.data),startTime:row.id===swapA.id?'10:00':'09:00'});}
+    assert.doesNotMatch(JSON.stringify(check(await req('GET',ops),200)),/private_visit_slot_swap/);
+    // PET-02 irregular repeat dates are actual ordinary bookings, not a weekly series or reserved preview.
+    const irregular=ops+'/irregular-visits',irregularInput={householdId:house.id,householdVersion:house.version,petId:pet.id,petVersion:pet.version,qualificationId:worker.id,qualificationVersion:worker.version,roomId:null,roomVersion:null,serviceType:'walking',title:'Synthetic irregular walk',duration:30,location:'Synthetic location',instruction:'PRIVATE exact staff instructions',timeZone:range.timeZone,slots:[{date:day(17),startTime:'13:00'},{date:day(13),startTime:'09:00'},{date:day(15),startTime:'11:00'}]};
+    check(await req('POST',irregular+'/preview',assigned,irregularInput),404);
+    check(await req('POST',irregular+'/preview',manager,{...irregularInput,slots:[irregularInput.slots[0],{...irregularInput.slots[0],startTime:'14:00'}]}),409);
+    const irregularReview=check(await req('POST',irregular+'/preview',manager,irregularInput),200);assert.deepEqual(irregularReview.slots.map((s:any)=>s.date),[day(13),day(15),day(17)]);assert.doesNotMatch(JSON.stringify(irregularReview),/PRIVATE exact staff instructions/);
+    assert.equal(check(await req('GET',ops),200).records.filter((r:any)=>r.title==='Synthetic irregular walk').length,0);
+    const irregularCommand={...irregularInput,commandId:randomUUID(),reviewDigest:irregularReview.reviewDigest,confirmed:true};
+    const conflictLater=await slotBooking(thirdPet,'14:00',10); // unrelated date; retain unchanged
+    const actualConflict=await post('service_booking','Synthetic later conflict',{petId:thirdPet.id,date:day(17),startTime:'13:00',duration:30,staff:assigned.name,workerQualificationId:worker.id,serviceType:'walking',location:'Synthetic location',instruction:'',followUp:''});
+    check(await req('POST',irregular,manager,irregularCommand),409);
+    assert.equal(check(await req('GET',ops),200).records.filter((r:any)=>r.title==='Synthetic irregular walk').length,0);
+    assert.equal(check(await req('GET',irregular+'/receipt?commandId='+irregularCommand.commandId),200).receipt,null);
+    await patch(actualConflict,{status:'cancelled'});
+    const freshIrregular=check(await req('POST',irregular+'/preview',manager,irregularInput),200),exactIrregular={...irregularCommand,commandId:randomUUID(),reviewDigest:freshIrregular.reviewDigest};
+    const irregularReceipt=check(await req('POST',irregular,manager,exactIrregular),200).receipt;assert.equal(irregularReceipt.entries.length,3);
+    assert.deepEqual(check(await req('POST',irregular,manager,exactIrregular),200).receipt,irregularReceipt);check(await req('POST',irregular,manager,{...exactIrregular,duration:45}),409);
+    assert.deepEqual(check(await req('GET',irregular+'/receipt?commandId='+exactIrregular.commandId),200).receipt,irregularReceipt);
+    const irregularRows=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,irregularReceipt.entries.map((r:any)=>r.visitId)));
+    assert.equal(irregularRows.length,3);assert.ok(irregularRows.every(r=>r.status==='booked'&&r.version===1&&r.data.packageId===null&&r.data.visitSeriesId===undefined&&r.data.workerQualificationId===worker.id));
+    const [unchangedConflict]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,conflictLater.id));assert.equal(unchangedConflict.status,'booked');
+
+
+
 
   }finally{
     await app.close();

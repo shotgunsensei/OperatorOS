@@ -5,7 +5,7 @@ import SharedCustomerPicker from './SharedCustomerPicker';
 
 import React, { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { BarChart3, CalendarDays, Copy, Download, LayoutDashboard, Megaphone, Palette, Plus, Settings, Sparkles, Trash2, Users, Gift, LayoutTemplate, PlugZap, FileText, Activity, ShieldCheck } from 'lucide-react';
+import { BarChart3, CalendarDays, Copy, Download, LayoutDashboard, Megaphone, Palette, Plus, Settings, Sparkles, Trash2, Users, Gift, LayoutTemplate, PlugZap, FileText, Activity, ShieldCheck, ArrowRight, ClipboardList, Clock3, AlertCircle } from 'lucide-react';
 import { moduleShellApi, type BrandForgeBrand, type BrandForgeCalendarItem, type BrandForgeCampaign, type BrandForgeCopyAsset, type BrandForgeGeneration, type BrandForgePersona } from '@/lib/auth';
 import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-tokens';
 import { ShellWorkspaceBadge } from './ShellChrome';
@@ -345,7 +345,7 @@ export default function BrandForgeWorkspace({ routePath, tenantKey, embedded = f
         <ErrorState title="Creative workspace unavailable" description={error || 'Could not load this creative workspace.'} action={<button type="button" style={subtleButton} onClick={() => void load()}>Try again</button>} />
       ) : (
         <>
-          {tab === 'dashboard' && <DashboardPanel dashboard={dashboard} campaigns={campaigns} calendar={calendar} navigate={navigate} hrefFor={hrefFor} />}
+          {tab === 'dashboard' && <DashboardPanel dashboard={dashboard} campaigns={campaigns} calendar={calendar} navigate={navigate} hrefFor={hrefFor} onOpenCampaign={openCampaign} onOpenCalendar={scheduledAt=>{const date=new Date(scheduledAt);if(Number.isFinite(date.getTime()))setCalendarMonth(calendarMonthInLocalTime(date));navigate('calendar');}} />}
           {tab === 'brands' && (
             <BrandsPanel
               brands={brands}
@@ -382,82 +382,71 @@ function Panel({ id, title, description, children }: { id: string; title: string
   );
 }
 
-function DashboardPanel({ dashboard, campaigns, calendar, navigate, hrefFor }: { dashboard: any; campaigns: BrandForgeCampaign[]; calendar: BrandForgeCalendarItem[]; navigate: (tab: Tab) => void; hrefFor: (path: string) => string }) {
-  const counts = dashboard?.counts ?? {};
-  const brief = buildBrandForgeWorkflowFocus(counts, campaigns, calendar);
-  return (
-    <Panel id="brandforgeos-dashboard" title="Creative command dashboard" description="See the brands, campaigns, content, and launches your team is actively building.">
-      <div style={{ marginBottom: space.lg }}>
-        <CoreSuiteWorkdayBrief moduleId="brandforgeos" eyebrow="Next best campaign actions" brief={brief} hrefFor={hrefFor} />
-      </div>
-      <CoreSuiteSection title="Creative workspace totals" description="Expand the detailed counts when reviewing your workspace.">
-<div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))',
-          gap: space.md,
-        }}
-      >
-        {[
-          ['Brand kits', counts.brands ?? 0],
-          ['Personas', counts.personas ?? 0],
-          ['Campaigns', counts.campaigns ?? 0],
-          ['Copy assets', counts.copy_assets ?? 0],
-          ['Calendar', counts.calendar_items ?? 0],
-          ['Generations', counts.generations ?? 0],
-        ].map(([label, value]) => (
-          <div key={String(label)} style={cardStyle}>
-            <div style={{ color: semantic.textMuted, fontSize: 12 }}>{label}</div>
-            <div style={{ fontSize: 27, fontWeight: 800, marginTop: 5 }}>{String(value)}</div>
-          </div>
-        ))}
-      </div>
-</CoreSuiteSection>
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit,minmax(280px,1fr))',
-          gap: space.lg,
-          marginTop: space.lg,
-        }}
-      >
-        <div style={cardStyle}>
-          <h3>Active production</h3>
-          {campaigns.length ? (
-            campaigns.slice(0, 5).map((item) => (
-              <div key={item.id} style={{ padding: '9px 0', borderTop: `1px solid ${semantic.border}` }}>
-                <strong>{item.name}</strong>
-                <span style={{ float: 'right', color: '#f0abfc' }}>{item.status}</span>
-              </div>
-            ))
-          ) : (
-            <Empty text="Create a real campaign brief to start." />
-          )}
-          <button style={{ ...buttonStyle, marginTop: 12 }} onClick={() => navigate('campaigns')}>
-            Open campaigns
-          </button>
-        </div>
-        <div style={cardStyle}>
-          <h3>Upcoming content</h3>
-          {calendar.length ? (
-            calendar.slice(0, 5).map((item) => (
-              <div key={item.id} style={{ padding: '9px 0', borderTop: `1px solid ${semantic.border}` }}>
-                <strong>{item.title}</strong>
-                <div style={{ color: semantic.textMuted, fontSize: 12 }}>
-                  {new Date(item.scheduledAt).toLocaleString()} · {item.status}
-                </div>
-              </div>
-            ))
-          ) : (
-            <Empty text="Schedule the first content deliverable." />
-          )}
-          <button style={{ ...buttonStyle, marginTop: 12 }} onClick={() => navigate('calendar')}>
-            Open calendar
-          </button>
-        </div>
-      </div>
-    </Panel>
-  );
+function DashboardPanel({ dashboard, campaigns, calendar, navigate, hrefFor, onOpenCampaign, onOpenCalendar }: {
+ dashboard:any;campaigns:BrandForgeCampaign[];calendar:BrandForgeCalendarItem[];navigate:(tab:Tab)=>void;hrefFor:(path:string)=>string;
+ onOpenCampaign:(id:string)=>void;onOpenCalendar:(scheduledAt:string)=>void;
+}) {
+ const counts=dashboard?.counts??{},brief=buildBrandForgeWorkflowFocus(counts,campaigns,calendar);
+ const now=Date.now(),statusOrder:Record<string,number>={review:0,producing:1,planning:2,draft:3,scheduled:4,active:5};
+ const campaignStatus:Record<string,string>={draft:'Draft brief',planning:'Planning',producing:'In production',review:'Awaiting review',scheduled:'Scheduled in workspace',active:'Recorded active',completed:'Completed',archived:'Archived'};
+ const open=campaigns.filter(item=>Object.hasOwn(statusOrder,item.status)).sort((a,b)=>statusOrder[a.status]-statusOrder[b.status]||String(b.updatedAt??'').localeCompare(String(a.updatedAt??'')));
+ const history=campaigns.filter(item=>item.status==='completed'||item.status==='archived');
+ const pendingContent=calendar.filter(item=>!['published','cancelled'].includes(item.status)&&Number.isFinite(Date.parse(item.scheduledAt))).sort((a,b)=>Date.parse(a.scheduledAt)-Date.parse(b.scheduledAt));
+ const pastDue=pendingContent.filter(item=>Date.parse(item.scheduledAt)<now),upcoming=pendingContent.filter(item=>Date.parse(item.scheduledAt)>=now);
+ const action={...subtleButton,minHeight:44,display:'inline-flex',alignItems:'center',justifyContent:'center',gap:7,whiteSpace:'normal' as const};
+ const countCards=[
+  {title:'Campaigns in review',value:open.filter(c=>c.status==='review').length,Icon:ClipboardList},
+  {title:'In production',value:open.filter(c=>c.status==='producing').length,Icon:Megaphone},
+  {title:'Calendar items past planned time',value:pastDue.length,Icon:AlertCircle},
+  {title:'Upcoming calendar items',value:upcoming.length,Icon:CalendarDays},
+ ];
+ const contentCard=(item:BrandForgeCalendarItem)=> <article key={item.id} style={{borderTop:'1px solid rgba(192,132,252,.25)',paddingBlock:10,display:'grid',gap:6,minWidth:0,overflowWrap:'anywhere'}}>
+  <strong>{item.title}</strong><small style={{color:semantic.textMuted}}>{new Date(item.scheduledAt).toLocaleString()} · {item.status}{item.channel?' · '+item.channel:''}</small>
+  <button type="button" style={action} onClick={()=>onOpenCalendar(item.scheduledAt)}>Review scheduled item <ArrowRight aria-hidden="true" size={16}/></button>
+ </article>;
+ return <Panel id="brandforgeos-dashboard" title="Creative command dashboard" description="Manage saved campaigns, creative approvals and calendared deliverables. Production status and planned times are not proof of publication.">
+   <section aria-label="BrandForge campaign operating desk" style={{...cardStyle,padding:0,overflow:'hidden',marginBottom:space.md,minWidth:0,overflowWrap:'anywhere'}}>
+    <div style={{padding:'clamp(16px,4vw,30px)',color:'#fff',backgroundImage:'linear-gradient(90deg,rgba(25,10,41,.98),rgba(42,14,64,.84) 60%,rgba(23,9,40,.54)),url(/app-brand/brandforgeos-hero.webp)',backgroundSize:'cover',backgroundPosition:'center right'}}>
+     <div style={{display:'flex',alignItems:'center',gap:10}}><span aria-hidden="true" style={{width:46,height:46,flexShrink:0,background:'center / contain no-repeat url(/app-brand/brandforgeos-mark.svg)'}}/><small style={{fontWeight:800,letterSpacing:'.1em',color:'#f0abfc'}}>BRANDFORGE OS / CAMPAIGN WORKDAY</small></div>
+     <h2 style={{fontSize:'clamp(24px,4vw,34px)',margin:'9px 0'}}>From creative brief to review-ready campaign.</h2>
+     <p style={{lineHeight:1.5,maxWidth:580}}>Choose a real campaign, enter its production room, and move approved work through the existing calendar. Nothing is published or charged by opening this desk.</p>
+     <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+      <button type="button" style={{...buttonStyle,minHeight:44}} onClick={()=>navigate('campaigns')}>Open campaigns <ArrowRight aria-hidden="true" size={16}/></button>
+      <button type="button" style={action} onClick={()=>navigate('copy-studio')}>Copy and creative assets</button>
+      <button type="button" style={action} onClick={()=>navigate('calendar')}>Open calendar</button>
+     </div>
+    </div>
+    <div style={{padding:14,display:'grid',gap:10,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,145px),1fr))'}}>
+     {countCards.map(({title,value,Icon})=><article key={title} style={{...cardStyle,padding:12,minWidth:0,overflowWrap:'anywhere'}}><Icon size={21} color="#c084fc" aria-hidden="true"/><div style={{fontSize:25,fontWeight:800}}>{value}</div><small style={{color:semantic.textMuted}}>{title} (loaded records)</small></article>)}
+    </div>
+   </section>
+   <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,300px),1fr))',gap:space.md,marginBottom:space.lg}}>
+    <section aria-label="Current campaign production" style={{...cardStyle,minWidth:0,overflowWrap:'anywhere'}}>
+     <h3>Active production</h3><p style={{color:semantic.textMuted}}>Review work first, then open the exact saved campaign production room. Completed and archived records stay in history.</p>
+     {open.length?open.slice(0,8).map(item=><article key={item.id} style={{paddingBlock:12,borderTop:'1px solid rgba(192,132,252,.25)',display:'grid',gap:6,minWidth:0}}>
+      <div style={{display:'flex',flexWrap:'wrap',justifyContent:'space-between',gap:8}}><strong style={{minWidth:0,flex:'1 1 140px'}}>{item.name}</strong><span style={{color:item.status==='review'?'#fde68a':'#f0abfc',fontSize:12,fontWeight:700}}>{campaignStatus[item.status]}</span></div>
+      <small style={{color:semantic.textMuted}}>{item.channels?.length?item.channels.join(' · '):'No channels recorded'}{item.startAt?' · '+item.startAt.slice(0,10):''}</small>
+      {UUID_PATTERN.test(item.id)?<button type="button" style={action} onClick={()=>onOpenCampaign(item.id)}>Open production: {item.name}<ArrowRight aria-hidden="true" size={15}/></button>:<small>Open saved campaigns to locate this record.</small>}
+     </article>):<Empty text="No current production campaigns in the loaded workspace."/>}
+     {open.length>8&&<p style={{color:semantic.textMuted}}>More saved campaigns are available in Campaigns.</p>}
+     {history.length>0&&<details><summary>Completed and archived campaigns ({history.length})</summary><ul>{history.slice(0,8).map(c=><li key={c.id}>{c.name} · {campaignStatus[c.status]}</li>)}</ul><button type="button" style={action} onClick={()=>navigate('campaigns')}>Browse campaign history</button></details>}
+    </section>
+    <section aria-label="Calendar review and upcoming content" style={{...cardStyle,minWidth:0,overflowWrap:'anywhere'}}>
+     <h3>Upcoming content</h3><p style={{color:semantic.textMuted}}>Calendar records only; approval or an elapsed time does not signify that a post was delivered.</p>
+     {pastDue.length>0&&<div style={{padding:10,border:'1px solid #a16207',borderRadius:8,marginBottom:12}}><strong><Clock3 aria-hidden="true" size={15}/> Past planned time / review needed</strong>{pastDue.slice(0,4).map(contentCard)}</div>}
+     {upcoming.length?upcoming.slice(0,5).map(contentCard):<Empty text="No upcoming calendar items in the loaded records."/>}
+     <small style={{color:semantic.textMuted}}>Published and cancelled items remain in calendar history.</small>
+    </section>
+   </div>
+   <CoreSuiteSection title="Creative workspace totals" description="Expand the detailed counts when reviewing your workspace.">
+    <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,145px),1fr))',gap:space.md}}>
+      {[['Brand kits',counts.brands],['Personas',counts.personas],['Campaigns',counts.campaigns],['Copy assets',counts.copy_assets],['Calendar',counts.calendar_items],['Generations',counts.generations]].map(([label,value])=><div key={String(label)} style={cardStyle}><div style={{color:semantic.textMuted,fontSize:12}}>{label}</div><strong style={{fontSize:27}}>{value==null?'—':String(value)}</strong></div>)}
+    </div>
+   </CoreSuiteSection>
+   <CoreSuiteSection title="Additional campaign recommendations" description="Review suggested work separately from the current saved production board.">
+    <CoreSuiteWorkdayBrief moduleId="brandforgeos" eyebrow="Next best campaign actions" brief={brief} hrefFor={hrefFor}/>
+   </CoreSuiteSection>
+ </Panel>;
 }
 
 function BrandsPanel({ brands, saving, mutate, canWrite, onBrandSaved }: { brands: BrandForgeBrand[]; saving: boolean; mutate: (task: () => Promise<unknown>) => Promise<void>; canWrite: boolean; onBrandSaved: (brand: BrandForgeBrand) => void }) {
@@ -810,6 +799,11 @@ function CampaignsPanel({ tenantId, campaigns, brands, personas, requestedCampai
   };
   return (
     <Panel id="brandforgeos-campaigns" title="Campaign production" description="Move a real campaign brief through planning, production, review, scheduling, and completion.">
+      {selectedId&&campaigns.some(c=>c.id===selectedId)&&<section aria-label="Selected campaign workroom" style={{...cardStyle,marginBottom:space.md,minWidth:0,overflowWrap:'anywhere',background:'linear-gradient(120deg,#251338,#421a58)',color:'#fff'}}>
+       <small style={{fontWeight:750,letterSpacing:'.08em',color:'#f0abfc'}}>SELECTED NATIVE CAMPAIGN</small><h3 style={{margin:'6px 0'}}>{campaigns.find(c=>c.id===selectedId)?.name}</h3>
+       <p style={{margin:'4px 0'}}>Saved stage: {campaigns.find(c=>c.id===selectedId)?.status}. Open this exact production room to review tasks, collaboration and draft landing work.</p>
+       <button type="button" style={{...buttonStyle,minHeight:44,whiteSpace:'normal'}} onClick={()=>{const target=document.getElementById('brandforge-campaign-production-'+selectedId);if(target){target.focus({preventScroll:true});target.scrollIntoView({block:'start'});}}}>Go to selected campaign production <ArrowRight aria-hidden="true" size={16}/></button>
+      </section>}
       <div id="brandforge-campaign-brief-form">
         <CreateGrid onSubmit={submit} canWrite={canWrite}>
           <Field label="Campaign name" value={name} onChange={setName} required />
@@ -892,7 +886,7 @@ function CampaignsPanel({ tenantId, campaigns, brands, personas, requestedCampai
         )}
       </CardGrid>
       {selectedId && (
-        <div id={`brandforge-campaign-production-${selectedId}`} data-testid="brandforge-campaign-production" data-selected-campaign-id={selectedId} style={{ ...cardStyle, marginTop: space.lg }}>
+        <div id={`brandforge-campaign-production-${selectedId}`} data-testid="brandforge-campaign-production" data-selected-campaign-id={selectedId} tabIndex={-1} style={{ ...cardStyle,marginTop:space.lg,scrollMarginTop:16,minWidth:0 }}>
           <h3>Production room · {campaigns.find((item) => item.id === selectedId)?.name}</h3>
           {(() => {
             const campaign = campaigns.find(item => item.id === selectedId);

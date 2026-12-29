@@ -74,6 +74,15 @@ test('signed native sales and outside returns period journal pins exact evidence
     assert.equal(sold.data.askingPriceCents,875);assert.equal(sold.data.saleCents,750);assert.equal(sold.data.consignorShareBps,6000);
     const readback=await call('POST',scope+'/checkout-recovery',linked.data);assert.equal(readback.statusCode,200,readback.body);
     assert.deepEqual(readback.json(),{id:priced.id,tenderReference:'SYNTH-MANAGER'});
+    const lookupPath=scope+'/checkout-receipt-lookup',lookupBefore=await originals();
+    const lookup=await call('POST',lookupPath,{mode:'external_reference',reference:'synth-manager'},staff);assert.equal(lookup.statusCode,200,lookup.body);const found=lookup.json();
+    assert.equal(found.receipt.id,priced.id);assert.equal(found.receipt.data.recordedTenderCents,1877);assert.equal(found.receipt.data.proceedsCents,1750);assert.ok(!Object.hasOwn(found.receipt.data,'drawerShiftId'));
+    assert.ok(JSON.parse(found.receipt.data.receiptLines).every((l:any)=>!Object.hasOwn(l,'consignorShareBps')));
+    const byId=await call('POST',lookupPath,{mode:'receipt_id',reference:priced.id},staff);assert.equal(byId.statusCode,200,byId.body);assert.equal(byId.headers['cache-control'],'private, no-store');assert.deepEqual(byId.json(),found);
+    assert.equal((await call('POST',lookupPath,{mode:'receipt_id',reference:priced.id},outsider,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await call('POST',lookupPath,{mode:'external_reference',reference:'SYNTH-NOT-FOUND'},staff)).statusCode,404);
+    assert.deepEqual(await originals(),lookupBefore);
+
     assert.equal((await call('POST',scope,linked)).json().id,priced.id);
     const closed=await success('POST',scope+'/cash-shift/'+newShift+'/close',{countedCents:2877,verified:true,note:'Synthetic net sale blind count'});
     assert.equal(closed.varianceCents,0);
@@ -104,6 +113,8 @@ test('signed native sales and outside returns period journal pins exact evidence
     assert.equal(exactReturn.data.consignorShareReversalCents,600);assert.equal(exactReturn.data.shopShareReversalCents,400);
     assert.equal((await success('GET',path+query)).totals.refundCents,current.totals.refundCents+1000);
     assert.equal((await call('POST',scope+'/checkout-recovery',linked.data)).statusCode,200);
+    assert.equal((await call('POST',lookupPath,{mode:'receipt_id',reference:untaxedReceipt.id},staff)).statusCode,200); // retained original after unrelated return
+    assert.deepEqual((await call('POST',lookupPath,{mode:'receipt_id',reference:priced.id},staff)).json(),found);
     const ledgerPath=path+'/tender-ledger',ledgerBefore=await originals();
     assert.equal((await call('GET',ledgerPath+query,undefined,staff)).statusCode,403);
     const ledger=await success('GET',ledgerPath+query);

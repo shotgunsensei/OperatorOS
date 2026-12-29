@@ -19,6 +19,22 @@ test('signed existing owner, delegated manager and clerk respect independent ove
   const exception=(tag:string,user=owner)=>create('intake_split_exception',{consignorId:party.id,agreementId:agreement.id,agreementVersion:agreement.version,baseShareBps:6000,exceptionShareBps:5500,sku:tag,itemTitle:'Synthetic item',askingCents:2000,reference:'REF-'+tag,reason:'Reviewed exact original written exception.',verified:true},user);
   const split=await exception('AUDIT-A'),managerSplit=await exception('AUDIT-B',reviewer);
   const stock=await create('stock_item',{consignorId:party.id,sku:'AUDIT-C',askingPriceCents:2000,consignorShareBps:6000,saleCents:null,saleDate:null,settledDate:null,settlementReference:null});
+  // Existing clerk receiving capability remains available; original catalog override
+  // must use the already authorized manager review, not an ordinary record patch.
+  const clerkStock=await create('stock_item',{consignorId:party.id,sku:'AUDIT-CLERK',askingPriceCents:2000,consignorShareBps:6000,saleCents:null,saleDate:null,settledDate:null,settlementReference:null},clerk);
+  await call('PATCH',409,'/'+clerkStock.id,{expectedVersion:clerkStock.version,data:{askingPriceCents:100}},clerk);
+  await call('PATCH',409,'/'+clerkStock.id,{expectedVersion:clerkStock.version,title:'Unreviewed title',status:'on_floor'},clerk);
+  await call('PATCH',409,'/'+clerkStock.id,{expectedVersion:clerkStock.version,data:{askingPriceCents:100}},reviewer);
+  const clerkFloor=await call('PATCH',200,'/'+clerkStock.id,{expectedVersion:clerkStock.version,status:'on_floor'},clerk);
+  assert.equal(clerkFloor.data.askingPriceCents,2000);assert.equal(clerkFloor.title,clerkStock.title);
+  const clerkHeld=await call('PATCH',200,'/'+clerkStock.id,{expectedVersion:clerkFloor.version,status:'held'},clerk);
+  const clerkCart=await create('recorded_cart',{tenderReference:'SYN-CLERK-CART',tenderMethod:'external_card',recordedOn:today,itemRefs:JSON.stringify([{id:clerkStock.id,version:clerkHeld.version,askingCents:2000}]),externalTaxCents:0,recordedTenderCents:2000},clerk);
+  assert.equal(clerkCart.data.proceedsCents,2000);
+  const original=(await call('GET',200,'',undefined,clerk)).records.find((r:any)=>r.id===clerkStock.id);
+  const settlement={expectedVersion:original.version,status:'settled',data:{settledDate:today,settlementReference:'SYN-COMPLETED-SETTLEMENT'}};
+  await call('PATCH',403,'/'+original.id,settlement,clerk);
+  const unchanged=(await call('GET',200,'',undefined,clerk)).records.find((r:any)=>r.id===original.id);assert.deepEqual(unchanged,original);
+  const managerSettled=await call('PATCH',200,'/'+original.id,settlement,reviewer);assert.equal(managerSettled.status,'settled');assert.equal(managerSettled.data.checkoutReceiptId,clerkCart.id);
   const floor=await call('PATCH',200,'/'+stock.id,{expectedVersion:stock.version,status:'on_floor'}),held=await call('PATCH',200,'/'+stock.id,{expectedVersion:floor.version,status:'held'});
   process.env.OPERATOROS_CONSIGNMENT_MANAGER_PRICING_REVIEW='1';
   const sale=await create('recorded_cart',{tenderReference:'SYN-AUDIT-SALE',tenderMethod:'external_card',recordedOn:today,itemRefs:JSON.stringify([{id:stock.id,version:held.version,askingCents:2000}]),pricingReview:JSON.stringify({taxRateBps:0,reason:'agreed_discount',discounts:[{id:stock.id,cents:500}]}),externalTaxCents:0,recordedTenderCents:1500});
