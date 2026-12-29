@@ -80,3 +80,28 @@ export default function CallCommandFailureFollowup({callId,disabled,hrefFor,onRe
   </section>
  </details>;
 }
+
+type WorkdayItem={taskId:string;callId:string;status:'open'|'in_progress';assignedToMe:boolean;updatedAt:string;createdAt:string;lineName:string;failureKind:FailureKind|null};
+export function CallCommandInvestigationWorkday({disabled,canAdmin,hrefFor,onRecorded}:{disabled:boolean;canAdmin:boolean;hrefFor:(path:string)=>string;onRecorded?:()=>void}){
+ const tenant=getActiveTenantId()??'',active=useRef<AbortController|null>(null),[list,setList]=useState<WorkdayItem[]|null>(null),[selected,setSelected]=useState(''),[busy,setBusy]=useState(false),[note,setNote]=useState(''),[truncated,setTruncated]=useState(false);
+ useEffect(()=>{const clear=()=>{active.current?.abort();active.current=null;setList(null);setSelected('');setBusy(false);setNote('');};clear();window.addEventListener('storage',clear);window.addEventListener('offline',clear);return()=>{active.current?.abort();window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);};},[tenant]);
+ async function load(){if(active.current||disabled||getActiveTenantId()!==tenant)return;const c=new AbortController();active.current=c;setBusy(true);setNote('');
+   try{const r=await fetch(root+'workday',{credentials:'same-origin',redirect:'error',cache:'no-store',signal:c.signal,headers:{'X-Tenant-Id':tenant}});const v=await r.json();
+    if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+    if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||typeof v.truncated!=='boolean'||!Array.isArray(v.work)||v.work.length>100||v.work.some((x:WorkdayItem)=>!x||!(/^[0-9a-f-]{36}$/i.test(x.taskId))||!(/^[0-9a-f-]{36}$/i.test(x.callId))||!['open','in_progress'].includes(x.status)||typeof x.assignedToMe!=='boolean'||typeof x.lineName!=='string'||!Number.isFinite(Date.parse(x.createdAt))||x.failureKind!==null&&!Object.hasOwn(labels,x.failureKind)))throw Error('Could not verify current investigation work.');
+    if(new Set(v.work.map((x:WorkdayItem)=>x.callId)).size!==v.work.length)throw Error('Ambiguous investigation work requires review.');
+    setList(v.work);setTruncated(v.truncated);setSelected(previous=>v.work.some((x:WorkdayItem)=>x.callId===previous)?previous:'');
+   }catch(e){if(!c.signal.aborted){setList(null);setSelected('');setNote(e instanceof Error?e.message:'Current investigations unavailable.');}}
+   finally{if(active.current===c){active.current=null;setBusy(false);}}
+ }
+ return <section aria-label="Current inbound investigations" style={{...cardStyle,padding:12,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
+  <h3 style={{margin:0}}>Inbound troubleshooting workday</h3><p style={{margin:0}}>Open and continue actual unfinished investigations, including calls whose AI analysis never completed. Your tasks appear first. No calls, messages or repairs occur from this desk.</p>
+  <button type="button" style={button} disabled={disabled||busy} onClick={()=>void load()}>Load current inbound investigations</button>
+  {list&&<><p>{list.filter(x=>x.assignedToMe).length} assigned to you / {list.length} displayed. {truncated?'More exist; complete or review these before refreshing.':''}</p>
+   {list.map(item=><article key={item.taskId} style={{padding:8,borderTop:'1px solid currentColor'}}><strong>{item.lineName} - {item.assignedToMe?'Your task':'Other operator'}</strong><p>{item.failureKind?labels[item.failureKind]:'Recorded investigation'} - {item.status.replaceAll('_',' ')} - {new Date(item.createdAt).toLocaleString()}</p>
+    <button type="button" style={button} disabled={busy||disabled} onClick={()=>setSelected(item.callId)} aria-pressed={selected===item.callId}>Work on this investigation</button> <a href={hrefFor('/calls/'+encodeURIComponent(item.callId))}>Original call history</a>
+   </article>)}
+   {selected&&<CallCommandFailureFollowup key={tenant+':'+selected} callId={selected} disabled={disabled} canAdmin={canAdmin} hrefFor={hrefFor} onRecorded={()=>{void load();onRecorded?.();}}/>}
+  </>}{note&&<p role="status">{note}</p>}
+ </section>;
+}

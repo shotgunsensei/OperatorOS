@@ -137,6 +137,12 @@ test('signed preferred published workflow route and reviewed external ticket que
   const followupInput={sourceVersion:failed.sourceVersion,failureKind:'ai-failure',confirmed:true};
   const taskResult=await call('POST',failure,201,followupInput,staff);
   assert.equal(taskResult.task.status,'open');assert.equal(taskResult.task.assignedToMe,true);
+  const workday=await call('GET','/failure-followup/workday',200,undefined,staff);
+  assert.equal(workday.work.length,1);assert.equal(workday.work[0].taskId,taskResult.task.id);assert.equal(workday.work[0].callId,unchangedWebhookCall);
+  assert.equal(workday.work[0].assignedToMe,true);assert.equal(workday.work[0].failureKind,'ai-failure');
+  assert.doesNotMatch(JSON.stringify(workday),/original private summary|Never export original transcript|CA44444444|15550001234/);
+  assert.deepEqual((await call('GET','/failure-followup/workday',200,undefined,foreign,foreign.currentTenantId)).work,[]);
+
   assert.deepEqual(await call('POST',failure,200,followupInput,staff),taskResult);
   const otherReview=await call('GET',failure,200);
   assert.equal(otherReview.task.id,taskResult.task.id);assert.equal(otherReview.task.assignedToMe,false);
@@ -158,12 +164,14 @@ test('signed preferred published workflow route and reviewed external ticket que
   await call('POST',failure+'/take-over',409,{...takeover,expectedSourceVersion:'2000-01-01T00:00:00.000Z'});
   const taken=await call('POST',failure+'/take-over',200,takeover);
   assert.equal(taken.task.id,taskResult.task.id);assert.equal(taken.task.assignedToMe,true);assert.equal(taken.task.status,'in_progress');
+  assert.equal((await call('GET','/failure-followup/workday',200)).work[0].assignedToMe,true);
   await call('POST',failure+'/take-over',409,takeover);
   assert.equal((await call('GET',failure,200,undefined,staff)).task.assignedToMe,false);
   await call('POST',failure+'/progress',404,complete,staff);
   const reviewedTask=await call('POST',failure+'/progress',200,{...complete,expectedUpdatedAt:taken.task.updatedAt});
 
   assert.equal(reviewedTask.task.status,'completed');assert.equal(reviewedTask.task.outcome,'provider-review-needed');
+  assert.deepEqual((await call('GET','/failure-followup/workday',200)).work,[]);
   assert.deepEqual(await call('GET',failure,200),reviewedTask);
   await call('POST',failure+'/progress',409,complete);
   await call('POST',failure+'/take-over',409,{...takeover,expectedUpdatedAt:reviewedTask.task.updatedAt});
