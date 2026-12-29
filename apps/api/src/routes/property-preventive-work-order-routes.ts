@@ -8,7 +8,7 @@ import {databasePool} from '../db.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from '../lib/industry/property-cases.js';
-import {propertyPreventiveWorkOrderService,verifyPropertyPreventiveWorkOrderSchema,acceptedInspectionInput,preventiveAssetBindingInput,preventiveAutoConfigInput,preventiveSuccessorInput,preventiveRetirementInput,preventiveBoundPlanInput} from '../lib/industry/property-preventive-work-order.js';
+import {propertyPreventiveWorkOrderService,verifyPropertyPreventiveWorkOrderSchema,acceptedInspectionInput,preventiveAssetBindingInput,preventiveAutoConfigInput,preventiveSuccessorInput,preventiveRetirementInput,preventiveBoundPlanInput,preventiveCadenceInput} from '../lib/industry/property-preventive-work-order.js';
 
 const base='/v1/modules/'+slug+'/preventive-work-orders';
 const uuid=z.string().uuid().transform(id=>id.toLowerCase());
@@ -105,6 +105,10 @@ export async function mountPropertyPreventiveWorkOrderIfEnabled(app:FastifyInsta
  const replacementWrite={...read,bodyLimit:4096,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]};
  app.put(replacementPath,replacementWrite,async(request,reply)=>{try{empty.parse(request.query);const result=await service.createReplacementPlan(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId,preventiveSuccessorInput.parse(request.body));return reply.code(result.created?201:200).send(result);}catch(error){return sendError(reply,request,error);}});
  app.post(replacementPath+'/recover',replacementWrite,async(request,reply)=>{try{empty.parse(request.query);return await service.createReplacementPlan(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId,preventiveSuccessorInput.parse(request.body),true);}catch(error){return sendError(reply,request,error);}});
+ const cadencePath=base+'/:planId/cadence-successor';
+ app.get(cadencePath,read,async(request,reply)=>{try{empty.parse(request.query);return await service.reviewCadence(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId);}catch(error){return sendError(reply,request,error);}});
+ app.put(cadencePath,replacementWrite,async(request,reply)=>{try{empty.parse(request.query);const result=await service.createCadenceSuccessor(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId,preventiveCadenceInput.parse(request.body));return reply.code(result.created?201:200).send(result);}catch(error){return sendError(reply,request,error);}});
+ app.post(cadencePath+'/recover',replacementWrite,async(request,reply)=>{try{empty.parse(request.query);return await service.createCadenceSuccessor(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId,preventiveCadenceInput.parse(request.body),true);}catch(error){return sendError(reply,request,error);}});
  const retirementPath=base+'/:planId/retirement';
  app.get(retirementPath,read,async(request,reply)=>{try{empty.parse(request.query);return await service.reviewRetirement(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId);}catch(error){return sendError(reply,request,error);}});
  app.put(retirementPath,replacementWrite,async(request,reply)=>{try{empty.parse(request.query);const result=await service.retirePlan(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId,preventiveRetirementInput.parse(request.body));return reply.code(result.created?201:200).send(result);}catch(error){return sendError(reply,request,error);}});

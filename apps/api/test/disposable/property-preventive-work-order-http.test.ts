@@ -370,6 +370,34 @@ test('signed preventive action creates one ordinary internal work order with exa
     assert.equal((await setupCall('PUT','/bound-plans/'+atomicPlan,reviewer,setup)).statusCode,409);
     assert.equal((await setupCall('PUT','/bound-plans/'+atomicPlan,manager,{...setup,checkScope:'Changed inspection scope.'})).statusCode,409);
     assert.equal((await databasePool.query('SELECT 1 FROM hoa_preventive_work_order_receipts WHERE tenant_id=$1 AND plan_id=$2',[tenant,atomicPlan])).rows.length,0);
+    assert.equal((await setupCall('GET','/'+atomicPlan+'/cadence-successor',manager)).statusCode,409);
+    const cadencePlanId=randomUUID(),cadenceSetup={...setup,assetLabel:'Existing planned hinge inspection',checkScope:'Inspect hinge mount and lubricant condition.',intervalDays:21,firstDue:days(10)};
+    assert.equal((await setupCall('PUT','/bound-plans/'+cadencePlanId,manager,cadenceSetup)).statusCode,201);
+    const cadencePath='/'+cadencePlanId+'/cadence-successor';
+    assert.equal((await setupCall('GET',cadencePath,vendor)).statusCode,403);
+    const cadencePreview=await setupCall('GET',cadencePath,manager);assert.equal(cadencePreview.statusCode,200,cadencePreview.body);
+    assert.equal(cadencePreview.json().candidate.nextDue,cadenceSetup.firstDue);
+    const cadenceCommand={newPlanId:randomUUID(),sourceDigest:cadencePreview.json().sourceDigest,assetVersion:physicalAsset.version,
+      assetLabel:'Revised scheduled hinge inspection',checkScope:'Inspect all hinge mounts and verified lubricant condition.',intervalDays:14,
+      reason:'Verified physical equipment now requires closer inspection cadence.',confirmed:true};
+    assert.equal((await setupCall('PUT',cadencePath,manager,{...cadenceCommand,sourceDigest:'e'.repeat(64)})).statusCode,409);
+    assert.equal((await setupCall('PUT',cadencePath,manager,{...cadenceCommand,checkScope:cadenceSetup.checkScope,intervalDays:cadenceSetup.intervalDays})).statusCode,409);
+    const cadencePair=await Promise.all([1,2].map(()=>setupCall('PUT',cadencePath,manager,cadenceCommand)));
+    assert.deepEqual(cadencePair.map(r=>r.statusCode).sort(),[200,201],cadencePair.map(r=>r.body).join(' '));
+    const cadenceReceipt=cadencePair[0].json().receipt;assert.deepEqual(cadenceReceipt,cadencePair[1].json().receipt);
+    assert.equal(cadenceReceipt.firstDue,cadenceSetup.firstDue);assert.equal(cadenceReceipt.assetId,physicalAsset.id);
+    const cadenceRead=await api.inject({method:'POST',url:boundRoot+cadencePath+'/recover',headers:signed(manager),payload:cadenceCommand});
+    assert.equal(cadenceRead.statusCode,200,cadenceRead.body);assert.deepEqual(cadenceRead.json().receipt,cadenceReceipt);
+    const oldCadenceOccurrence=await setupCall('GET','/'+cadencePlanId+'/occurrences/'+cadenceSetup.firstDue,manager);
+    assert.equal(oldCadenceOccurrence.json().canCreate,false);assert.equal(oldCadenceOccurrence.json().status,'occurrence-changed');
+    assert.equal((await call('PUT','/'+cadencePlanId+'/completions/'+cadenceSetup.firstDue,manager,{observation:'Cannot complete a superseded scheduled occurrence.'})).statusCode,409);
+    const cadenceRows=(await call('GET','',manager)).json().plans;
+    assert.equal(cadenceRows.find((p:any)=>p.id===cadencePlanId).superseded,true);
+    assert.equal(cadenceRows.find((p:any)=>p.id===cadenceCommand.newPlanId).nextDue,cadenceSetup.firstDue);
+    const cadenceNewBinding=(await setupCall('GET','/'+cadenceCommand.newPlanId+'/asset-binding',manager)).json().binding;
+    assert.equal(cadenceNewBinding.assetId,physicalAsset.id);assert.equal(cadenceNewBinding.planDigest,cadenceReceipt.bindingDigest);
+    assert.equal((await setupCall('GET','/'+cadencePlanId+'/auto-order',reviewer)).json().canAuthorize,false);
+
     assert.equal((await call('PUT','/'+physicalPlan,manager,{...seed,assetLabel:'Registered gate',firstDue:physicalDue,intervalDays:1})).statusCode,201);
     const binder='/v1/modules/'+slug+'/preventive-work-orders/'+physicalPlan+'/asset-binding';
     const bind=(method:'GET'|'PUT',who:FixtureUser,payload?:Record<string,unknown>,target=tenant)=>api.inject({method,url:binder,headers:signed(who,target),payload});
