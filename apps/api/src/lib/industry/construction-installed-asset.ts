@@ -10,8 +10,9 @@ const slug='permit-warranty',kind='construction_installed_asset_detail_v1';
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];type Scope={tenantId:string;projectId:string;editionId:string;actorId:string};type Row=typeof items.$inferSelect;
 const id=z.string().uuid(),sha=z.string().regex(/^[a-f0-9]{64}$/),text=(min:number,max:number)=>z.string().trim().min(min).max(max),day=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v=>{const d=new Date(v+'T00:00:00Z');return Number.isFinite(+d)&&d.toISOString().slice(0,10)===v;});
 const common=z.object({requestId:id,previousId:id.nullable(),editionSha256:sha,sourceSha256:sha});
+const installedAssetRecord=common.extend({action:z.literal('record'),manufacturer:text(0,100),model:text(0,100),serialNumber:text(0,120),location:text(2,180),observedOn:day,identityReference:text(3,160),manualReference:text(0,160),condition:z.enum(['observed_installed','issue_observed','not_accessible']),note:text(4,400),confirmedActualIdentity:z.literal(true)}).strict();
 export const installedAssetCommand=z.discriminatedUnion('action',[
- common.extend({action:z.literal('record'),manufacturer:text(0,100),model:text(0,100),serialNumber:text(0,120),location:text(2,180),observedOn:day,identityReference:text(3,160),manualReference:text(0,160),condition:z.enum(['observed_installed','issue_observed','not_accessible']),note:text(4,400),confirmedActualIdentity:z.literal(true)}).strict(),
+ installedAssetRecord,
  common.extend({action:z.literal('review'),decision:z.enum(['accept','return']),note:text(4,350)}).strict()
 ]);
 type Command=z.infer<typeof installedAssetCommand>;
@@ -42,7 +43,8 @@ async function context(tx:Tx,s:Scope){
 function view(s:Scope,b:Awaited<ReturnType<typeof context>>){return {projectId:s.projectId,editionId:s.editionId,assetTag:b.asset.data.assetTag,equipment:b.asset.data.equipment,editionSha256:b.asset.data.editionSha256,sourceSha256:b.asset.data.sourceSha256,sourceCurrent:b.sourceCurrent,canRecord:b.canRecord,canReview:b.canReview,history:b.chain.map(e=>({id:e.id,at:e.at,own:e.f.actorId===s.actorId,command:{...e.f.command,requestId:e.f.actorId===s.actorId?e.f.command.requestId:null}}))};}
 const lock=(tx:Tx,s:Scope)=>tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);
 export function readInstalledAsset(s:Scope){return db.transaction(async tx=>{await lock(tx,s);return view(s,await context(tx,s));});}
-export function writeInstalledAsset(s:Scope,c:Command){return db.transaction(async tx=>{await lock(tx,s);const b=await context(tx,s),prior=b.chain.find(e=>e.f.command.requestId===c.requestId);if(prior){if(prior.f.actorId!==s.actorId||hash(prior.f.command)!==hash(c))throw blocked('Original installed asset detail action changed.');return view(s,b);}
+export function writeInstalledAsset(s:Scope,c:Command){return db.transaction(async tx=>{await lock(tx,s);return writeInstalledAssetLocked(tx,s,c);});}
+async function writeInstalledAssetLocked(tx:Tx,s:Scope,c:Command,requireNew=false){const b=await context(tx,s),prior=b.chain.find(e=>e.f.command.requestId===c.requestId);if(prior){if(requireNew||prior.f.actorId!==s.actorId||hash(prior.f.command)!==hash(c))throw blocked('Original installed asset detail action changed.');return view(s,b);}
  if(c.previousId!==(b.tail?.id??null)||c.editionSha256!==b.asset.data.editionSha256||c.sourceSha256!==b.asset.data.sourceSha256||b.chain.length>=40||!(c.action==='record'?b.canRecord:b.canReview))throw blocked('The exact current asset detail or warranty edition changed.');
  if(c.action==='record'){
   if(c.observedOn>new Date().toISOString().slice(0,10)||b.refs.has(norm(c.identityReference)))throw blocked('Use a distinct actual identity observation reference and nonfuture date.');
@@ -54,4 +56,36 @@ export function writeInstalledAsset(s:Scope,c:Command){return db.transaction(asy
  }else{const p=b.tail?.f.command;if(p?.action!=='record'||!await manager(tx,s,b.tail!.f.actorId)||c.decision==='accept'&&p.condition==='not_accessible')throw blocked('Independent verified asset observation is required; return unavailable equipment for correction.');}
  const f={projectId:s.projectId,editionId:s.editionId,assetTag:String(b.asset.data.assetTag),actorId:s.actorId,command:c},identityKey=c.action==='record'&&c.condition!=='not_accessible'?hash([norm(c.manufacturer),norm(c.model),norm(c.serialNumber)]):null;
  const [r]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:kind,status:c.action,title:'Actual installed asset detail',createdByUserId:s.actorId,data:{projectId:s.projectId,editionId:s.editionId,assetTag:String(b.asset.data.assetTag),requestId:c.requestId,identityKey,payload:JSON.stringify(f),sha256:hash(f)}}).returning({id:items.id});
- await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:kind,entityId:r.id,action:'permit_installed_asset_'+c.action,metadata:{projectId:s.projectId,editionId:s.editionId}});return view(s,await context(tx,s));});}
+ await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:kind,entityId:r.id,action:'permit_installed_asset_'+c.action,metadata:{projectId:s.projectId,editionId:s.editionId}});return view(s,await context(tx,s));}
+
+const groupKind='construction_installed_asset_observation_group_v1';
+export const installedAssetGroupCommand=z.object({requestId:id,confirmedActualObservations:z.literal(true),observations:z.array(z.object({editionId:id,command:installedAssetRecord}).strict()).min(2).max(8)}).strict();
+type Group=z.infer<typeof installedAssetGroupCommand>;
+const groupFact=z.object({projectId:id,actorId:id,command:installedAssetGroupCommand,observations:z.array(z.object({editionId:id,assetTag:z.string(),observationId:id,command:installedAssetRecord}).strict()).min(2).max(8)}).strict();
+async function groupProject(tx:Tx,s:Scope){if(!await manager(tx,s,s.actorId))throw missing();const [job]=await tx.select({id:items.id}).from(items).where(and(tenant(s,'industry_v1:project'),eq(items.id,s.projectId))).limit(1);if(!job)throw missing();}
+export async function readInstalledAssetGroup(s:Scope){return db.transaction(async tx=>{
+ await lock(tx,s);await groupProject(tx,s);
+ const limit=200,rows=await tx.select().from(items).where(and(tenant(s,constructionEquipmentWarrantyEditionType),sql`${items.data}->>'projectId'=${s.projectId}`)).limit(limit+1);if(rows.length>limit)throw blocked('Equipment register capacity exceeded.');
+ const latest=new Map<string,Row>();let withheld=0;
+ for(const r of rows){if(!verifiesConstructionEquipmentEdition(r.data,r.createdByUserId)){withheld++;continue;}const tag=String(r.data.assetTag),prior=latest.get(tag);if(!prior||Number(r.data.edition)>Number(prior.data.edition))latest.set(tag,r);}
+ const candidates=Array.from(latest.values()).sort((a,b)=>String(a.data.assetTag).localeCompare(String(b.data.assetTag))),work=[];
+ for(const r of candidates.slice(0,60)){try{const b=await context(tx,{...s,editionId:r.id});if(b.canRecord)work.push({editionId:r.id,assetTag:String(r.data.assetTag),equipment:String(r.data.equipment),editionSha256:String(r.data.editionSha256),sourceSha256:String(r.data.sourceSha256),previousId:b.tail?.id??null});}catch(e){if(!(e instanceof InstalledAssetError))throw e;withheld++;}}
+ return {projectId:s.projectId,work,withheld,truncated:candidates.length>60};
+});}
+function groupReceipt(s:Scope,row:Row,c:Group){
+ let raw;try{raw=JSON.parse(String(row.data.payload));}catch{throw blocked('Original installed observation group receipt invalid.');}
+ const f=groupFact.safeParse(raw);if(!f.success||row.createdByUserId!==s.actorId||row.version!==1||row.status!=='recorded'||hash(raw)!==row.data.sha256||f.data.projectId!==s.projectId||f.data.actorId!==s.actorId||row.data.commandSha256!==hash(c)||hash(f.data.command)!==hash(c)||f.data.observations.length!==c.observations.length||new Set(f.data.observations.map(a=>a.observationId)).size!==c.observations.length||c.observations.some((a,i)=>{const r=f.data.observations[i];return r.editionId!==a.editionId||hash(r.command)!==hash(a.command);}))throw blocked('Original installed observation group receipt invalid.');
+ return {id:row.id,projectId:s.projectId,requestId:c.requestId,observations:f.data.observations};
+}
+export async function applyInstalledAssetGroup(s:Scope,c:Group){return db.transaction(async tx=>{
+ await lock(tx,s);await groupProject(tx,s);
+ if(new Set(c.observations.map(x=>x.editionId)).size!==c.observations.length||new Set(c.observations.map(x=>x.command.requestId)).size!==c.observations.length||c.observations.some(x=>x.command.requestId===c.requestId)||new Set(c.observations.map(x=>norm(x.command.identityReference))).size!==c.observations.length)throw blocked('Choose distinct actual asset editions, observation references and original requests.');
+ const prior=await tx.select().from(items).where(and(tenant(s,groupKind),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'requestId'=${c.requestId}`)).limit(2);
+ if(prior.length){if(prior.length!==1)throw blocked('Original installed observation group receipt invalid.');return {receipt:groupReceipt(s,prior[0],c),replayed:true};}
+ const recorded=[];for(const a of c.observations){const v=await writeInstalledAssetLocked(tx,{...s,editionId:a.editionId},a.command,true),r=v.history.find(e=>e.own&&e.command.requestId===a.command.requestId&&e.command.action==='record');
+  if(!r||v.editionId!==a.editionId||v.editionSha256!==a.command.editionSha256||v.sourceSha256!==a.command.sourceSha256||!v.sourceCurrent||v.canReview)throw blocked('Exact installed observation could not be verified.');recorded.push({editionId:a.editionId,assetTag:String(v.assetTag),observationId:r.id,command:a.command});
+ }
+ if(new Set(recorded.map(r=>r.assetTag)).size!==recorded.length)throw blocked('Select distinct current physical assets.');
+ const fact={projectId:s.projectId,actorId:s.actorId,command:c,observations:recorded},[row]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:groupKind,title:'Actual installed equipment observation group',status:'recorded',createdByUserId:s.actorId,data:{projectId:s.projectId,requestId:c.requestId,commandSha256:hash(c),payload:JSON.stringify(fact),sha256:hash(fact)}}).returning();
+ return {receipt:groupReceipt(s,row,c),replayed:false};
+});}
