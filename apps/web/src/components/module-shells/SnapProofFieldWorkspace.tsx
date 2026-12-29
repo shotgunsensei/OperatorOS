@@ -17,6 +17,7 @@ import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 import SharedCustomerPicker from './SharedCustomerPicker';
 import SnapProofTemplateHelp from './SnapProofTemplateHelp';
 import {SnapProofEvidenceDownload} from './SnapProofEvidenceDownload';
+import {SnapProofReportReview} from './SnapProofReportReview';
 import { matchesSnapProofGuide, matchesSnapProofGuideFamily, snapProofGuideFamilies, type SnapProofGuideFamily } from './snapproof-guide-search';
 
 export type SnapProofFieldTab =
@@ -497,6 +498,7 @@ export default function SnapProofFieldWorkspace({
           mutate={(task)=>void mutate(task,{keepWorkspace:true})}
           setLastShare={setLastShare}
           canWrite={canWrite}
+          canManage={canManage}
           selectedReportId={selectedReportId}
         />
       )}
@@ -1875,6 +1877,7 @@ function Reports({
   mutate,
   setLastShare,
   canWrite,
+  canManage,
   selectedReportId,
 }: {
   bindDownload:(jobId:string,needsWrite?:boolean)=>()=>boolean;
@@ -1884,6 +1887,7 @@ function Reports({
   mutate: (task: () => Promise<unknown>) => void;
   setLastShare: (url: string | null) => void;
   canWrite: boolean;
+  canManage: boolean;
   selectedReportId?: string | null;
 }) {
   const reports = detail?.reports || [];
@@ -2000,6 +2004,7 @@ function Reports({
                       : 'Report draft saved · no verified export yet'}
                 </div>
               )}
+              {job&&<SnapProofReportReview key={item.id+':'+item.version} job={job} report={item} canReview={canManage&&canWrite} saving={saving} bind={bindDownload} mutate={mutate}/>}
               <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', marginTop: 12 }}>
                 {canWrite && ['draft', 'rejected'].includes(item.status) && (
                   <button
