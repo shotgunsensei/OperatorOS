@@ -323,9 +323,10 @@ export function registerChurchGroupScheduleChangeRoutes(app:FastifyInstance,hasM
  async function seriesView(tx:Tx,actor:Actor,input:z.infer<typeof series>){
    const group=await currentGroup(tx,actor,input.groupId);
    if(group.version!==input.groupVersion)throw stale();
+   const proposalLimit=500;
    const pending=await tx.select({data:items.data}).from(items).where(and(...churchScope(actor.tenantId,creationKind),
-     eq(items.status,'pending'),eq(field('groupId'),group.id))).limit(501);
-   if(pending.length>500)throw new Refusal(409,'Pending proposals exceed the schedule review limit.');
+     eq(items.status,'pending'),eq(field('groupId'),group.id))).limit(proposalLimit+1);
+   if(pending.length>proposalLimit)throw new Refusal(409,'Pending proposals exceed the schedule review limit.');
    const occurrences=[];
    for(const date of seriesDates(input)){
      let issue:string|null=null;
