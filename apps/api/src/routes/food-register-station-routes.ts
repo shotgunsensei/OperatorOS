@@ -6,6 +6,7 @@ import {
 import { publishRegisterMenu, readActiveRegisterMenu, registerMenuDefinition, RegisterMenuError,reviewRegisterMenuModifiers,registerPriceRevisionInput,publishRegisterPriceRevision } from '../lib/industry/food-register-menu.js';
 import {readCurrentRegisterStop,PickupMenuError} from '../lib/industry/food-pickup-menu.js';
 import { RegisterAvailabilityError, setRegisterAvailability,setRegisterAvailabilityBatch,registerAvailabilityBatchInput,setFleetAvailability,registerFleetAvailabilityInput } from '../lib/industry/food-register-availability.js';
+import {changeKitchenDelay,kitchenDelayInput} from '../lib/industry/food-kitchen-delay.js';
 import {changeKitchenExpedite,KitchenExpediteError,kitchenExpediteInput,readKitchenExpedite} from '../lib/industry/food-kitchen-expedite.js';
 import {assembleFoodExpo,assembleFoodExpoBatch,expoBatchInput,expoAssemblyInput,FoodExpoError,readFoodExpo} from '../lib/industry/food-kitchen-expo.js';
 import { changeKitchenTicket, readKitchenActionReceipt,changeKitchenReadyBatch,kitchenReadyBatchInput } from '../lib/industry/food-register-kitchen-actions.js';
@@ -141,6 +142,13 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
     if(!path.success||!query.success)return invalid(reply);
     try{return await readKitchenQueue(kitchenScope(request),path.data.stationId,path.data.lane,query.data.state,
       query.data.drawerId&&query.data.orderId?{drawerId:query.data.drawerId,orderId:query.data.orderId}:undefined,query.data.ticketSuffix);}
+    catch(error){return errorResponse(request,reply,error);}
+  });
+  app.put(root+'/:stationId/kitchen/:lane/tickets/:drawerId/:orderId/delay',write,async(request,reply)=>{
+    if(context(request).tenantContext.viaPlatformRole)return reply.code(404).send({code:'KITCHEN_LANE_NOT_FOUND',error:'This prep lane is not available.'});
+    const p=actionPath.safeParse(request.params),b=kitchenDelayInput.safeParse(request.body);if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {stationId,lane,drawerId,orderId}=p.data;
+    try{const saved=await changeKitchenDelay(kitchenScope(request),stationId,lane,drawerId,orderId,b.data);return reply.code(saved.created?201:200).send(saved.value);}
     catch(error){return errorResponse(request,reply,error);}
   });
   app.get(root+'/:stationId/kitchen/:lane/tickets/:drawerId/:orderId/action-receipt',write,async(request,reply)=>{
