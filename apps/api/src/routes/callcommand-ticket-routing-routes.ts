@@ -117,14 +117,14 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
   });return saved??reply.code(409).send({error:'Busy policy, destination or routing changed, or an unfinished call prevents the edit. Reload the current review.'});}
   catch{return reply.code(409).send({error:'Busy policy update unconfirmed. Reload current saved policy.'});}
  });
- // Recover an accidentally archived basic follow-up workflow as a new draft.
+ // Reuse a reviewed basic workflow as a separate draft, including the exact published revision.
  // Never reactivate an old revision or copy its prior routing/security policy,
  // provider settings, external delivery destination or automation.
- const recoveredDraftKind='archived_basic_workflow_copy_v1';
- async function archivedDraftReview(tx:Tx,tenant:string,id:string){
+ async function archivedDraftReview(tx:Tx,tenant:string,id:string,published=false){
   const row=(await tx.execute(sql`SELECT f.id,f.name,f.version,f.updated_at,f.start_node_key,v.graph_json
     FROM callcommand_flows f JOIN callcommand_flow_versions v ON v.tenant_id=f.tenant_id AND v.flow_id=f.id AND v.version=f.version
-    WHERE f.tenant_id=${tenant} AND f.id=${id} AND f.status='archived' AND f.product_mode='general' AND f.deleted_at IS NULL LIMIT 1 FOR SHARE OF f,v`)).rows[0];
+    WHERE f.tenant_id=${tenant} AND f.id=${id} AND f.status=${published?'active':'archived'} AND f.product_mode='general' AND f.deleted_at IS NULL
+    AND (${!published} OR f.active_version=f.version) LIMIT 1 FOR SHARE OF f,v`)).rows[0];
   if(!row||!version(row.version))return null;
   let graph:ReturnType<typeof validateFlowGraph>['graph']|null=null;try{graph=validateFlowGraph(row.graph_json).graph;}catch{/* not reusable */}
   const node=graph?.nodes[0];
@@ -133,19 +133,21 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
   const facts={sourceId:String(row.id),sourceName:String(row.name),sourceVersion:Number(row.version),eligible,taskTitle:eligible?String(node!.config.title):null};
   return {facts,graph:eligible?graph:null,digest:digest([tenant,facts,String(row.updated_at),eligible?graph:null])};
  }
- app.get(root+'/archived-workflows/:id/copy-draft',{preHandler:admin},async(req,reply)=>{
+ for(const published of [false,true]){
+ const copyPath=root+(published?'/published-workflows':'/archived-workflows')+'/:id/copy-draft',recoveredDraftKind=published?'published_basic_workflow_copy_v1':'archived_basic_workflow_copy_v1';
+ app.get(copyPath,{preHandler:admin},async(req,reply)=>{
   reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req);
-  if(!uuid(params.id))return reply.code(404).send({error:'Archived general workflow unavailable.'});
-  try{const review=await withCallCommandRoutingLock(tenant,tx=>archivedDraftReview(tx,tenant,params.id));return review?{...review.facts,digest:review.digest}:reply.code(404).send({error:'Archived general workflow unavailable.'});}
-  catch{return reply.code(409).send({error:'Current archived workflow unavailable for review.'});}
+  if(!uuid(params.id))return reply.code(404).send({error:'Current source workflow unavailable.'});
+  try{const review=await withCallCommandRoutingLock(tenant,tx=>archivedDraftReview(tx,tenant,params.id,published));return review?{...review.facts,digest:review.digest}:reply.code(404).send({error:'Current source workflow unavailable.'});}
+  catch{return reply.code(409).send({error:'Current source workflow unavailable for review.'});}
  });
- app.post(root+'/archived-workflows/:id/copy-draft',{preHandler:admin,bodyLimit:2048},async(req,reply)=>{
+ app.post(copyPath,{preHandler:admin,bodyLimit:2048},async(req,reply)=>{
   reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
   if(!uuid(params.id)||!exact(raw,['name','digest','requestId','confirmed'])||!uuid(raw.requestId)||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||raw.confirmed!==true||
-    typeof raw.name!=='string'||raw.name!==raw.name.trim()||raw.name.length<1||raw.name.length>160||/[\x00-\x1f\x7f]/.test(raw.name))return reply.code(400).send({error:'Review and name the exact archived basic workflow copy.'});
+    typeof raw.name!=='string'||raw.name!==raw.name.trim()||raw.name.length<1||raw.name.length>160||/[\x00-\x1f\x7f]/.test(raw.name))return reply.code(400).send({error:'Review and name the exact basic workflow copy.'});
   const requestId=raw.requestId,name=raw.name,commandDigest=digest([params.id,raw]);
   try{const result=await withCallCommandRoutingLock(tenant,async tx=>{
-    await lock(tx,tenant);const review=await archivedDraftReview(tx,tenant,params.id);
+    await lock(tx,tenant);const review=await archivedDraftReview(tx,tenant,params.id,published);
     if(!review?.graph||review.digest!==raw.digest)return null;
     const prior=await tx.select().from(items).where(and(...scope(tenant,recoveredDraftKind),sql`${items.data}->>'requestId'=${requestId}`)).limit(2);
     if(prior.length){
@@ -161,12 +163,13 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
     if(!created||!uuid(created.id))throw Error('Exact draft creation unconfirmed.');
     await tx.execute(sql`INSERT INTO callcommand_flow_versions(tenant_id,flow_id,version,graph_json,validation_json,published_by_user_id)
       VALUES(${tenant},${created.id},1,${JSON.stringify(review.graph)}::jsonb,${JSON.stringify({valid:true,reachable:1})}::jsonb,${actor})`);
-    await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:recoveredDraftKind,status:'recorded',title:'Archived workflow draft copy',data:{requestId,commandDigest,sourceId:params.id,sourceVersion:review.facts.sourceVersion,draftId:created.id}});
-    await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.workflow.archive_copy_draft',entityType:'call_flow',entityId:created.id,metadata:{sourceId:params.id,sourceVersion:review.facts.sourceVersion}});
+    await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:recoveredDraftKind,status:'recorded',title:published?'Published workflow draft copy':'Archived workflow draft copy',data:{requestId,commandDigest,sourceId:params.id,sourceVersion:review.facts.sourceVersion,draftId:created.id}});
+    await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:published?'callcommand.workflow.published_copy_draft':'callcommand.workflow.archive_copy_draft',entityType:'call_flow',entityId:created.id,metadata:{sourceId:params.id,sourceVersion:review.facts.sourceVersion}});
     return {sourceId:params.id,sourceVersion:review.facts.sourceVersion,requestId,flow:{id:created.id,name,status:'draft',version:1}};
-  });return result??reply.code(409).send({error:'The archived source, name or exact draft receipt changed. Refresh before continuing.'});}
+  });return result??reply.code(409).send({error:'The source revision, name or exact draft receipt changed. Refresh before continuing.'});}
   catch{return reply.code(409).send({error:'Draft copy unconfirmed. Review the exact original request before trying again.'});}
  });
+ }
 
  // Publish an existing reviewed basic task draft without assigning a phone
  // number or turning on any prior external routing/security configuration.

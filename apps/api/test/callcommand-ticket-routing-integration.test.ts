@@ -457,6 +457,17 @@ test('signed preferred published workflow route and reviewed external ticket que
   const replacement=(await call('POST','/profiles',201,{name:'Synthetic replacement',mode:'receptionist',productMode:'general',greeting:'Replacement greeting'})).profile.id;
   const another=(await call('POST','/flows',201,{name:'Replacement workflow',productMode:'general',graph:{start:'follow',nodes:[{key:'follow',type:'action',config:{actionType:'task',title:'Follow up'}}]}})).flow.id;
   await call('POST','/flows/'+another+'/publish',200,{});
+  const alternatePath=route+'/published-workflows/'+another+'/copy-draft';
+  const alternateReview=await call('GET',alternatePath,200);assert.equal(alternateReview.eligible,true);assert.equal(alternateReview.taskTitle,'Follow up');
+  await call('GET',alternatePath,403,undefined,staff);await call('GET',alternatePath,404,undefined,foreign,foreign.currentTenantId);
+  const alternateCommand={name:'Alternate reviewed workflow',digest:alternateReview.digest,requestId:randomUUID(),confirmed:true};
+  await call('POST',alternatePath,409,{...alternateCommand,digest:'0'.repeat(64)});
+  const alternate=await call('POST',alternatePath,200,alternateCommand);
+  assert.equal(alternate.flow.status,'draft');assert.notEqual(alternate.flow.id,another);
+  assert.deepEqual(await call('POST',alternatePath,200,alternateCommand),alternate);
+  assert.equal((await db.execute(sql`SELECT status FROM callcommand_flows WHERE tenant_id=${tenant} AND id=${another}`)).rows[0].status,'active');
+  assert.equal((await db.execute(sql`SELECT count(*)::int n FROM callcommand_channels WHERE tenant_id=${tenant} AND active_flow_id=${alternate.flow.id}`)).rows[0].n,0);
+  assert.equal((await db.execute(sql`SELECT count(*)::int n FROM module_workflow_items WHERE tenant_id=${tenant} AND data->>'flowId'=${alternate.flow.id}`)).rows[0].n,0);
   const cleanupProfile=(await call('POST','/profiles',201,{name:'Unused cleanup receptionist',productMode:'general',mode:'receptionist',greeting:'Synthetic'})).profile.id;
   const cleanupFlow=(await call('POST','/flows',201,{name:'Unused cleanup workflow',productMode:'general',graph:{start:'follow',nodes:[{key:'follow',type:'action',config:{actionType:'task',title:'Follow up'}}]}})).flow.id;
   await call('GET','/route-cleanup',403,undefined,staff);
