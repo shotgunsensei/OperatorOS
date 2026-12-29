@@ -730,7 +730,8 @@ function TaskRow({ task, selected, pending, canWrite, run, routePrefix }: {
   }, [task]);
 
   const Icon = task.status === 'completed' ? CheckCircle2 : task.status === 'in_progress' ? Clock3 : Circle;
-  if (editing && canWrite) {
+  const sourceFollowup=String((task as TradeFlowKitTask&{sourceId?:unknown}).sourceId??'').startsWith('tfk_quote_followup_v1:');
+  if (editing && canWrite && !sourceFollowup) {
     return <form className={`tfk-record-editor ${selected ? 'selected' : ''}`} data-testid={`tradeflowkit-task-editor-${task.id}`} onSubmit={event => {
       event.preventDefault();
       if (pending) return;
@@ -762,7 +763,7 @@ function TaskRow({ task, selected, pending, canWrite, run, routePrefix }: {
     </form>;
   }
 
-  return <article className={`tfk-task tfk-task-${task.status} ${selected ? 'selected' : ''}`} id={`tradeflowkit-task-${task.id}`} data-testid={`tradeflowkit-task-${task.id}`}><Icon size={18} /><div><strong>{task.title}</strong><span>{task.priority} priority{task.dueAt ? ` · due ${new Date(task.dueAt).toLocaleDateString()}` : ''}</span>{task.description && <span>{task.description}</span>}</div><div className="tfk-record-actions"><a href={`${routePrefix}/tasks/${task.id}`}>Open task</a>{canWrite && <button type="button" className="edit" disabled={pending} onClick={() => setEditing(true)}><Pencil size={13} /> Edit</button>}{canWrite && <button type="button" className="danger" disabled={pending} onClick={() => {
+  return <article className={`tfk-task tfk-task-${task.status} ${selected ? 'selected' : ''}`} id={`tradeflowkit-task-${task.id}`} data-testid={`tradeflowkit-task-${task.id}`}><Icon size={18} /><div><strong>{task.title}</strong><span>{task.priority} priority{task.dueAt ? ` · due ${new Date(task.dueAt).toLocaleDateString()}` : ''}</span>{task.description && <span>{task.description}</span>}</div><div className="tfk-record-actions"><a href={`${routePrefix}/tasks/${task.id}`}>{sourceFollowup?"Review native quote follow-up":"Open task"}</a>{canWrite && !sourceFollowup && <button type="button" className="edit" disabled={pending} onClick={() => setEditing(true)}><Pencil size={13} /> Edit</button>}{canWrite && !sourceFollowup && <button type="button" className="danger" disabled={pending} onClick={() => {
     if (window.confirm('Archive this task? It will leave the active job board.')) void run(() => moduleShellApi.tradeflowkit.archiveTask(task.id, task.version));
   }}><Archive size={13} /> Archive</button>}</div></article>;
 }
