@@ -262,6 +262,26 @@ test('PulseDesk completes the shared-directory service-desk workflow with privac
     ticketId: ticket.id, departmentId: department.id, itemName: 'Temperature probe', quantity: 2, urgency: 'high', phiAcknowledged: true,
   });
   assert.equal(supplyResponse.statusCode, 201, supplyResponse.body);
+  const cancellationSource=await inject('POST','/v1/modules/pulsedesk/supply-requests',member,{ticketId:ticket.id,departmentId:department.id,itemName:'Unused synthetic probe',quantity:2,urgency:'high',phiAcknowledged:true});assert.equal(cancellationSource.statusCode,201,cancellationSource.body);
+  const supply=cancellationSource.json(),sp='/v1/modules/pulsedesk/supply-requests/'+supply.id;
+  const cancel={commandId:randomUUID(),expectedVersion:supply.version,confirmedUnordered:true};
+  const bypass=await inject('PATCH',sp,member,{expectedVersion:supply.version,status:'cancelled'});assert.equal(bypass.statusCode,409,bypass.body);
+  const denied=await inject('POST',sp+'/cancellation',viewer,cancel);assert.equal(denied.statusCode,403,denied.body);
+  const cancelled=await inject('POST',sp+'/cancellation',member,cancel);assert.equal(cancelled.statusCode,200,cancelled.body);
+  const proof=cancelled.json();assert.equal(proof.request.status,'cancelled');assert.equal(proof.request.version,supply.version+1);assert.equal(proof.request.quantity,2);assert.equal(proof.request.ticketId,supply.ticketId);assert.equal(proof.receipt.priorStatus,'requested');
+  const replay=await inject('POST',sp+'/cancellation',member,cancel);assert.equal(replay.statusCode,200,replay.body);assert.deepEqual(replay.json().receipt,proof.receipt);
+  const get=await inject('GET',sp+'/cancellation?commandId='+cancel.commandId,member);assert.equal(get.statusCode,200,get.body);assert.deepEqual(get.json().receipt,proof.receipt);
+  const ownerReplay=await inject('GET',sp+'/cancellation?commandId='+cancel.commandId,ownerA);assert.equal(ownerReplay.statusCode,409,ownerReplay.body);
+  const resurrect=await inject('PATCH',sp,member,{expectedVersion:proof.request.version,status:'requested'});assert.equal(resurrect.statusCode,409,resurrect.body);
+  const second=await inject('POST','/v1/modules/pulsedesk/supply-requests',member,{ticketId:ticket.id,departmentId:department.id,itemName:'Spare external probe',quantity:3,urgency:'high',phiAcknowledged:true});assert.equal(second.statusCode,201,second.body);
+  let lifecycle=second.json();const lp='/v1/modules/pulsedesk/supply-requests/'+lifecycle.id;
+  const jump=await inject('PATCH',lp,member,{expectedVersion:lifecycle.version,status:'received'});assert.equal(jump.statusCode,409,jump.body);
+  for(const status of ['approved','ordered','received']){
+   const result=await inject('PATCH',lp,member,{expectedVersion:lifecycle.version,status});assert.equal(result.statusCode,200,result.body);lifecycle=result.json();assert.equal(lifecycle.status,status);
+   if(status==='ordered'){const refused=await inject('POST',lp+'/cancellation',member,{...cancel,commandId:randomUUID(),expectedVersion:lifecycle.version});assert.equal(refused.statusCode,409,refused.body);}
+  }
+  const reopenReceipt=await inject('PATCH',lp,member,{expectedVersion:lifecycle.version,status:'ordered'});assert.equal(reopenReceipt.statusCode,409,reopenReceipt.body);
+
   const facilityResponse = await inject('POST', '/v1/modules/pulsedesk/facility-requests', member, {
     ticketId: ticket.id, directorySiteId: site.id, departmentId: department.id, requestType: 'electrical_inspection',
     title: 'Inspect equipment outlet', locationLabel: 'Facilities storage', priority: 'high', phiAcknowledged: true,
