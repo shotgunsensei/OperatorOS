@@ -94,6 +94,50 @@ export function ChurchGroupScheduleChangeLeader({tenant,groupId,meeting,disabled
   {message&&<p role="status">{message}</p>}{error&&<p role="alert">{error}</p>}
  </details>;
 }
+type CancellationCandidate={meetingId:string;meetingVersion:number;title:string;date:string;time:string};
+type CancellationCandidates={groupId:string;groupVersion:number;candidates:CancellationCandidate[]};
+type CancellationBatch={groupId:string;groupVersion:number;batchId:string;entries:Array<Omit<CancellationCandidate,'title'>&{requestId:string;cancelReason:CancelReason;confirmed:true}>};
+export function ChurchGroupCancellationBatch({tenant,groupId,disabled}:{tenant:string;groupId:string;disabled:boolean}){
+ const [data,setData]=useState<CancellationCandidates|null>(null),[choices,setChoices]=useState<Record<string,CancelReason>>({});
+ const [pending,setPending]=useState<CancellationBatch|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const gate=useRef(false),selected=Object.keys(choices),blocked=disabled||busy;
+ async function run(work:()=>Promise<void>){
+  if(disabled||gate.current||getActiveTenantId()!==tenant)return;
+  gate.current=true;setBusy(true);setMessage('');
+  try{await work();}catch(e){setMessage(e instanceof Error?e.message:'Exact cancellation proposals could not be verified.');}
+  finally{gate.current=false;setBusy(false);}
+ }
+ async function load(){
+  const v=await api<CancellationCandidates>(tenant,'/leader/cancellation-candidates/'+groupId);
+  if(v.groupId!==groupId||!Number.isInteger(v.groupVersion)||!Array.isArray(v.candidates)||new Set(v.candidates.map(x=>x.meetingId)).size!==v.candidates.length)throw Error('Wrong group schedule returned.');
+  setData(v);setChoices({});
+ }
+ function submit(){
+  if(!data||blocked||pending||selected.length<2||selected.length>12)return;
+  const entries=data.candidates.filter(r=>choices[r.meetingId]).map(({meetingId,meetingVersion,date,time})=>({meetingId,meetingVersion,date,time,requestId:crypto.randomUUID(),cancelReason:choices[meetingId],confirmed:true as const}));
+  const command={groupId,groupVersion:data.groupVersion,batchId:crypto.randomUUID(),entries};setPending(command);void run(()=>save(command));
+ }
+ async function save(command:CancellationBatch){
+  const v=await api<{groupId:string;groupVersion:number;batchId:string;changes:Change[]}>(tenant,'/leader/cancellation-batch',command);
+  if(v.groupId!==groupId||v.groupVersion!==command.groupVersion||v.batchId!==command.batchId||!Array.isArray(v.changes)||v.changes.length!==command.entries.length||
+    command.entries.some(e=>!v.changes.some(c=>c.id&&c.groupId===groupId&&c.groupVersion===command.groupVersion&&c.meetingId===e.meetingId&&c.meetingVersion===e.meetingVersion&&c.requestId===e.requestId&&c.date===e.date&&c.time===e.time&&c.cancelReason===e.cancelReason)))throw Error('Original proposals unconfirmed. Retry only this exact batch.');
+  setPending(null);setData(null);setChoices({});setMessage('Recorded '+v.changes.length+' separate cancellation proposals. Each still requires independent coordinator review; no meeting was cancelled and no notice was sent by this submission.');
+ }
+ return <details><summary>Request several meeting cancellations</summary><section aria-label="Review multiple future group cancellations" style={{display:'grid',gap:8,minWidth:0}}>
+  <p>When a venue or leader is unavailable over several dates, review each eligible future meeting and select its own cancellation reason. No attendance, schedule or member response changes until independent coordinator approval.</p>
+  {!pending&&<><button type="button" disabled={blocked} onClick={()=>void run(load)}>Load cancellable future meetings</button>
+  {data?.candidates.length===0&&<p>No eligible future meetings without attendance or pending changes.</p>}
+  {data?.candidates.map(r=><article key={r.meetingId} style={{display:'grid',gap:4,border:'1px solid currentColor',padding:8,borderRadius:8}}>
+   <strong>{r.title}</strong><span>{when(r.date,r.time)}</span>
+   <label>Reviewed cancellation reason <select value={choices[r.meetingId]??''} disabled={blocked||(!choices[r.meetingId]&&selected.length>=12)} style={{minHeight:44,width:'100%'}}
+     onChange={e=>{const reason=e.target.value;setChoices(current=>{const next={...current};if(!reason)delete next[r.meetingId];else if(Object.hasOwn(cancellationText,reason))next[r.meetingId]=reason as CancelReason;return next;});}}>
+    <option value="">Do not request cancellation</option>{Object.entries(cancellationText).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
+  </article>)}
+  {data&&<button type="button" disabled={blocked||selected.length<2||selected.length>12} onClick={submit}>Submit {selected.length} individually reviewed cancellation proposals</button>}</>}
+  {pending&&<><p>Original batch awaiting verification. Do not submit fresh requests.</p><button type="button" disabled={blocked} onClick={()=>void run(()=>save(pending))}>Check or retry original cancellation proposals</button></>}
+  {message&&<p role="status">{message}</p>}
+ </section></details>;
+}
 export function ChurchGroupScheduleChangeManager({disabled,onChanged}:{disabled:boolean;onChanged:()=>void}){
  const [rows,setRows]=useState<Review[]|null>(null),[review,setReview]=useState<Review|null>(null),[decision,setDecision]=useState<Decision|null>(null);
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[receipt,setReceipt]=useState<Receipt|null>(null),[confirmed,setConfirmed]=useState(false);
