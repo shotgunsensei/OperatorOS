@@ -127,6 +127,21 @@ test('signed manager moves exact standalone uncredited appointments atomically u
     assert.deepEqual(check(await req('POST',endpoint,manager,replacementCommand),200).receipt,coverageReceipt);
     const afterReplacement=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[coverageOne.id,coverageTwo.id,coverageCredit.id]));
     for(const r of afterReplacement){const original=beforeReplacement.find(v=>v.id===r.id)!;if(r.id===coverageCredit.id){assert.deepEqual(r,original);continue;}assert.equal(r.version,2);assert.deepEqual(r.data,{...original.data,workerQualificationId:backup.id,staff:backupName});}
+    // Coverage can substitute the qualified account and explicitly shift start times in one guarded move.
+    const lateOne=await booking(pet,day(14),'09:00'),lateTwo=await booking(pet2,day(14),'11:00');
+    const laterCoverage={...coverage,from:day(14),to:day(14),minutes:60},laterQuery='?'+new URLSearchParams(Object.entries(laterCoverage).map(([k,v])=>[k,String(v)]));
+    assert.equal(check(await req('GET',endpoint+laterQuery),200).entries.length,0); // No recorded backup hours yet.
+    const backupHoursData={qualificationId:backup.id,qualificationVersion:backup.version,workerId:manager.id,from:day(14),through:day(14),weekdayMask:127,opens:'10:00',closes:'17:00'};
+    const backupHours=await post('worker_availability','Synthetic backup hours',backupHoursData);
+    const laterReview=check(await req('GET',endpoint+laterQuery),200);assert.equal(laterReview.entries.length,2);assert.deepEqual(laterReview.entries.map((e:any)=>e.targetStartTime),['10:00','12:00']);
+    const laterCommand={...laterCoverage,commandId:randomUUID(),selected:choose(laterReview),confirmed:true};
+    await patch(backupHours,{status:'released'});check(await req('POST',endpoint,manager,laterCommand),409);
+    assert.ok((await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[lateOne.id,lateTwo.id]))).every(r=>r.version===1));
+    await post('worker_availability','Synthetic replacement backup hours',backupHoursData);check(await req('POST',endpoint,manager,laterCommand),409);
+    const freshLater=check(await req('GET',endpoint+laterQuery),200),freshLaterCommand={...laterCommand,commandId:randomUUID(),selected:choose(freshLater)};
+    const laterReceipt=check(await req('POST',endpoint,manager,freshLaterCommand),200).receipt;assert.equal(laterReceipt.minutes,60);assert.equal(laterReceipt.replacementQualificationId,backup.id);assert.deepEqual(laterReceipt.entries.map((e:any)=>[e.originalStartTime,e.startTime]),[['09:00','10:00'],['11:00','12:00']]);
+    assert.deepEqual(check(await req('POST',endpoint,manager,freshLaterCommand),200).receipt,laterReceipt);
+    const laterRows=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[lateOne.id,lateTwo.id]));for(const r of laterRows){const old=r.id===lateOne.id?lateOne:lateTwo;assert.deepEqual(r.data,{...old.data,startTime:r.id===lateOne.id?'10:00':'12:00',workerQualificationId:backup.id,staff:backupName});assert.equal(r.version,2);}
     // Relocate exact selected uncredited visits while preserving original workers, pets and time.
     const roomOne=await booking(pet,day(11),'09:00'),roomTwo=await booking(pet2,day(11),'09:45'),roomCredit=await booking(pet,day(11),'11:00',pack.id);
     const destination=await post('pet_room','Replacement room',{roomLabel:'Replacement room',capacity:1,turnaroundMinutes:30});
