@@ -1130,9 +1130,9 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
         if(entity==='tasks'){
           const investigation=await db.execute(sql`SELECT task.id FROM callcommand_tasks task JOIN callcommand_action_runs run
             ON run.tenant_id=task.tenant_id AND run.call_id=task.call_id AND run.id=task.action_run_id
-            WHERE task.tenant_id=${tenant(request)} AND task.id=${id(request)} AND run.idempotency_key=task.call_id||':manual-native-failure-followup:v1'
+            WHERE task.tenant_id=${tenant(request)} AND task.id=${id(request)} AND (run.idempotency_key=task.call_id||':manual-native-failure-followup:v1' OR (run.safe_result->>'callerRequestedFollowup'='true' AND run.idempotency_key LIKE task.call_id||':%:caller-requested-transfer-fallback:v1'))
             AND run.provider='operatoros' AND run.action_type='task' LIMIT 1`);
-          if(investigation.rows[0])throw new CallCommandPhase35Error('Use the original call investigation to record its exact work status.','CALLCOMMAND_INVESTIGATION_REVIEW_REQUIRED',409);
+          if(investigation.rows[0])throw new CallCommandPhase35Error('Use the original recorded call to review and record this exact work status.','CALLCOMMAND_INVESTIGATION_REVIEW_REQUIRED',409);
         }
         const assignmentProvided = Object.prototype.hasOwnProperty.call(value, 'assignedUserId');
         const assigned = !assignmentProvided || value.assignedUserId === null || value.assignedUserId === ''

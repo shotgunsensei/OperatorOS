@@ -408,6 +408,22 @@ test('signed REFER dials only the preauthorized tenant target and no-answer reco
   // carrier leg is signed by Twilio. Operators must be able to investigate it.
   const followupPath='/v1/modules/callcommand-ai/product/failure-followup/'+call.id;
   const headers={authorization:'Bearer '+signToken({userId:owner.id,email:owner.email,role:owner.role,tokenVersion:owner.tokenVersion,sessionType:'platform'}),'x-tenant-id':owner.currentTenantId};
+  const callerPath=followupPath+'/caller-requests';
+  const callerRead=await app.inject({method:'GET',url:callerPath,headers});
+  assert.equal(callerRead.statusCode,200,callerRead.body);assert.equal(callerRead.json().tasks.length,1);
+  const callerTask=callerRead.json().tasks[0];assert.equal(callerTask.unassigned,true);assert.equal(callerTask.status,'open');
+  const action=(payload:Row)=>app.inject({method:'POST',url:callerPath,headers,payload});
+  const generic=await app.inject({method:'PATCH',url:'/v1/modules/callcommand-ai/product/tasks/'+callerTask.id,headers,payload:{status:'completed'}});
+  assert.equal(generic.statusCode,409,generic.body);
+  const claim={action:'claim',taskId:callerTask.id,expectedUpdatedAt:callerTask.updatedAt,confirmed:true};
+  const races=await Promise.all([action(claim),action(claim)]);assert.deepEqual(races.map(r=>r.statusCode).sort(),[200,404]);
+  const claimed=races.find(r=>r.statusCode===200)!.json().tasks[0];assert.equal(claimed.status,'in_progress');assert.equal(claimed.assignedToMe,true);
+  const stale=await action({action:'complete',taskId:callerTask.id,expectedUpdatedAt:'2000-01-01T00:00:00.000Z',confirmed:true,outcome:'no-further-action'});assert.equal(stale.statusCode,409);
+  const released=await action({action:'release',taskId:callerTask.id,expectedUpdatedAt:claimed.updatedAt,confirmed:true});assert.equal(released.statusCode,200,released.body);assert.equal(released.json().tasks[0].unassigned,true);
+  const reclaimed=await action({...claim,expectedUpdatedAt:released.json().tasks[0].updatedAt});assert.equal(reclaimed.statusCode,200,reclaimed.body);
+  const completed=await action({action:'complete',taskId:callerTask.id,expectedUpdatedAt:reclaimed.json().tasks[0].updatedAt,confirmed:true,outcome:'operator-reported-handled'});
+  assert.equal(completed.statusCode,200,completed.body);assert.equal(completed.json().tasks[0].status,'completed');assert.equal(completed.json().tasks[0].outcome,'operator-reported-handled');
+  assert.equal(await countCallback(),1);
   const read=await app.inject({method:'GET',url:followupPath,headers});
   assert.equal(read.statusCode,200,read.body);const source=read.json();
   assert.equal(source.failureKind,'transfer-failure');assert.equal(source.task,null);

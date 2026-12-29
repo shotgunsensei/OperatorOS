@@ -20,7 +20,7 @@ import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-token
 import type { CallCommandRouteArea } from './CallCommandRoute.contract';
 import CoreSuiteWorkdayBrief from './CoreSuiteWorkdayBrief';
 import CallCommandSetup from './CallCommandSetup';
-import CallCommandFailureFollowup,{CallCommandInvestigationWorkday} from './CallCommandFailureFollowup';
+import CallCommandFailureFollowup,{CallCommandInvestigationWorkday,CallCommandCallerRequests} from './CallCommandFailureFollowup';
 import CallCommandHistorySearch from './CallCommandHistorySearch';
 import CallCommandExistingLine from './CallCommandExistingLine';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
@@ -1053,6 +1053,7 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
           </div>}
           {call.direction==='inbound'&&canWrite&&<CallCommandFailureFollowup key={callId} callId={callId}
             disabled={!!busy||!historyVerified} canAdmin={canAdmin} hrefFor={hrefFor} onRecorded={onRefresh}/>}
+          {call.direction==='inbound'&&canWrite&&<CallCommandCallerRequests key={'caller-request:'+callId} callId={callId} disabled={!!busy||!historyVerified} onRecorded={onRefresh}/>}
           <h3>Transcript</h3>
           <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', padding: 12, background: '#061117', border: '1px solid rgba(94,234,212,.14)', borderRadius: 9, color: '#d8f3ef', fontFamily: 'inherit', lineHeight: 1.55 }}>{call.transcript ?? 'No transcript was retained for this call.'}</pre>
           <Timeline title="Call timeline" items={rows(detail.events)} label={friendlyEventLabel} detail={friendlyEventDetail}/>
@@ -1238,7 +1239,7 @@ function FollowUpWorkspace({ product, canWrite, busy, hrefFor,onAdvance }: { pro
       <Heading icon={group.type === 'tickets' ? <FileText/> : group.type === 'leads' ? <Users/> : <CheckCircle2/>} title={group.title} subtitle="Saved follow-up work created from this organization's calls and workflows."/>
       {group.items.length ? <div style={{ display: 'grid', gap: 8 }}>{group.items.slice(0, 20).map(item => {
         const terminal = ['completed', 'won', 'lost', 'canceled'].includes(String(item.status));
-        const investigation=group.type==='tasks'&&item.title==='Review unsuccessful inbound call'&&!!item.callId&&!!item.actionRunId;
+        const investigation=group.type==='tasks'&&['Review unsuccessful inbound call','Caller requested human follow-up'].includes(String(item.title))&&!!item.callId&&!!item.actionRunId;
         return <article key={item.id} style={{ padding: 10, border: '1px solid rgba(94,234,212,.14)', borderRadius: 9 }}>
           <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start', justifyContent: 'space-between' }}><strong>{item.title ?? item.name ?? item.company ?? 'Call follow-up'}</strong><Badge tone={terminal ? 'good' : 'neutral'}>{item.status}</Badge></div>
           {investigation&&<><p style={{color:semantic.textMuted}}>{item.description}</p>{item.callId&&<a href={hrefFor('/calls/'+encodeURIComponent(String(item.callId)))}>Open original recorded call</a>}</>}
