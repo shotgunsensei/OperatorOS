@@ -782,6 +782,30 @@ export async function registerTorqueShedRoutes(app: FastifyInstance) {
       }
     },
   );
+  app.put('/v1/modules/torqueshed/builds/:id/stage-sequence',{preHandler:writeGuards},async(request,reply)=>{
+    try{
+      const id=torqueId((request.params as any).id,'id',true)!;
+      const input=z.object({expectedBuildVersion:z.number().int().positive(),stages:z.array(z.object({id:z.string().min(1).max(128),version:z.number().int().positive()}).strict()).min(2).max(100).refine(v=>new Set(v.map(r=>r.id)).size===v.length)}).strict().safeParse(request.body);
+      if(!input.success)return reply.code(400).send({code:'TORQUESHED_STAGE_SEQUENCE_INVALID',error:'Review each current stage exactly once.'});
+      const result=await db.transaction(async tx=>{
+        const build=first(await tx.execute(sql`SELECT id,version FROM torqueshed_builds WHERE tenant_id=${tenant(request)} AND id=${id} AND owner_user_id=${user(request)} AND archived_at IS NULL FOR UPDATE`));
+        if(!build||build.version!==input.data.expectedBuildVersion)return null;
+        const current=rows(await tx.execute(sql`SELECT * FROM torqueshed_build_stages WHERE tenant_id=${tenant(request)} AND build_id=${id} AND archived_at IS NULL ORDER BY position,id FOR UPDATE`));
+        if(current.length!==input.data.stages.length||input.data.stages.some(r=>!current.some(c=>c.id===r.id&&c.version===r.version)))return null;
+        const ordered=[];
+        for(const [position,pin] of input.data.stages.entries()){
+          const row=current.find(c=>c.id===pin.id)!;
+          if(row.position===position){ordered.push(row);continue;}
+          const changed=first(await tx.execute(sql`UPDATE torqueshed_build_stages SET position=${position},version=version+1,updated_by_user_id=${user(request)},updated_at=NOW() WHERE tenant_id=${tenant(request)} AND build_id=${id} AND id=${pin.id} AND version=${pin.version} RETURNING *`));
+          if(!changed)throw Error('Locked stage sequence changed');ordered.push(changed);
+        }
+        if(ordered.some((c,i)=>c.id!==current[i].id||c.version!==current[i].version))await audit(tx,request,'build_stage_sequence_reviewed','build',id,{prior:current.map(c=>({id:c.id,position:c.position,version:c.version})),next:ordered.map(c=>({id:c.id,position:c.position,version:c.version}))});
+        return {buildId:id,buildVersion:build.version,stages:ordered};
+      });
+      if(!result)return reply.code(409).send({code:'TORQUESHED_VERSION_CONFLICT',error:'Stage set or project changed. Review current project before sequencing.'});
+      return result;
+    }catch(error){if(!handleError(reply,error))throw error;}
+  });
   app.post(
     '/v1/modules/torqueshed/builds/:id/tasks',
     { preHandler: writeGuards },
