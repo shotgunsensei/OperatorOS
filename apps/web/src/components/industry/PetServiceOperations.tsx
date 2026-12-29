@@ -55,6 +55,7 @@ import { PetVisitInvoiceDesk } from './PetVisitInvoiceDesk';
 import { PetWorkerTimeOff } from './PetWorkerTimeOff';
 import {PetWorkdayOverview,petWorkdayVisits,canRecordWorkdayArrival,type WorkdayAction} from './PetWorkdayOverview';
 import {PetWorkerAbsence} from './PetWorkerAbsence';
+import {PetQuickReschedule} from './PetQuickReschedule';
 import { PetHomeworkHandoff } from './PetHomeworkHandoff';
 import { PetHomeworkLibrary,currentPetHomework } from './PetHomeworkLibrary';
 import { PetClassGraduationDesk } from './PetClassGraduationDesk';
@@ -972,6 +973,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
               </div>}
               {canWrite && row.status === 'booked' && visibleEdit?.id === row.id && visibleEdit.kind === 'move' && (!row.data.workerQualificationId||store.canManage) && <form key={tenantId+':'+row.id+':'+row.version} style={css.day} aria-label="Reschedule visit" onSubmit={event => void moveVisit(event, row)}>
                 <div style={css.fields}><Field label="New visit date"><input name="date" type="date" defaultValue={s(row, 'date')} required style={css.input} /></Field><Field label="New local time"><input name="start" type="time" defaultValue={s(row, 'startTime')} required style={css.input} /></Field><Field label="Minutes"><input name="duration" type="number" min={5} max={480} step={1} defaultValue={s(row, 'duration')} required style={css.input} /></Field></div>
+                <PetQuickReschedule key={tenantId+':quick-reschedule:'+row.id+':'+row.version} tenantId={tenantId} original={{date:s(row,'date'),start:s(row,'startTime'),duration:Number(row.data.duration)}} ready={ready&&visibleEdit.version===row.version&&!store.refreshRequired&&!store.error}/>
                 {roomChoices.length>0&&<Field label="Move visit to room"><select name="roomReplacement" style={css.input}>
                   <option value="">Keep current location</option>
                   {roomChoices.filter(room=>room.id!==row.data.roomId).map(room=><option key={room.id} value={room.id}>{s(room,'roomLabel')}</option>)}
