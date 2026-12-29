@@ -4,6 +4,7 @@ import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,space} from '@/lib/design-tokens';
 import {ConstructionPrivateProofMarkup} from './ConstructionPrivateProofMarkup';
+import {ConstructionPrivateDraftVault} from './ConstructionPrivateDraftVault';
 import {preparePrivateRepairFile,privateFileStatusPath,readPrivateFileReceipt,privateFileListPath,readSavedPrivateRepairFiles,matchingSavedFiles,
   readSubmittedPrivateFileReceipt,type PrivateFileDraft,type PrivateFileReceipt,type PrivateFileSelection} from './construction-correction-private-file';
 
@@ -188,6 +189,8 @@ export function ConstructionPrivateCorrectionUpload({tenantId,correctionId,versi
         onChange={e=>{const f=e.currentTarget.files?.[0];e.currentTarget.value='';void choose(f);}}/>
     </label>
     {message&&<p role="status">{message}</p>}
+    <ConstructionPrivateDraftVault tenantId={tenantId} correctionId={correctionId} version={version} draft={draft} disabled={disabled||busy} canRestore={!draft&&!receipt&&!retainedDraft.current}
+      onRestore={value=>{if(disabled||busy||getActiveTenantId()!==tenantId||value.expectedVersion!==version||retainedDraft.current||receipt)return false;retainedDraft.current=value;setDraft(value);setSavedFiles(undefined);onChoice({selected:true});return true;}}/>
     <button type="button" style={button} disabled={disabled||busy} onClick={()=>void loadSaved()}>Find my saved private files</button>
     {savedFiles?.map(file=><div key={file.id} style={{display:'grid',gap:space.xs,minWidth:0,border:'1px solid currentColor',padding:space.xs,borderRadius:8}}>
       <small>{file.mimeType} · {file.sizeBytes} bytes · SHA-256 {file.sha256.slice(0,12)}… · {file.scanRetryAvailable?'Scan retry available':file.scanStatus}</small>
