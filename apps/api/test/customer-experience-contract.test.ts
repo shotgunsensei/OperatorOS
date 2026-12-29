@@ -20,7 +20,12 @@ test('shared experience system preserves zoom, focus, reduced motion, and skip n
   assert.match(shell, /href="#workspace-main"/);
   assert.match(shell, /id="workspace-main"/);
   assert.match(shell, /aria-current=\{isActive \? 'page'/);
-  assert.match(shell, /aria-label="Switch OperatorOS tool"/);
+  const switcher = read('apps/web/src/components/WorkspaceQuickSwitch.tsx');
+  assert.match(shell, /import WorkspaceQuickSwitch from '\.\/WorkspaceQuickSwitch'/);
+  assert.match(shell, /<WorkspaceQuickSwitch compact=\{isMobile\} onHome=\{\(\)=>handleNavigate\('my-apps'\)\}/);
+  assert.match(switcher, /<Dialog\.Trigger asChild><button type="button" aria-label="Switch OperatorOS tool"/);
+  assert.match(switcher, /<Dialog\.Content[\s\S]*<Dialog\.Title>Switch workspace app<\/Dialog\.Title>/);
+  assert.match(switcher, /type="search" aria-label="Find an available app"/);
 });
 
 test('workspace navigation and home use plain customer language', () => {
