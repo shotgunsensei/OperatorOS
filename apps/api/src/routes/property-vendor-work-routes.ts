@@ -70,6 +70,16 @@ export function registerPropertyVendorWorkRoutes(app:FastifyInstance,service=pro
       return await service.saveDirectory(actor(request),vendorId,expectedVersion,profile);}
     catch(error){return sendError(reply,request,error);}
   });
+  const dispatchGroup=z.object({vendorId:uuid,instructions:text,units:z.array(z.object({unitId:uuid,jobId:uuid}).strict()).min(2).max(8),eachUnitReviewed:z.literal(true)}).strict();
+  const dispatchGroupPath=z.object({requestId:uuid}).strict();
+  app.put(base+'/dispatch-cohorts/:requestId',{...write,bodyLimit:16384},async(request,reply)=>{
+    try{empty.parse(request.query);const input=dispatchGroup.parse(request.body);const result=await service.dispatchCohort(actor(request),dispatchGroupPath.parse(request.params).requestId,input);
+      return reply.code(result.created?201:200).send({work:result.work});}catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/dispatch-cohorts/:requestId/recover',{...read,bodyLimit:16384},async(request,reply)=>{
+    try{empty.parse(request.query);const result=await service.dispatchCohort(actor(request),dispatchGroupPath.parse(request.params).requestId,dispatchGroup.parse(request.body),true);
+      return {work:result.work};}catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:jobId',write,async(request,reply)=>{
     try{
       empty.parse(request.query);

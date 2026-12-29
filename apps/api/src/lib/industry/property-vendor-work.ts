@@ -301,6 +301,42 @@ export function propertyVendorWorkService(pool:Pick<Pool,'connect'>){
         return {vendorId,...saved};
       });
     },
+    dispatchCohort(actor:PropertyActor,requestId:string,input:{vendorId:string;instructions:string;units:{unitId:string;jobId:string}[]},recover=false){
+      return inTenant(actor,async db=>{
+        await manager(db,actor);
+        const ordered=[...input.units].sort((a,b)=>a.unitId.localeCompare(b.unitId));
+        if(ordered.length<2||ordered.length>8||new Set(ordered.map(x=>x.unitId)).size!==ordered.length||new Set(ordered.map(x=>x.jobId)).size!==ordered.length)throw conflict();
+        const kind='private_hoa_vendor_dispatch_cohort_v1';
+        const key=createHash('sha256').update(JSON.stringify([kind,actor.tenantId,actor.userId,requestId])).digest('hex');
+        const marker=key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);
+        const digest=createHash('sha256').update(JSON.stringify([input.vendorId,input.instructions,ordered])).digest('hex');
+        await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[kind+':'+marker]);
+        const prior=(await db.query<{data:{digest?:string};created_by_user_id:string|null;status:string;version:number;deleted_at:Date|null}>(
+          'SELECT data,created_by_user_id,status,version,deleted_at FROM module_workflow_items WHERE id=$1 AND tenant_id=$2 AND module_slug=$3 AND item_type=$4 FOR SHARE',[marker,actor.tenantId,propertyModuleSlug,kind])).rows[0];
+        if(prior){
+          if(prior.created_by_user_id!==actor.userId||prior.status!=='recorded'||prior.version!==1||prior.deleted_at||prior.data.digest!==digest)throw conflict();
+          const work=[];
+          for(const entry of ordered){const row=await item(db,actor.tenantId,entry.jobId);if(row.dispatched_by!==actor.userId||row.vendor_id!==input.vendorId||row.unit_id!==entry.unitId||row.instructions!==input.instructions)throw conflict();work.push(routingView(row));}
+          return {created:false,work};
+        }
+        if(recover)throw conflict();
+        for(const entry of ordered)await liveUnit(db,actor.tenantId,entry.unitId);
+        await vendor(db,actor.tenantId,input.vendorId);
+        await assertVendorRoutingOpen(db,actor.tenantId,input.vendorId);
+        const work=[];
+        for(const entry of [...ordered].sort((a,b)=>a.jobId.localeCompare(b.jobId))){
+          const added=await db.query<Row>(`INSERT INTO hoa_vendor_work(tenant_id,job_id,unit_id,vendor_id,dispatched_by,instructions)
+            VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(tenant_id,job_id) DO NOTHING RETURNING *`,
+            [actor.tenantId,entry.jobId,entry.unitId,input.vendorId,actor.userId,input.instructions]);
+          if(!added.rows[0])throw conflict();
+          work.push(routingView(added.rows[0]));
+        }
+        await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+          VALUES($1,$2,$3,$4,$5,'Private reviewed vendor dispatch cohort','recorded',$6::jsonb)`,
+          [marker,actor.tenantId,actor.userId,propertyModuleSlug,kind,JSON.stringify({digest})]);
+        return {created:true,work:ordered.map(entry=>work.find(row=>row.id===entry.jobId)!)};
+      });
+    },
     dispatch(actor:PropertyActor,id:string,unitId:string,vendorId:string,instructions:string){
       return inTenant(actor,async db=>{
         await manager(db,actor);

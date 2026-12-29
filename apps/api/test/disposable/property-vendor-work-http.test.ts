@@ -264,6 +264,36 @@ test('manager dispatch to fenced vendor, one completion and managed signed-off a
     assert.equal((await apiCall('PUT',wrongScope+'/correct-unstarted-scope',manager,{...scopeCommand,reason:'Changed reason cannot replace exact receipt.'})).statusCode,409);
     const vendorScope=(await apiCall('GET','/mine',vendor)).json().work;assert.ok(!vendorScope.some((w:{id:string})=>w.id===wrongScopeId));assert.ok(vendorScope.some((w:{id:string;instructions:string})=>w.id===scopeReceipt.replacement.id&&w.instructions===scopeCommand.instructions));
     assert.equal((await apiCall('PUT',wrongScope+'/proof',vendor,proof)).statusCode,404);
+    const [groupUnit]=await db.insert(moduleWorkflowItems).values({
+      tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:unit',title:'Synthetic group unit',status:'active',
+      data:{propertyName:'Synthetic property',unitCode:'TEST-2'},
+    }).returning();
+    const groupPath='/dispatch-cohorts/'+randomUUID(),groupCommand={vendorId:vendor.id,instructions:'Inspect the common exterior latch at each reviewed location.',units:[{unitId:unit.id,jobId:randomUUID()},{unitId:groupUnit.id,jobId:randomUUID()}],eachUnitReviewed:true};
+    assert.equal((await apiCall('PUT',groupPath,vendor,groupCommand)).statusCode,403);
+    assert.equal((await apiCall('POST',groupPath+'/recover',manager,groupCommand)).statusCode,409);
+    const wrongGroup={...groupCommand,units:[groupCommand.units[0],{...groupCommand.units[1],unitId:randomUUID()}]};
+    assert.equal((await apiCall('PUT',groupPath,manager,wrongGroup)).statusCode,404);
+    const collidedGroup={...groupCommand,units:[groupCommand.units[0],{...groupCommand.units[1],jobId:id}]};
+    assert.equal((await apiCall('PUT',groupPath,manager,collidedGroup)).statusCode,409);
+    assert.ok(!(await apiCall('GET','/routing',manager)).json().work.some((w:{id:string})=>w.id===groupCommand.units[0].jobId));
+    const groupedDispatch=await Promise.all([apiCall('PUT',groupPath,manager,groupCommand),apiCall('PUT',groupPath,manager,groupCommand)]);
+    assert.deepEqual(groupedDispatch.map(r=>r.statusCode).sort(),[200,201],groupedDispatch.map(r=>r.body).join('\n'));
+    const dispatchedGroup=groupedDispatch[0].json().work;assert.equal(dispatchedGroup.length,2);
+    assert.deepEqual(groupedDispatch[1].json().work,dispatchedGroup);
+    assert.ok(groupCommand.units.every(entry=>dispatchedGroup.some((w:{id:string;unitId:string;vendorId:string;instructions:string})=>w.id===entry.jobId&&w.unitId===entry.unitId&&w.vendorId===vendor.id&&w.instructions===groupCommand.instructions)));
+    assert.deepEqual((await apiCall('POST',groupPath+'/recover',manager,groupCommand)).json().work,dispatchedGroup);
+    assert.equal((await apiCall('PUT',groupPath,manager,{...groupCommand,instructions:'Different instructions cannot overwrite the original cohort.'})).statusCode,409);
+    const vendorGroupView=(await apiCall('GET','/mine',vendor)).json().work;
+    assert.ok(groupCommand.units.every(entry=>vendorGroupView.some((w:{id:string})=>w.id===entry.jobId)));
+    assert.equal((await apiCall('POST',groupPath+'/recover',outsider,groupCommand,outsider.currentTenantId)).statusCode,409);
+    const groupHold={expectedVersion:2,paused:true,reason:'Synthetic vendor unavailable for any new group assignment.',requestId:randomUUID(),confirmed:true};
+    assert.equal((await apiCall('PUT',vendorHoldPath,manager,groupHold)).statusCode,200);
+    const newGroupPath='/dispatch-cohorts/'+randomUUID(),newGroupCommand={...groupCommand,units:groupCommand.units.map(entry=>({...entry,jobId:randomUUID()}))};
+    assert.equal((await apiCall('PUT',newGroupPath,manager,newGroupCommand)).statusCode,409);
+    assert.deepEqual((await apiCall('POST',groupPath+'/recover',manager,groupCommand)).json().work,dispatchedGroup);
+    assert.ok(!(await apiCall('GET','/routing',manager)).json().work.some((w:{id:string})=>newGroupCommand.units.some(entry=>entry.jobId===w.id)));
+
+
 
 
 
