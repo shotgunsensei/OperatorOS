@@ -266,12 +266,13 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
     leads: product.leads.filter(item => !item.callId || generalCallIds.has(String(item.callId))),
     tasks: product.tasks.filter(item => !item.callId || generalCallIds.has(String(item.callId))),
   } : null;
-  const activeChannel = generalChannels.find(item => item.id === flow.channelId) ?? generalChannels[0] ?? null;
+  const [activationLineId,setActivationLineId]=useState(''),[activationConfirmed,setActivationConfirmed]=useState(false);
+  const activeChannel = generalChannels.find(item => item.id === activationLineId&&assignableLine(item))??generalChannels.find(item=>item.id===flow.channelId&&assignableLine(item))??generalChannels.find(assignableLine)??null;
   const assignedProfile = activeChannel?.profileId
     ? generalProfiles.find(item => item.id === activeChannel.profileId && item.status === 'active') ?? null
     : null;
   const availableProfile = assignedProfile ?? generalProfiles.find(item => item.status === 'active') ?? null;
-  const activeFlow = activeChannel ? generalFlows.find(item => item.id === activeChannel.activeFlowId && item.status === 'active') ?? null : null;
+  const activeFlow = activeChannel ? generalFlows.find(item => item.id === activeChannel.activeFlowId && item.status === 'active'&&Number.isSafeInteger(item.activeVersion)&&item.activeVersion>0) ?? null : null;
   const endpoints = rows(product?.providers?.webhookEndpoints);
   const telephonyProvider = product?.providers?.telephony as Row | undefined;
   // Runtime credential presence is configuration, not a provider response.
@@ -295,7 +296,9 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
   const runtimeSettings = (firstValue(commercial, ['runtime']) as Row | undefined) ?? {};
   const realtimeEvidence=callCommandRealtimeHealth({verified:!!commercial&&!commercialUnavailable,configured:realtimeConfigured,realtime:firstValue(commercial,['realtime']),runtime:runtimeSettings,calls:generalCalls});
   const goLiveReady = !commercialUnavailable && providerReady && numberVerified && routingVerified && numberBillingReady && realtimeConfigured
-    && Boolean(activeChannel && assignedProfile && activeFlow);
+    && Boolean(activeChannel && assignedProfile && activeFlow)&&['not-configured','disabled','enabled'].includes(activeChannel?.callerConfirmationState);
+  const exactActivationReady=goLiveReady&&!!activationLineId&&activeChannel?.id===activationLineId&&[activeChannel?.version,assignedProfile?.version,activeFlow?.activeVersion].every(v=>Number.isSafeInteger(v)&&v>0);
+  useEffect(()=>setActivationConfirmed(false),[activationLineId,activeChannel?.version,assignedProfile?.version,activeFlow?.activeVersion,activeChannel?.callerConfirmationState,commercialUnavailable]);
   const lanePrice = firstNumber(commercial, ['pricing.additionalLaneMonthly', 'pricing.laneMonthly', 'capacity.additionalLanePrice', 'lanePrice']);
 
   useEffect(() => {
@@ -334,6 +337,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
     { label: 'AI receptionist assigned', ready: Boolean(assignedProfile), detail: assignedProfile ? `${assignedProfile.name} is assigned to this number.` : 'Create and assign the receptionist who will answer this number.' },
     { label: 'Phone number connected', ready: numberVerified, detail: numberVerified ? 'Twilio confirms this number is active.' : activeChannel ? 'The number is saved, but Twilio has not confirmed it is active.' : 'Get a new number or connect your existing number.' },
     { label: 'Published workflow assigned', ready: Boolean(activeFlow), detail: activeFlow ? `${activeFlow.name} is published and assigned to this number.` : 'Choose a template, publish it, and assign it to this number.' },
+    {label:'Caller confirmation reviewed',ready:['not-configured','disabled','enabled'].includes(activeChannel?.callerConfirmationState),detail:lineRoutingSummary(activeChannel??undefined,activeFlow??undefined).callerStatus},
     { label: 'Incoming call route verified', ready: routingVerified, detail: routingVerified ? 'Saved incoming-route configuration passed its checks; a real call is still needed to verify delivery.' : 'The incoming call route must pass a health check before go-live.' },
     { label: 'Phone number billing active', ready: numberBillingReady, detail: numberBillingReady ? 'This number is included, paid, or within an active payment grace period.' : 'Number billing must be active before this line can accept live calls.' },
     { label: 'Twilio connection ready', ready: providerReady, detail: providerReady ? 'Twilio is ready for this organization.' : 'This organization still needs a Twilio connection.' },
@@ -630,17 +634,18 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
   }
 
   async function goLive() {
-    if (!activeChannel) return;
+    if(!canAdmin||busy||!exactActivationReady||!activationConfirmed||!activeChannel||!assignedProfile||!activeFlow)return;
+    setActivationConfirmed(false);
     await run('go-live', async () => {
-      await moduleShellApi.callcommand.commercialUpdateRuntime({
-        overflowPolicy: runtimeSettings.overflowPolicy ?? 'refuse',
-        overflowForwardTargetId: runtimeSettings.overflowForwardTargetId ?? null,
-        defaultLeaseSeconds: runtimeSettings.defaultLeaseSeconds ?? 900,
-        maximumLeaseSeconds: runtimeSettings.maximumLeaseSeconds ?? 14400,
+      const saved=await moduleShellApi.callcommand.commercialUpdateRuntime({
         realtimeEnabled: true,
         activationChannelId: activeChannel.id,
-      });
-    }, 'CallCommand Realtime is enabled on the verified number and incoming route. Place a controlled live call to confirm this environment is ready.');
+        reviewedExistingLineActivation:true,confirmed:true,
+        expectedChannelVersion:activeChannel.version,expectedProfileVersion:assignedProfile.version,expectedFlowVersion:activeFlow.activeVersion,
+      }) as Row;
+      if(saved.activationChannelId!==activeChannel.id||saved.runtime?.realtimeEnabled!==true||saved.providerActionConfirmed!==false)throw Error('Exact saved activation could not be confirmed. Refresh the selected number before retrying.');
+      return saved;
+    }, 'Realtime configuration enabled for the selected saved number. The existing organization call policy was retained. A completed controlled call is still required to confirm live delivery.');
   }
 
   async function requestLaneQuantity(quantity: number) {
@@ -754,7 +759,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
       <AgentEditor agent={agent} setAgent={setAgent} canWrite={canWrite&&!commercialUnavailable} busy={busy} editing={Boolean(editingAgentId)} affectedLines={editingAgentId?assignedLines(generalChannels,editingAgentId,'profile').map(lineLabel):[]} onReset={resetAgent} onSave={() => void saveAgent()}/>
       <WorkflowEditor product={commercialProduct} flow={flow} setFlow={setFlow} templateKey={templateKey} setTemplateKey={key => { setTemplateKey(key); setFlow(current => ({ ...current, name: `${TEMPLATES[key].label} workflow`, description: TEMPLATES[key].description })); }} alerts={alerts} setAlerts={value=>{setAlerts(value);setAlertConfirmed(false);}} alertReady={alertReady} alertConfirmed={alertConfirmed} onAlertConfirm={setAlertConfirmed} endpoints={endpoints} canAdmin={canAdmin} busy={busy} onSaveAlerts={() => void saveAlertSettings()} onActivate={() => void activateWorkflow()}/>
       <TransferAndTest transfer={transfer} setTransfer={setTransfer} product={commercialProduct} verificationCode={verificationCode} setVerificationCode={setVerificationCode} canWrite={canWrite} canAdmin={canAdmin} onRefresh={refresh} busy={busy} onCreateTarget={() => void createTransferTarget()} onStartVerification={item => void verifyTransfer(item,'start')} onCheckVerification={item => void verifyTransfer(item,'check')}/>
-      <ReadinessPanel readiness={readiness} goLiveReady={goLiveReady} canAdmin={canAdmin} busy={busy} onGoLive={() => void goLive()}/>
+      <ReadinessPanel readiness={readiness} goLiveReady={exactActivationReady} lines={generalChannels.filter(assignableLine)} selectedLineId={activationLineId} onSelectLine={id=>{setActivationConfirmed(false);setActivationLineId(id);}} confirmed={activationConfirmed} onConfirm={setActivationConfirmed} canAdmin={canAdmin} busy={busy} onGoLive={() => void goLive()}/>
     </div></details>}
 
     {view === 'numbers' && <NumberManagement
@@ -1036,8 +1041,8 @@ function TransferTargetRetirement({target,disabled,onRefresh}:{target:Row;disabl
  {view.eligible&&<><label><input type="checkbox" disabled={busy||disabled} checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed these current phone lines and no longer need this destination for future transfers.</label><button type="button" style={quiet} disabled={busy||disabled||!confirmed} onClick={()=>void act(true)}>Retire reviewed human destination</button></>}</section>}
  {note&&<p role="status">{note}</p>}</details>;
 }
-function ReadinessPanel({ readiness, goLiveReady, canAdmin, busy, onGoLive }: { readiness: Array<{ label: string; ready: boolean; detail: string }>; goLiveReady: boolean; canAdmin: boolean; busy: string; onGoLive: () => void }) {
-  return <section style={panel}><Heading icon={<ShieldCheck/>} title="6. Go-live readiness" subtitle="Go Live remains locked until this organization's Twilio connection, incoming route, receptionist workflow, and OpenAI Realtime SIP setup pass their checks."/><div style={{ display: 'grid', gap: 8 }}>{readiness.map(item => <div key={item.label} style={{ display: 'flex', gap: 9, padding: 10, border: '1px solid rgba(94,234,212,.13)', borderRadius: 9 }}><span style={{ color: item.ready ? '#34d399' : '#fbbf24' }}>{item.ready ? <CheckCircle2 size={16}/> : <Clock3 size={16}/>}</span><div><strong>{item.label}</strong><div style={{ color: semantic.textMuted, fontSize: 12, marginTop: 3 }}>{item.detail}</div></div></div>)}</div><button style={{ ...primary, marginTop: 13, ...disabledStyle(goLiveReady && canAdmin && !busy) }} disabled={!goLiveReady || !canAdmin || !!busy} onClick={onGoLive}><Radio size={15}/>{goLiveReady ? 'Enable Realtime and Go Live' : 'Go Live locked — complete required checks'}</button></section>;
+function ReadinessPanel({readiness,goLiveReady,lines,selectedLineId,onSelectLine,confirmed,onConfirm,canAdmin,busy,onGoLive}:{lines:Row[];selectedLineId:string;onSelectLine:(id:string)=>void;confirmed:boolean;onConfirm:(value:boolean)=>void; readiness: Array<{ label: string; ready: boolean; detail: string }>; goLiveReady: boolean; canAdmin: boolean; busy: string; onGoLive: () => void }) {
+  return <section style={panel}><Heading icon={<ShieldCheck/>} title="6. Go-live readiness" subtitle="Go Live remains locked until this organization's Twilio connection, incoming route, receptionist workflow, and OpenAI Realtime SIP setup pass their checks."/><Field label="Number to enable"><select style={field} value={selectedLineId} disabled={!canAdmin||!!busy} onChange={e=>onSelectLine(e.target.value)}><option value="">Choose the exact number</option>{lines.map(line=><option key={line.id} value={line.id}>{lineLabel(line)}</option>)}</select></Field>{!selectedLineId&&<p>Select the actual incoming number first; displayed checks are not authorization to enable it.</p>}<div style={{ display: 'grid', gap: 8 }}>{readiness.map(item => <div key={item.label} style={{ display: 'flex', gap: 9, padding: 10, border: '1px solid rgba(94,234,212,.13)', borderRadius: 9 }}><span style={{ color: item.ready ? '#34d399' : '#fbbf24' }}>{item.ready ? <CheckCircle2 size={16}/> : <Clock3 size={16}/>}</span><div><strong>{item.label}</strong><div style={{ color: semantic.textMuted, fontSize: 12, marginTop: 3 }}>{item.detail}</div></div></div>)}</div><label><input type="checkbox" checked={confirmed&&goLiveReady} disabled={!goLiveReady||!canAdmin||!!busy} onChange={e=>onConfirm(e.target.checked)}/> I reviewed this exact selected number and want to enable its saved live routing. Existing organization overflow and lease settings stay unchanged.</label><button style={{ ...primary, marginTop: 13, ...disabledStyle(goLiveReady && confirmed&&canAdmin && !busy) }} disabled={!goLiveReady || !confirmed||!canAdmin || !!busy} onClick={onGoLive}><Radio size={15}/>{goLiveReady ? 'Enable Realtime and Go Live' : 'Go Live locked — complete required checks'}</button></section>;
 }
 
 function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, calls, query, setQuery, selectedCallId, setSelectedCallId, detail, detailLoading, canWrite, canAdmin, busy, numbers, hrefFor }: { historyVerified:boolean;hasLiveCalls:boolean;recordId?:string;onRefresh:()=>void; calls: Row[]; query: string; setQuery: (value: string) => void; selectedCallId: string; setSelectedCallId: (value: string) => void; detail: Row | null; detailLoading: boolean; canWrite: boolean; canAdmin:boolean; busy: string; numbers:Row[]; hrefFor:(path:string)=>string }) {
