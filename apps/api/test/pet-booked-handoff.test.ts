@@ -106,6 +106,16 @@ test('signed Pet booked handoff acknowledges once without leaking or changing vi
     check(await req('POST',arrival,otherWorker,resolve),404);check(await req('POST',arrival,manager,resolve),404);
     const resolved=check(await req('POST',arrival,workerAccount,resolve),200);assert.ok(resolved.resolution.id);
     assert.deepEqual(check(await req('POST',arrival,workerAccount,resolve),200),resolved);
+    const reopen={...arrKey,action:'reopen',previousIssueId:reported.issue.id,previousResolutionId:resolved.resolution.id,reason:'service_area_not_ready',confirmed:true};
+    check(await req('POST',arrival,otherWorker,reopen),404);check(await req('POST',arrival,manager,reopen),404);
+    const repeated=check(await req('POST',arrival,workerAccount,reopen),200);assert.equal(repeated.cycleCount,2);assert.notEqual(repeated.issue.id,reported.issue.id);assert.equal(repeated.issue.previousResolutionId,resolved.resolution.id);assert.equal(repeated.review,null);assert.equal(repeated.resolution,null);
+    assert.deepEqual(check(await req('POST',arrival,workerAccount,reopen),200),repeated);
+    check(await req('POST',arrival,workerAccount,{...reopen,reason:'assignment_clarification'}),409);
+    check(await req('POST',arrival,workerAccount,resolve),404);check(await req('POST',arrival,manager,review),404);assert.match(check(await checkin(),409).error,/pre-service exception/i);
+    const reviewedAgain=check(await req('POST',arrival,manager,{...review,issueId:repeated.issue.id}),200);
+    check(await checkin(),409);
+    const resolvedAgain=check(await req('POST',arrival,workerAccount,{...resolve,issueId:repeated.issue.id,reviewId:reviewedAgain.review.id}),200);
+    assert.equal(resolvedAgain.cycleCount,2);assert.ok(resolvedAgain.resolution.id);assert.notEqual(resolvedAgain.resolution.id,resolved.resolution.id);
     const [beforeCheckin]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,fieldVisit.id));assert.equal(beforeCheckin.version,fieldVisit.version);assert.deepEqual(beforeCheckin.data,fieldVisit.data);
     const arrived=check(await checkin(),200);assert.equal(arrived.status,'arrived');assert.equal(arrived.version,fieldVisit.version+1);
     check(await req('POST',arrival,workerAccount,report),404);
