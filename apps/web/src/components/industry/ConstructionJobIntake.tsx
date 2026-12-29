@@ -13,7 +13,10 @@ type DispositionCommand={requestId:string;expectedVersion:number;confirmed:true;
  ({action:'not_proceeding'}|{action:'correct';correction:FormFields});
 type Closure={id:string;action:'not_proceeding'|'correct';requestId:string;reviewedBy:string;recordedAt:string;reason:string;previousVersion:number;successorId:string|null};
 type Followup={eventId:string;state:'planned'|'completed';ownerId:string;due:string;note:string;recordedAt:string};
-type FollowupCommand={requestId:string;expectedVersion:number;expectedEventId:string|null;note:string}&({action:'plan';due:string}|{action:'complete'});
+type ContactMethod='phone'|'email'|'in_person'|'other';
+type ContactOutcome='reached'|'no_answer'|'awaiting_information'|'wrong_contact';
+type ContactAttempt={method:ContactMethod;observedOn:string;outcome:ContactOutcome;reference:string;nextDue:string|null};
+type FollowupCommand={requestId:string;expectedVersion:number;expectedEventId:string|null;note:string}&({action:'plan';due:string}|{action:'complete'}|({action:'contact_attempt';confirmedActualContact:true}&ContactAttempt));
 type FollowupAttempt={id:string;actor:string;command:FollowupCommand};
 type Lead=FormFields&{id:string;status:string;version:number;closure?:Closure|null;followup?:Followup|null;
   receipt:{id:string;jobId:string;disposition:string;recordedAt:string;reason:string}|null};
@@ -50,9 +53,28 @@ function getIntake(tenantId:string) {
     const packet=await response.json().catch(()=>null);
     check();
     if(!response.ok)throw new IntakeReplyError(response.status,typeof packet?.error==='string'?packet.error:'The intake request did not complete.');
+    if((suffix.endsWith('/contact-attempts')||typeof init.body==='string'&&init.body.includes('\"action\":\"contact_attempt\"'))&&!response.headers.get('cache-control')?.includes('no-store'))throw new Error('Exact private contact attempt response unavailable.');
     if(!packet||typeof packet!=='object')throw new Error('The intake response is unavailable.');
     return packet as T;
   };
+}
+
+const contactMethods:Record<ContactMethod,string>={phone:'Phone',email:'Email',in_person:'In person',other:'Other actual contact'};
+const contactOutcomes:Record<ContactOutcome,string>={reached:'Reached contact',no_answer:'No answer',awaiting_information:'Awaiting information',wrong_contact:'Incorrect contact details'};
+function ContactAttemptForm({plan,disabled,onSubmit}:{plan:Followup;disabled:boolean;onSubmit:(e:FormEvent<HTMLFormElement>)=>void}){
+ const [outcome,setOutcome]=useState<ContactOutcome|''>(''),[method,setMethod]=useState<ContactMethod|''>(''),[nextDue,setNextDue]=useState(''),today=new Date().toISOString().slice(0,10);
+ return <form style={formStyle} onSubmit={onSubmit}><p>Record an actual contact attempt that already occurred. This does not call, send an email or approve a lead. Keep private reference identifiers only.</p><label>Actual contact method<select name="contactMethod" value={method} required onChange={e=>setMethod(e.target.value as ContactMethod)}><option value="">Choose actual method</option>{Object.entries(contactMethods).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label><label>Actual contact date<input name="contactDate" type="date" required min={plan.recordedAt.slice(0,10)} max={today}/></label>
+ <div style={{display:'flex',flexWrap:'wrap',gap:space.xs}}>{Object.entries(contactOutcomes).map(([k,v])=><button type="button" key={k} aria-pressed={outcome===k} style={{...(outcome===k?buttonStyles.primary:buttonStyles.secondary),minHeight:44}} disabled={disabled} onClick={()=>setOutcome(k as ContactOutcome)}>{v}</button>)}</div><label>Actual outcome<select name="contactOutcome" value={outcome} required onChange={e=>setOutcome(e.target.value as ContactOutcome)}><option value="">Choose actual outcome</option>{Object.entries(contactOutcomes).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+ <label>Distinct actual contact attempt reference<input name="contactReference" required minLength={3} maxLength={160}/></label><label>Actual outcome and next internal step<textarea name="followupNote" required minLength={4} maxLength={750}/></label><label>Next internal follow-up date{outcome==='reached'?' (optional; leave blank only if this internal step is complete)':' (required when unresolved)'}<input name="contactNextDue" type="date" min={today} required={outcome!==''&&outcome!=='reached'} value={nextDue} onChange={e=>setNextDue(e.target.value)}/></label><label><input name="confirmedActualContact" type="checkbox" required/> I recorded an actual contact attempt and its observed outcome.</label><button type="submit" style={{...buttonStyles.primary,minHeight:44}} disabled={disabled||!method||!outcome||outcome!=='reached'&&!nextDue}>Record actual contact attempt and next step</button></form>;
+}
+function LeadContactHistory({tenantId,leadId}:{tenantId:string;leadId:string}){
+ const {user,captureIdentity}=useAuth(),active=useRef<AbortController>(),[rows,setRows]=useState<(ContactAttempt&{id:string;recordedAt:string;own:boolean;note:string})[]>(),[busy,setBusy]=useState(false),[error,setError]=useState(''),[truncated,setTruncated]=useState(false);
+ const key=JSON.stringify([tenantId,leadId,user?.id]),latest=useRef(key);latest.current=key;
+ useEffect(()=>{active.current?.abort();active.current=undefined;setRows(undefined);setBusy(false);setError('');setTruncated(false);return()=>active.current?.abort();},[key]);
+ async function load(){if(!user||active.current||getActiveTenantId()!==tenantId)return;const c=new AbortController(),identity=captureIdentity(user);active.current=c;setBusy(true);setRows(undefined);setError('');const still=()=>!c.signal.aborted&&identity()&&latest.current===key&&getActiveTenantId()===tenantId;
+  try{const r=await getIntake(tenantId)<{leadId:string;attempts:NonNullable<typeof rows>;truncated:boolean}>('/'+encodeURIComponent(leadId)+'/contact-attempts',{signal:c.signal});if(!still())return;if(r.leadId!==leadId||!Array.isArray(r.attempts)||r.attempts.length>40||typeof r.truncated!=='boolean'||r.attempts.some(a=>!a.id||!Object.hasOwn(contactMethods,a.method)||!Object.hasOwn(contactOutcomes,a.outcome)||!/^\d{4}-\d{2}-\d{2}$/.test(a.observedOn)||typeof a.reference!=='string'||typeof a.note!=='string'||typeof a.own!=='boolean'||!Number.isFinite(Date.parse(a.recordedAt))||a.nextDue!==null&&!/^\d{4}-\d{2}-\d{2}$/.test(a.nextDue)))throw Error('Exact actual contact history could not be verified.');setRows(r.attempts);setTruncated(r.truncated);}
+  catch(e){if(still())setError(e instanceof Error?e.message:'Actual contact history unavailable.');}finally{if(active.current===c){active.current=undefined;if(still())setBusy(false);}}}
+ return <details style={formStyle}><summary>Actual recorded contact attempts</summary><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>void load()}>Load actual contact history</button>{error&&<p role="alert">{error}</p>}{truncated&&<small>Latest 40 exact recorded attempts shown.</small>}{rows?.length===0&&<p>No actual contact attempts recorded.</p>}{rows?.map(a=><article key={a.id}><strong>{a.observedOn} · {contactMethods[a.method]} · {contactOutcomes[a.outcome]}</strong><p>{a.reference} · {a.note}</p><small>{a.nextDue?'Next internal follow-up '+a.nextDue:'Internal step completed'} · {a.own?'Recorded by me':'Recorded by authorized manager'}</small></article>)}</details>;
 }
 
 export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
@@ -161,11 +183,12 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
     setNote(c.action==='correct'?'Original lead superseded; one corrected pending lead recorded. No job was created.':'Lead marked not proceeding. No job was created or changed.');
     await refresh(signal);
   }
-  function recordFollowup(e:FormEvent<HTMLFormElement>,action:'plan'|'complete'){
+  function recordFollowup(e:FormEvent<HTMLFormElement>,action:'plan'|'complete'|'contact_attempt'){
     e.preventDefault();if(!review||review.lead.status!=='pending'||!user||!canWrite||busy.current||followupPending||dispositionPending)return;
     const f=new FormData(e.currentTarget),lead=review.lead;
     const base={requestId:crypto.randomUUID(),expectedVersion:lead.version,expectedEventId:lead.followup?.eventId??null,note:input(f,'followupNote')};
-    const command:FollowupCommand=action==='plan'?{...base,action,due:input(f,'followupDue')}:{...base,action};
+    if(action==='contact_attempt'&&!f.get('confirmedActualContact'))return;
+    const command:FollowupCommand=action==='plan'?{...base,action,due:input(f,'followupDue')}:action==='contact_attempt'?{...base,action,method:input(f,'contactMethod') as ContactMethod,observedOn:input(f,'contactDate'),outcome:input(f,'contactOutcome') as ContactOutcome,reference:input(f,'contactReference'),nextDue:input(f,'contactNextDue')||null,confirmedActualContact:true}:{...base,action};
     const attempt={id:lead.id,actor:user.id,command};setFollowupPending(attempt);
     void run(signal=>saveFollowup(attempt,signal,false));
   }
@@ -173,20 +196,20 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
     if(!user||user.id!==attempt.actor||!canWrite)return;
     const still=captureIdentity(user),c=attempt.command;
     type Response={receipt:{id:string;leadId:string;requestId:string;action:string;actorId:string;previousVersion:number;nextVersion:number;
-      state:string;due:string;note:string;recordedAt:string};lead:Lead;replayed:boolean};
+      state:string;due:string;note:string;recordedAt:string;contactAttempt?:ContactAttempt};lead:Lead;replayed:boolean};
     let response:Response;
     try{response=await api<Response>('/'+encodeURIComponent(attempt.id)+'/followup',{signal,method:'POST',body:JSON.stringify(c)});}
     catch(e){if(!retry&&e instanceof IntakeReplyError&&[400,403,404,409].includes(e.status)){setFollowupPending(null);await refresh(signal);await inspect(attempt.id,signal);}throw e;}
     if(signal.aborted||!still())return;
     const r=response.receipt;
     if(!r?.id||r.leadId!==attempt.id||r.requestId!==c.requestId||r.action!==c.action||r.actorId!==attempt.actor||
-      r.previousVersion!==c.expectedVersion||r.nextVersion!==c.expectedVersion+1||r.state!==(c.action==='plan'?'planned':'completed')||
-      r.note!==c.note||(c.action==='plan'&&r.due!==c.due)||!Number.isFinite(Date.parse(r.recordedAt))||response.lead.id!==attempt.id)
+      r.previousVersion!==c.expectedVersion||r.nextVersion!==c.expectedVersion+1||r.state!==(c.action==='plan'||c.action==='contact_attempt'&&c.nextDue!==null?'planned':'completed')||
+      r.note!==c.note||(c.action==='plan'&&r.due!==c.due)||(c.action==='contact_attempt'&&(!r.contactAttempt||r.contactAttempt.method!==c.method||r.contactAttempt.observedOn!==c.observedOn||r.contactAttempt.outcome!==c.outcome||r.contactAttempt.reference!==c.reference||r.contactAttempt.nextDue!==c.nextDue||c.nextDue!==null&&r.due!==c.nextDue))||!Number.isFinite(Date.parse(r.recordedAt))||response.lead.id!==attempt.id)
       throw Error('Exact internal follow-up result unconfirmed. Recover the same request before another action.');
     if(!response.replayed&&(response.lead.status!=='pending'||response.lead.version!==r.nextVersion||response.lead.followup?.eventId!==r.id))
       throw Error('Exact saved lead follow-up not confirmed.');
     setFollowupPending(null);await refresh(signal);await inspect(attempt.id,signal);
-    setNote(c.action==='plan'?'Internal follow-up plan recorded. No contact or job was created.':'Internal follow-up marked completed. The lead still requires its own review.');
+    setNote(c.action==='contact_attempt'?'Actual contact attempt recorded. '+(c.nextDue?'Next internal follow-up '+c.nextDue+'.':'Internal step completed.')+' No contact was sent or lead approved.':c.action==='plan'?'Internal follow-up plan recorded. No contact or job was created.':'Internal follow-up marked completed. The lead still requires its own review.');
   }
   const linkable=review?.matches.filter(m=>m.kind==='job'&&m.sameSite)??[];
   return <section aria-label="Lead intake and duplicate review" style={desk}>
@@ -214,6 +237,7 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
       <h4>{review.lead.title}</h4>
       <p>{review.lead.site} · {review.lead.contact} · {review.lead.targetDate}</p>
       {review.lead.scopeNote&&<p>{review.lead.scopeNote}</p>}
+      <LeadContactHistory key={review.lead.id+':'+review.lead.version} tenantId={tenantId} leadId={review.lead.id}/>
       {review.lead.closure?<div>
         <p>{review.lead.closure.action==='correct'?'Superseded by a corrected pending intake':'Not proceeding'} · {new Date(review.lead.closure.recordedAt).toLocaleDateString()}</p>
         <p>{review.lead.closure.reason}</p>
@@ -238,6 +262,7 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
                 <button type="submit" style={{...buttonStyles.primary,minHeight:44}} disabled={working||kickoffPending}>Save actual follow-up plan</button>
                </form>
               </details>
+              {review.lead.followup?.state==='planned'&&<details key={'contact-attempt:'+review.lead.id+':'+review.lead.version}><summary>Record actual contact attempt and next step</summary><ContactAttemptForm plan={review.lead.followup} disabled={working||kickoffPending} onSubmit={e=>recordFollowup(e,'contact_attempt')}/></details>}
               {review.lead.followup?.state==='planned'&&<details key={'complete:'+review.lead.id+':'+review.lead.version}><summary>Record completed internal follow-up</summary>
                <form style={formStyle} onSubmit={e=>recordFollowup(e,'complete')}>
                 <label>Actual internal follow-up outcome<textarea name="followupNote" required minLength={4} maxLength={750}/></label>

@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {siteContactCommand,readSiteContacts,writeSiteContact,convertIntake,convertIntakeBatch,createIntake,reviewIntakeCaptureBatch,applyIntakeCaptureBatch,readIntakeCaptureBatch,reviewIntakeBatch,disposeIntake,IntakeError,listIntake,readIntakeDisposition,reviewIntake,recordIntakeFollowup,intakeKickoffCommand,convertIntakeWithKickoff,readIntakeKickoff} from '../lib/industry/construction-job-intake.js';
+import {siteContactCommand,readSiteContacts,writeSiteContact,convertIntake,convertIntakeBatch,createIntake,reviewIntakeCaptureBatch,applyIntakeCaptureBatch,readIntakeCaptureBatch,reviewIntakeBatch,disposeIntake,IntakeError,listIntake,readIntakeDisposition,reviewIntake,recordIntakeFollowup,leadContactAttemptCommand,readIntakeContactAttempts,intakeKickoffCommand,convertIntakeWithKickoff,readIntakeKickoff} from '../lib/industry/construction-job-intake.js';
 
 const base='/v1/modules/permit-warranty/job-intake';
 const uuid=z.string().uuid().transform(s=>s.toLowerCase());
@@ -21,7 +21,7 @@ const disposition=z.discriminatedUnion('action',[
   dispositionBase.extend({action:z.literal('correct'),correction:intake.omit({requestId:true})}).strict(),
 ]);
 const followupBase=z.object({requestId:uuid,expectedVersion:version,expectedEventId:uuid.nullable(),note:z.string().trim().min(4).max(750)});
-const followup=z.discriminatedUnion('action',[followupBase.extend({action:z.literal('plan'),due:date}).strict(),followupBase.extend({action:z.literal('complete')}).strict()]);
+const followup=z.discriminatedUnion('action',[followupBase.extend({action:z.literal('plan'),due:date}).strict(),followupBase.extend({action:z.literal('complete')}).strict(),leadContactAttemptCommand]);
 const dispositionQuery=z.object({requestId:uuid,expectedVersion:z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).pipe(version)}).strict();
 const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'PERMIT_INTAKE_INVALID',error:'Check the job intake request.'});
 const hidden=(reply:FastifyReply)=>reply.code(404).send({code:'PERMIT_INTAKE_NOT_FOUND',error:'Job intake record not found.'});
@@ -88,6 +88,11 @@ export function registerConstructionIntakeRoutes(app:FastifyInstance,manager:(r:
     const v=z.object({items:z.array(id.extend({command:conversion}).strict()).min(2).max(10)}).strict().safeParse(r.body);
     if(!v.success||!query.safeParse(r.query).success)return invalid(reply);
     try{const result=await convertIntakeBatch(scope(r),v.data.items);return reply.code(result.replayed?200:201).send(result);}catch(e){return fail(reply,e);}
+  });
+  app.get(base+'/:id/contact-attempts',{onRequest,preHandler:read},async(r,reply)=>{
+    if(!manager(r)||(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return hidden(reply);
+    const p=id.safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{return await readIntakeContactAttempts(scope(r),p.data.id);}catch(e){return fail(reply,e);}
   });
   app.post(base+'/:id/followup',{onRequest,preHandler:write,bodyLimit:4096},async(r,reply)=>{
     if(!manager(r)||(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return hidden(reply);
