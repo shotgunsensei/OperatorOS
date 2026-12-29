@@ -269,12 +269,19 @@ export async function capturePunchAfterWork(s:Scope,id:string,c:PunchCapture){
  const access=await resolveTenantModuleAccess(s.actorId,s.tenantId,slug,{requireTenantGrants:true});
  if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw missing();
  return db.transaction(async tx=>{
-  await lock(tx,s);await project(tx,s);
+  await lock(tx,s);await assertCaptureWorker(tx,s);
+  return capturePunchAfterWorkLocked(tx,s,id,c,hash(c));
+ });
+}
+async function assertCaptureWorker(tx:Tx,s:Scope){
   const [member]=await tx.select({role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(tenantUsers.userId,users.id))
    .where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,s.actorId),eq(users.status,'active'),isNull(users.deletedAt),eq(users.platformRole,'user'))).limit(1).for('share');
   if(!member||member.role==='viewer')throw missing();
+}
+async function capturePunchAfterWorkLocked(tx:Tx,s:Scope,id:string,c:PunchCapture,binding:string){
+  await project(tx,s);
   const prior=await tx.select().from(items).where(and(privateRows(s),eq(items.itemType,captureType),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(2);
-  if(prior.length){if(prior.length!==1)throw blocked('The original captured punch proof could not be verified.');return {receipt:capturedReceipt(prior[0],s,id,c.requestId,hash(c)),replayed:true};}
+  if(prior.length){if(prior.length!==1)throw blocked('The original captured punch proof could not be verified.');return {receipt:capturedReceipt(prior[0],s,id,c.requestId,binding),replayed:true};}
   const [row]=await tx.select().from(items).where(and(privatePunch(s),eq(items.id,id))).limit(1);
   if(!row||row.data.assigneeId!==s.actorId)throw missing();
   if(row.version!==c.expectedVersion||!['open','rework'].includes(row.status))throw blocked('The assigned punch item changed. Refresh before recording new proof.');
@@ -298,9 +305,36 @@ export async function capturePunchAfterWork(s:Scope,id:string,c:PunchCapture){
   if(changed.status!=='ready'||changed.version!==c.expectedVersion+1||changed.data.afterEvidenceId!==made.id)throw blocked('The exact native punch submission was not confirmed.');
   const facts={projectId:s.projectId,punchId:id,afterEvidenceId:made.id,reference:c.reference,observed:c.observed,version:changed.version,status:'ready' as const};
   const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:captureType,status:'recorded',title:'Actual after-work punch capture',createdByUserId:s.actorId,
-   data:{projectId:s.projectId,punchId:id,requestId:c.requestId,inputSha256:hash(c),facts:JSON.stringify(facts),sha256:hash(facts)}}).returning();
-  return {receipt:capturedReceipt(saved,s,id,c.requestId,hash(c)),replayed:false};
+   data:{projectId:s.projectId,punchId:id,requestId:c.requestId,inputSha256:binding,facts:JSON.stringify(facts),sha256:hash(facts)}}).returning();
+  return {receipt:capturedReceipt(saved,s,id,c.requestId,binding),replayed:false};
+}
+
+const captureGroupType='construction_punch_capture_group_v1';
+export type PunchCaptureGroup={requestId:string;items:{projectId:string;id:string;capture:PunchCapture}[]};
+function groupCaptureReceipt(row:Row,s:Scope,requestId:string,binding?:string){
+ const payload=row.data.payload;if(row.createdByUserId!==s.actorId||row.data.requestId!==requestId||typeof payload!=='string'||createHash('sha256').update(payload).digest('hex')!==row.data.sha256||(binding!==undefined&&row.data.inputSha256!==binding))throw blocked('The original punch capture group could not be verified.');
+ let receipt;try{receipt=JSON.parse(payload);}catch{throw blocked('The original punch capture group could not be verified.');}
+ if(receipt.requestId!==requestId||receipt.inputSha256!==row.data.inputSha256||!Array.isArray(receipt.items)||receipt.items.length<2||receipt.items.length>12)throw blocked('The original punch capture group could not be verified.');
+ return {...receipt,id:row.id};
+}
+export async function capturePunchGroup(s:AgendaScope,input:PunchCaptureGroup){
+ const root={...s,projectId:'',manager:false},groupBinding=hash(input),references=input.items.map(r=>r.capture.reference.normalize('NFKC').trim().toLowerCase());
+ if(input.items.length<2||input.items.length>12||new Set(input.items.map(r=>r.id)).size!==input.items.length||new Set(input.items.map(r=>r.capture.requestId)).size!==input.items.length||input.items.some(r=>r.capture.requestId===input.requestId)||new Set(references).size!==references.length||references.some(v=>!v))throw blocked('Choose two to twelve distinct assigned items and a separate actual after-work reference for each.');
+ const access=await resolveTenantModuleAccess(root.actorId,root.tenantId,slug,{requireTenantGrants:true});if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw missing();
+ return db.transaction(async tx=>{
+  await lock(tx,root);await assertCaptureWorker(tx,root);
+  const prior=await tx.select().from(items).where(and(privateRows(root),eq(items.itemType,captureGroupType),sql`${items.data}->>'requestId'=${input.requestId}`)).limit(2);
+  if(prior.length){if(prior.length!==1)throw blocked('The original punch capture group could not be verified.');return {receipt:groupCaptureReceipt(prior[0],root,input.requestId,groupBinding),replayed:true};}
+  const receipts=[];
+  for(const item of input.items){const scope={...root,projectId:item.projectId};const result=await capturePunchAfterWorkLocked(tx,scope,item.id,item.capture,hash({groupBinding,projectId:item.projectId,id:item.id,capture:item.capture}));if(result.replayed)throw blocked('An individual capture request already exists. No new group was saved.');receipts.push(result.receipt);}
+  const payload=JSON.stringify({requestId:input.requestId,inputSha256:groupBinding,items:receipts});
+  const [saved]=await tx.insert(items).values({tenantId:root.tenantId,moduleSlug:slug,itemType:captureGroupType,title:'Assigned worker after-work reference capture group',status:'recorded',createdByUserId:root.actorId,data:{requestId:input.requestId,inputSha256:groupBinding,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();
+  return {receipt:groupCaptureReceipt(saved,root,input.requestId,groupBinding),replayed:false};
  });
+}
+export async function readPunchCaptureGroup(s:AgendaScope,requestId:string){
+ const root={...s,projectId:'',manager:false};const access=await resolveTenantModuleAccess(root.actorId,root.tenantId,slug,{requireTenantGrants:true});if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw missing();
+ return db.transaction(async tx=>{await lock(tx,root);await assertCaptureWorker(tx,root);const [row]=await tx.select().from(items).where(and(privateRows(root),eq(items.itemType,captureGroupType),eq(items.createdByUserId,root.actorId),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);if(!row)throw missing();return {receipt:groupCaptureReceipt(row,root,requestId)};});
 }
 
 export async function readPunchCapture(s:Scope,id:string,requestId:string){
