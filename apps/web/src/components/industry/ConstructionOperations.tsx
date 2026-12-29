@@ -324,6 +324,26 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         </section>}
       </div>
 
+    {canManage&&<section className={workflow.workdayRail} aria-label="Current manager workday">
+      <div className={workflow.workdayHeader}>
+        <span className={workflow.groupIcon}><ClipboardList size={19} aria-hidden="true"/></span>
+        <div><span className={workflow.kicker}>Operations · workday</span><h3>Current review and maintenance</h3><p>Open the applicable desk, load current records and act on actual work without leaving this page.</p></div>
+      </div>
+      <div className={workflow.workdayGrid}>
+        <div className={workflow.workdayLane}>
+          <span className={workflow.workdayStage}>01 · Permit documents</span>
+          <ConstructionPacketReviewWorkday key={'packet-review-workday:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>
+        </div>
+        <div className={workflow.workdayLane}>
+          <span className={workflow.workdayStage}>02 · Assigned maintenance</span>
+          <ConstructionMaintenanceWorkday key={'maintenance-workday:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>
+        </div>
+        <div className={workflow.workdayLane}>
+          <span className={workflow.workdayStage}>03 · Independent service review</span>
+          <ConstructionMaintenanceReviewWorkday key={'maintenance-review-workday:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={id=>{setProjectId(id);setTab('warranty');}}/>
+        </div>
+      </div>
+    </section>}
     {showExceptions&&<ConstructionExceptionDesk key={'job-exceptions:'+tenantId} tenantId={tenantId} canManage={canManage} canWrite={canWrite}
       open={row=>{
         if(row.kind!=='correction'){
@@ -348,7 +368,6 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
     {showCorrectionReviews&&canManage&&<ConstructionCorrectionReviewWork key={'correction-reviews:'+tenantId} tenantId={tenantId} canWrite={canWrite}
       openJob={(job,id)=>{setProjectId(job);setSelectedPermit('');setPacketPermit('');setTab('field');setShowCorrectionReviews(false);setJump({id});}}/>}
     {showMyPacketCollection&&<ConstructionMyPacketCollection key={'my-packet-collection:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
-    {canManage&&<ConstructionPacketReviewWorkday key={'packet-review-workday:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
     {showMyCorrections&&<ConstructionMyCorrectionWork key={'my-corrections:'+tenantId} tenantId={tenantId} canWrite={canWrite}
       openJob={(job,id)=>{setProjectId(job);setSelectedPermit('');setPacketPermit('');setTab('field');setShowMyCorrections(false);setJump({id});}}/>}
     {showSubcontractorReviews&&canManage&&<ConstructionSubcontractorReviewDesk key={'subcontractor-review:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={id=>{setProjectId(id);setTab('crew');setShowWorkOrders(true);setShowSubcontractorReviews(false);}}/>}
@@ -356,8 +375,6 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
     {showMyWarrantyService&&<ConstructionMyWarrantyService key={'my-warranty:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,claim)=>{setProjectId(job);setTab('warranty');setActiveServiceClaim(claim);setShowMyWarrantyService(false);setJump({id:claim});}}/>}
     {showPersonalCrew&&<ConstructionPersonalCrewWork key={'my-crew:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,id)=>{setProjectId(job);setTab('crew');setShowPersonalCrew(false);setJump({id});}}/>}
     {showCrewReview&&canManage&&<ConstructionCrewReviewWork key={'crew-review:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,id)=>{setProjectId(job);setTab('crew');setShowCrewReview(false);setJump({id});}}/>}
-    {canManage&&<ConstructionMaintenanceWorkday key={'maintenance-workday:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
-    {canManage&&<ConstructionMaintenanceReviewWorkday key={'maintenance-review-workday:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={id=>{setProjectId(id);setTab('warranty');}}/>}
     {showCrewAgenda&&canManage&&<ConstructionCrewAgenda key={'crew-across-jobs:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
     {showExceptions&&<ConstructionDeadlineFollowThroughInbox key={'follow:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
     {showExceptions&&canManage&&<ConstructionDeadlineCollisions key={'mixed:'+tenantId} tenantId={tenantId} canWrite={canWrite}
