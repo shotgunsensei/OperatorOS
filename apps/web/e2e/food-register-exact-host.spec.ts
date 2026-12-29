@@ -927,6 +927,28 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await planningStop.getByRole('button',{name:'Save planned stop'}).click();
   const capacitySection=page.getByRole('region',{name:'Selected stop run sheet'});
   await expect(capacitySection.getByRole('heading',{name:'Exact phone pickup stop'})).toBeVisible();
+  await capacitySection.getByRole('button',{name:'Plan return to this location'}).click();
+  await expect(planningStop.getByLabel('Venue or service location')).toHaveValue('Disposable field');
+  await expect(planningStop.getByLabel('Local start time')).toHaveValue('17:00');
+  await expect(planningStop.getByLabel('Service date')).toHaveValue('');
+  await expect(planningStop.getByLabel('Crew lead')).toHaveValue('');
+  await planningStop.getByLabel('Event name').fill('Exact return pickup stop');
+  await planningStop.getByLabel('Crew lead').fill('Return fixture lead');
+  await planningStop.getByLabel('Service date').fill('2090-10-19');
+  await planningStop.getByLabel('I reviewed the new service date, location, time and crew lead.').check();
+  await planningStop.getByRole('button',{name:'Save planned stop'}).click();
+  await expect(planningStop.getByRole('alert')).toContainText('Choose a new service date after the original stop');
+  await planningStop.getByLabel('Service date').fill('2090-10-26');
+  await planningStop.getByRole('button',{name:'Save planned stop'}).click();
+  await expect(capacitySection.getByRole('heading',{name:'Exact return pickup stop'})).toBeVisible();
+  await expect(capacitySection).toContainText('No prep lines yet.');
+  page.once('dialog',dialog=>void dialog.accept());
+  await capacitySection.getByRole('button',{name:'Cancel stop',exact:true}).click();
+  const stopSchedule=page.getByRole('region',{name:'Stop schedule'});
+  await stopSchedule.getByLabel('Show stops').selectOption('active');
+  await stopSchedule.getByRole('button',{name:/Exact phone pickup stop/}).click();
+  await expect(capacitySection.getByRole('heading',{name:'Exact phone pickup stop'})).toBeVisible();
+
   await capacitySection.getByText('Private pickup slot plan',{exact:true}).click();
   const capacityDesk=capacitySection.getByRole('region',{name:'Private pickup slot plan'});
   await capacityDesk.getByRole('button',{name:'Load pickup stations'}).click();

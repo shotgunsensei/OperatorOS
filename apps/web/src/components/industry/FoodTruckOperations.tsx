@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
+import { useEffect,useRef,useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import { StopCrewDesk, StopActuals, actualsComplete, briefsFor } from './StopCrewDesk';
 import FoodTruckRegister from './FoodTruckRegister';
@@ -52,6 +52,10 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
   const registerOpen=desk==='register',kitchenOpen=desk==='kitchen';
   const [eventId, setEventId] = useState('');
   const [newStop, setNewStop] = useState(false);
+  const [returnSource,setReturnSource]=useState<{id:string;title:string;date:string;start:string;location:string}|null>(null);
+  const [planError,setPlanError]=useState('');
+  const returnDate=useRef<HTMLInputElement>(null);
+  useEffect(()=>{if(newStop&&returnSource)returnDate.current?.focus();},[newStop,returnSource]);
   const [stopView,setStopView] = useState<'active'|'blocked'|'history'|'missingActuals'>('active');
 
   const [addPrep, setAddPrep] = useState(false);
@@ -111,15 +115,23 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
 
   async function addEvent(event: FormEvent<HTMLFormElement>) {
     const f = stop(event);
+    if(!ready||!canWrite||store.refreshRequired)return;
+    setPlanError('');
+    const data={date:text(f,'date'),startTime:text(f,'start'),location:text(f,'location'),lead:text(f,'lead'),brief:text(f,'brief'),ordersServed:null,closeout:''};
+    const title=text(f,'name');
+    if(returnSource){
+      if(f.get('reviewed')!=='on'||data.date<=returnSource.date||data.date<today){setPlanError('Choose a new service date after the original stop and review the current crew and location.');return;}
+      if(active.some(row=>str(row,'date')===data.date&&str(row,'startTime')===data.startTime&&str(row,'location').trim().toLocaleLowerCase()===data.location.toLocaleLowerCase())){
+        setPlanError('An active stop already uses that date, time and location. Review it before planning another.');return;
+      }
+    }
     try {
-      const saved = await store.create({ kind: 'service_event', title: text(f, 'name'), status: 'planned', data: {
-        date: text(f, 'date'), startTime: text(f, 'start'), location: text(f, 'location'), lead: text(f, 'lead'),
-        brief: text(f, 'brief'), ordersServed: null, closeout: '',
-      } });
+      const saved = await store.create({kind:'service_event',title,status:'planned',data},row=>row.kind==='service_event'&&row.status==='planned'&&row.title===title&&
+        Object.entries(data).every(([key,value])=>row.data[key]===value));
       setEventId(saved.id);
       setEdit('');
       setEditingStop(false);
-      setNewStop(false);
+      setNewStop(false);setReturnSource(null);
       setStopView('active');
 
     } catch { /* The workspace keeps the entered data and reports the failed save. */ }
@@ -190,7 +202,7 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
         {canWrite&&store.canManage&&<button type="button" style={desk==='catering'?deskActive:deskButton} aria-expanded={desk==='catering'}
           onClick={()=>setDesk(desk==='catering'?'schedule':'catering')}>{desk==='catering'?'Close catering':'Open private catering'}</button>}
         {((registerOpen&&registerFocus)||(kitchenOpen&&kitchenFocus))&&<button type="button" style={deskButton} onClick={()=>setDesk('schedule')}>Back to shift workboard</button>}
-        {desk==='schedule' && canWrite && <button type="button" style={newStop?deskActive:deskButton} disabled={!ready} aria-expanded={newStop} onClick={() => setNewStop(value => !value)}>{newStop ? 'Hide new stop' : 'Plan a stop'}</button>}
+        {desk==='schedule' && canWrite && <button type="button" style={newStop?deskActive:deskButton} disabled={!ready} aria-expanded={newStop} onClick={() => {setReturnSource(null);setPlanError('');setNewStop(value => !value);}}>{newStop ? 'Hide new stop' : 'Plan a stop'}</button>}
         <button type="button" style={deskButton} disabled={loading||working} onClick={reload}>Refresh</button>
       </div>
     </header>
@@ -204,17 +216,20 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
     {canWrite&&store.canManage&&<FoodTruckUpcomingStopMenus key={tenantId+':next-service-menus'} tenant={tenantId}/>}
     {canWrite&&store.canManage&&<FoodTruckStopComparison key={tenantId+':close-comparison'} tenant={tenantId}/>}
 
-    {canWrite && newStop && <form className="ft-new-stop" aria-label="Plan a stop" onSubmit={addEvent} style={css.panel}>
-      <h2 style={{ margin: 0 }}>New service stop</h2>
+    {canWrite && newStop && <form key={returnSource?.id??'new-stop'} className="ft-new-stop" aria-label="Plan a stop" onSubmit={addEvent} style={css.panel}>
+      <h2 style={{ margin: 0 }}>{returnSource?'Plan a return stop':'New service stop'}</h2>
+      {returnSource&&<p>Using the name, location and local start time from {returnSource.title} on {returnSource.date}. Choose the new date and crew lead. No prep readiness, pickup capacity, menu binding, past orders, or actuals are carried over.</p>}
+      {planError&&<p role="alert">{planError}</p>}
       <div className="ft-plan-fields" style={css.fields}>
-        <Field className="ft-plan-wide" label="Event name"><input name="name" required minLength={2} maxLength={160} style={css.input} placeholder="Friday food truck rodeo" /></Field>
-        <Field label="Service date"><input name="date" required type="date" style={css.input} /></Field>
-        <Field label="Local start time"><input name="start" required type="time" style={css.input} /></Field>
-        <Field className="ft-plan-wide" label="Venue or service location"><input name="location" required maxLength={160} style={css.input} /></Field>
+        <Field className="ft-plan-wide" label="Event name"><input name="name" required minLength={2} maxLength={160} style={css.input} defaultValue={returnSource?.title??''} placeholder="Friday food truck rodeo" /></Field>
+        <Field label="Service date"><input ref={returnDate} name="date" required type="date" style={css.input} /></Field>
+        <Field label="Local start time"><input name="start" required type="time" style={css.input} defaultValue={returnSource?.start??''} /></Field>
+        <Field className="ft-plan-wide" label="Venue or service location"><input name="location" required maxLength={160} style={css.input} defaultValue={returnSource?.location??''} /></Field>
         <Field className="ft-plan-wide" label="Crew lead"><input name="lead" required maxLength={100} style={css.input} /></Field>
       </div>
       <Field label="Planning note (optional; publish separately on the crew board)"><textarea name="brief" maxLength={700} style={css.input} placeholder="Load-in, menu changes, or who has the keys" /></Field>
-      <div><button disabled={!ready} style={buttonStyles.primary}>Save planned stop</button></div>
+      {returnSource&&<label><input name="reviewed" type="checkbox" required/> I reviewed the new service date, location, time and crew lead.</label>}
+      <div><button disabled={!ready||store.refreshRequired} style={buttonStyles.primary}>Save planned stop</button></div>
     </form>}
 
     <div style={css.grid}>
@@ -239,6 +254,10 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
         <header><p style={css.small}>{eventName[selected.status]} · {str(selected, 'date')}</p><h2 style={{ margin: '3px 0' }}>{selected.title}</h2>
           <p style={css.small}>{str(selected, 'location')} · Crew lead: {str(selected, 'lead')}</p></header>
         {selected.data.brief && <p style={css.small}>Planning note: {str(selected, 'brief')}</p>}
+        {canWrite&&ready&&!newStop&&selected.status!=='cancelled'&&<button type="button" style={deskButton} onClick={()=>{
+          setReturnSource({id:selected.id,title:selected.title,date:str(selected,'date'),start:str(selected,'startTime'),location:str(selected,'location')});
+          setPlanError('');setNewStop(true);
+        }}>Plan return to this location</button>}
         <StopCrewDesk stop={selected} store={store} canWrite={canWrite} />
         <StopActuals stop={selected} store={store} canWrite={canWrite} />
         <FoodTruckPickupCapacity key={tenantId+':'+selected.id+':'+selected.version} tenant={tenantId} stop={selected.id}
