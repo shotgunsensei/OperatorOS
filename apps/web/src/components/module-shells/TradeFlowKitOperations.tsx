@@ -22,6 +22,7 @@ import TradeFlowKitDispatchDay from './TradeFlowKitDispatchDay';
 import TradeFlowKitDispatchDesk from './TradeFlowKitDispatchDesk';
 import TradeFlowKitCloseoutDesk from './TradeFlowKitCloseoutDesk';
 import TradeFlowKitFieldStart from './TradeFlowKitFieldStart';
+import TradeFlowKitFieldWorksheet from './TradeFlowKitFieldWorksheet';
 import type {BlockerReceipt} from './TradeFlowKitFieldBlocker';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 import { jobAppointmentLocal, jobAppointmentUpdate, exactJobAppointmentReceipt } from './tradeflow-job-appointment';
@@ -585,6 +586,7 @@ export default function TradeFlowKitOperations({
                   <div className="tfk-lane-title"><span>Field</span><h4>Dispatch &amp; execution</h4><small>Review the exact appointment, assignment and completed work. Recorded state is not an automatic confirmation.</small></div>
                 <TradeFlowKitDispatchDesk key={JSON.stringify(['TradeFlowKitDispatchDesk',tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} job={selectedJob} canWrite={canWrite} pending={pending} onSaved={()=>void load()}/>
                 {exactDetail&&fieldBlockerReceipt?.jobId===selectedJob.id&&<section aria-label="Verified original appointment blocker receipt" style={{display:"grid",gap:6,padding:10,border:"1px solid var(--tfk-border,#8795a8)",borderRadius:8}}><strong>Original blocker recorded: {fieldBlockerReceipt.category.replaceAll("_"," ")}</strong><span>Native receipt {fieldBlockerReceipt.receiptId} · job revision {fieldBlockerReceipt.newVersion}</span><small>Historical witnessed blocker; review current job and internal notes before dispatching.</small></section>}{exactDetail&&actorKey&&<TradeFlowKitFieldStart key={JSON.stringify(['field-start',tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} actorKey={actorKey} job={selectedJob} canWrite={canWrite} pending={pending} onSaved={receipt=>{if(receipt)setFieldBlockerReceipt(receipt);void load();}}/>}
+                {canWrite&&<TradeFlowKitFieldWorksheet key={JSON.stringify(['field-worksheet',tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} job={selectedJob} pending={pending}/>}
                 {!highlightedAttachmentId&&jobWorkSteps}
                 <TradeFlowKitCloseoutDesk key={JSON.stringify(['TradeFlowKitCloseoutDesk',tenantKey,actorKey,selectedJob.id,selectedJob.version])} tenantKey={tenantKey} job={selectedJob} canWrite={canWrite} pending={pending} onSaved={()=>void load()}/>
                 </section>}
