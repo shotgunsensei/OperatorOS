@@ -16,17 +16,18 @@ const windowFields={from:date,through:date,fromTime:time.nullable(),throughTime:
 const windowValid=(p:z.infer<z.ZodObject<typeof windowFields>>)=>p.from<=p.through&&(Date.parse(p.through)-Date.parse(p.from))/86400000<=29&&
  ((p.fromTime===null&&p.throughTime===null)||(p.from===p.through&&p.fromTime!==null&&p.throughTime!==null&&p.fromTime<p.throughTime));
 const submit=z.object({action:z.literal('submit'),commandId:id,...windowFields,confirmed:z.literal(true)}).strict();
+const amend=z.object({action:z.literal('amend'),commandId:id,requestId:id,expectedVersion:ver,...windowFields,confirmed:z.literal(true)}).strict();
 const decide=z.object({action:z.enum(['withdraw','decline','prepare']),requestId:id,expectedVersion:ver,confirmed:z.literal(true)}).strict();
 const acknowledge=z.object({action:z.literal('acknowledge'),requestId:id,expectedVersion:ver,nativeVersion:ver,confirmed:z.literal(true)}).strict();
 const releaseSubmit=z.object({action:z.literal('request_release'),requestId:id,expectedVersion:ver,nativeVersion:ver,confirmed:z.literal(true)}).strict();
 const releaseDecide=z.object({action:z.enum(['approve_release','decline_release']),requestId:id,expectedVersion:ver,nativeVersion:ver,releaseId:id,confirmed:z.literal(true)}).strict();
-const command=z.union([submit,decide,acknowledge,releaseSubmit,releaseDecide]);
+const command=z.union([submit,amend,decide,acknowledge,releaseSubmit,releaseDecide]);
 const releaseKind='private_worker_absence_release';
 const releaseSchema=z.object({requestId:id,requestVersion:ver,nativeId:id,nativeVersion:ver,workerId:id,membershipId:id,qualificationId:id,qualificationVersion:ver,recordedAt:z.string().datetime(),decidedBy:id.nullable(),decidedAt:z.string().datetime().nullable()}).strict();
 const acknowledgmentKind='private_worker_absence_acknowledgment';
 const acknowledgmentSchema=z.object({requestId:id,requestVersion:ver,nativeDraftId:id,nativeVersion:ver,workerId:id,recordedAt:z.string().datetime()}).strict();
 const stored=z.object({commandId:id,...windowFields,workerId:id,membershipId:id,qualificationId:id,qualificationVersion:ver,recordedAt:z.string().datetime(),
- nativeDraftId:id.nullable(),decidedBy:id.nullable(),decidedAt:z.string().datetime().nullable()}).strict();
+ supersedesRequestId:id.optional(),supersedesRequestVersion:ver.optional(),nativeDraftId:id.nullable(),decidedBy:id.nullable(),decidedAt:z.string().datetime().nullable()}).strict();
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];type Item=typeof items.$inferSelect;type Data=Record<string,string|number|boolean|null>;
 type Actor={tenantId:string;userId:string;manager:boolean};
 type Guard=(tx:Tx,t:string,a:string,next:{status:string;data:Data},current?:Item)=>Promise<void>;
@@ -44,7 +45,7 @@ async function worker(tx:Tx,t:string,userId:string){
  return {q,membershipId:m.rows[0].id,today};
 }
 function checked(row:Item){const p=stored.safeParse(row.data);if(!p.success||!windowValid(p.data)||row.createdByUserId!==p.data.workerId||
- !['pending','withdrawn','declined','prepared'].includes(row.status)||row.version!==(row.status==='pending'?1:2)||
+ (p.data.supersedesRequestId!==undefined)!==(p.data.supersedesRequestVersion!==undefined)||p.data.supersedesRequestId===row.id||!['pending','withdrawn','declined','prepared'].includes(row.status)||row.version!==(row.status==='pending'?1:2)||
  (row.status==='pending'?(p.data.decidedBy!==null||p.data.decidedAt!==null||p.data.nativeDraftId!==null):
   !p.data.decidedBy||!p.data.decidedAt||(row.status==='prepared')!==!!p.data.nativeDraftId||
   (row.status==='withdrawn')!==(p.data.decidedBy===p.data.workerId)))throw changed();return p.data;}
@@ -75,11 +76,16 @@ async function view(tx:Tx,a:Actor,row:Item){
  const p=checked(row);
  if(!a.manager&&p.workerId!==a.userId)throw missing();
  const native=await nativeState(tx,a.tenantId,p),ack=await readAcknowledgment(tx,a.tenantId,row,p),release=await readRelease(tx,a.tenantId,row,p);
- const own=p.workerId===a.userId&&(native?.status==='active'&&!ack||!release&&['draft','active'].includes(native?.status??''))?await worker(tx,a.tenantId,a.userId):null;
+ const own=p.workerId===a.userId&&(row.status==='pending'||native?.status==='active'&&!ack||!release&&['draft','active'].includes(native?.status??''))?await worker(tx,a.tenantId,a.userId):null;
  const pinned=!!own&&own.membershipId===p.membershipId&&own.q.id===p.qualificationId&&own.q.version===p.qualificationVersion;
+  if(p.supersedesRequestId){
+  const [prior]=await tx.select().from(items).where(and(scope(a.tenantId,kind),eq(items.id,p.supersedesRequestId))).limit(1).for('share');
+  if(!prior)throw changed();const old=checked(prior);
+  if(prior.status!=='withdrawn'||prior.version!==p.supersedesRequestVersion!+1||old.supersedesRequestId||old.workerId!==p.workerId||old.membershipId!==p.membershipId||old.qualificationId!==p.qualificationId||old.qualificationVersion!==p.qualificationVersion||old.decidedAt!==p.recordedAt||['from','through','fromTime','throughTime'].every(k=>old[k as keyof typeof old]===p[k as keyof typeof p]))throw changed();
+ }
  const releaseReview=!!release&&release.row.status==='pending'&&a.manager&&p.workerId!==a.userId;
  return {id:row.id,version:row.version,commandId:p.commandId,workerId:p.workerId,from:p.from,through:p.through,fromTime:p.fromTime,throughTime:p.throughTime,
- status:row.status,nativeDraftId:a.manager?p.nativeDraftId:null,nativeStatus:native?.status??null,nativeVersion:native?.version??null,recordedAt:p.recordedAt,decidedAt:p.decidedAt,
+ status:row.status,...(p.supersedesRequestId?{supersedesRequestId:p.supersedesRequestId,supersedesRequestVersion:p.supersedesRequestVersion}:{}),canAmend:row.status==='pending'&&!p.supersedesRequestId&&pinned&&p.from>own!.today,nativeDraftId:a.manager?p.nativeDraftId:null,nativeStatus:native?.status??null,nativeVersion:native?.version??null,recordedAt:p.recordedAt,decidedAt:p.decidedAt,
  acknowledgedAt:ack?.recordedAt??null,acknowledgedNativeVersion:ack?.nativeVersion??null,
  canAcknowledge:pinned&&native?.status==='active'&&!ack,
  release:release?{id:release.row.id,status:release.row.status,nativeVersion:release.data.nativeVersion,recordedAt:release.data.recordedAt,decidedAt:release.data.decidedAt}:null,
@@ -110,20 +116,32 @@ export function registerPetWorkerAbsence(app:FastifyInstance,path:string,guards:
  }catch(e){return fail(reply,e);}});
  app.post(path,opts,async(req,reply)=>{try{const a=actor(req),p=command.parse(req.body);return await db.transaction(async tx=>{
   const w=await authorize(tx,a);
-  if(p.action==='submit'){
+  if(p.action==='submit'||p.action==='amend'){
    if(!w)throw missing();
    const previous=await tx.select().from(items).where(and(scope(a.tenantId,kind),eq(items.createdByUserId,a.userId),sql`${items.data}->>'commandId'=${p.commandId}`)).limit(2);
-   if(previous.length){if(previous.length!==1)throw changed();const v=checked(previous[0]);if(['from','through','fromTime','throughTime'].some(k=>v[k as keyof typeof v]!==p[k as keyof typeof p]))throw changed();return {tenantId:a.tenantId,request:await view(tx,a,previous[0])};}
+   if(previous.length){if(previous.length!==1)throw changed();const v=checked(previous[0]);if((p.action==='amend'?(v.supersedesRequestId!==p.requestId||v.supersedesRequestVersion!==p.expectedVersion||v.membershipId!==w.membershipId||v.qualificationId!==w.q.id||v.qualificationVersion!==w.q.version):v.supersedesRequestId!==undefined)||['from','through','fromTime','throughTime'].some(k=>v[k as keyof typeof v]!==p[k as keyof typeof p]))throw changed();return {tenantId:a.tenantId,request:await view(tx,a,previous[0])};}
    if(!windowValid(p)||p.from<=w.today||p.through>String(w.q.data.validThrough))throw changed('Choose future dates within your current qualification, up to 30 days.');
+   let original:Item|undefined;
+   if(p.action==='amend'){
+    [original]=await tx.select().from(items).where(and(scope(a.tenantId,kind),eq(items.id,p.requestId),eq(items.createdByUserId,a.userId))).limit(1).for('update');
+    if(!original)throw missing();const old=checked(original);
+    if(original.status!=='pending'||original.version!==p.expectedVersion||old.supersedesRequestId||old.membershipId!==w.membershipId||old.qualificationId!==w.q.id||old.qualificationVersion!==w.q.version||old.from<=w.today||['from','through','fromTime','throughTime'].every(k=>old[k as keyof typeof old]===p[k as keyof typeof p]))throw changed('Only your exact unchanged pending request may be replaced once with different future dates.');
+   }
    const overlaps=await tx.select().from(items).where(and(scope(a.tenantId,kind),eq(items.createdByUserId,a.userId),sql`${items.status} in ('pending','prepared') and ${items.data}->>'from'<=${p.through} and ${items.data}->>'through'>=${p.from}`)).limit(51);
    if(overlaps.length>50)throw changed('Too many previous overlapping requests to safely submit.');
    for(const previous of overlaps){
+    if(previous.id===original?.id)continue;
     const v=checked(previous),native=await nativeState(tx,a.tenantId,v);
     const intersects=v.fromTime===null||p.fromTime===null||v.from!==p.from||v.fromTime<p.throughTime!&&p.fromTime<v.throughTime!;
     if(intersects&&(previous.status==='pending'||native?.status==='draft'||native?.status==='active'))throw changed('An unresolved or active request already overlaps this local interval.');
    }
+   const recordedAt=new Date().toISOString();
+   if(original){
+    const [withdrawn]=await tx.update(items).set({status:'withdrawn',version:original.version+1,updatedAt:new Date(recordedAt),data:stored.parse({...checked(original),decidedBy:a.userId,decidedAt:recordedAt})}).where(and(scope(a.tenantId,kind),eq(items.id,original.id),eq(items.status,'pending'),eq(items.version,original.version))).returning();
+    if(!withdrawn)throw changed();await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'pet_worker_absence_superseded',entityType:original.itemType,entityId:original.id,metadata:{moduleSlug:slug,version:withdrawn.version}});
+   }
    const data=stored.parse({commandId:p.commandId,from:p.from,through:p.through,fromTime:p.fromTime,throughTime:p.throughTime,
-    workerId:a.userId,membershipId:w.membershipId,qualificationId:w.q.id,qualificationVersion:w.q.version,recordedAt:new Date().toISOString(),nativeDraftId:null,decidedBy:null,decidedAt:null});
+    workerId:a.userId,membershipId:w.membershipId,qualificationId:w.q.id,qualificationVersion:w.q.version,recordedAt,...(original?{supersedesRequestId:original.id,supersedesRequestVersion:original.version}:{}),nativeDraftId:null,decidedBy:null,decidedAt:null});
    const [r]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:prefix+kind,createdByUserId:a.userId,status:'pending',title:'Private worker scheduling request',data}).returning();
    await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'pet_worker_absence_requested',entityType:r.itemType,entityId:r.id,metadata:{moduleSlug:slug}});
    return {tenantId:a.tenantId,request:await view(tx,a,r)};
