@@ -215,8 +215,9 @@ export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
 }
 export async function updateWarrantyService(s:Scope,id:string,c:Update){
   if((c.action==='accept'||c.action==='decline')&&!s.manager)throw new WarrantyServiceError(403,'An independent manager records the external service response.');
-  return db.transaction(async tx=>{
-    await lock(tx,s);
+  return db.transaction(async tx=>{await lock(tx,s);return updateWarrantyServiceLocked(tx,s,id,c);});
+}
+async function updateWarrantyServiceLocked(tx:Tx,s:Scope,id:string,c:Update){
     const source=await claim(tx,s);
     const row=await visit(tx,s,id);
     if(c.action==='decline'){
@@ -283,7 +284,6 @@ export async function updateWarrantyService(s:Scope,id:string,c:Update){
     if(!updated)throw blocked('The service visit changed. Reload before retrying.');
     await audit(tx,s,updated,c.action==='acknowledge_dispatch'?'dispatch_acknowledged':status);
     return view(updated,s);
-  });
 }
 
 const resolutionType='construction_warranty_service_resolution_v1';
@@ -337,6 +337,39 @@ async function resolveWarrantyFromVisitLocked(tx:Tx,s:Scope,id:string,c:Resolve)
     await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:resolutionType,entityId:receipt.id,
       action:'permit_warranty_callback_resolved_from_service',metadata:{projectId:s.projectId,claimId:s.claimId,visitId:v.id,version:updated.version}});
     return {receipt:storedResolution(receipt),replayed:false};
+}
+
+// Deliberate combined native acceptance and callback closure. The technician's
+// actual proof and outside acknowledgment reference are never inferred.
+const acceptanceCloseType='construction_warranty_accept_close_v1';
+export type AcceptanceCloseCommand={requestId:string;expectedVisitVersion:number;expectedClaimVersion:number;expectedAssigneeId:string;expectedProofReference:string;expectedRepairSummary:string;expectedProofSubmittedAt:string;ackReference:string;ackDate:string};
+const acceptanceCloseScope=(s:Scope)=>and(rootScope(s),eq(items.itemType,acceptanceCloseType),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'claimId'=${s.claimId}`);
+function acceptanceCloseReceipt(r:Row,s:Scope,visitId:string,requestId:string,commandDigest?:string){
+ const {payload,sha256}=r.data;
+ if(r.createdByUserId!==s.actorId||r.data.visitId!==visitId||r.data.requestId!==requestId||typeof payload!=='string'||typeof sha256!=='string'||resolutionFingerprint(payload)!==sha256||(commandDigest!==undefined&&r.data.commandDigest!==commandDigest))throw blocked('The original acceptance and closure receipt could not be verified.');
+ let f;try{f=JSON.parse(payload);}catch{throw blocked('The original acceptance and closure receipt could not be verified.');}
+ if(f.projectId!==s.projectId||f.claimId!==s.claimId||f.visitId!==visitId||f.requestId!==requestId||f.actorId!==s.actorId||f.visitStatus!=='accepted'||f.claimStatus!=='resolved'||f.coverageChanged!==false)throw blocked('The original acceptance and closure receipt could not be verified.');
+ return {id:r.id,...f};
+}
+export async function acceptAndCloseWarrantyService(s:Scope,id:string,c:AcceptanceCloseCommand){
+ const level=await verifyDailyResolutionManager(s),digest=resolutionFingerprint(JSON.stringify(c));
+ return db.transaction(async tx=>{
+  await lock(tx,s);await checkDailyManager(tx,s,level);
+  const [prior]=await tx.select().from(items).where(and(acceptanceCloseScope(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
+  if(prior)return {receipt:acceptanceCloseReceipt(prior,s,id,c.requestId,digest),replayed:true};
+  const source=await claim(tx,s),v=await visit(tx,s,id),[latest]=await tx.select({id:items.id}).from(items).where(visitScope(s)).orderBy(sql`${items.createdAt} DESC`,sql`${items.id} DESC`).limit(1);
+  if(source.version!==c.expectedClaimVersion||!['reported','scheduled'].includes(source.status)||v.version!==c.expectedVisitVersion||v.status!=='proof_submitted'||latest?.id!==v.id||v.data.assigneeId!==c.expectedAssigneeId||v.data.assigneeId===s.actorId||v.data.proofSubmittedBy!==v.data.assigneeId||v.data.arrivedBy!==v.data.assigneeId||typeof v.data.arrivedAt!=='string'||v.data.proofReference!==c.expectedProofReference||v.data.repairSummary!==c.expectedRepairSummary||v.data.proofSubmittedAt!==c.expectedProofSubmittedAt||!v.data.proofReference||!v.data.repairSummary||!v.data.proofSubmittedAt||v.data.ackReference!=null||v.data.ackDate!=null||v.data.acceptedBy!=null||v.data.acceptedAt!=null||v.data.declinedBy!=null)throw blocked('Review the exact current submitted technician proof and open callback before accepting and closing.');
+  const accepted=await updateWarrantyServiceLocked(tx,s,id,{action:'accept',expectedVersion:v.version,ackReference:c.ackReference,ackDate:c.ackDate});
+  if(accepted.status!=='accepted'||accepted.version!==v.version+1||accepted.data.acceptedBy!==s.actorId||accepted.data.ackReference!==c.ackReference||accepted.data.ackDate!==c.ackDate)throw blocked('The exact native acceptance could not be confirmed.');
+  const resolved=await resolveWarrantyFromVisitLocked(tx,s,id,{requestId:c.requestId,expectedClaimVersion:source.version,expectedVisitVersion:accepted.version});
+  if(resolved.replayed||resolved.receipt.claimVersion!==source.version+1||resolved.receipt.visitId!==id)throw blocked('The exact native callback closure could not be confirmed.');
+  const f={requestId:c.requestId,projectId:s.projectId,claimId:s.claimId,visitId:id,actorId:s.actorId,assigneeId:c.expectedAssigneeId,previousVisitVersion:v.version,visitVersion:accepted.version,visitStatus:'accepted',previousClaimVersion:source.version,claimVersion:resolved.receipt.claimVersion,claimStatus:'resolved',proofReference:c.expectedProofReference,proofSubmittedAt:c.expectedProofSubmittedAt,repairSummary:c.expectedRepairSummary,ackReference:c.ackReference,ackDate:c.ackDate,resolutionReceiptId:resolved.receipt.id,coverageChanged:false};
+  const payload=JSON.stringify(f),[saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:acceptanceCloseType,title:'Independent acceptance and internal callback closure',status:'recorded',createdByUserId:s.actorId,data:{projectId:s.projectId,claimId:s.claimId,visitId:id,requestId:c.requestId,commandDigest:digest,payload,sha256:resolutionFingerprint(payload)}}).returning();
+  return {receipt:acceptanceCloseReceipt(saved,s,id,c.requestId,digest),replayed:false};
+ });
+}
+export async function readWarrantyAcceptanceClose(s:Scope,id:string,requestId:string){
+ const level=await verifyDailyResolutionManager(s);return db.transaction(async tx=>{await lock(tx,s);await checkDailyManager(tx,s,level);const [saved]=await tx.select().from(items).where(and(acceptanceCloseScope(s),eq(items.createdByUserId,s.actorId),sql`${items.data}->>'visitId'=${id} AND ${items.data}->>'requestId'=${requestId}`)).limit(1);if(!saved)throw missing();return {receipt:acceptanceCloseReceipt(saved,s,id,requestId)};});
 }
 
 type DailyResolutionItem={projectId:string;claimId:string;visitId:string;expectedClaimVersion:number;expectedVisitVersion:number;requestId:string};

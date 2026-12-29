@@ -15,7 +15,7 @@ import { voidRegisterOrder, RegisterVoidError } from '../lib/industry/food-regis
 import { registerCashInDatabase,readRegisterCashPosting,readPartialRegisterCash } from '../lib/industry/food-register-postgres.js';
 import { RegisterSettlementError } from '../lib/industry/food-register-settlement.js';
 import { disposablePilotDatabase, enrollOfflineDrawer, readOfflineDrawerSetup, RegisterOfflineError } from '../lib/industry/food-register-offline.js';
-import { reconcileOfflineCash,readOfflineCashRecovery } from '../lib/industry/food-register-offline-cash.js';
+import { reconcileOfflineCash,readOfflineCashRecovery,findClosedOfflineRecoveryDrawers } from '../lib/industry/food-register-offline-cash.js';
 import {readStationCloseDay,stationCloseDay} from '../lib/industry/food-register-station-day.js';
 import {CashRefundSplitError,cashRefundSplitInput,readCashRefundSplit,recordCashRefundSplit,verifyFoodCashRefundSplit} from '../lib/industry/food-cash-refund-split.js';
 import {readCashRefundAcknowledgment} from '../lib/industry/food-refund-acknowledgment.js';
@@ -280,7 +280,14 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
     if (!path.success || !query.success) {
       return reply.code(400).send({ code:'REGISTER_INVALID_HISTORY', error:'Check the station or history reference.' });
     }
-    try { return await listClosedRegisterShifts(registerReadScope(request,''),path.data.stationId,query.data.after); }
+    try {
+      const s=registerReadScope(request,''),page=await listClosedRegisterShifts(s,path.data.stationId,query.data.after);
+      // Normal closed shift response unchanged unless the exact disposable
+      // offline route was mounted and the current cashier has a matching batch.
+      if(s.tenant!==pilotTenant||!disposablePilotDatabase(s.tenant))return page;
+      const available=await findClosedOfflineRecoveryDrawers(s,path.data.stationId,page.shifts.map(r=>r.drawerId));
+      return {...page,shifts:page.shifts.map(r=>available.has(r.drawerId)?{...r,offlineRecoveryAvailable:true as const}:r)};
+    }
     catch (error) { return closeFailure(request,reply,error); }
   });
   app.get(station + '/history/:drawerId/close-export', read,async(request,reply)=>{

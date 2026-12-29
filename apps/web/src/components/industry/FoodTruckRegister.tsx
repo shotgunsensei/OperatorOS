@@ -46,7 +46,7 @@ import FoodTruckPickupDisplayPilot,{FoodTruckPaidPickupHandoff} from './FoodTruc
 import FoodTruckCustomerPickupGrant from './FoodTruckCustomerPickupGrant';
 import { stageWorkspaceOfflineSetup } from './food-offline-workspace';
 import { readWorkspaceOfflineStatus, resumeWorkspaceOfflineDrawer } from './food-offline-recovery';
-import FoodTruckOfflineRecovery from './FoodTruckOfflineRecovery';
+import FoodTruckOfflineRecovery,{type OfflineRecoveredSale} from './FoodTruckOfflineRecovery';
 import {drawerOpeningMarkerKey,readDrawerOpeningMarker,exactDrawerOpeningReceipt,type DrawerOpeningMarker} from './food-exact-drawer-opening';
 import {drawerCloseMarkerKey,readDrawerCloseMarker,exactDrawerCloseReceipt,type DrawerCloseMarker} from './food-exact-drawer-close';
 import {foodVoidMarkerKey,readFoodVoidMarker,exactFoodVoidReceipt,currentFoodVoidOutcome,type FoodVoidBasis} from './food-exact-ticket-void';
@@ -159,7 +159,7 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage,initialSt
       {canWrite&&canManage&&openingChecked&&!openingBlocked&&!closeUncertain&&<FoodTruckStock key={'stock:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
       {!controlsBlocked&&station.pickupDisplayAvailable===true&&canWrite&&(canManage||station.assignedToYou)&&
         <div id={'pickup-close-desk-'+station.id}><FoodTruckPickupDisplayPilot key={'pickup:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/></div>}
-      {!controlsBlocked&&<RegisterHistory key={'history:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} canManage={canManage&&canWrite} focusHistory={focusHistory&&station.id===initialStationId}/>}
+      {!controlsBlocked&&<RegisterHistory key={'history:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} canManage={canManage&&canWrite} offlineActor={canWrite&&station.assignedToYou?station.cashierId:undefined} focusHistory={focusHistory&&station.id===initialStationId}/>}
       {station.assignedToYou&&canWrite
         ?<Station key={'station:'+tenantId+':'+station.id} tenant={tenantId} station={station} menuEpoch={menuEpoch} canManage={canManage} closeRecovery={closeRecovery} openingRecovery={openingRecovery} sealedHere={sealedHere}
           onOpenChange={()=>{if(station)setStationId(station.id);notifyCloseChange(n=>n+1);}} onCloseChange={()=>notifyCloseChange(n=>n+1)} onSeal={()=>setSealedStation(station.id)} reloadStation={reload}/>
@@ -178,7 +178,7 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage,initialSt
 const movementLabel:Record<FoodRegisterMovementAudit['kind'],string> = {
   'pay-in':'Cash added','pay-out':'Cash paid out',drop:'Safe drop',
 };
-function RegisterHistory({tenant,station,canManage,focusHistory=false}:{tenant:string;station:string;canManage:boolean;focusHistory?:boolean}) {
+export function RegisterHistory({tenant,station,canManage,offlineActor,focusHistory=false}:{tenant:string;station:string;canManage:boolean;offlineActor?:string;focusHistory?:boolean}) {
   const [history,setHistory]=useState<{shifts:FoodRegisterShift[];nextCursor:string|null}|null>(null);
   const [found,setFound]=useState<FoodStationReceiptLookup|null>(null);
   const lookupEpoch=useRef(0);
@@ -273,6 +273,20 @@ function RegisterHistory({tenant,station,canManage,focusHistory=false}:{tenant:s
         throw new Error(drawerClosed?'The receipt does not match this closed drawer. Reload its receipt list.':'The original receipt does not match this result. Run the search again.');
       verifyOriginalReceipt(receipt);
       setClosedReceipt(drawerClosed);setFound(result);
+    });
+  }
+  function openOfflineReceipt(drawer:string,sale:OfflineRecoveredSale){
+    if(historyRequest.current||getActiveTenantId()!==tenant)return;
+    const epoch=++lookupEpoch.current;setFound(null);setClosedReceipt(false);setRefundRead('current');
+    void run(async()=>{
+      const result=await api.stationReceipt(tenant,station,'receiptId',sale.receiptId);
+      if(lookupEpoch.current!==epoch||getActiveTenantId()!==tenant)return;
+      const receipt=result.receipt;
+      if(!receipt||receipt.id!==sale.receiptId||receipt.stationId!==station||receipt.drawerId!==drawer||receipt.orderId!==sale.orderId||
+        receipt.totalCents!==sale.appliedCents||receipt.tenders.reduce((sum,t)=>sum+t.appliedCents,0)!==sale.appliedCents||
+        receipt.tenders.reduce((sum,t)=>sum+t.changeCents,0)!==sale.changeCents)
+        throw Error('Original receipt does not match the reconciled offline sale. Review the original batch.');
+      verifyOriginalReceipt(receipt);setClosedReceipt(true);setFound(result);
     });
   }
   const refreshRefundStatus=(receiptId:string)=>{
@@ -377,6 +391,9 @@ function RegisterHistory({tenant,station,canManage,focusHistory=false}:{tenant:s
         <p>Counted {usd(shift.countedCents)} · Expected {usd(shift.expectedCents)} · {shift.varianceCents===0?'Balanced':
           (shift.varianceCents<0?'Short ':'Over ')+usd(Math.abs(shift.varianceCents))}</p>
         {(shift.refundedCashCents??0)>0&&<p>Cash refunds {usd(shift.refundedCashCents)}</p>}
+        {offlineActor&&shift.offlineRecoveryAvailable===true&&<details><summary>Recover reconciled offline shift</summary>
+          <FoodTruckOfflineRecovery key={'offline-history:'+tenant+':'+station+':'+shift.drawerId} tenant={tenant} drawer={shift.drawerId} actor={offlineActor} station={station} onReceipt={sale=>openOfflineReceipt(shift.drawerId,sale)}/>
+        </details>}
         {canManage&&<FoodTruckShiftJournal key={tenant+station+shift.drawerId} tenant={tenant} station={station} drawer={shift.drawerId}/>}
         {canManage&&<FoodTruckShiftHandoff key={tenant+station+shift.drawerId+':custody'} tenant={tenant} station={station} drawer={shift.drawerId}/>}
         {shift.varianceCents!==0&&<FoodTruckShiftDiscrepancy tenant={tenant} station={station} drawer={shift.drawerId}/>}

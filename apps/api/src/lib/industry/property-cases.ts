@@ -490,6 +490,52 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
       });
     },
 
+    async closeReviewedDuplicate(actor:PropertyActor,id:string,expectedVersion:number,targetId:string,targetVersion:number,threadDigest:string,requestId:string){
+      if(id===targetId)throw conflict();
+      return transaction(actor,async client=>{
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['hoa-case-duplicate-close/'+actor.tenantId+'/'+requestId]);
+        const pins=new Map<string,Row>();
+        for(const key of [id,targetId].sort())pins.set(key,await find(client,actor.tenantId,key,true));
+        const row=pins.get(id)!,target=pins.get(targetId)!;
+        if(!await canReview(client,actor,row)||!await canReview(client,actor,target)||!await clarificationReviewer(client,actor,row)||
+          !row.reporter_id||target.reporter_id!==row.reporter_id||!row.unit_id||target.unit_id!==row.unit_id||
+          !await resident(client,actor.tenantId,row.unit_id,row.reporter_id))throw absent();
+        await member(client,actor.tenantId,row.reporter_id);
+        const commandDigest=createHash('sha256').update(JSON.stringify(['hoa-case-duplicate-close-v1',actor.tenantId,actor.userId,id,expectedVersion,targetId,targetVersion,threadDigest,requestId])).digest('hex');
+        const update='Duplicate report reviewed and closed. The related concern remains under review.';
+        const retained=(await client.query<{data:any;created_by_user_id:string}>(`SELECT data,created_by_user_id FROM module_workflow_items
+          WHERE tenant_id=$1 AND module_slug=$2 AND item_type='private_hoa_case_duplicate_closure_v1' AND status='recorded' AND deleted_at IS NULL
+          AND data->>'requestId'=$3 LIMIT 2`,[actor.tenantId,propertyModuleSlug,requestId])).rows;
+        if(retained.length){
+          if(retained.length!==1||retained[0].created_by_user_id!==actor.userId||retained[0].data.commandDigest!==commandDigest||
+            row.status!=='closed'||row.version!==expectedVersion+1||row.public_note!==update)throw conflict();
+          return receipt(row);
+        }
+        if(row.status!=='under_review'||row.version!==expectedVersion||target.status!=='under_review'||target.version!==targetVersion)throw conflict();
+        const notes=await caseFollowups(client,actor.tenantId,id);
+        if(notes.length>50||!currentClosureRequests(actor,row,notes).some(r=>r.reason==='duplicate')||closureDigest(actor,row,notes)!==threadDigest)throw conflict();
+        const links=(await client.query<{data:any;created_by_user_id:string}>(`SELECT data,created_by_user_id FROM module_workflow_items
+          WHERE tenant_id=$1 AND module_slug=$2 AND item_type='private_hoa_case_duplicate_link_v1' AND status='recorded' AND deleted_at IS NULL
+          AND data->>'sourceId'=$3 AND data->>'sourceVersion'=$4 LIMIT 2 FOR SHARE`,[actor.tenantId,propertyModuleSlug,id,String(expectedVersion)])).rows;
+        const link=links[0]?.data;
+        if(links.length!==1||links[0].created_by_user_id!==actor.userId||link.actorId!==actor.userId||link.targetId!==targetId||
+          link.targetVersion!==targetVersion||link.sourceVersion!==expectedVersion||typeof link.requestId!=='string')throw conflict();
+        const originalDigest=createHash('sha256').update(JSON.stringify(['hoa-case-duplicate-link-v1',actor.tenantId,actor.userId,id,expectedVersion-1,targetId,targetVersion,link.requestId])).digest('hex');
+        if(link.digest!==originalDigest)throw conflict();
+        const outgoing=await client.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type='private_hoa_case_duplicate_link_v1'
+          AND status='recorded' AND deleted_at IS NULL AND data->>'sourceId'=$3 LIMIT 1`,[actor.tenantId,propertyModuleSlug,targetId]);
+        if(outgoing.rowCount)throw conflict();
+        const saved=(await client.query<Row>(`UPDATE hoa_private_cases SET status='closed',public_note=$3,version=version+1,updated_at=now()
+          WHERE tenant_id=$1 AND case_id=$2 AND version=$4 RETURNING *`,[actor.tenantId,id,update,expectedVersion])).rows[0];
+        if(!saved)throw conflict();
+        await client.query(`INSERT INTO module_workflow_items(tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+          VALUES($1,$2,$3,'private_hoa_case_duplicate_closure_v1','Private reviewed duplicate closure','recorded',$4::jsonb)`,
+          [actor.tenantId,actor.userId,propertyModuleSlug,JSON.stringify({sourceId:id,sourceVersion:saved.version,targetId,targetVersion,requestId,commandDigest,linkDigest:originalDigest})]);
+        await log(client,actor,'review_updated',row.unit_id,saved);
+        return receipt(saved);
+      });
+    },
+
     async decideClosureRequest(actor:PropertyActor,id:string,expectedVersion:number,digest:string,requestId:string,decision:'close'|'continue',reason:string){
       return transaction(actor,async client=>{
         const row=await find(client,actor.tenantId,id,true);

@@ -1,5 +1,6 @@
 'use client';
 import ConsignmentIntakeCsv from './ConsignmentIntakeCsv';
+import ConsignmentOwnedCustodyDocument from './ConsignmentOwnedCustodyDocument';
 import ConsignmentOwnedReceipt from './ConsignmentOwnedReceipt';
 import ConsignmentOwnedMissingDesk from './ConsignmentOwnedMissingDesk';
 import ConsignmentOwnedBinCount from './ConsignmentOwnedBinCount';
@@ -81,7 +82,7 @@ export default function ConsignmentOwnedIntake({tenantId,ops,canEdit}:{tenantId:
     {owned.length>0&&<ConsignmentOwnedBinCount key={'owned-bin-count:'+tenantId} tenantId={tenantId} canEdit={canEdit&&ops.canManage} onSaved={ops.reload}/>}
     {owned.length>0&&<ConsignmentOwnedMissingDesk key={'owned-missing-desk:'+tenantId} tenantId={tenantId} canEdit={canEdit&&ops.canManage} onSaved={ops.reload}/>}
     <ConsignmentOwnedMovementBatch key={JSON.stringify([tenantId,owned.map(r=>[r.id,r.version])])} tenantId={tenantId} ops={ops} canEdit={canEdit} items={owned}/>
-    <h3>Owned receiving inventory ({owned.filter(r=>r.status!=='retired').length})</h3>{owned.map(r=><article key={r.id} style={panel}><strong>{String(r.data.sku)} · {r.title}</strong><span>Shop-owned · {String(r.data.condition)} · {String(r.data.binCode)}</span><span>Asking {money(Number(r.data.askingPriceCents))} · acquisition cost {money(Number(r.data.acquisitionCostCents))}</span><small>Physical status: {r.status}. Shop-owned checkout is not enabled.</small><ConsignmentOwnedMovement key={r.id+':'+r.version} tenantId={tenantId} item={r} ops={ops} canEdit={canEdit}/></article>)}
+    <h3>Owned receiving inventory ({owned.filter(r=>r.status!=='retired').length})</h3>{owned.map(r=><article key={r.id} style={panel}><strong>{String(r.data.sku)} · {r.title}</strong><span>Shop-owned · {String(r.data.condition)} · {String(r.data.binCode)}</span><span>Asking {money(Number(r.data.askingPriceCents))} · acquisition cost {money(Number(r.data.acquisitionCostCents))}</span><small>Physical status: {r.status}. Shop-owned checkout is not enabled.</small><ConsignmentOwnedCustodyDocument key={r.id+':custody:'+r.version+':'+tenantId} item={r}/><ConsignmentOwnedMovement key={r.id+':'+r.version} tenantId={tenantId} item={r} ops={ops} canEdit={canEdit}/></article>)}
     <h3>Owned physical action receipts</h3>{ops.records.filter(r=>r.kind==='owned_stock_movement'&&r.tenantId===tenantId).map(r=><details key={r.id} style={panel}><summary>{String(r.data.reference)} · {String(r.data.sku)} · {String(r.data.action)}</summary><span>{String(r.data.expectedBin)} / {String(r.data.expectedCondition)} → {String(r.data.destination)} / {String(r.data.condition)} · {String(r.data.newStatus)}</span><span>{String(r.data.reason)} · {String(r.data.recordedOn)} · revision {String(r.data.newVersion)}</span><small>Original acquisition {String(r.data.intakeId)}. No payment recorded.</small></details>)}
   </section>;
 }
