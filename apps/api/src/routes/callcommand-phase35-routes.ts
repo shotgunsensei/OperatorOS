@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sql } from 'drizzle-orm';
 import { db } from '../db.js';
-import { archiveGeneralCallCommandRoute, withCallCommandRoutingLock } from '../lib/callcommand-routing-controls.js';
+import { archiveGeneralCallCommandRoute, archiveGeneralCallCommandCleanup, reviewGeneralCallCommandCleanup, withCallCommandRoutingLock } from '../lib/callcommand-routing-controls.js';
 import { requireTenantAdmin, requireTenantModuleAccess, requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
 import { inspectCallCommandIngestionAuthority } from '../lib/callcommand-ingestion-authority.js';
@@ -944,6 +944,20 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
     } catch (error) { return fail(reply, error); }
   });
 
+  app.get(`${base}/route-cleanup`, {preHandler:admins},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');try{return {configurations:await reviewGeneralCallCommandCleanup(tenant(request))};}catch(error){return fail(reply,error);}
+  });
+  app.post(`${base}/route-cleanup`, {preHandler:admins,bodyLimit:8192},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');try{
+      const value=body(request),selected=value.selection;
+      if(Object.keys(value).sort().join(',')!=='confirmed,selection'||value.confirmed!==true||!Array.isArray(selected)||selected.length<1||selected.length>20||
+        selected.some(x=>!x||typeof x!=='object'||Object.keys(x).sort().join(',')!=='digest,id,kind'||!['profile','flow'].includes(x.kind)||!securityUuid(x.id)||typeof x.digest!=='string'||!/^[0-9a-f]{64}$/.test(x.digest))||
+        new Set(selected.map(x=>x.kind+':'+x.id)).size!==selected.length)throw new CallCommandPhase35Error('Review the exact selected unused configurations.','CALLCOMMAND_ROUTE_CLEANUP_INVALID',400);
+      const archived=await archiveGeneralCallCommandCleanup(tenant(request),selected);
+      for(const row of archived)await activity(request,`callcommand.${row.kind}.archived`,row.kind==='profile'?'receptionist_profile':'call_flow',row.id,'Archived reviewed unused general-purpose configuration, preserving history');
+      return {archived};
+    }catch(error){return fail(reply,error);}
+  });
   for (const [path,kind] of [['profiles','profile'],['flows','flow']] as const) {
     app.post(`${base}/${path}/:id/archive`, { preHandler: admins }, async (request, reply) => {
       try {
