@@ -279,6 +279,9 @@ test('TorqueShed completes a durable garage-to-repair diagnostic workflow with o
   const partCount = await db.execute(
     sql`SELECT COUNT(*)::int AS count FROM torqueshed_service_parts WHERE tenant_id=${ownerA.currentTenantId} AND service_record_id=${service.id}`,
   );
+  const partRoute=`/v1/modules/torqueshed/vehicles/${vehicle.id}/service-records/${service.id}/parts`;
+  const partsRead=await inject('GET',partRoute,ownerA);assert.equal(partsRead.statusCode,200,partsRead.body);assert.deepEqual(partsRead.json().parts.map((p:any)=>[p.name,p.manufacturer,p.partNumber,p.quantity,p.unitCostMinor]),[['Oil filter','Motorcraft','FL-1A',1,899]]);assert.equal(partsRead.json().serviceId,service.id);assert.equal(partsRead.json().vehicleId,vehicle.id);
+  assert.equal((await inject('GET',partRoute,member)).statusCode,404);assert.equal((await inject('GET',partRoute,ownerB)).statusCode,404);assert.equal((await inject('GET',partRoute.replace(service.id,randomUUID()),ownerA)).statusCode,404);
   assert.equal(partCount.rows[0]!.count, 1);
 
   const reminderResponse = await inject(
