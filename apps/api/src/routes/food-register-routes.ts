@@ -19,7 +19,7 @@ import {readStationCloseDay,stationCloseDay} from '../lib/industry/food-register
 import {CashRefundSplitError,cashRefundSplitInput,readCashRefundSplit,recordCashRefundSplit,verifyFoodCashRefundSplit} from '../lib/industry/food-cash-refund-split.js';
 import {readCashRefundAcknowledgment} from '../lib/industry/food-refund-acknowledgment.js';
 import {readCashRefundRequest,createCashRefundRequest,decideCashRefundRequest,cashRefundRequestInput,cashRefundDecisionInput} from '../lib/industry/food-refund-request.js';
-import { listRegisterCashRefunds, recordRegisterCashRefund, registerCashRefundInput, RegisterRefundError } from '../lib/industry/food-register-refunds.js';
+import { listRegisterCashRefunds, readOwnRegisterCashRefund, recordRegisterCashRefund, registerCashRefundInput, RegisterRefundError } from '../lib/industry/food-register-refunds.js';
 import {
   requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess,
   type TenantContext,
@@ -398,6 +398,12 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
     try{const out=await decideCashRefundRequest(registerReadScope(request,p.data.drawerId),p.data.receiptId,p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return refundFailure(request,reply,e);}
   });
   const refundIdPath=receiptPath.extend({refundId:id});
+  app.get(refundPath+'/:refundId',write,async(request,reply)=>{
+    const path=refundIdPath.safeParse(request.params);
+    if(!path.success||!querySchema.safeParse(request.query).success)return invalidRefund(reply);
+    try{return await readOwnRegisterCashRefund(registerReadScope(request,path.data.drawerId),path.data.receiptId,path.data.refundId);}
+    catch(error){return refundFailure(request,reply,error);}
+  });
   app.put(refundPath+'/:refundId',{...write,bodyLimit:2048},async(request,reply)=>{
     const path=refundIdPath.safeParse(request.params),body=registerCashRefundInput.safeParse(request.body);
     if(!path.success||!body.success||!querySchema.safeParse(request.query).success)return invalidRefund(reply);
