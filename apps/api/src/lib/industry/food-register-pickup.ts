@@ -122,7 +122,7 @@ export async function readRegisterPickupStaffQueue(s:Scope){
   return db.transaction(async tx=>{
     await authorize(tx,s,false);
     const result=await tx.execute<{code:string;state:'preparing'|'ready'|'collected'|'dismissed'|'refunded'|'drawer-closed'|'expired'|'unavailable';
-      waitingMinutes:number;canCollect:boolean;canDismiss:boolean}>(sql`
+      waitingMinutes:number;canCollect:boolean;canDismiss:boolean;removalReason:string|null}>(sql`
       SELECT e.code,CASE WHEN e.terminal_action IN ('collected','dismissed') THEN e.terminal_action
         WHEN EXISTS(SELECT 1 FROM food_register_cash_refunds f WHERE f.tenant_id=p.tenant_id AND f.drawer_id=p.drawer_id AND f.receipt_id=p.receipt_id) THEN 'refunded'
         WHEN d.closed_at IS NOT NULL THEN 'drawer-closed'
@@ -131,11 +131,14 @@ export async function readRegisterPickupStaffQueue(s:Scope){
         WHEN ${ready} THEN 'ready' ELSE 'preparing' END AS state,
         greatest(0,floor(extract(epoch FROM statement_timestamp()-e.admitted_at)/60))::int AS "waitingMinutes",
         COALESCE((${live}) AND (${eligible}) AND (${ready}),false)::boolean AS "canCollect",
-        (${live})::boolean AS "canDismiss"
-      ${entryJoin} WHERE ${entriesScope(s)} AND e.admitted_at>statement_timestamp()-${openWindow}
+        (${live})::boolean AS "canDismiss",
+        CASE WHEN e.terminal_action='dismissed' AND r.data->'input'->>'reason' IN ('customer_no_show','customer_declined','staff_verified_no_handoff') THEN r.data->'input'->>'reason' ELSE NULL END AS "removalReason"
+      ${entryJoin} LEFT JOIN module_workflow_items r ON r.tenant_id=e.tenant_id AND r.id=e.terminal_command::text
+       AND r.module_slug='food-truck-ops' AND r.item_type='private_food_pickup_reviewed_removal_v1' AND r.status='recorded' AND r.version=1 AND r.deleted_at IS NULL
+       AND r.created_by_user_id=e.terminal_by AND r.data->>'stationId'=e.station_id AND r.data->>'code'=e.code WHERE ${entriesScope(s)} AND e.admitted_at>statement_timestamp()-${openWindow}
       ORDER BY (e.terminal_action IS NOT NULL),CASE WHEN e.terminal_action IS NULL THEN e.admitted_at END ASC,
         CASE WHEN e.terminal_action IS NOT NULL THEN e.terminal_at END DESC,e.code LIMIT 61`);
-    return {entries:result.rows.slice(0,60),truncated:result.rows.length>60};
+    return {entries:result.rows.slice(0,60).map(({removalReason,...row})=>({...row,...(removalReason?{removalReason}:{})})),truncated:result.rows.length>60};
   });
 }
 
@@ -214,6 +217,34 @@ async function endRegisterPickupInTx(tx:Parameters<Parameters<typeof db.transact
     return {created:true,value:{code,action:input.action}};
 }
 export async function endRegisterPickup(s:Scope,code:string,input:{action:PickupTerminal;commandId:string;expectedActorId?:string}){return db.transaction(async tx=>{await authorize(tx,s,true);return endRegisterPickupInTx(tx,s,code,input);});}
+
+const reviewedRemovalKind='private_food_pickup_reviewed_removal_v1';
+const removalReason=z.enum(['customer_no_show','customer_declined','staff_verified_no_handoff']);
+export const reviewedPickupRemovalInput=z.object({expectedActorId:z.string().uuid(),expectedState:z.enum(['ready','preparing']),reason:removalReason,confirmedNotHandedOff:z.literal(true)}).strict()
+ .refine(v=>v.reason!=='customer_no_show'||v.expectedState==='ready');
+type RemovalInput=z.infer<typeof reviewedPickupRemovalInput>;
+const removalRecord=z.object({commandId:z.string().uuid(),stationId:z.string().uuid(),actorId:z.string().uuid(),code:z.string().regex(/^[2-9A-HJKMNP-Z]{6}$/),
+ input:reviewedPickupRemovalInput,action:z.literal('dismissed'),recordedAt:z.string().datetime()}).strict();
+/** Reviewed terminal disposition of a currently eligible paid pickup, with an immutable reason.
+ * Never alter tender, refunds, stock or prep tickets; no customer messaging. */
+export async function removeReviewedPickup(s:Scope,code:string,commandId:string,input:RemovalInput){return db.transaction(async tx=>{
+ await authorize(tx,s,true);if(input.expectedActorId!==s.actor)throw notFound();
+ const prior=(await tx.execute<{data:unknown;actorId:string;status:string;version:number}>(sql`SELECT data,created_by_user_id AS "actorId",status,version FROM module_workflow_items
+ WHERE tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${reviewedRemovalKind} AND deleted_at IS NULL AND id=${commandId}`)).rows[0];
+ if(prior){const saved=removalRecord.safeParse(prior.data);if(!saved.success||prior.actorId!==s.actor||prior.status!=='recorded'||prior.version!==1||saved.data.actorId!==s.actor||saved.data.stationId!==s.station||saved.data.code!==code||saved.data.commandId!==commandId||JSON.stringify(saved.data.input)!==JSON.stringify(input))throw new RegisterPickupError('REGISTER_PICKUP_CONFLICT');
+  const disposition=(await tx.execute(sql`SELECT 1 FROM food_register_pickup_display e WHERE ${entriesScope(s)} AND e.code=${code} AND terminal_action='dismissed' AND terminal_command=${commandId}::uuid AND terminal_by=${s.actor}`)).rows[0];
+  if(!disposition)throw new RegisterPickupError('REGISTER_PICKUP_CONFLICT');return {created:false,value:saved.data};}
+ const locked=await tx.execute(sql`SELECT d.id FROM food_register_drawers d JOIN food_register_pickup_display e ON e.tenant_id=d.tenant_id AND e.station_id=d.station_id AND e.drawer_id=d.id
+  WHERE ${entriesScope(s)} AND e.code=${code} FOR SHARE OF d`);if(!locked.rows.length)throw notFound();
+ const row=(await tx.execute<{state:'ready'|'preparing'}>(sql`SELECT CASE WHEN ${ready} THEN 'ready' ELSE 'preparing' END AS state ${entryJoin}
+ WHERE ${entriesScope(s)} AND e.code=${code} AND ${live} AND ${eligible}`)).rows[0];
+ if(!row||row.state!==input.expectedState)throw new RegisterPickupError('REGISTER_PICKUP_NOT_READY');
+ const saved=await endRegisterPickupInTx(tx,s,code,{action:'dismissed',commandId,expectedActorId:s.actor});if(!saved.created)throw new RegisterPickupError('REGISTER_PICKUP_CONFLICT');
+ const data=removalRecord.parse({commandId,stationId:s.station,actorId:s.actor,code,input,action:'dismissed',recordedAt:new Date().toISOString()});
+ const marker=await tx.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+ VALUES(${commandId},${s.tenant},${s.actor},'food-truck-ops',${reviewedRemovalKind},'Reviewed pickup removal without handoff','recorded',${JSON.stringify(data)}::jsonb,1) ON CONFLICT DO NOTHING RETURNING id`);
+ if(marker.rows.length!==1)throw new RegisterPickupError('REGISTER_PICKUP_CONFLICT');return {created:true,value:data};
+});}
 
 const collectionBatchKind='private_food_pickup_disposition_batch_v1';
 const batchIdSchema=z.string().uuid(),batchCode=z.string().regex(/^[2-9A-HJKMNP-Z]{6}$/);
