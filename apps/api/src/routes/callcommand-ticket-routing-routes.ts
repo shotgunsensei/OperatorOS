@@ -115,7 +115,7 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
  const voices=['alloy','ash','ballad','coral','echo','sage','shimmer','verse','marin','cedar'];
  const fallbacks=['voicemail','transfer','callback','end_call'];
  async function receptionist(tx:Tx,tenant:string,lineId:string,write=false){
-   const r=await tx.execute(sql`SELECT ch.id,ch.version,ch.profile_id,p.version AS profile_version,p.name AS profile_name,p.greeting,p.voice_id,p.fallback_behavior,p.after_hours_instructions,p.voicemail_greeting
+   const r=await tx.execute(sql`SELECT ch.id,ch.version,ch.profile_id,p.version AS profile_version,p.name AS profile_name,p.greeting,p.voice_id,p.fallback_behavior,p.after_hours_instructions,p.voicemail_greeting,p.business_name,p.department_name,p.agent_purpose,p.business_description
      FROM callcommand_channels ch JOIN callcommand_profiles p ON p.tenant_id=ch.tenant_id AND p.id=ch.profile_id
      WHERE ch.tenant_id=${tenant} AND ch.id=${lineId} AND ch.product_mode='general' AND ch.routing_mode<>'msp' AND ch.status<>'archived' AND ch.lifecycle_state NOT IN ('RELEASED','RELEASE_PENDING') AND ch.deleted_at IS NULL
      AND p.product_mode='general' AND p.status='active' AND p.deleted_at IS NULL LIMIT 1 ${write?sql`FOR UPDATE OF ch,p`:sql``}`);
@@ -125,7 +125,7 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
      AND deleted_at IS NULL AND status<>'archived' AND lifecycle_state<>'RELEASED' ORDER BY id LIMIT ${boundLimit+1} ${write?sql`FOR UPDATE`:sql``}`);
    if(lines.rows.length>boundLimit||lines.rows.some(x=>x.product_mode!=='general'||x.routing_mode==='msp'||!uuid(x.id)||!version(x.version)))return null;
    const basis={lineId,lineVersion:Number(p.version),profileId:String(p.profile_id),profileVersion:Number(p.profile_version),
-     profileName:String(p.profile_name),greeting:String(p.greeting??''),voiceId:String(p.voice_id),fallbackBehavior:String(p.fallback_behavior),
+     profileName:String(p.profile_name),businessContext:{businessName:String(p.business_name??''),department:String(p.department_name??''),purpose:String(p.agent_purpose??''),description:String(p.business_description??'')},greeting:String(p.greeting??''),voiceId:String(p.voice_id),fallbackBehavior:String(p.fallback_behavior),
      afterHoursInstructions:String(p.after_hours_instructions??''),voicemailGreeting:String(p.voicemail_greeting??''),
      affectedLines:lines.rows.map(x=>({id:String(x.id),version:Number(x.version),name:String(x.name??'Business number')}))};
    if(!basis.affectedLines.some(x=>x.id===lineId))return null;return {...basis,digest:digest(basis)};
@@ -138,13 +138,19 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
  app.patch(root+'/lines/:id/receptionist',{preHandler:admin,bodyLimit:16384},async(req,reply)=>{
   reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
   const safeText=(value:unknown,max:number,min=0):value is string=>typeof value==='string'&&value===value.trim()&&value.length>=min&&value.length<=max&&!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value);
-  if(!uuid(params.id)||!exact(raw,['digest','confirmed','greeting','voiceId','fallbackBehavior','afterHoursInstructions','voicemailGreeting'])||raw.confirmed!==true||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||
+  const fields=['digest','confirmed','greeting','voiceId','fallbackBehavior','afterHoursInstructions','voicemailGreeting'];
+  if(!uuid(params.id)||!(exact(raw,fields)||exact(raw,[...fields,'businessContext']))||raw.confirmed!==true||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||
     !safeText(raw.greeting,1000,1)||typeof raw.voiceId!=='string'||!voices.includes(raw.voiceId)||typeof raw.fallbackBehavior!=='string'||!fallbacks.includes(raw.fallbackBehavior)||!safeText(raw.afterHoursInstructions,4000)||!safeText(raw.voicemailGreeting,2000))return reply.code(400).send({error:'Review the exact receptionist settings and affected phone lines.'});
+  const business=raw.businessContext;
+  if(Object.hasOwn(raw,'businessContext')&&(!exact(business,['businessName','department','purpose','description'])||
+    !safeText(business.businessName,160)||!safeText(business.department,120)||!safeText(business.purpose,1500)||!safeText(business.description,2000)))
+    return reply.code(400).send({error:'Keep public business context within the receptionist runtime limits.'});
+  const context=business as {businessName:string;department:string;purpose:string;description:string}|undefined;
   try{const saved=await withCallCommandRoutingLock(tenant,async tx=>{
     const before=await receptionist(tx,tenant,params.id,true);if(!before||before.digest!==raw.digest)return null;
     const open=await tx.execute(sql`SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant} AND (profile_id=${before.profileId} OR channel_id IN (SELECT id FROM callcommand_channels WHERE tenant_id=${tenant} AND profile_id=${before.profileId} AND deleted_at IS NULL)) AND provider='twilio' AND status IN ('queued','ringing','in_progress') LIMIT 1`);
     if(open.rows[0])return null;
-    const result=await tx.execute(sql`UPDATE callcommand_profiles SET greeting=${raw.greeting as string},voice_id=${String(raw.voiceId)},fallback_behavior=${String(raw.fallbackBehavior)},after_hours_instructions=${raw.afterHoursInstructions as string},voicemail_greeting=${raw.voicemailGreeting as string},version=version+1,updated_at=NOW()
+    const result=await tx.execute(sql`UPDATE callcommand_profiles SET greeting=${raw.greeting as string},voice_id=${String(raw.voiceId)},fallback_behavior=${String(raw.fallbackBehavior)},after_hours_instructions=${raw.afterHoursInstructions as string},voicemail_greeting=${raw.voicemailGreeting as string}${context?sql`,business_name=${context.businessName},department_name=${context.department},agent_purpose=${context.purpose},business_description=${context.description}`:sql``},version=version+1,updated_at=NOW()
       WHERE tenant_id=${tenant} AND id=${before.profileId} AND version=${before.profileVersion} AND status='active' AND deleted_at IS NULL RETURNING id`);
     if(!result.rows[0])return null;await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.receptionist.behavior.updated',entityType:'receptionist_profile',entityId:before.profileId,metadata:{lineId:params.id,profileVersion:before.profileVersion+1}});
     return receptionist(tx,tenant,params.id);
