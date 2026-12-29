@@ -1,10 +1,12 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
+import {ConstructionCrewCompletionHandoff} from './ConstructionCrewCompletionHandoff';
+import {ConstructionWorkOrderCompletion} from './ConstructionWorkOrderCompletion';
 import {ConstructionWarrantyAssignedService} from './ConstructionWarrantyAssignedService';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Kind='crew'|'punch'|'correction'|'scope'|'warranty';
-export type FieldDayTask={kind:Kind;id:string;projectId:string;targetId:string;job:string;title:string;status:string;action:string;when:string|null;rank:number;claimVersion?:number;claimStatus?:string;workNote?:string};
+export type FieldDayTask={kind:Kind;id:string;projectId:string;targetId:string;job:string;title:string;status:string;action:string;when:string|null;rank:number;claimVersion?:number;claimStatus?:string;workNote?:string;version?:number;milestoneVersion?:number;editionSha256?:string;inlineCompletion?:boolean};
 type WorkSource={kind:Kind;label:string;path:string;key:string;limit:number};
 const sources:WorkSource[]=[
  {kind:'crew',label:'Crew appointments',path:'/my-crew-work',key:'assignments',limit:200},
@@ -28,7 +30,7 @@ function task(source:WorkSource,r:Packet):FieldDayTask|null{
   if(!row.targetId)throw Error('Missing native milestone');
   if(status==='field_blocked'){row.action='Check recorded blocker and manager follow-up';row.rank=1;}
   else if(r.canAcknowledge===true){row.action='Acknowledge scheduled visit';row.rank=0;}
-  else if(r.canOpenHandoff===true){row.action='Report actual work or check completion handoff';row.rank=0;}
+  else if(r.canOpenHandoff===true){row.action='Report actual work or check completion handoff';row.rank=0;if(Number.isSafeInteger(r.milestoneVersion)&&Number(r.milestoneVersion)>0){row.inlineCompletion=true;row.version=Number(r.version);row.milestoneVersion=Number(r.milestoneVersion);}}
   else if(r.canReportBlocker===true){row.action='Open visit or report a blocker';row.rank=0;}
   else if(r.dependencyBlocked===true){row.action='Check prerequisite before starting';row.rank=1;}
   else {row.action='Check current visit';}
@@ -51,13 +53,14 @@ function task(source:WorkSource,r:Packet):FieldDayTask|null{
   row.claimVersion=Number(r.claimVersion);row.claimStatus=str(r,'claimStatus');row.workNote=str(r,'workNote');
   if(r.canSubmit===true){row.action='Record actual repair proof';row.rank=0;}
   else if(r.canReportMissedWindow===true){row.action='Review missed visit or actual arrival';row.rank=0;}
+  else if(r.canAcknowledgeDispatch===true){row.action='Acknowledge actual warranty dispatch';row.rank=0;}
   else if(r.canArrive===true){row.action='Record actual arrival or handback';row.rank=0;}
   else if(r.canHandBack===true){row.action='Review planned visit or handback';row.rank=1;}
   else{row.action=status==='proof_submitted'?'Check independent warranty review':'Check manager follow-up';row.rank=2;}
  }else{
   row.when=verifiedDate(str(r,'due'));
   if(r.canRespond===true&&status==='issued'){row.action='Respond to the exact scope edition';row.rank=0;}
-  else if(status==='acknowledged'){row.action='Check or report actual assigned scope completion';row.rank=1;}
+  else if(status==='acknowledged'){row.action='Check or report actual assigned scope completion';row.rank=1;if(/^[a-f0-9]{64}$/.test(str(r,'editionSha256'))){row.inlineCompletion=true;row.version=Number(r.version);row.editionSha256=str(r,'editionSha256');}}
   else if(status==='clarification_requested'){row.action='Check manager clarification';row.rank=2;}
   else if(status==='unable_to_accept'){row.action='Check returned direction status';row.rank=2;}
   else return null;
@@ -66,12 +69,14 @@ function task(source:WorkSource,r:Packet):FieldDayTask|null{
  return row;
 }
 function displayDate(v:string|null){if(!v)return 'No verified date supplied';return /^\d{4}-\d{2}-\d{2}$/.test(v)?v:new Date(v).toLocaleString(undefined,{dateStyle:'short',timeStyle:'short'});}
-export function ConstructionFieldDay({tenantId,open,canWrite=false}:{tenantId:string;canWrite?:boolean;open:(task:FieldDayTask)=>void}){
- const [result,setResult]=useState<SourceResult[]>(),[busy,setBusy]=useState(false),[filter,setFilter]=useState('all'),[activeWarranty,setActiveWarranty]=useState<string>(),[warrantyPending,setWarrantyPending]=useState(false);
+export function ConstructionFieldDay({tenantId,open,canWrite=false,onWorkPending}:{tenantId:string;canWrite?:boolean;open:(task:FieldDayTask)=>void;onWorkPending?:(pending:boolean)=>void}){
+ const [result,setResult]=useState<SourceResult[]>(),[busy,setBusy]=useState(false),[filter,setFilter]=useState('all'),[activeNative,setActiveNative]=useState<string>(),[nativePending,setNativePending]=useState(false);
+ useEffect(()=>{onWorkPending?.(nativePending);},[nativePending,onWorkPending]);
+ useEffect(()=>()=>onWorkPending?.(false),[onWorkPending]);
  const controller=useRef<AbortController|null>(null);
  useEffect(()=>()=>controller.current?.abort(),[tenantId]);
  async function refresh(){
-  if(controller.current||activeWarranty||getActiveTenantId()!==tenantId)return;
+  if(controller.current||activeNative||getActiveTenantId()!==tenantId)return;
   const c=new AbortController();controller.current=c;setBusy(true);setResult(undefined);
   try{
    const results=await Promise.all(sources.map(async source=>{
@@ -92,24 +97,29 @@ export function ConstructionFieldDay({tenantId,open,canWrite=false}:{tenantId:st
  const incomplete=result?.some(r=>r.failed||r.truncated||r.unverified>0);
  return <section aria-label="My field day" style={{...cardStyle,...stack,padding:space.md}}>
   <h3>My field day</h3><p>Work from your current assigned visits, repairs and issued scope. Dates are recorded by each native workflow; punch items have no verified date here. Open a task to make the actual update in its native controls.</p>
-  <button type="button" style={buttonStyles.primary} disabled={busy||!!activeWarranty} onClick={()=>void refresh()}>Load my field day</button>
-  {activeWarranty&&<p>Finish or recheck the exact native visit before closing it. Refresh your field day afterward.</p>}
+  <button type="button" style={buttonStyles.primary} disabled={busy||!!activeNative} onClick={()=>void refresh()}>Load my field day</button>
+  {activeNative&&<p>Finish or recheck the exact native work before closing it. Refresh your field day afterward.</p>}
   {busy&&<p role="status">Checking current personal assignments...</p>}
   {result&&<>
    <div style={stack}>{result.map(r=><p key={r.source.kind}><strong>{r.source.label}</strong>: {r.failed?'Unavailable - no assignment status inferred':r.rows.length+' current actionable or follow-up items'+(r.truncated?' (bounded results)':'')+(r.unverified?' / '+r.unverified+' unverified withheld':'')}</p>)}</div>
    {incomplete&&<p role="alert">This field day is incomplete. Refresh or open the original work desk before assuming nothing is due.</p>}
-   <label>Field work type<select style={{width:'100%',minHeight:44}} disabled={!!activeWarranty} value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All current personal work</option>{sources.map(s=><option key={s.kind} value={s.kind}>{s.label}</option>)}</select></label>
+   <label>Field work type<select style={{width:'100%',minHeight:44}} disabled={!!activeNative} value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All current personal work</option>{sources.map(s=><option key={s.kind} value={s.kind}>{s.label}</option>)}</select></label>
    {rows.length===0&&<p>{incomplete?'No verified items shown for this view.':'No current actionable or follow-up items shown for this view.'}</p>}
    {rows.map(r=><article key={r.kind+':'+r.id} style={{...stack,borderTop:'1px solid currentColor',paddingBlock:space.sm}}>
     <strong>{r.job} / {r.title}</strong><span>{sources.find(s=>s.kind===r.kind)?.label} - {r.status.replaceAll('_',' ')}</span>
     <span>{displayDate(r.when)}</span>
     {r.kind==='warranty'&&r.workNote&&<p>{r.workNote}</p>}
     {r.kind==='warranty'?<>
-      <button type="button" style={r.rank===0?buttonStyles.primary:buttonStyles.secondary} disabled={warrantyPending||!!activeWarranty&&activeWarranty!==r.id}
-       aria-expanded={activeWarranty===r.id} onClick={()=>{if(getActiveTenantId()===tenantId)setActiveWarranty(old=>old===r.id?undefined:r.id);}}>{activeWarranty===r.id?'Close exact warranty visit':r.action+': '+r.title}</button>
-      {activeWarranty===r.id&&<ConstructionWarrantyAssignedService key={r.id} tenantId={tenantId} projectId={r.projectId} claimId={r.targetId} claimVersion={r.claimVersion} claimStatus={r.claimStatus} canManage={false} canWrite={canWrite} focusVisitId={r.id} onWorkPending={setWarrantyPending}/>}
-      <button type="button" style={buttonStyles.secondary} disabled={!!activeWarranty} onClick={()=>{if(getActiveTenantId()===tenantId)open(r);}}>Open original warranty callback: {r.title}</button>
-    </>:<button type="button" style={r.rank===0?buttonStyles.primary:buttonStyles.secondary} disabled={!!activeWarranty} onClick={()=>{if(getActiveTenantId()===tenantId)open(r);}}>{r.action}: {r.title}</button>}
+      <button type="button" style={r.rank===0?buttonStyles.primary:buttonStyles.secondary} disabled={nativePending||!!activeNative&&activeNative!==r.kind+':'+r.id}
+       aria-expanded={activeNative===r.kind+':'+r.id} onClick={()=>{if(getActiveTenantId()===tenantId)setActiveNative(old=>old===r.kind+':'+r.id?undefined:r.kind+':'+r.id);}}>{activeNative===r.kind+':'+r.id?'Close exact warranty visit':r.action+': '+r.title}</button>
+      {activeNative===r.kind+':'+r.id&&<ConstructionWarrantyAssignedService key={r.id} tenantId={tenantId} projectId={r.projectId} claimId={r.targetId} claimVersion={r.claimVersion} claimStatus={r.claimStatus} canManage={false} canWrite={canWrite} focusVisitId={r.id} onWorkPending={setNativePending}/>}
+      <button type="button" style={buttonStyles.secondary} disabled={!!activeNative} onClick={()=>{if(getActiveTenantId()===tenantId)open(r);}}>Open original warranty callback: {r.title}</button>
+    </>:r.inlineCompletion&&r.version!==undefined?<>
+      <button type="button" style={buttonStyles.primary} disabled={nativePending||!!activeNative&&activeNative!==r.kind+':'+r.id} aria-expanded={activeNative===r.kind+':'+r.id} onClick={()=>{if(getActiveTenantId()===tenantId)setActiveNative(old=>old===r.kind+':'+r.id?undefined:r.kind+':'+r.id);}}>{activeNative===r.kind+':'+r.id?'Close exact completion work':r.action+': '+r.title}</button>
+      {activeNative===r.kind+':'+r.id&&r.kind==='crew'&&r.milestoneVersion!==undefined&&<ConstructionCrewCompletionHandoff tenantId={tenantId} path={base+'/projects/'+encodeURIComponent(r.projectId)+'/crew-dispatch/'+encodeURIComponent(r.id)+'/completion-handoff'} appointmentId={r.id} appointmentVersion={r.version} milestoneVersion={r.milestoneVersion} milestoneId={r.targetId} disabled={!canWrite} onWorkPending={setNativePending}/>}
+      {activeNative===r.kind+':'+r.id&&r.kind==='scope'&&r.editionSha256&&<ConstructionWorkOrderCompletion tenantId={tenantId} projectId={r.projectId} orderId={r.id} orderVersion={r.version} editionSha256={r.editionSha256} canWrite={canWrite} onWorkPending={setNativePending}/>}
+      <button type="button" style={buttonStyles.secondary} disabled={!!activeNative} onClick={()=>{if(getActiveTenantId()===tenantId)open(r);}}>Open original work: {r.title}</button>
+    </>:<button type="button" style={r.rank===0?buttonStyles.primary:buttonStyles.secondary} disabled={!!activeNative} onClick={()=>{if(getActiveTenantId()===tenantId)open(r);}}>{r.action}: {r.title}</button>}
    </article>)}
   </>}
  </section>;
