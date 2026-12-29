@@ -582,6 +582,25 @@ test('Phase 31 restores campaign production, marketplace, connector, report, and
   });
   assert.equal(completedTask.statusCode, 200, completedTask.body);
   assert.equal(completedTask.json().status, 'done');
+  const taskEditUrl=`/v1/modules/brandforgeos/campaigns/${campaignId}/tasks/${task.json().id}`;
+  const taskEditInput={expectedVersion:completedTask.json().version,title:'Review launch brief',description:'Check brand approvals before copy handoff.',priority:'urgent',status:'blocked',dueAt:'2028-01-15T15:00:00.000Z'};
+  const taskEdited=await app.inject({method:'PATCH',url:taskEditUrl,headers:headers(ownerA,ownerA.currentTenantId),payload:taskEditInput});
+  assert.equal(taskEdited.statusCode,200,taskEdited.body);
+  assert.equal(taskEdited.json().description,taskEditInput.description);
+  assert.equal(taskEdited.json().priority,'urgent');
+  assert.equal(taskEdited.json().completed_at,null);
+  assert.equal(taskEdited.json().assignee_user_id,ownerA.id);
+  assert.equal(new Date(taskEdited.json().due_at).toISOString(),taskEditInput.dueAt);
+  const taskRead=await app.inject({method:'GET',url:taskEditUrl,headers:headers(ownerA,ownerA.currentTenantId)});
+  assert.equal(taskRead.statusCode,200,taskRead.body);
+  assert.equal(taskRead.json().version,taskEditInput.expectedVersion+1);
+  assert.match(String(taskRead.headers['cache-control']),/no-store/);
+  const staleTask=await app.inject({method:'PATCH',url:taskEditUrl,headers:headers(ownerA,ownerA.currentTenantId),payload:taskEditInput});
+  assert.equal(staleTask.statusCode,409,staleTask.body);
+  const foreignTask=await app.inject({method:'GET',url:taskEditUrl,headers:headers(ownerB,ownerB.currentTenantId)});
+  assert.ok([403,404].includes(foreignTask.statusCode),foreignTask.body);
+  const unauthorizedTask=await app.inject({method:'PATCH',url:taskEditUrl,headers:headers(ownerA,ownerA.currentTenantId),payload:{...taskEditInput,expectedVersion:taskEdited.json().version,assigneeUserId:ownerB.id}});
+  assert.equal(unauthorizedTask.statusCode,400,unauthorizedTask.body);
   const foreignAssignee = await app.inject({
     method: 'POST',
     url: `/v1/modules/brandforgeos/campaigns/${campaignId}/tasks`,

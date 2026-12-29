@@ -53,6 +53,7 @@ import {
   stableJsonHash,
   serializeBrandForgeReportCsv,
   taskInput,
+  campaignTaskEdit,
   templateInput,
   workflowInput,
 } from '../lib/brandforgeos-phase31.js';
@@ -528,6 +529,18 @@ export async function registerBrandForgeOsPhase31Routes(app: FastifyInstance) {
       return reply.code(201).send(result.rows[0]);
     },
   );
+  app.get(`${base}/campaigns/:campaignId/tasks/:id`, {preHandler:readGuards}, async (request,reply)=>{
+    const result=await db.execute(sql`SELECT task.* FROM brandforge_campaign_tasks task JOIN brandforge_campaigns campaign ON campaign.id=task.campaign_id AND campaign.tenant_id=task.tenant_id WHERE task.tenant_id=${tenant(request)} AND task.campaign_id=${param(request,'campaignId')} AND task.id=${param(request,'id')} AND campaign.deleted_at IS NULL`);
+    if(!result.rows[0])return reply.code(404).send({error:'Task not found',code:'BRANDFORGE_TASK_NOT_FOUND'});
+    return reply.header('Cache-Control','private, no-store').send(result.rows[0]);
+  });
+  app.patch(`${base}/campaigns/:campaignId/tasks/:id`, {preHandler:writeGuards}, async(request,reply)=>{
+    let input;
+    try{input=parsePhase31(campaignTaskEdit,body(request));}catch(error){return failure(reply,error);}
+    const result=await db.execute(sql`UPDATE brandforge_campaign_tasks task SET title=${input.title},description=${input.description||null},priority=${input.priority},status=${input.status},due_at=${input.dueAt?new Date(input.dueAt):null},completed_at=CASE WHEN ${input.status==='done'} THEN COALESCE(task.completed_at,NOW()) ELSE NULL END,version=task.version+1,updated_at=NOW() FROM brandforge_campaigns campaign WHERE task.tenant_id=${tenant(request)} AND task.campaign_id=${param(request,'campaignId')} AND task.id=${param(request,'id')} AND task.version=${input.expectedVersion} AND campaign.id=task.campaign_id AND campaign.tenant_id=task.tenant_id AND campaign.deleted_at IS NULL RETURNING task.*`);
+    if(!result.rows[0])return reply.code(409).send({error:'Task changed or was not found',code:'BRANDFORGE_VERSION_CONFLICT'});
+    return reply.header('Cache-Control','private, no-store').send(result.rows[0]);
+  });
   app.patch(`${base}/campaign-tasks/:id`, { preHandler: writeGuards }, async (request, reply) => {
     const patch = body(request),
       expected = Number(patch.expectedVersion);

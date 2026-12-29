@@ -52,6 +52,14 @@ export const taskInput = z.object({
   dueAt: z.string().datetime().nullable().optional(), sortOrder: z.number().int().min(0).max(1_000_000).default(0),
 }).strict();
 
+export const campaignTaskEdit = z.object({
+  expectedVersion: z.number().int().positive().max(2147483646),
+  title: bounded(240), description: z.string().trim().max(8000),
+  status: z.enum(['todo','in_progress','blocked','done']),
+  priority: z.enum(['low','medium','high','urgent']),
+  dueAt: z.string().datetime().nullable(),
+}).strict();
+
 export const commentInput = z.object({ body: bounded(12_000), parentId: id.nullable().optional() }).strict();
 
 export const landingPageInput = z.object({

@@ -14,6 +14,7 @@ import CoreSuiteWorkdayBrief from './CoreSuiteWorkdayBrief';
 import { buildBrandForgeWorkflowFocus } from '@/lib/companion-workflow';
 import BrandSvgConceptExporter from './BrandSvgConceptExporter';
 import BrandForgeCreativeHandoff from './BrandForgeCreativeHandoff';
+import BrandForgeTaskWorkday from './BrandForgeTaskWorkday';
 import BrandForgeLandingDraftDesk from './BrandForgeLandingDraftDesk';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 import quality from './CreativeWorkspaceQuality.module.css';
@@ -959,29 +960,7 @@ function CampaignsPanel({ tenantId, campaigns, brands, personas, requestedCampai
                     </button>
                   </fieldset>
                 </form>
-                {production.tasks.map((task: any) => (
-                  <div key={task.id} style={{ borderTop: `1px solid ${semantic.border}`, padding: '9px 0' }}>
-                    <strong>{task.title}</strong>
-                    <div style={{ color: semantic.textMuted, fontSize: 12 }}>
-                      {task.priority} · {task.status}
-                    </div>
-                    <button
-                      disabled={!canWrite}
-                      style={{ ...subtleButton, marginTop: 6 }}
-                      onClick={() =>
-                        void mutate(async () => {
-                          await moduleShellApi.brandforgeos.updateCampaignTask(task.id, {
-                            expectedVersion: task.version,
-                            status: task.status === 'done' ? 'todo' : 'done',
-                          });
-                          await refresh();
-                        })
-                      }
-                    >
-                      {task.status === 'done' ? 'Reopen' : 'Complete'}
-                    </button>
-                  </div>
-                ))}
+                {tenantId&&selectedId&&<BrandForgeTaskWorkday key={tenantId+':'+selectedId} tenantId={tenantId} campaignId={selectedId} tasks={production.tasks} canWrite={canWrite} disabled={saving} onSaved={row=>setProduction((current:any)=>({...current,tasks:current.tasks.map((task:any)=>task.id===row.id?row:task)}))}/>}
               </section>
               <section>
                 <h4>Collaboration</h4>
