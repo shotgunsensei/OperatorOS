@@ -4,7 +4,7 @@ import {ConstructionPunchManagerBatch} from './ConstructionPunchManagerBatch';
 import {ConstructionPunchWorkerBatch} from './ConstructionPunchWorkerBatch';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
-type Task={id:string;projectId:string;jobTitle:string;title:string;version:number;status:string;location:string;trade:string;assigneeId:string;instructions:string;beforeReference:string;afterReference:string|null;reviewNote:string|null;canSubmit:boolean;canReview:boolean};
+type Task={id:string;projectId:string;jobTitle:string;title:string;version:number;status:string;location:string;trade:string;assigneeId:string;instructions:string;beforeReference:string;afterReference:string|null;reviewNote:string|null;canSubmit:boolean;canReview:boolean;openBlockerId?:string|null;blockerReason?:string|null;canResolveBlocker?:boolean};
 type Proof={id:string;title:string;reference:string;observed:string};
 type Capture={requestId:string;expectedVersion:number;observed:string;category:string;title:string;reference:string;observation:string;confirmedActualReference:true};
 type CaptureReceipt={id:string;requestId:string;projectId:string;punchId:string;afterEvidenceId:string;reference:string;observed:string;version:number;status:string};
@@ -74,7 +74,7 @@ export function ConstructionPunchAgenda({tenantId,canWrite,canManage=false,openJ
      await refresh();setNotice('Actual after-work reference recorded and submitted for independent manager review. No original files were verified.');
     });
   }
-  const visible=rows.filter(r=>filter==='all'||(filter==='actionable'?(r.canSubmit||r.canReview):r.status===filter));
+  const visible=rows.filter(r=>filter==='all'||(filter==='actionable'?(r.canSubmit||r.canReview||r.canResolveBlocker||!!r.openBlockerId):r.status===filter));
   return <section aria-label="Daily punch desk across jobs" style={{...cardStyle,padding:space.md,display:'grid',gap:space.sm}}>
     <h3>Daily punch desk across jobs</h3>{canWrite&&<ConstructionPunchWorkerBatch tenantId={tenantId} openJob={openJob}/>} {canWrite&&canManage&&<ConstructionPunchManagerBatch tenantId={tenantId} openJob={openJob}/>}<p>Returned work first, then independent reviews and open assignments. Work from the desk without opening every job; recorded references remain in the original job.</p>
     <div style={{display:'flex',flexWrap:'wrap',gap:space.sm}}><button type="button" style={buttonStyles.secondary} disabled={busy||!!pendingCapture} onClick={()=>void run(refresh)}>Refresh daily punch desk</button>
@@ -85,7 +85,7 @@ export function ConstructionPunchAgenda({tenantId,canWrite,canManage=false,openJ
     {visible.map(r=><article key={r.id} style={{borderTop:'1px solid currentColor',paddingBlock:space.sm,display:'grid',gap:space.xs,overflowWrap:'anywhere'}}>
       <strong>{r.jobTitle} / {r.location}</strong><h4 style={{margin:0}}>{r.title} - {r.trade}</h4>
       <p>{r.status==='rework'?'Returned for correction':r.status==='ready'?'Awaiting independent review':'Open assignment'} / {r.instructions}</p>
-      {r.reviewNote&&<p>Prior review: {r.reviewNote}</p>}<p>Before reference: {r.beforeReference}{r.afterReference&&<> / After reference: {r.afterReference}</>}</p>
+      {r.openBlockerId&&<p><strong>Work blocked:</strong> {r.blockerReason} {r.canResolveBlocker?"Open the exact item to record the resolution.":"Waiting for independent manager resolution."}</p>}{r.reviewNote&&<p>Prior review: {r.reviewNote}</p>}<p>Before reference: {r.beforeReference}{r.afterReference&&<> / After reference: {r.afterReference}</>}</p>
       <div style={{display:'flex',gap:space.xs,flexWrap:'wrap'}}><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>openJob(r.projectId,r.id)}>Open native punch item</button>
       {canWrite&&(r.canSubmit||r.canReview)&&<button type="button" style={buttonStyles.primary} disabled={busy||!!pendingCapture} onClick={()=>select(r)}>{r.canSubmit?'Submit after-work proof':'Review completed work'}</button>}</div>
       {active?.id===r.id&&<form aria-label={'Act on '+r.title} style={{display:'grid',gap:space.xs}} onSubmit={update}>
