@@ -15,7 +15,7 @@ const versionPath=z.object({caseId:uuid,revision:z.coerce.number().int().min(1).
 const empty=z.object({}).strict();
 const draft=z.object({unitId:uuid,title:z.string().trim().min(4).max(120),expectedRevision:z.number().int().min(1).max(9999).nullable(),
   summary:z.string().trim().min(10).max(1500),amendmentReason:z.string().trim().min(8).max(300).nullable(),
-  previousDecisionHash:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
+  previousDecisionHash:z.string().regex(/^[a-f0-9]{64}$/).optional(),guideline:z.object({documentId:uuid,revision:z.number().int().positive(),digest:z.string().regex(/^[a-f0-9]{64}$/)}).strict().optional()}).strict();
 const assignment=z.object({reviewerId:uuid}).strict();
 const routeRound=z.object({entries:z.array(z.object({caseId:uuid,unitId:uuid,revision:z.number().int().min(1).max(10000),draftId:uuid,reviewerId:uuid}).strict()).min(2).max(8),routingOnlyConfirmed:z.literal(true)}).strict();
 const replaceUnavailable=z.object({requestId:uuid,digest:z.string().regex(/^[a-f0-9]{64}$/),replacementId:uuid,reason:z.string().trim().min(8).max(260),unchangedEvidenceConfirmed:z.literal(true)}).strict();

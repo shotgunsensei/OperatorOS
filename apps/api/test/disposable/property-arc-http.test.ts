@@ -7,6 +7,7 @@ import { databasePool, db } from '../../src/db.js';
 import { moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../../src/schema.js';
 import { applyPropertyCasesSchema } from '../../src/lib/industry/property-cases-db.js';
 import {applyPropertyArcSchema,verifyPropertyArcSchema} from '../../src/lib/industry/property-arc.js';
+import {applyPropertyPolicyRecordsSchema} from '../../src/lib/industry/property-policy-records.js';
 import {applyPropertyOwnershipSchema} from '../../src/lib/industry/property-ownership.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from '../_setup.js';
 
@@ -26,7 +27,7 @@ test('HOA ARC requires a conflict-free assigned reviewer and an exact versioned 
   assert.equal(safety.rows[0]?.safe,true);
   await applyPropertyCasesSchema(databasePool);
   await applyPropertyOwnershipSchema(databasePool);
-  await applyPropertyArcSchema(databasePool);
+  await applyPropertyArcSchema(databasePool);await applyPropertyPolicyRecordsSchema(databasePool);
   await applyPropertyArcSchema(databasePool);
   await verifyPropertyArcSchema(databasePool);
   process.env.SESSION_SECRET ||= 'hoa-private-case-disposable-test-only';
@@ -227,10 +228,25 @@ test('HOA ARC requires a conflict-free assigned reviewer and an exact versioned 
     assert.equal((await call('GET',unavailablePath,alternate)).json().current.summary,undefined);
     assert.equal((await call('PUT',unavailablePath+'/revisions/1/decide',alternate,{digest:before.current.digest,internalOnlyConfirmed:true,outcome:'recommended',reason:'Old version cannot be decided.'})).statusCode,409);
     assert.equal((await call('GET',unavailablePath,reviewer)).json().canDecide,true);
+    const guidelineId=randomUUID(),guidelineVersion=randomUUID(),policyPath='/v1/modules/'+slug+'/policy-records/documents/'+guidelineId+'/versions/';
+    const policyBody={title:'Synthetic architectural guidance',expectedRevision:null,sourceRef:'GUIDE-1',note:'Current indexed internal exterior fixture guidance.'};
+    const policySaved=await api.inject({method:'PUT',url:policyPath+guidelineVersion,headers:signed(manager),payload:policyBody});assert.equal(policySaved.statusCode,201,policySaved.body);
+    const directoryGuideline=(await call('GET','/routing-options',manager)).json().guidelines.find((g:any)=>g.documentId===guidelineId);assert.equal(directoryGuideline.digest,policySaved.json().digest);
+    const guidelinePin={documentId:guidelineId,revision:1,digest:directoryGuideline.digest},pinnedPath='/'+randomUUID(),pinnedDraftId=randomUUID(),pinnedDraftPath=pinnedPath+'/drafts/'+pinnedDraftId;
+    const pinnedCommand={...body,title:'Synthetic guideline-bound proposal',guideline:guidelinePin};
+    assert.equal((await call('PUT',pinnedDraftPath,manager,{...pinnedCommand,guideline:{...guidelinePin,digest:'0'.repeat(64)}})).statusCode,409);
+    const pinned=await call('PUT',pinnedDraftPath,manager,pinnedCommand);assert.equal(pinned.statusCode,201,pinned.body);assert.ok(pinned.json().summary.includes(guidelinePin.digest));assert.ok(pinned.json().summary.endsWith(body.summary));
+    const revisedPolicy=await api.inject({method:'PUT',url:policyPath+randomUUID(),headers:signed(manager),payload:{...policyBody,expectedRevision:1,sourceRef:'GUIDE-2',note:'New indexed edition with different fixture guidance.'}});assert.equal(revisedPolicy.statusCode,201,revisedPolicy.body);
+    assert.deepEqual((await call('PUT',pinnedDraftPath,manager,pinnedCommand)).json(),pinned.json());
+    assert.equal((await call('PUT','/'+randomUUID()+'/drafts/'+randomUUID(),manager,pinnedCommand)).statusCode,409);
+    assert.equal((await call('PUT',pinnedPath+'/revisions/1/assign',manager,{reviewerId:reviewer.id})).statusCode,200);
+    const pinnedReview=(await call('GET',pinnedPath,reviewer)).json().current;assert.equal(pinnedReview.summary,pinned.json().summary);assert.ok(!pinnedReview.summary.includes('GUIDE-2'));
+    const approvedPinned=await call('PUT',pinnedPath+'/revisions/1/decide',reviewer,{digest:pinnedReview.digest,internalOnlyConfirmed:true,outcome:'recommended',reason:'Independently reviewed the original recorded guideline edition.'});assert.equal(approvedPinned.statusCode,200,approvedPinned.body);assert.equal(approvedPinned.json().summary,pinnedReview.summary);
+
   } finally {
     await app?.close();
     if(tenants.length){
-      for(const table of ['hoa_arc_cases','hoa_unit_ownership_events','hoa_case_audit','hoa_private_cases','hoa_case_residents','hoa_case_portal_principals']){
+      for(const table of ['hoa_arc_cases','hoa_policy_index','hoa_unit_ownership_events','hoa_case_audit','hoa_private_cases','hoa_case_residents','hoa_case_portal_principals']){
         await databasePool.query('DELETE FROM '+table+' WHERE tenant_id=ANY($1)',[tenants]);
       }
       await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,tenants));
