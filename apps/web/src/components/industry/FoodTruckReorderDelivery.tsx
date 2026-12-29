@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {foodRegisterApi as api,getActiveTenantId,type FoodReorderDeliveryDesk,type FoodReorderDeliveryInput,type FoodReorderDeliveryCancellationInput,type FoodReorderWorksheet} from '@/lib/auth';
+import FoodTruckStockMeasurePad from './FoodTruckStockMeasurePad';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 type Marker={id:string;input:FoodReorderDeliveryInput};
 type CancelMarker={id:string;input:FoodReorderDeliveryCancellationInput};
@@ -10,11 +11,12 @@ const cents=(v:string)=>{const m=/^(\d{1,7})(?:\.(\d{1,2}))?$/.exec(v.trim());re
 export default function FoodTruckReorderDelivery({tenant,station,ingredient,worksheet,refresh}:{tenant:string;station:string;ingredient:string;worksheet:FoodReorderWorksheet;refresh:()=>Promise<void>}){
   const [desk,setDesk]=useState<FoodReorderDeliveryDesk|null>(null),[pending,setPending]=useState<Marker|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[blocked,setBlocked]=useState(false);
   const [cancelPending,setCancelPending]=useState<CancelMarker|null>(null);
+  const [quantity,setQuantity]=useState(''),[reviewed,setReviewed]=useState(false);
   const lock=useRef(false),storage='food-reorder-delivery-v1:'+tenant+':'+station+':'+ingredient+':'+worksheet.worksheetId;
   useEffect(()=>{try{const raw=sessionStorage.getItem(storage);if(raw){const m=JSON.parse(raw) as Marker;if(!/^[a-f0-9-]{36}$/i.test(m.id)||!m.input||!(/^[a-f0-9]{64}$/).test(m.input.basis)||m.input.witnessed!==true)throw Error('Invalid marker');setPending(m);}}catch{setBlocked(true);}},[storage]);
   useEffect(()=>{try{const raw=sessionStorage.getItem(storage+':cancel');if(raw){const m=JSON.parse(raw) as CancelMarker;if(!/^[a-f0-9-]{36}$/i.test(m.id)||!m.input||!(/^[a-f0-9]{64}$/).test(m.input.basis)||m.input.confirmed!==true)throw Error('Invalid marker');setCancelPending(m);}}catch{setBlocked(true);}},[storage]);
   async function load(){const v=await api.reorderDeliveries(tenant,station,ingredient,worksheet.worksheetId);
-    if(getActiveTenantId()!==tenant||v.worksheetId!==worksheet.worksheetId||v.reviewId!==worksheet.reviewId||v.unit!==worksheet.unit||v.plannedQuantity!==worksheet.reorderQuantity)throw Error('Wrong delivery desk');setDesk(v);}
+    if(getActiveTenantId()!==tenant||v.worksheetId!==worksheet.worksheetId||v.reviewId!==worksheet.reviewId||v.unit!==worksheet.unit||v.plannedQuantity!==worksheet.reorderQuantity)throw Error('Wrong delivery desk');setDesk(v);setQuantity('');setReviewed(false);}
   async function run(task:()=>Promise<void>){if(lock.current||getActiveTenantId()!==tenant||!navigator.onLine)return;lock.current=true;setBusy(true);setMessage('');
     try{await task();}catch{setMessage('Could not confirm original delivery. Refresh or retry the exact saved reference; do not receive stock twice.');}finally{lock.current=false;setBusy(false);}}
   async function persist(m:Marker){
@@ -51,12 +53,12 @@ export default function FoodTruckReorderDelivery({tenant,station,ingredient,work
     {cancelPending&&<button type="button" style={button} disabled={busy||blocked||!!pending} onClick={()=>void run(()=>persistCancel(cancelPending))}>Retry original remainder cancellation</button>}
     {desk&&<><p>Planned {desk.plannedQuantity} {desk.unit}; received {desk.received}; remaining {desk.cancellation?0:desk.remaining}; current ledger {desk.currentOnHand??'not counted'}.</p>
       {desk.canReceive&&<form key={desk.currentRevision} onSubmit={submit} style={{display:'grid',gap:8}}>
-        <label>Physically received quantity ({desk.unit})<input name="quantity" type="number" min={1} max={desk.remaining} required disabled={busy||!!pending||!!cancelPending||blocked} style={field}/></label>
-        <label>Net invoice goods cost ($)<input name="cost" inputMode="decimal" required disabled={busy||!!pending||!!cancelPending||blocked} style={field}/></label>
-        <label>Invoice purchase date<input name="date" type="date" required disabled={busy||!!pending||!!cancelPending||blocked} style={field}/></label>
-        <label>Unique invoice line reference<input name="reference" required maxLength={48} disabled={busy||!!pending||!!cancelPending||blocked} style={field}/></label>
-        <label><input type="checkbox" name="witnessed" required disabled={busy||!!pending||!!cancelPending||blocked}/> I physically received the stated usable units and checked the actual attributable net goods cost.</label>
-        <button style={button} disabled={busy||!!pending||!!cancelPending||blocked}>Record physical delivery and cost</button>
+        <label>Physically received quantity ({desk.unit})<input name="quantity" type="number" min={1} max={desk.remaining} required value={quantity} onChange={e=>{setQuantity(e.target.value);setReviewed(false);}} disabled={busy||!!pending||!!cancelPending||blocked} style={field}/></label><FoodTruckStockMeasurePad name="delivery quantity" unit={desk.unit} value={quantity} maximum={desk.remaining} receiving disabled={busy||!!pending||!!cancelPending||blocked} change={v=>{setQuantity(v);setReviewed(false);}}/>
+        <label>Net invoice goods cost ($)<input name="cost" onChange={()=>setReviewed(false)} inputMode="decimal" required disabled={busy||!!pending||!!cancelPending||blocked} style={field}/></label>
+        <label>Invoice purchase date<input name="date" onChange={()=>setReviewed(false)} type="date" required disabled={busy||!!pending||!!cancelPending||blocked} style={field}/></label>
+        <label>Unique invoice line reference<input name="reference" onChange={()=>setReviewed(false)} required maxLength={48} disabled={busy||!!pending||!!cancelPending||blocked} style={field}/></label>
+        <label><input type="checkbox" name="witnessed" checked={reviewed} onChange={e=>setReviewed(e.target.checked)} required disabled={busy||!!pending||!!cancelPending||blocked}/> I physically received the stated usable units and checked the actual attributable net goods cost.</label>
+        <button style={button} disabled={busy||!!pending||!!cancelPending||blocked||!reviewed||!/^\d{1,9}$/.test(quantity)||Number(quantity)<1||Number(quantity)>desk.remaining}>Record physical delivery and cost</button>
       </form>}
       {desk.cancellation?<article><strong>Unreceived remainder cancelled: {desk.cancellation.expectedRemaining} {desk.unit}</strong><p>{desk.cancellation.reason}; receipt {desk.cancellation.id}. Previously received quantities and cost remain unchanged.</p></article>:
         desk.remaining>0&&<details><summary>Cancel unreceived plan remainder</summary><form onSubmit={cancel} style={{display:'grid',gap:8}}>
