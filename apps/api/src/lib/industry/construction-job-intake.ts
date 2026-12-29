@@ -431,3 +431,36 @@ export function writeSiteContact(s:Scope,projectId:string,c:SiteContactCommand){
  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.userId,entityType:siteContactEvent,entityId:saved.id,action:'permit_site_contact_'+c.action,metadata:{projectId,contactId:after.id}});
  return siteView(s,await siteContext(tx,s,projectId));
 });}
+
+// Actual site observation for an existing pending lead. This is neither an
+// inspection result nor an approval/estimate; the source lead remains unchanged.
+const leadAssessmentKind='construction_lead_site_assessment_v1';
+const leadAssessmentBase=z.object({requestId:leadFollowupUuid,expectedVersion:z.number().int().positive().max(2147483646),sourceSha256:z.string().regex(/^[a-f0-9]{64}$/),previousId:leadFollowupUuid.nullable()});
+export const leadSiteAssessmentCommand=z.discriminatedUnion('action',[
+ leadAssessmentBase.extend({action:z.literal('record'),observedOn:leadFollowupDate,condition:z.enum(['observed','limited','not_accessible']),reference:z.string().trim().min(3).max(160),actualScope:z.string().trim().min(4).max(500),constraints:z.string().trim().min(4).max(400),nextStep:z.enum(['prepare_estimate','clarify_scope','revisit_internal','manager_decision']),confirmedActual:z.literal(true)}).strict(),
+ leadAssessmentBase.extend({action:z.literal('review'),decision:z.enum(['reviewed','return']),note:z.string().trim().min(4).max(350)}).strict()
+]);
+type LeadAssessment=z.infer<typeof leadSiteAssessmentCommand>;
+const leadAssessmentFact=z.object({leadId:leadFollowupUuid,actorId:leadFollowupUuid,command:leadSiteAssessmentCommand}).strict();
+const assessmentScope=(s:Scope,id:string)=>and(scoped(s),eq(items.itemType,leadAssessmentKind),sql`${items.data}->>'leadId'=${id}`);
+async function assessmentContext(tx:Tx,s:Scope,id:string){
+ await verifyDispositionManager(tx,s);const lead=await findLead(tx,s,id),sourceSha256=digest({leadId:id,version:lead.version,title:lead.title,site:lead.data.site,contact:lead.data.contact,targetDate:lead.data.targetDate,scopeNote:lead.data.scopeNote});
+ const rows=await tx.select().from(items).where(assessmentScope(s,id)).limit(41);if(rows.length>40)throw conflict('Lead site assessment history limit reached.');
+ const all=rows.map(r=>{let raw;try{raw=JSON.parse(String(r.data.payload));}catch{throw conflict('Stored actual site observation invalid.');}const f=leadAssessmentFact.safeParse(raw);if(!f.success||r.version!==1||r.createdByUserId!==f.data.actorId||r.data.requestId!==f.data.command.requestId||f.data.leadId!==id||r.status!==f.data.command.action||digest(raw)!==r.data.sha256)throw conflict('Stored actual site observation invalid.');return {id:r.id,at:r.createdAt.toISOString(),f:f.data};});
+ const chain:typeof all=[];while(chain.length<all.length){const next=all.filter(e=>e.f.command.previousId===(chain.at(-1)?.id??null));if(next.length!==1||chain.includes(next[0]))throw conflict('Stored lead site assessment sequence invalid.');chain.push(next[0]);}
+ if(new Set(chain.map(e=>e.f.command.requestId)).size!==chain.length)throw conflict('Stored lead site assessment sequence invalid.');
+ const refs=new Set<string>();for(const [i,e] of chain.entries()){const c=e.f.command,p=chain[i-1]?.f.command;if(c.action==='record'){const ref=c.reference.normalize('NFKC').trim().toLowerCase();if(refs.has(ref)||c.observedOn>e.at.slice(0,10)||p&&p.action==='record'&&p.sourceSha256===c.sourceSha256)throw conflict('Stored actual lead site observation invalid.');refs.add(ref);}else if(p?.action!=='record'||p.sourceSha256!==c.sourceSha256||p.expectedVersion!==c.expectedVersion||chain[i-1].f.actorId===e.f.actorId)throw conflict('Stored independent lead assessment review invalid.');}
+ const tail=chain.at(-1),current=!!tail&&tail.f.command.sourceSha256===sourceSha256&&tail.f.command.expectedVersion===lead.version,canRecord=lead.status==='pending'&&(!current||tail?.f.command.action==='review'),canReview=lead.status==='pending'&&current&&tail?.f.command.action==='record'&&tail.f.actorId!==s.userId;
+ return {lead,sourceSha256,chain,tail,refs,canRecord,canReview};
+}
+function assessmentView(s:Scope,b:Awaited<ReturnType<typeof assessmentContext>>){return {leadId:b.lead.id,leadVersion:b.lead.version,sourceSha256:b.sourceSha256,canRecord:b.canRecord,canReview:!!b.canReview,history:b.chain.map(e=>({id:e.id,at:e.at,own:e.f.actorId===s.userId,command:{...e.f.command,requestId:e.f.actorId===s.userId?e.f.command.requestId:null}}))};}
+export function readLeadSiteAssessment(s:Scope,id:string){return db.transaction(async tx=>{await locked(tx,s);return assessmentView(s,await assessmentContext(tx,s,id));});}
+export function writeLeadSiteAssessment(s:Scope,id:string,c:LeadAssessment){return db.transaction(async tx=>{
+ await locked(tx,s);const b=await assessmentContext(tx,s,id),prior=b.chain.find(e=>e.f.command.requestId===c.requestId);
+ if(prior){if(prior.f.actorId!==s.userId||digest(prior.f.command)!==digest(c))throw conflict('Original site assessment action changed.');return assessmentView(s,b);}
+ if(c.expectedVersion!==b.lead.version||c.sourceSha256!==b.sourceSha256||c.previousId!==(b.tail?.id??null)||b.chain.length>=40||!(c.action==='record'?b.canRecord:b.canReview))throw conflict('Exact current lead or site assessment changed.');
+ if(c.action==='record'){if(c.observedOn<b.lead.createdAt.toISOString().slice(0,10)||c.observedOn>new Date().toISOString().slice(0,10)||b.refs.has(c.reference.normalize('NFKC').trim().toLowerCase()))throw conflict('Use an actual distinct site observation reference and a valid date within this lead history.');}
+ else{if(!b.tail)throw conflict('Exact actual site observation required.');await verifyDispositionManager(tx,{tenantId:s.tenantId,userId:b.tail.f.actorId});}
+ const fact={leadId:id,actorId:s.userId,command:c},[row]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:leadAssessmentKind,status:c.action,title:'Actual lead site assessment',createdByUserId:s.userId,data:{leadId:id,requestId:c.requestId,payload:JSON.stringify(fact),sha256:digest(fact)}}).returning({id:items.id});
+ await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.userId,entityType:leadAssessmentKind,entityId:row.id,action:'permit_lead_site_assessment_'+c.action,metadata:{leadId:id}});return assessmentView(s,await assessmentContext(tx,s,id));
+});}
