@@ -4,6 +4,7 @@ import {ConstructionCrewCompletionHandoff} from './ConstructionCrewCompletionHan
 import {ConstructionWorkOrderCompletion} from './ConstructionWorkOrderCompletion';
 import {ConstructionWarrantyAssignedService} from './ConstructionWarrantyAssignedService';
 import {ConstructionMyCorrectionWork} from './ConstructionMyCorrectionWork';
+import {ConstructionFieldPunch} from './ConstructionFieldPunch';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Kind='crew'|'punch'|'correction'|'scope'|'warranty';
@@ -39,8 +40,8 @@ function task(source:WorkSource,r:Packet):FieldDayTask|null{
   // Existing manager-visible punch agenda can contain other workers. Never import them into the personal day.
   if(r.ownAssignment!==true&&r.canSubmit!==true)return null;
   if(r.openBlockerId&&['open','rework'].includes(status)){row.action='Check my reported work blocker';row.rank=1;}
-  else if(status==='ready'){row.action='Check independent punch review';row.rank=2;}
-  else if(r.canSubmit===true&&['open','rework'].includes(status)){row.action=status==='rework'?'Record corrected after-work proof':'Record actual after-work proof';row.rank=0;}
+  else if(status==='ready'){row.action='Check independent punch review';row.rank=2;row.inlineCompletion=true;row.version=Number(r.version);}
+  else if(r.canSubmit===true&&['open','rework'].includes(status)){row.action=status==='rework'?'Record corrected after-work proof':'Record actual after-work proof';row.rank=0;row.inlineCompletion=true;row.version=Number(r.version);}
   else return null;
  }else if(source.kind==='correction'){
   row.title=str(r,'findings');row.when=verifiedDate(str(r,'due'));
@@ -120,6 +121,7 @@ export function ConstructionFieldDay({tenantId,open,canWrite=false,onWorkPending
       {activeNative===r.kind+':'+r.id&&r.kind==='crew'&&r.milestoneVersion!==undefined&&<ConstructionCrewCompletionHandoff tenantId={tenantId} path={base+'/projects/'+encodeURIComponent(r.projectId)+'/crew-dispatch/'+encodeURIComponent(r.id)+'/completion-handoff'} appointmentId={r.id} appointmentVersion={r.version} milestoneVersion={r.milestoneVersion} milestoneId={r.targetId} disabled={!canWrite} onWorkPending={setNativePending}/>}
       {activeNative===r.kind+':'+r.id&&r.kind==='scope'&&r.editionSha256&&<ConstructionWorkOrderCompletion tenantId={tenantId} projectId={r.projectId} orderId={r.id} orderVersion={r.version} editionSha256={r.editionSha256} canWrite={canWrite} onWorkPending={setNativePending}/>}
       {activeNative===r.kind+':'+r.id&&r.kind==='correction'&&<ConstructionMyCorrectionWork key={r.id} tenantId={tenantId} canWrite={canWrite} focus={{id:r.id,projectId:r.projectId,version:r.version}} openJob={()=>{if(getActiveTenantId()===tenantId)open(r);}} onWorkPending={setNativePending}/>}
+      {activeNative===r.kind+':'+r.id&&r.kind==='punch'&&<ConstructionFieldPunch key={r.id} tenantId={tenantId} canWrite={canWrite} focus={{id:r.id,projectId:r.projectId,version:r.version}} openOriginal={()=>{if(getActiveTenantId()===tenantId)open(r);}} onWorkPending={setNativePending}/>}
       <button type="button" style={buttonStyles.secondary} disabled={!!activeNative} onClick={()=>{if(getActiveTenantId()===tenantId)open(r);}}>Open original work: {r.title}</button>
     </>:<button type="button" style={r.rank===0?buttonStyles.primary:buttonStyles.secondary} disabled={!!activeNative} onClick={()=>{if(getActiveTenantId()===tenantId)open(r);}}>{r.action}: {r.title}</button>}
    </article>)}
