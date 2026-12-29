@@ -269,6 +269,32 @@ test('quiz, flashcard, and plan sessions persist review/history exactly once', a
   assert.equal(reclosed.statusCode,200,reclosed.body);assert.equal(reclosed.json().version,saved.version+2);
   const same=await db.execute(sql`SELECT study_seconds,sessions_completed FROM studyforge_daily_activity WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`);
   assert.equal(Number(same.rows[0].study_seconds),Number(daily.rows[0].study_seconds));assert.equal(Number(same.rows[0].sessions_completed),3);
+  const personalId=randomUUID(),personalPath=`/v1/modules/studyforge-ai/study-sets/${setId}/plan-sessions/${personalId}`;
+  const planned={title:'Practice final recall',focus:'Work through the actual saved notes without looking at the answer key.',scheduledFor:'2028-01-15',estimatedMinutes:25};
+  const plannedResult=await app.inject({method:'PUT',url:personalPath+'/planned',headers:own,payload:planned});
+  assert.equal(plannedResult.statusCode,201,plannedResult.body);
+  assert.equal(plannedResult.json().session.completedAt,null);
+  assert.ok(plannedResult.json().session.position>detail.studyPlan.at(-1).position);
+  const replayPlanned=await app.inject({method:'PUT',url:personalPath+'/planned',headers:own,payload:planned});
+  assert.equal(replayPlanned.statusCode,200,replayPlanned.body);assert.deepEqual(replayPlanned.json(),plannedResult.json());
+  const invalidReplay=await app.inject({method:'PUT',url:personalPath+'/planned',headers:own,payload:{...planned,estimatedMinutes:30}});
+  assert.equal(invalidReplay.statusCode,409);
+  const revisedPersonal={...planned,expectedVersion:1,estimatedMinutes:35,scheduledFor:null};
+  const schedule=await app.inject({method:'PATCH',url:personalPath+'/schedule',headers:own,payload:revisedPersonal});
+  assert.equal(schedule.statusCode,200,schedule.body);
+  assert.equal(schedule.json().session.estimatedMinutes,35);assert.equal(schedule.json().session.scheduledFor,null);
+  assert.equal((await app.inject({method:'PATCH',url:personalPath+'/schedule',headers:own,payload:revisedPersonal})).statusCode,409);
+  assert.equal((await app.inject({method:'PUT',url:personalPath+'/planned',headers:headers(viewer,ownerA.currentTenantId),payload:planned})).statusCode,403);
+  assert.equal((await app.inject({method:'PUT',url:personalPath+'/planned',headers:headers(ownerB,ownerB.currentTenantId),payload:planned})).statusCode,404);
+  const unchangedActivity=await db.execute(sql`SELECT study_seconds,sessions_completed FROM studyforge_daily_activity WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`);
+  assert.equal(Number(unchangedActivity.rows[0].study_seconds),Number(daily.rows[0].study_seconds));assert.equal(Number(unchangedActivity.rows[0].sessions_completed),3);
+  assert.equal((await app.inject({method:'PATCH',url:planPath+'/schedule',headers:own,payload:{...planned,expectedVersion:reclosed.json().version}})).statusCode,409);
+  const personalCompletion=await app.inject({method:'PATCH',url:personalPath+'/complete',headers:own,payload:{completed:true,expectedVersion:2}});
+  assert.equal(personalCompletion.statusCode,200,personalCompletion.body);
+  const afterPractice=await db.execute(sql`SELECT study_seconds,sessions_completed FROM studyforge_daily_activity WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`);
+  assert.equal(Number(afterPractice.rows[0].study_seconds),Number(daily.rows[0].study_seconds)+35*60);assert.equal(Number(afterPractice.rows[0].sessions_completed),4);
+  assert.equal((await app.inject({method:'PATCH',url:personalPath+'/schedule',headers:own,payload:{...revisedPersonal,expectedVersion:3}})).statusCode,409);
+
 
 });
 

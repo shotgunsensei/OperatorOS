@@ -839,6 +839,48 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
       return {studySetId:set.id,session:camel(rows.rows[0])};
     }catch(error){return failure(reply,error);}
   });
+  app.put(`${base}/study-sets/:setId/plan-sessions/:sessionId/planned`,{preHandler:writeGuards},async(request,reply)=>{
+    try{
+      const tenantId=tenant(request),userId=actor(request),setId=identifier(request,'setId'),sessionId=identifier(request,'sessionId'),input=body(request);
+      if(Object.keys(input).some(k=>!['title','focus','scheduledFor','estimatedMinutes'].includes(k)))throw new InputError('Only planned session fields are accepted');
+      const title=text(input.title,'title',1,200),focus=text(input.focus,'focus',1,2000),scheduledFor=date(input.scheduledFor,'scheduledFor',true),minutes=integer(input.estimatedMinutes,'estimatedMinutes',5,480);
+      const result=await db.transaction(async tx=>{
+        const set=await loadStudySet(tenantId,userId,setId,tx,true);
+        if(set.status!=='active')throw new InputError('Study set is not active','STUDYFORGE_PLAN_SESSION_CONFLICT',409);
+        const plan=await tx.execute(sql`SELECT id FROM studyforge_plans WHERE tenant_id=${tenantId} AND id=${set.plan_id} AND deleted_at IS NULL AND status<>'archived' FOR UPDATE`);
+        if(!plan.rows[0])throw new InputError('Study plan is unavailable','STUDYFORGE_PLAN_SESSION_CONFLICT',409);
+        const prior=await tx.execute(sql`SELECT * FROM studyforge_plan_sessions WHERE tenant_id=${tenantId} AND plan_id=${set.plan_id} AND id=${sessionId} FOR UPDATE`);
+        const row=prior.rows[0] as Row|undefined;
+        if(row){
+          if(row.title!==title||row.focus!==focus||String(row.scheduled_for??'').slice(0,10)!==(scheduledFor??'')||Number(row.estimated_minutes)!==minutes||Number(row.version)!==1||row.completed_at||row.activity_counted_at)throw new InputError('Session identifier already used','STUDYFORGE_PLAN_SESSION_CONFLICT',409);
+          return {created:false,session:row};
+        }
+        const count=await tx.execute(sql`SELECT count(*)::int AS total,COALESCE(MAX(position),-1)+1 AS position FROM studyforge_plan_sessions WHERE tenant_id=${tenantId} AND plan_id=${set.plan_id}`);
+        const next=count.rows[0] as Row;
+        if(Number(next.total)>=200)throw new InputError('Study plan session limit reached','STUDYFORGE_PLAN_SESSION_CONFLICT',409);
+        const inserted=await tx.execute(sql`INSERT INTO studyforge_plan_sessions(id,tenant_id,plan_id,position,title,focus,scheduled_for,estimated_minutes) VALUES(${sessionId},${tenantId},${set.plan_id},${Number(next.position)},${title},${focus},${scheduledFor},${minutes}) ON CONFLICT DO NOTHING RETURNING *`);
+        if(!inserted.rows[0])throw new InputError('Session identifier unavailable','STUDYFORGE_PLAN_SESSION_CONFLICT',409);
+        return {created:true,session:inserted.rows[0]};
+      });
+      return reply.header('Cache-Control','no-store').code(result.created?201:200).send({studySetId:setId,session:camel(result.session)});
+    }catch(error){return failure(reply,error);}
+  });
+  app.patch(`${base}/study-sets/:setId/plan-sessions/:sessionId/schedule`,{preHandler:writeGuards},async(request,reply)=>{
+    try{
+      const tenantId=tenant(request),userId=actor(request),setId=identifier(request,'setId'),sessionId=identifier(request,'sessionId'),input=body(request);
+      if(Object.keys(input).some(k=>!['expectedVersion','title','focus','scheduledFor','estimatedMinutes'].includes(k)))throw new InputError('Only planned session fields are accepted');
+      const expected=integer(input.expectedVersion,'expectedVersion',1,2147483646),title=text(input.title,'title',1,200),focus=text(input.focus,'focus',1,2000),scheduledFor=date(input.scheduledFor,'scheduledFor',true),minutes=integer(input.estimatedMinutes,'estimatedMinutes',5,480);
+      const result=await db.transaction(async tx=>{
+        const set=await loadStudySet(tenantId,userId,setId,tx,true);
+        if(set.status!=='active')throw new InputError('Study set is not active','STUDYFORGE_PLAN_SESSION_CONFLICT',409);
+        const changed=await tx.execute(sql`UPDATE studyforge_plan_sessions SET title=${title},focus=${focus},scheduled_for=${scheduledFor},estimated_minutes=${minutes},updated_at=NOW(),version=version+1
+          WHERE tenant_id=${tenantId} AND plan_id=${set.plan_id} AND id=${sessionId} AND version=${expected} AND completed_at IS NULL AND activity_counted_at IS NULL RETURNING *`);
+        if(!changed.rows[0])throw new InputError('Plan session changed or already has recorded activity','STUDYFORGE_PLAN_SESSION_CONFLICT',409);
+        return changed.rows[0];
+      });
+      return reply.header('Cache-Control','no-store').send({studySetId:setId,session:camel(result)});
+    }catch(error){return failure(reply,error);}
+  });
   app.patch(`${base}/study-sets/:setId/plan-sessions/:sessionId/complete`, { preHandler: writeGuards }, async (request, reply) => {
     try {
       const tenantId = tenant(request), userId = actor(request), setId=identifier(request,'setId');
