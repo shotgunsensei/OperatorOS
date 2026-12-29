@@ -4353,3 +4353,22 @@ test('mobile manager repeats exact completed service without copying private not
  await expect(form).toHaveCount(0);expect(writes).toEqual([{kind:'service_booking',title:prior.title,status:'booked',data:{petId:pet,serviceType:'walking',packageId:null,date:'2027-12-11',startTime:'14:00',duration:30,staff:'New worker',location:'Studio',instruction:'',followUp:''}}]);
  expect(records.find(r=>r.id===id)).toEqual(prior);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+test('mobile manager starts intake from exact selected pet and adds household sibling without copying contact',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const records=[row('house','household','Current household','active',{}),row('moss','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),row('birch','pet_profile','Birch','active',{householdId:'house',species:'Dog'}),row('waiver','waiver_edition','Waiver edition 1','published',{revision:1,terms:'Synthetic current terms'})];
+ await openFixture(page,'pet',records,{userId:'manager',manager:true});
+ const writes:unknown[]=[];page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/industry-operations'))writes.push(r.postDataJSON());});
+ const profile=page.getByRole('region',{name:'Households and pets'});await profile.getByRole('button',{name:'Moss',exact:true}).click();await profile.getByRole('button',{name:'Start current intake for Moss'}).click();
+ const desk=page.getByLabel('Private household intake'),form=desk.getByRole('form',{name:'Record multi-pet intake'});
+ await expect(desk.getByRole('region',{name:'Intake from selected pet'})).toContainText('Moss');await expect(form.getByLabel('Emergency contact name')).toBeFocused();
+ await expect(form.locator('input[type=hidden][name=pet]')).toHaveValue('moss');await expect(form.getByLabel('Emergency contact phone')).toHaveValue('');
+ await form.getByRole('checkbox',{name:'Birch',exact:true}).check();await form.getByLabel('Emergency contact name').fill('Current contact');
+ await profile.getByRole('button',{name:'Birch',exact:true}).click();await profile.getByRole('button',{name:'Start current intake for Birch'}).click();await expect(desk).toContainText('Finish or cancel the open intake draft');
+ await expect(form.getByLabel('Emergency contact name')).toHaveValue('Current contact');
+ await form.getByLabel('Emergency contact phone').fill('+1 202 555 0102');await form.getByLabel('Private intake note').fill('New intake note');
+ await form.getByRole('button',{name:'Record intake for edition 1'}).click();
+ await expect(desk.getByRole('article',{name:'Birch, Moss intake'})).toContainText('Pending acknowledgement');
+ expect(writes).toHaveLength(1);expect(writes[0]).toMatchObject({kind:'household_intake',status:'pending',data:{householdId:'house',waiverId:'waiver',petIds:JSON.stringify(['birch','moss']),contactName:'Current contact'}});
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
