@@ -79,6 +79,15 @@ export function registerPropertyIssueCureRoutes(app:FastifyInstance,service=prop
       return reply.code(result.created?201:200).send(result.issue);
     }catch(error){return sendError(reply,request,error);}
   });
+  app.put(base+'/:issueId/create-maintenance',write,async(request,reply)=>{
+    try{empty.parse(request.query);const input=z.object({revision,digest:z.string().regex(/^[a-f0-9]{64}$/),title:z.string().trim().min(4).max(160),
+      description:z.string().trim().min(10).max(2000),category:z.enum(['plumbing','electrical','exterior','grounds','common_area','other']),
+      priority:z.enum(['urgent','standard','planned']),dueDate:dateOnly(),operationalOnlyConfirmed:z.literal(true)}).strict().parse(request.body);
+      const {operationalOnlyConfirmed:_confirmed,...command}=input;
+      const result=await service.createMaintenance(actor(request),issuePath.parse(request.params).issueId,command);
+      return reply.code(result.created?201:200).send({receipt:result.receipt});
+    }catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:issueId/correct-initial-draft',write,async(request,reply)=>{
     try{empty.parse(request.query);const input=z.object({revision,digest:z.string().regex(/^[a-f0-9]{64}$/),title:z.string().trim().min(4).max(120),
       summary:z.string().trim().min(10).max(1500),reason:z.string().trim().min(8).max(500),confirmed:z.literal(true)}).strict().parse(request.body);

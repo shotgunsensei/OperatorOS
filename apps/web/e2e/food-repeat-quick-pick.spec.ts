@@ -201,6 +201,18 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await expect(draft.getByText('Side: Beans',{exact:false})).toBeVisible();
   await draft.getByRole('button',{name:'Decrease quantity for Wrap line 3',exact:true}).tap();
   await expect(draft.getByText('3 × Wrap',{exact:true})).toBeVisible();
+  await draft.getByText('Set exact quantity for Wrap line 3',{exact:true}).click();
+  const bulk=draft.getByRole('form',{name:'Set exact quantity for Wrap line 3'});
+  await bulk.getByRole('button',{name:'Quantity 10',exact:true}).click();
+  await bulk.getByRole('button',{name:'Apply exact quantity'}).click();
+  await expect(draft.getByText('10 × Wrap',{exact:true})).toBeVisible();
+  await expect(draft.getByText('Side: Beans',{exact:false})).toBeVisible();
+  await draft.getByText('Set exact quantity for Wrap line 3',{exact:true}).click();
+  await bulk.getByLabel('New exact quantity').fill('101');
+  await expect(bulk.getByRole('button',{name:'Apply exact quantity'})).toBeDisabled();
+  await bulk.getByLabel('New exact quantity').fill('3');
+  await bulk.getByRole('button',{name:'Apply exact quantity'}).click();
+  await expect(draft.getByText('3 × Wrap',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Review draft · 5 items',exact:true})).toBeEnabled();
   await expect(draft.getByRole('button',{name:'Add one more Wrap',exact:true})).toHaveCount(0);
   expect(held).toBeUndefined();

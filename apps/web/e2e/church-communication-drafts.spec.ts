@@ -13,6 +13,7 @@ for(const receipt of ['exact','wrong-count'] as const)test('Manager phone verifi
   const writes:unknown[]=[];
   const base={tenantId:tenant,version:1,updatedAt:'2027-12-05T14:00:00Z'};
   const records:Array<Record<string,unknown>>=[
+    {...base,id:'40c32e32-aaa1-485b-8171-112233445566',kind:'service',status:'planned',title:'Synthetic Sunday',data:{date:'2027-12-06',time:'10:00',location:'North campus'}},
     {...base,id:'av-active',kind:'volunteer',status:'active',title:'Synthetic active AV',data:{team:'AV'}},
     {...base,id:'av-inactive',kind:'volunteer',status:'inactive',title:'Synthetic inactive AV',data:{team:'AV'}},
     {...base,id:'welcome',kind:'volunteer',status:'active',title:'Synthetic welcoming volunteer',data:{team:'Welcome'}},
@@ -101,6 +102,12 @@ for(const receipt of ['exact','wrong-count'] as const)test('Manager phone verifi
       data:{team:'AV',channel:'email',message:'Revised operational reminder.',audienceDigest:'',audienceCount:''}});
     await expect(entry).toContainText('Fictional text.');
     await expect(entry).toContainText('Reviewed, not sent');
+    await editor.getByLabel('Operational message template').selectOption('service-reminder');
+    await editor.getByLabel('Exact planned service').selectOption('40c32e32-aaa1-485b-8171-112233445566');
+    await editor.getByRole('button',{name:'Fill template from selected service'}).click();
+    await expect(editor.getByLabel('Draft text')).toHaveValue(/2027-12-06 10:00 local time at North campus/);
+    await editor.getByLabel('Volunteer team').selectOption('AV');
+    await expect(editor.getByRole('button',{name:'Save internal draft',exact:true})).toBeEnabled();
   }
 
 });

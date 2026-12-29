@@ -11,6 +11,17 @@ const templates=[
   {id:'follow-up',title:'Operational follow-up',message:'Please review your internal follow-up tasks from [service date] and record progress or blockers in the assigned work area.'},
 ] as const;
 type DraftFields={title:string;team:string;channel:string;message:string};
+type ServiceSource={serviceId:string;serviceVersion:string};
+const plannedService=(row:IndustryRecord)=>row.kind==='service'&&row.status==='planned'&&
+  Number.isSafeInteger(row.version)&&row.version>0&&/^\d{4}-\d{2}-\d{2}$/.test(String(row.data.date))&&
+  /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(String(row.data.time))&&typeof row.data.location==='string'&&!!row.data.location.trim();
+function fillServiceTemplate(message:string,service:IndustryRecord){
+  const date=String(service.data.date),time=String(service.data.time),location=String(service.data.location);
+  const local=date+' '+time+' local time';
+  return message.replaceAll('[date and local time]',local).replaceAll('[date and time]',local)
+    .replaceAll('[location]',location).replaceAll('[date]',date).replaceAll('[service date]',date)
+    .replaceAll('[new local time and location]',local+' at '+location);
+}
 const emptyDraft:DraftFields={title:'',team:'',channel:'email',message:''};
 const unresolved=(message:string)=>/\[(?:date and local time|location|date and time|date|new local time and location|service date)\]/i.test(message);
 type Workflow=ReturnType<typeof useIndustryRecords>;
@@ -25,6 +36,19 @@ export default function ChurchCommunicationDrafts({records,disabled,create,updat
   const [fields,setFields]=useState<DraftFields>(emptyDraft),[template,setTemplate]=useState(''),[source,setSource]=useState('');
   const [editing,setEditing]=useState<{id:string;version:number;tenantId:string}|null>(null),[issue,setIssue]=useState('');
   const editor=useRef<HTMLFormElement>(null);
+  const [serviceChoice,setServiceChoice]=useState(''),[linkedService,setLinkedService]=useState<ServiceSource|null>(null);
+  const tenant=getActiveTenantId();
+  const services=records.filter(row=>row.tenantId===tenant&&plannedService(row)).sort((a,b)=>String(a.data.date).localeCompare(String(b.data.date))||String(a.data.time).localeCompare(String(b.data.time)));
+  const serviceTemplate=template==='service-reminder'||template==='staff-preparation';
+  const selectedService=services.find(row=>row.id===serviceChoice);
+  const currentSource=linkedService&&services.find(row=>row.id===linkedService.serviceId&&String(row.version)===linkedService.serviceVersion);
+  function applyService(){
+    const chosen=templates.find(t=>t.id===template);
+    if(disabled||!serviceTemplate||!selectedService||!chosen||getActiveTenantId()!==selectedService.tenantId)return;
+    setFields(f=>({...f,title:chosen.title+' · '+String(selectedService.data.date),message:fillServiceTemplate(chosen.message,selectedService)}));
+    setLinkedService({serviceId:selectedService.id,serviceVersion:String(selectedService.version)});
+    setIssue('');setReview(null);
+  }
 
   const roster=records.filter(row=>row.kind==='volunteer');
   const active=roster.filter(row=>row.status==='active');
@@ -38,10 +62,13 @@ export default function ChurchCommunicationDrafts({records,disabled,create,updat
     if(disabled||getActiveTenantId()!==row.tenantId||mode==='edit'&&row.status!=='draft')return;
     setReview(null);setIssue('');setTemplate('');setSource(mode==='copy'?row.title:'');
     setEditing(mode==='edit'?{id:row.id,version:row.version,tenantId:row.tenantId}:null);
+    const savedSource=mode==='edit'&&typeof row.data.serviceId==='string'&&typeof row.data.serviceVersion==='string'?
+      {serviceId:row.data.serviceId,serviceVersion:row.data.serviceVersion}:null;
+    setLinkedService(savedSource);setServiceChoice(savedSource?.serviceId??'');
     setFields({title:row.title,team:String(row.data.team),channel:String(row.data.channel),message:String(row.data.message)});
     editor.current?.querySelector<HTMLInputElement>('input[name="title"]')?.focus();
   }
-  function resetDraft(){setFields(emptyDraft);setEditing(null);setSource('');setTemplate('');setIssue('');}
+  function resetDraft(){setFields(emptyDraft);setEditing(null);setSource('');setTemplate('');setIssue('');setLinkedService(null);setServiceChoice('');}
 
   function grant(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -60,7 +87,8 @@ export default function ChurchCommunicationDrafts({records,disabled,create,updat
       setIssue('Complete the draft title, current team, channel and message. Replace all bracketed template placeholders.');return;
     }
     if(editing&&!currentEdit){setIssue('This draft changed. Reload and open the current version before editing.');return;}
-    const next={team:fields.team,channel:fields.channel,message,audienceDigest:'',audienceCount:''};
+    if(linkedService&&!currentSource){setIssue('The linked service changed. Choose its current version and refill the template before saving.');return;}
+    const next={team:fields.team,channel:fields.channel,message,audienceDigest:'',audienceCount:'',...(linkedService??{})};
     const tenant=getActiveTenantId();
     if(!tenant||currentEdit&&currentEdit.tenantId!==tenant)return;
     const verify=(saved:IndustryRecord)=>saved.tenantId===tenant&&saved.kind==='communication_draft'&&saved.status==='draft'&&saved.title===title&&
@@ -86,10 +114,18 @@ export default function ChurchCommunicationDrafts({records,disabled,create,updat
     </li>)}</ul>
     <h3>{editing?'Edit private draft':'Start an internal draft'}</h3>
     <form ref={editor} aria-label="Prepare communication draft" onSubmit={draft} style={{display:'grid',gap:8,minWidth:0}}>
-      {!editing&&<label>Operational message template <select value={template} disabled={disabled} onChange={e=>{
+      <label>Operational message template <select value={template} disabled={disabled} onChange={e=>{
         setTemplate(e.target.value);setSource('');const chosen=templates.find(t=>t.id===e.target.value);
         if(chosen)setFields(f=>({...f,title:chosen.title,message:chosen.message}));setIssue('');
-      }}><option value="">Start from your own text</option>{templates.map(t=><option key={t.id} value={t.id}>{t.title}</option>)}</select></label>}
+      }}><option value="">Start from your own text</option>{templates.map(t=><option key={t.id} value={t.id}>{t.title}</option>)}</select></label>
+      {serviceTemplate&&services.length>0&&<section aria-label="Link to planned service" style={{display:'grid',gap:8}}>
+        <label>Exact planned service <select value={serviceChoice} disabled={disabled} onChange={e=>setServiceChoice(e.target.value)}>
+          <option value="">Choose the service plan</option>{services.map(row=><option key={row.id} value={row.id}>{String(row.data.date)} · {String(row.data.time)} · {row.title} · {String(row.data.location)}</option>)}
+        </select></label>
+        <button type="button" style={{minHeight:44}} disabled={disabled||!selectedService} onClick={applyService}>Fill template from selected service</button>
+        <small>Fills current loaded plan fields into editable draft text. No message is scheduled or sent.</small>
+      </section>}
+      {linkedService&&<p role="status">{currentSource?'Linked to '+currentSource.title+' · '+String(currentSource.data.date)+' · plan v'+linkedService.serviceVersion:'Linked plan changed or is unavailable. Refill from its current version before saving.'}</p>}
       {source&&<p>Based on "{source}". This is a new editable draft; no prior consent review or recipients are copied.</p>}
       <label>Draft title <input name="title" aria-label="Draft title" required maxLength={160} value={fields.title} disabled={disabled} onChange={e=>setFields(f=>({...f,title:e.target.value}))}/></label>
       <label>Volunteer team <select name="team" required value={fields.team} disabled={disabled} onChange={e=>setFields(f=>({...f,team:e.target.value}))}><option value="">Choose a roster team</option>
@@ -100,35 +136,39 @@ export default function ChurchCommunicationDrafts({records,disabled,create,updat
       {unresolved(fields.message)&&<p role="status">Replace every bracketed template placeholder with the exact operational detail before saving.</p>}
       {fields.team&&<p>{eligibleIds.length} active opt-ins out of {teamMembers.length} active roster entries for this channel. The saved draft still requires fresh audience review.</p>}
       {issue&&<p role="alert">{issue}</p>}
-      <button type="submit" disabled={disabled||!!editing&&!currentEdit||unresolved(fields.message)}>{editing?'Save revised internal draft':'Save internal draft'}</button>
+      <button type="submit" disabled={disabled||!!editing&&!currentEdit||!!linkedService&&!currentSource||unresolved(fields.message)}>{editing?'Save revised internal draft':'Save internal draft'}</button>
       {(editing||source||template)&&<button type="button" disabled={disabled} onClick={resetDraft}>Clear draft editor</button>}
     </form>
     {drafts.map(row=>{
       const ids=consents.filter(consent=>consent.data.channel===row.data.channel&&active.some(person=>
         person.id===consent.data.volunteerId&&person.data.team===row.data.team)).map(consent=>consent.id).sort();
+      const draftSource=typeof row.data.serviceId==='string'&&row.data.serviceId;
+      const validSource=!draftSource||services.some(service=>service.id===draftSource&&String(service.version)===row.data.serviceVersion);
       const preview=review?.draftId===row.id?review:null;
-      const current=preview&&preview.draftVersion===row.version&&preview.ids.join(',')===ids.join(',');
+      const current=preview&&validSource&&preview.draftVersion===row.version&&preview.ids.join(',')===ids.join(',');
       return <article key={row.id} aria-label={row.title}>
         <h4>{row.title}</h4>
         <p>{String(row.data.team)} · {String(row.data.channel).toUpperCase()} · {row.status==='reviewed'?'Reviewed, not sent':row.status}</p>
         <p style={{whiteSpace:'pre-wrap'}}>{String(row.data.message)}</p>
+        {draftSource&&<p>{validSource?'Service plan version '+String(row.data.serviceVersion):'Linked service has changed; this historical draft is not current.'}</p>}
         {row.status==='reviewed'&&<p>Locked audience count at review: {String(row.data.audienceCount)}. This is not a current send list.</p>}
         {row.status==='reviewed'&&<button type="button" disabled={disabled} onClick={()=>prepare(row,'copy')}>Reuse text as a new internal draft</button>}
         {row.status==='draft'&&<>
           <p>{ids.length} currently opted-in active volunteers for this team and channel.</p>
           <button type="button" disabled={disabled} onClick={()=>prepare(row,'edit')}>Edit private draft</button>
-          <button type="button" disabled={disabled||editing?.id===row.id||unresolved(String(row.data.message))||!ids.length||ids.length>200} onClick={()=>setReview({draftId:row.id,draftVersion:row.version,ids})}>Preview consent audience</button>
+          <button type="button" disabled={disabled||editing?.id===row.id||!validSource||unresolved(String(row.data.message))||!ids.length||ids.length>200} onClick={()=>setReview({draftId:row.id,draftVersion:row.version,ids})}>Preview consent audience</button>
           <button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{status:'cancelled'}),()=>setReview(null))}>Cancel draft</button>
           {preview&&<section aria-label="Internal audience review">
             <p>{current?'Review this internal draft with '+preview.ids.length+' eligible volunteers. Nothing will be sent.':'This preview changed. Preview the current audience again.'}</p>
-            <button type="button" disabled={disabled||editing?.id===row.id||unresolved(String(row.data.message))||!current} onClick={()=>void run(async()=>{
+            <button type="button" disabled={disabled||editing?.id===row.id||!validSource||unresolved(String(row.data.message))||!current} onClick={()=>void run(async()=>{
               const digest=await audienceDigest(preview.ids);
               const count=String(preview.ids.length);
               await update(row,{status:'reviewed',data:{audienceDigest:digest,audienceCount:count}},saved=>
                 saved.id===row.id&&saved.tenantId===row.tenantId&&saved.kind==='communication_draft'&&
                 saved.status==='reviewed'&&saved.version===row.version+1&&saved.title===row.title&&
                 saved.data?.team===row.data.team&&saved.data?.channel===row.data.channel&&saved.data?.message===row.data.message&&
-                saved.data?.audienceDigest===digest&&saved.data?.audienceCount===count);
+                saved.data?.audienceDigest===digest&&saved.data?.audienceCount===count&&
+                saved.data?.serviceId===row.data.serviceId&&saved.data?.serviceVersion===row.data.serviceVersion);
             },()=>setReview(null))}>Lock audience review</button>
           </section>}
         </>}

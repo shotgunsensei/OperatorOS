@@ -14,11 +14,13 @@ const reason={
   account_access_missing:'The assigned account no longer has current worker access.',
   recorded_time_off:'The assigned worker has recorded time off overlapping this visit.',
   unverified_time_off:'Recorded time off could not be verified.',
+  recorded_working_hours:'The assigned worker is outside recorded working hours.',
+  unverified_working_hours:'Recorded working hours could not be verified.',
 };
 type Entry={visitId:string;visitVersion:number;date:string|null;time:string|null;status:string;code:keyof typeof reason;proof:string|null;
   dispatch:'ready'|'already_open'|'unavailable'};
 type View={state:'checked';date:string;evidence:Entry[];checked:number}|{state:'unverified';date:string;reason:'day_limit'};
-const dispatchProofCodes=new Set(['qualification_revoked','outside_qualification','account_access_missing','recorded_time_off']);
+const dispatchProofCodes=new Set(['qualification_revoked','outside_qualification','account_access_missing','recorded_time_off','recorded_working_hours']);
 function coverageView(value:unknown,day:string):value is View{
   if(!value||typeof value!=='object')return false;
   const next=value as View;

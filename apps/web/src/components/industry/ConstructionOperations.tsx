@@ -1,4 +1,5 @@
 'use client';
+import {ConstructionMyPacketCollection} from './ConstructionPacketCollection';
 import {ConstructionSiteContacts} from './ConstructionSiteContacts';
 import {ConstructionTurnoverFieldWork} from './ConstructionTurnoverFieldWork';
 import {ConstructionTurnoverSignoffIntake} from './ConstructionTurnoverSignoffIntake';
@@ -90,6 +91,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [showWarrantyReview,setShowWarrantyReview]=useState(false),[warrantyReviewPending,setWarrantyReviewPending]=useState(false);
   const [showExceptions,setShowExceptions]=useState(false);
   const [showMissingPacketWork,setShowMissingPacketWork]=useState(false);
+  const [showMyPacketCollection,setShowMyPacketCollection]=useState(false);
   const [showCrewAgenda,setShowCrewAgenda]=useState(false);
   const [showPersonalCrew,setShowPersonalCrew]=useState(false);
   const [showMyWarrantyService,setShowMyWarrantyService]=useState(false);
@@ -269,6 +271,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         <section className={workflow.deskGroup} aria-label="Your assigned work tools">
           <div className={workflow.groupHeader}><span className={workflow.groupIcon}><HardHat size={19} aria-hidden="true"/></span><div><h3>Your assigned work</h3><p>Open the original task or respond from your field day.</p></div></div>
           <div className={workflow.groupActions}>
+          <button type="button" style={buttonStyles.secondary} aria-expanded={showMyPacketCollection} onClick={()=>setShowMyPacketCollection(v=>!v)}>{showMyPacketCollection?'Hide my document collection':'My assigned permit document collection'}</button>
           <button type="button" style={buttonStyles.secondary} aria-expanded={showPersonalCrew} onClick={()=>setShowPersonalCrew(v=>!v)}>{showPersonalCrew?'Hide my crew work':'My assigned crew work'}</button>
           <button type="button" style={buttonStyles.secondary} aria-expanded={showMyCorrections} onClick={()=>setShowMyCorrections(v=>!v)}>{showMyCorrections?'Hide my correction work':'My assigned inspection corrections'}</button>
           <button type="button" style={buttonStyles.secondary} aria-expanded={showMyWorkOrders} onClick={()=>setShowMyWorkOrders(v=>!v)}>{showMyWorkOrders?'Hide my work directions':'My assigned subcontractor work'}</button>
@@ -333,6 +336,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
       openJob={(job,id)=>{setProjectId(job);setSelectedPermit('');setPacketPermit('');setTab('field');setShowPunchAgenda(false);setJump({id});}}/>}
     {showCorrectionReviews&&canManage&&<ConstructionCorrectionReviewWork key={'correction-reviews:'+tenantId} tenantId={tenantId} canWrite={canWrite}
       openJob={(job,id)=>{setProjectId(job);setSelectedPermit('');setPacketPermit('');setTab('field');setShowCorrectionReviews(false);setJump({id});}}/>}
+    {showMyPacketCollection&&<ConstructionMyPacketCollection key={'my-packet-collection:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
     {showMyCorrections&&<ConstructionMyCorrectionWork key={'my-corrections:'+tenantId} tenantId={tenantId} canWrite={canWrite}
       openJob={(job,id)=>{setProjectId(job);setSelectedPermit('');setPacketPermit('');setTab('field');setShowMyCorrections(false);setJump({id});}}/>}
     {showSubcontractorReviews&&canManage&&<ConstructionSubcontractorReviewDesk key={'subcontractor-review:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={id=>{setProjectId(id);setTab('crew');setShowWorkOrders(true);setShowSubcontractorReviews(false);}}/>}

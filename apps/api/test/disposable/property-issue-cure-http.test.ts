@@ -415,6 +415,30 @@ test('HOA insufficient evidence leads to one exact new internal reinspection and
     const replacementResolution={revision:replacementReview.current.revision,digest:replacementReview.current.digest,outcome:'insufficient_evidence',reason:'New independent reviewer examined current retained evidence.',internalOnlyConfirmed:true};
     assert.equal((await call('PUT',unavailablePath+'/resolve',reviewer,replacementResolution)).statusCode,404);
     assert.equal((await call('PUT',unavailablePath+'/resolve',replacement,replacementResolution)).statusCode,200);
+    const operationalIssue='/'+randomUUID(),operationalPath=operationalIssue+'/create-maintenance';
+    assert.equal((await call('PUT',operationalIssue,manager,body)).statusCode,201);
+    assert.equal((await call('PUT',operationalIssue+'/route',manager,route)).statusCode,200);
+    const notObserved=(await call('GET',operationalIssue,manager)).json().current;
+    const createOperational={revision:notObserved.revision,digest:notObserved.digest,title:'Secure loose fixture railing',description:'Inspect and tighten the loose mounting brackets at the fixture location.',category:'other',priority:'standard',dueDate:'2026-12-30',operationalOnlyConfirmed:true};
+    assert.equal((await call('PUT',operationalPath,manager,createOperational)).statusCode,409);
+    assert.equal((await call('PUT',operationalIssue+'/evidence/'+randomUUID(),alternate,evidence)).statusCode,201);
+    const observedOperational=(await call('GET',operationalIssue,manager)).json();assert.equal(observedOperational.canCreateMaintenance,true);
+    const operationalCommand={...createOperational,revision:observedOperational.current.revision,digest:observedOperational.current.digest};
+    assert.equal((await call('PUT',operationalPath,reviewer,operationalCommand)).statusCode,404);
+    assert.equal((await call('PUT',operationalPath,manager,{...operationalCommand,title:body.title})).statusCode,409);
+    assert.equal((await call('PUT',operationalPath,manager,createOperational)).statusCode,409);
+    const operationalPair=await Promise.all([1,2].map(()=>call('PUT',operationalPath,manager,operationalCommand)));
+    assert.deepEqual(operationalPair.map(r=>r.statusCode).sort(),[200,201],operationalPair.map(r=>r.body).join(' '));assert.deepEqual(operationalPair[0].json(),operationalPair[1].json());
+    const nativeOrderId=operationalPair[0].json().receipt.workId;
+    const nativeOrder=await databasePool.query<{data:Record<string,unknown>;title:string;status:string}>(`SELECT data,title,status FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND item_type='industry_v1:maintenance'`,[tenant,nativeOrderId]);
+    assert.equal(nativeOrder.rows.length,1);assert.equal(nativeOrder.rows[0].status,'reported');assert.equal(nativeOrder.rows[0].title,operationalCommand.title);
+    assert.equal(nativeOrder.rows[0].data.unitId,unit.id);assert.equal(nativeOrder.rows[0].data.assignee,null);
+    assert.equal(nativeOrder.rows[0].data.description,operationalCommand.description);
+    assert.doesNotMatch(JSON.stringify(nativeOrder.rows[0]),/SYNTHETIC-LOG-1|fictional guard rail observation|ownerReceiptId|issueId/);
+    const operationalAfter=(await call('GET',operationalIssue,manager)).json();
+    assert.deepEqual(operationalAfter.current,observedOperational.current);assert.deepEqual(operationalAfter.maintenance,{workId:nativeOrderId,status:'reported'});
+    assert.equal((await call('GET',operationalIssue,reviewer)).json().maintenance,undefined);
+    assert.equal((await call('PUT',operationalPath,manager,{...operationalCommand,description:'Different operational scope.'})).statusCode,409);
     await databasePool.query("UPDATE module_workflow_items SET status='archived' WHERE tenant_id=$1 AND id=$2",[tenant,unit.id]);
     assert.equal((await call('PUT',command,manager,plan)).statusCode,404);
     const inactive=(await call('GET',active,alternate)).json();
@@ -435,6 +459,7 @@ test('HOA insufficient evidence leads to one exact new internal reinspection and
       for(const table of ['hoa_internal_issues','hoa_unit_ownership_events','hoa_case_audit','hoa_private_cases','hoa_case_residents','hoa_case_portal_principals']){
         await databasePool.query('DELETE FROM '+table+' WHERE tenant_id=ANY($1)',[tenants]);
       }
+      await databasePool.query("DELETE FROM activity_feed WHERE tenant_id=ANY($1) AND entity_type='industry_v1:maintenance'",[tenants]);
       await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,tenants));
     }
     for(const user of users.reverse())await cleanupUser(user.id);

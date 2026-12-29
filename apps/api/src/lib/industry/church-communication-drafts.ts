@@ -28,7 +28,15 @@ export async function enforceChurchCommunicationDraft({tx,tenantId,slug,kind,nex
     )).limit(1);
     if(duplicate)throw badState('An active opt-in already exists for this volunteer and channel.');
   }
-  if(kind!=='communication_draft'||next.status!=='reviewed')return;
+  if(kind!=='communication_draft')return;
+  if(current?.data.serviceId&&!next.data.serviceId)throw badState('The saved service link cannot be removed. Use a new internal draft.');
+  if(next.status!=='cancelled'&&next.data.serviceId){
+    const [service]=await tx.select({id:items.id,version:items.version}).from(items).where(and(
+      ...scope(tenantId,'service'),eq(items.id,String(next.data.serviceId)),eq(items.status,'planned'))).limit(1);
+    if(!service||String(service.version)!==next.data.serviceVersion)
+      throw badState('The linked service plan changed or is no longer planned. Open the current service and refresh the draft before review.');
+  }
+  if(next.status!=='reviewed')return;
   if(!current||title!==current.title)throw badState('Save the changed draft title before locking its review.');
   if(/\[(?:date and local time|location|date and time|date|new local time and location|service date)\]/i.test(String(next.data.message)))
     throw badState('Replace all operational message template placeholders before locking its review.');

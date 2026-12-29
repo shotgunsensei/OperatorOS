@@ -596,7 +596,7 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
  async function answeringPolicy(tx:Tx,tenant:string,lineId:string,write=false){
   const r=await tx.execute(sql`
    SELECT ch.id,ch.version,ch.profile_id,ch.active_flow_id,ch.timezone,ch.business_hours,ch.live_behavior,ch.after_hours_behavior,
-    ch.recording_enabled,ch.require_recording_consent,p.recording_policy,p.transcription_policy,p.version AS profile_version,p.fallback_behavior,f.active_version AS flow_version
+    ch.recording_enabled,ch.require_recording_consent,ch.forward_phone_e164,p.recording_policy,p.transcription_policy,p.version AS profile_version,p.fallback_behavior,f.active_version AS flow_version
    FROM callcommand_channels ch
    JOIN callcommand_profiles p ON p.tenant_id=ch.tenant_id AND p.id=ch.profile_id AND p.status='active' AND p.product_mode='general' AND p.deleted_at IS NULL
    JOIN callcommand_flows f ON f.tenant_id=ch.tenant_id AND f.id=ch.active_flow_id AND f.status='active' AND f.product_mode='general' AND f.deleted_at IS NULL
@@ -607,20 +607,25 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
     !CALLCOMMAND_LIVE_BEHAVIORS.includes(line.live_behavior as typeof CALLCOMMAND_LIVE_BEHAVIORS[number])||
     !CALLCOMMAND_AFTER_HOURS.includes(line.after_hours_behavior as typeof CALLCOMMAND_AFTER_HOURS[number])||
     !await flow(tx,tenant,String(line.active_flow_id),Number(line.flow_version)))return null;
-  const targets=await tx.execute(sql`SELECT id,label,verified_at,updated_at,business_hours FROM callcommand_transfer_targets WHERE tenant_id=${tenant} AND kind='external'
+  const targets=await tx.execute(sql`SELECT id,label,verified_at,updated_at,business_hours,phone_e164 FROM callcommand_transfer_targets WHERE tenant_id=${tenant} AND kind='external'
     AND status='active' AND verified_at IS NOT NULL AND phone_e164 IS NOT NULL AND deleted_at IS NULL ORDER BY created_at,id LIMIT 20 ${write?sql`FOR SHARE`:sql``}`);
   const hours=line.business_hours as Record<string,unknown>|null;
+  const savedForward=typeof line.forward_phone_e164==='string'&&line.forward_phone_e164.length>0;
+  const forwardUses=[...(line.live_behavior==='forward_only'?['business-hours']:[]),...(line.after_hours_behavior==='forward'?['after-hours']:[])];
+  const matches=savedForward?targets.rows.filter(t=>t.phone_e164===line.forward_phone_e164):[];
+  const directForward={configured:savedForward,usedBy:forwardUses,canClear:savedForward&&!forwardUses.length,
+    targetLabel:matches.length===1?String(matches[0].label):null,verifiedMatch:matches.length===1};
   const basis={lineId,lineVersion:Number(line.version),profileId:String(line.profile_id),profileVersion:Number(line.profile_version),
     flowId:String(line.active_flow_id),flowVersion:Number(line.flow_version),timezone:String(line.timezone),businessHours:hours,
     liveBehavior:String(line.live_behavior),afterHoursBehavior:String(line.after_hours_behavior),fallbackBehavior:String(line.fallback_behavior),
-    recordingEnabled:line.recording_enabled===true,recordingConsentRequired:line.require_recording_consent===true,voicemailSetupState:legacyVoicemailSetupState(line),
+    recordingEnabled:line.recording_enabled===true,recordingConsentRequired:line.require_recording_consent===true,voicemailSetupState:legacyVoicemailSetupState(line),directForward,
     verifiedTargets:targets.rows.map(t=>({id:String(t.id),label:String(t.label),verifiedAt:new Date(String(t.verified_at)).toISOString(),updatedAt:new Date(String(t.updated_at)).toISOString()}))};
   const {businessHours:_ordinaryHours,...visible}=basis;
   const checkedAt=new Date();
   const verifiedTargets=basis.verifiedTargets.map((target,i)=>({...target,scheduleOpen:isWithinBusinessHours(targets.rows[i].business_hours,checkedAt,basis.timezone)}));
   // These observations are time-relative and never change the exact configuration
   // digest or promise anyone will answer. Runtime rechecks before offering a transfer.
-  return {...visible,verifiedTargets,checkedAt:checkedAt.toISOString(),digest:digest(basis),alwaysOpen:hours?.always===true,businessHoursOpen:isWithinBusinessHours(hours,checkedAt,basis.timezone),schedule:savedSchedule(hours,basis.timezone)};
+  return {...visible,verifiedTargets,checkedAt:checkedAt.toISOString(),digest:digest([basis,line.forward_phone_e164??null]),alwaysOpen:hours?.always===true,businessHoursOpen:isWithinBusinessHours(hours,checkedAt,basis.timezone),schedule:savedSchedule(hours,basis.timezone)};
  }
  app.get(root+'/lines/:id/answering-policy',{preHandler:admin},async(req,reply)=>{
   reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req);if(!uuid(params.id))return reply.code(404).send({error:'Exact saved line policy unavailable.'});
@@ -648,6 +653,28 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
     return answeringPolicy(tx,tenant,params.id);
   });return saved??reply.code(409).send({error:'Line, workflow, verified targets, voicemail readiness or unfinished call changed. A verified transfer target and the saved recording/consent policy must support the selected options. Refresh and review.'});}
   catch{return reply.code(409).send({error:'The exact saved answering policy could not be confirmed. Refresh before retrying.'});}
+ });
+ // Release an unused saved legacy phone binding so a previously referenced
+ // destination can be retired. Never alter a direct forwarding route in use.
+ app.patch(root+'/lines/:id/unused-forward-destination',{preHandler:admin,bodyLimit:1000},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
+  if(!uuid(params.id)||!exact(raw,['digest','confirmed'])||raw.confirmed!==true||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest))
+    return reply.code(400).send({error:'Review the exact selected number and its unused saved direct forwarding binding.'});
+  try{const saved=await withCallCommandRoutingLock(tenant,async tx=>{
+    const before=await answeringPolicy(tx,tenant,params.id,true);
+    if(!before?.directForward.canClear||before.digest!==raw.digest)return null;
+    const active=await tx.execute(sql`SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant} AND channel_id=${params.id}
+      AND provider='twilio' AND status IN ('queued','ringing','in_progress','answered','connected') LIMIT 1`);
+    if(active.rows[0])return null;
+    const changed=await tx.execute(sql`UPDATE callcommand_channels SET forward_phone_e164=NULL,version=version+1,updated_at=NOW()
+      WHERE tenant_id=${tenant} AND id=${params.id} AND version=${before.lineVersion} AND live_behavior<>'forward_only' AND after_hours_behavior<>'forward' AND forward_phone_e164 IS NOT NULL RETURNING id`);
+    if(!changed.rows[0])return null;
+    const view=await answeringPolicy(tx,tenant,params.id);
+    if(!view||view.directForward.configured||view.lineVersion!==before.lineVersion+1||view.liveBehavior!==before.liveBehavior||view.afterHoursBehavior!==before.afterHoursBehavior||view.profileVersion!==before.profileVersion||view.flowVersion!==before.flowVersion)throw Error('Exact saved line cleanup unconfirmed.');
+    await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.line.unused_forward_destination_cleared',entityType:'channel',entityId:params.id,metadata:{lineVersion:view.lineVersion}});
+    return view;
+  });return saved??reply.code(409).send({error:'The direct forwarding binding is still in use, routing changed, or a live call is unfinished. Refresh and review.'});}
+  catch{return reply.code(409).send({error:'Unused forwarding binding cleanup unconfirmed. Reload the actual selected number.'});}
  });
  // Schedule-only edit: identical current line/profile/workflow digest and open-call guard.
  app.patch(root+'/lines/:id/business-hours',{preHandler:admin,bodyLimit:6000},async(req,reply)=>{
@@ -678,7 +705,7 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
     WHERE tenant_id=${tenant} AND id=${targetId} AND kind='external' AND deleted_at IS NULL LIMIT 1 ${write?sql`FOR UPDATE`:sql``}`)).rows[0];
   if(!target||!uuid(target.id)||!['active','paused','archived'].includes(String(target.status)))return null;
   const bound=100;
-  const lines=await tx.execute(sql`SELECT ch.id,ch.name,ch.version,ch.product_mode,ch.routing_mode,ch.live_behavior,ch.forward_phone_e164,p.fallback_behavior
+  const lines=await tx.execute(sql`SELECT ch.id,ch.name,ch.version,ch.product_mode,ch.routing_mode,ch.live_behavior,ch.after_hours_behavior,ch.forward_phone_e164,p.fallback_behavior
     FROM callcommand_channels ch LEFT JOIN callcommand_profiles p ON p.tenant_id=ch.tenant_id AND p.id=ch.profile_id
     WHERE ch.tenant_id=${tenant} AND ch.deleted_at IS NULL AND ch.status<>'archived' AND ch.lifecycle_state<>'RELEASED'
     ORDER BY ch.id LIMIT ${bound+1} ${write?sql`FOR UPDATE OF ch`:sql``}`);
@@ -698,7 +725,8 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
   if(r.open_call)reasons.push('An unfinished live call exists. Review when all calls have ended.');
   if(r.pending_verification)reasons.push('A verification challenge is still pending. Wait for it to expire.');
   if(target.verified_at&&target.status==='active'&&!r.alternate&&lines.rows.some(l=>l.live_behavior==='ai_screen_then_transfer'||l.fallback_behavior==='transfer'))reasons.push('This is the last verified human-help destination for a saved answering or fallback policy.');
-  const basis={targetId,label:String(target.label),status:String(target.status),verified:!!target.verified_at,updatedAt:new Date(String(target.updated_at)).toISOString(),
+  const directForwardReferences=lines.rows.filter(l=>target.phone_e164!=null&&l.forward_phone_e164===target.phone_e164).map(l=>({id:String(l.id),name:String(l.name??'Business number'),used:l.live_behavior==='forward_only'||l.after_hours_behavior==='forward'}));
+  const basis={targetId,label:String(target.label),status:String(target.status),verified:!!target.verified_at,updatedAt:new Date(String(target.updated_at)).toISOString(),directForwardReferences,
     affectedLines:lines.rows.map(l=>({id:String(l.id),version:Number(l.version),name:String(l.name??'Business number')})),reasons};
   return {...basis,eligible:reasons.length===0,digest:digest([basis,refs.rows,lines.rows.map(l=>[l.live_behavior,l.fallback_behavior,l.forward_phone_e164===target.phone_e164])])};
  }

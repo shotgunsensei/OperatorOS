@@ -28,6 +28,7 @@ import {PetTerminalRebook} from './PetTerminalRebook';
 import {PetSlotSwap} from './PetSlotSwap';
 import {PetIrregularVisits} from './PetIrregularVisits';
 import {PetHouseholdCancellation} from './PetHouseholdCancellation';
+import {PetWorkerHours} from './PetWorkerHours';
 import {PetDayMove} from './PetDayMove';
 import {PetImportCorrection} from './PetImportCorrection';
 import {getActiveTenantId,industryOperationsApi} from '@/lib/auth';
@@ -1287,6 +1288,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
         visitLabels={Object.fromEntries(store.records.filter(r=>r.kind==='service_booking').map(r=>[r.id,r.title]))}/>}
       <PetWorkerTimeOff store={store} ready={ready} canWrite={canWrite}/>
       <PetWorkerRoster tenantId={tenantId} store={store} canWrite={canWrite} ready={ready}/>
+      <PetWorkerHours store={store} ready={ready&&!store.refreshRequired&&!store.error} canWrite={canWrite}/>
     </section>
   </section>;
 }

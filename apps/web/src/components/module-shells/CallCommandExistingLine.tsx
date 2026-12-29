@@ -321,7 +321,7 @@ type WeeklySchedule={always:boolean;timezone:string;weekly:Record<string,{open:s
 const blankSchedule=(timezone:string):WeeklySchedule=>({always:false,timezone,weekly:Object.fromEntries(scheduleDays.map(([day])=>[day,[]]))});
 type AnsweringView={lineId:string;lineVersion:number;profileId:string;profileVersion:number;flowId:string;flowVersion:number;timezone:string;
  liveBehavior:string;afterHoursBehavior:string;fallbackBehavior:string;digest:string;alwaysOpen:boolean;businessHoursOpen:boolean;
- schedule?:WeeklySchedule|null;voicemailSetupState?:'ready'|'line-recording-disabled'|'profile-permission-unavailable'|'processing-policy-unavailable'|'explicit-consent-required';recordingEnabled:boolean;recordingConsentRequired:boolean;checkedAt?:string;verifiedTargets:{id:string;label:string;verifiedAt:string;updatedAt:string;scheduleOpen?:boolean}[]};
+ schedule?:WeeklySchedule|null;directForward?:{configured:boolean;usedBy:string[];canClear:boolean;targetLabel:string|null;verifiedMatch:boolean};voicemailSetupState?:'ready'|'line-recording-disabled'|'profile-permission-unavailable'|'processing-policy-unavailable'|'explicit-consent-required';recordingEnabled:boolean;recordingConsentRequired:boolean;checkedAt?:string;verifiedTargets:{id:string;label:string;verifiedAt:string;updatedAt:string;scheduleOpen?:boolean}[]};
 const liveChoices=[['ai_receptionist','AI receptionist answers'],['ai_screen_then_transfer','AI screens and can transfer to verified human help']] as const;
 const afterChoices=[['voicemail','Take voicemail'],['ai_intake','Use saved after-hours intake'],['hangup','End after the greeting']] as const;
 function LineAnsweringPolicy({tenant,line,profileId,flowId,flowVersion,disabled,onRefresh,onHumanHelp}:{
@@ -329,6 +329,7 @@ function LineAnsweringPolicy({tenant,line,profileId,flowId,flowVersion,disabled,
 }){
  const [view,setView]=useState<AnsweringView|null>(null),[live,setLive]=useState(''),[after,setAfter]=useState(''),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
  const [hours,setHours]=useState<WeeklySchedule|null>(null),[hoursReviewed,setHoursReviewed]=useState(false);
+ const [forwardReviewed,setForwardReviewed]=useState(false);
  const active=useRef<AbortController|null>(null);useEffect(()=>()=>active.current?.abort(),[]);
  const path='/api/modules/callcommand-ai/product/ticket-routing/lines/'+encodeURIComponent(String(line.id))+'/answering-policy';
  function valid(v:AnsweringView,expected:number){return !!v&&v.lineId===line.id&&v.lineVersion===expected&&v.profileId===profileId&&v.flowId===flowId&&v.flowVersion===flowVersion&&Number.isSafeInteger(v.profileVersion)&&
@@ -346,9 +347,22 @@ function LineAnsweringPolicy({tenant,line,profileId,flowId,flowVersion,disabled,
    if(!r.ok||!r.headers.get('cache-control')?.includes('no-store'))throw Error(typeof v.error==='string'?v.error:'Exact saved answering policy unavailable.');
    if(!valid(v,save?prior!.lineVersion+1:Number(line.version))||save&&((saveHours?(JSON.stringify(v.schedule)!==JSON.stringify(hours)||v.liveBehavior!==prior!.liveBehavior||v.afterHoursBehavior!==prior!.afterHoursBehavior):(v.liveBehavior!==live||v.afterHoursBehavior!==after))||v.profileVersion!==prior!.profileVersion||
       v.recordingEnabled!==prior!.recordingEnabled||v.recordingConsentRequired!==prior!.recordingConsentRequired))throw Error('Exact saved line change could not be verified. Refresh before another change.');
-   setView(v);setLive(v.liveBehavior);setAfter(v.afterHoursBehavior);setConfirmed(false);setHours(null);setHoursReviewed(false);
+   setView(v);setLive(v.liveBehavior);setAfter(v.afterHoursBehavior);setConfirmed(false);setHours(null);setHoursReviewed(false);setForwardReviewed(false);
    if(save){setNote(saveHours?'Saved exact weekly business hours. No call, activation, or message was performed.':'Saved exact answering policy. No call, activation, or message was performed.');await onRefresh?.();}
   }catch(e){if(!c.signal.aborted){setView(null);setConfirmed(false);setNote(e instanceof Error?e.message:'Answering policy unconfirmed.');}}
+  finally{if(active.current===c)active.current=null;if(!c.signal.aborted)setBusy(false);}
+ }
+ async function clearUnusedForward(){
+  if(active.current||disabled||getActiveTenantId()!==tenant||!view?.directForward?.canClear||!forwardReviewed)return;
+  const prior=view,c=new AbortController();active.current=c;setBusy(true);setNote('');
+  try{
+    const r=await fetch(path.replace(/answering-policy$/,'unused-forward-destination'),{method:'PATCH',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,'Content-Type':'application/json'},body:JSON.stringify({digest:prior.digest,confirmed:true})});
+    if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+    const v=await r.json();if(!r.ok||!r.headers.get('cache-control')?.includes('no-store'))throw Error(v.error??'Unused forwarding binding cleanup unconfirmed.');
+    if(!valid(v,prior.lineVersion+1)||v.directForward?.configured!==false||v.liveBehavior!==prior.liveBehavior||v.afterHoursBehavior!==prior.afterHoursBehavior||v.profileVersion!==prior.profileVersion||v.recordingEnabled!==prior.recordingEnabled||v.recordingConsentRequired!==prior.recordingConsentRequired||JSON.stringify(v.schedule)!==JSON.stringify(prior.schedule))throw Error('Exact saved line cleanup unconfirmed; refresh before another change.');
+    setView(v);setLive(v.liveBehavior);setAfter(v.afterHoursBehavior);setConfirmed(false);setHours(null);setHoursReviewed(false);setForwardReviewed(false);
+    setNote('Cleared the unused saved direct-forwarding binding. All answering, recording and ticket policies remain unchanged.');await onRefresh?.();
+  }catch(e){if(!c.signal.aborted){setView(null);setForwardReviewed(false);setNote(e instanceof Error?e.message:'Unused forwarding binding cleanup unconfirmed.');}}
   finally{if(active.current===c)active.current=null;if(!c.signal.aborted)setBusy(false);}
  }
  const updateHours=(next:WeeklySchedule)=>{setHours(next);setHoursReviewed(false);};
@@ -402,6 +416,12 @@ function LineAnsweringPolicy({tenant,line,profileId,flowId,flowVersion,disabled,
       <TransferTargetAvailability target={target} disabled={busy||disabled} onRefresh={async()=>{await act();await onRefresh?.();}}/>
     </div>)}</section>}
 
+   {view.directForward?.configured&&<details style={{...cardStyle,padding:10,minWidth:0}}><summary>Saved direct forwarding binding</summary>
+    <p>{view.directForward.targetLabel??'Previously saved destination (exact verified match unconfirmed)'}. {view.directForward.usedBy.length?'Used for '+view.directForward.usedBy.join(' and ')+' direct forwarding; it cannot be cleared while these modes are saved.':'Unused by the current business-hours or after-hours policy.'}</p>
+    {view.directForward.canClear&&<><p>Clearing this unused binding can release a destination retirement blocker. It does not retire the destination, change any active routing, place a call, or alter recording policy.</p>
+     <label><input type="checkbox" checked={forwardReviewed} disabled={busy||disabled} onChange={e=>setForwardReviewed(e.target.checked)}/> I reviewed this number's saved answering modes and no longer need this unused forwarding binding.</label>
+     <button type="button" style={button} disabled={busy||disabled||!forwardReviewed} onClick={()=>void clearUnusedForward()}>Clear unused direct forwarding binding</button></>}
+   </details>}
    <p>Human-help verification is managed under Advanced setup, human help and alerts. An AI receptionist may still offer human help if its separate fallback is set to transfer.</p>
    <button type="button" style={button} disabled={busy||disabled} onClick={onHumanHelp}>Review receptionist fallback behavior</button>
    <label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact line's answering and after-hours behavior. This changes saved future call handling only.</label>
