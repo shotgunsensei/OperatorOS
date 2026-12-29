@@ -2,6 +2,8 @@ import {createHash,randomUUID} from 'node:crypto';
 import {and,desc,eq,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
+import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
+import {z} from 'zod';
 
 const slug='permit-warranty';
 const draftType='construction_submission_draft_v1';
@@ -602,3 +604,52 @@ export async function freezeReadyTemplateBatch(s:Scope,input:ReadyBatch,requestI
  return {receipt:readyBatchReceipt(saved,s),replayed:false};
 });}
 export async function readReadyTemplateBatch(s:Scope,requestId:string){return db.transaction(async tx=>{await permit(tx,s);const [row]=await tx.select().from(items).where(and(readyBatchScope(s),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);if(!row)throw missing();return {receipt:readyBatchReceipt(row,s)};});}
+
+// Fix the reported missing/unusable reference directly in the current native
+// draft without disturbing the other checklist lines or either frozen version.
+const deficiencyDraftType='construction_submission_deficiency_draft_v1';
+const correctionId=z.string().uuid(),correctionSha=z.string().regex(/^[a-f0-9]{64}$/),correctionVersion=z.number().int().positive();
+export const deficiencyDraftBasis=z.object({digest:correctionSha,receiptId:correctionId}).strict();
+export const deficiencyDraftCommand=deficiencyDraftBasis.extend({requestId:correctionId,expectedSha256:correctionSha,draftVersion:correctionVersion,source:z.discriminatedUnion('kind',[
+ z.object({kind:z.literal('recorded_job_reference'),evidenceId:correctionId,evidenceVersion:correctionVersion,reference:z.string().trim().min(3).max(240)}).strict(),
+ z.object({kind:z.literal('reviewed_external_reference'),reference:z.string().trim().min(3).max(240)}).strict(),
+]),reason:z.string().trim().min(6).max(400),confirmedActualCorrectedReference:z.literal(true)}).strict();
+type DeficiencyDraftBasis=z.infer<typeof deficiencyDraftBasis>;type DeficiencyDraftCommand=z.infer<typeof deficiencyDraftCommand>;
+const correctionRows=(s:Scope,packetId:string,findingId:string)=>and(scoped(s,deficiencyDraftType),sql`${items.data}->>'packetId'=${packetId} AND ${items.data}->>'findingId'=${findingId}`);
+async function exactDeficiencyManager(tx:Tx,s:Scope){
+ const roster=await tx.execute<{role:string}>(sql`SELECT m.role FROM tenant_users m JOIN users u ON u.id=m.user_id WHERE m.tenant_id=${s.tenantId} AND m.user_id=${s.actorId} AND m.role IN ('owner','admin','member') AND u.status='active' AND u.deleted_at IS NULL AND u.platform_role='user' FOR SHARE OF m,u`);
+ if(roster.rows.length!==1)throw missing();await tx.execute(sql`SELECT a.id FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id WHERE a.tenant_id=${s.tenantId} AND a.user_id=${s.actorId} AND m.slug=${slug} FOR SHARE OF a`);
+ const access=await resolveTenantModuleAccess(s.actorId,s.tenantId,slug,{requireTenantGrants:true});if(!access.hasAccess||access.viaPlatformRole||!(access.accessLevel==='manager'||access.accessLevel==='user'&&['owner','admin'].includes(roster.rows[0].role)))throw missing();
+}
+async function deficiencyDraftFacts(tx:Tx,s:Scope,packetId:string,findingId:string,c:DeficiencyDraftBasis){
+ const p=await permit(tx,s),{draft,last}=await latest(tx,s),original=await filedVersion(tx,s,packetId,c.digest,c.receiptId);
+ if(!draft||!last||last.id!==packetId||!['pending','submitted','denied'].includes(p.status))throw blocked('The latest current draft must still descend from this exact filed packet. Use the checklist desk for a newer packet.');
+ const [finding]=await tx.select().from(items).where(and(scoped(s,deficiencyType),eq(items.id,findingId),sql`${items.data}->>'packetId'=${packetId} AND ${items.data}->>'digest'=${c.digest} AND ${items.data}->>'receiptId'=${c.receiptId}`)).limit(1);
+ if(!finding)throw missing();const [response]=await tx.select({id:items.id}).from(items).where(and(scoped(s,responseType),sql`${items.data}->>'findingId'=${findingId}`)).limit(1);if(response)throw blocked('A corrected submission has already been recorded for this deficiency.');
+ const originalLine=original.docs[Number(finding.data.requirementIndex)],docs=requirements(draft);
+ if(!originalLine||originalLine.label!==finding.data.requirementLabel||originalLine.reference!==finding.data.frozenReference||!['missing','unusable'].includes(String(finding.data.deficiency)))throw blocked('The original reported deficiency could not be verified.');
+ const matching=docs.map((r,index)=>({r,index})).filter(x=>normalized(x.r.label)===normalized(originalLine.label));
+ if(matching.length!==1||matching[0].r.reference&&normalized(matching[0].r.reference)!==normalized(originalLine.reference))throw blocked('The affected checklist line has already changed. Review the current draft rather than overwrite later work.');
+ if(draft.data.templateDigest)await boundTemplate(tx,s,draft,p);
+ const evidence=(await jobEvidence(tx,s)).filter(e=>normalized(e.reference)!==normalized(originalLine.reference)&&e.reference.length>=3&&e.reference.length<=240);
+ const facts={...strand(s),packetId,packetDigest:c.digest,receiptId:c.receiptId,findingId,findingVersion:finding.version,permitVersion:p.version,draftId:draft.id,draftVersion:draft.version,templateDigest:draft.data.templateDigest??null,label:matching[0].r.label,lineIndex:matching[0].index,originalReference:originalLine.reference,currentReference:matching[0].r.reference,reportedOn:String(finding.data.reportedOn),reportedReason:String(finding.data.deficiency),reportedReference:String(finding.data.reference),requirements:docs,evidence};
+ return {facts,sha256:checksum(JSON.stringify(facts))};
+}
+export async function reviewDeficiencyDraftCorrection(s:Scope,packetId:string,findingId:string,c:DeficiencyDraftBasis){return db.transaction(async tx=>{await lock(tx,s);await exactDeficiencyManager(tx,s);return deficiencyDraftFacts(tx,s,packetId,findingId,c);});}
+function deficiencyCorrectionReceipt(r:Row,s:Scope,packetId:string,findingId:string){
+ const raw=r.data.payload;if(typeof raw!=='string'||checksum(raw)!==r.data.sha256||r.createdByUserId!==s.actorId)throw blocked('The original corrected draft could not be verified.');let p;try{p=JSON.parse(raw);}catch{throw blocked('The original corrected draft could not be verified.');}
+ if(p?.projectId!==s.projectId||p.permitId!==s.permitId||p.packetId!==packetId||p.findingId!==findingId||p.requestId!==r.data.requestId||p.actorId!==s.actorId||p.nextDraftVersion!==p.previousDraftVersion+1||!Array.isArray(p.requirements)||p.requirements.length>14||p.requirements[p.lineIndex]?.reference!==p.source?.reference)throw blocked('The original corrected draft could not be verified.');return {id:r.id,...p};
+}
+export async function readDeficiencyDraftCorrection(s:Scope,packetId:string,findingId:string,requestId:string){return db.transaction(async tx=>{
+ await lock(tx,s);await exactDeficiencyManager(tx,s);await permit(tx,s);const [r]=await tx.select().from(items).where(and(correctionRows(s,packetId,findingId),eq(items.createdByUserId,s.actorId),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);if(!r)throw missing();return {receipt:deficiencyCorrectionReceipt(r,s,packetId,findingId)};
+});}
+export async function applyDeficiencyDraftCorrection(s:Scope,packetId:string,findingId:string,c:DeficiencyDraftCommand){return db.transaction(async tx=>{
+ await lock(tx,s);await exactDeficiencyManager(tx,s);await permit(tx,s);const commandSha256=checksum(JSON.stringify(c));const [prior]=await tx.select().from(items).where(and(correctionRows(s,packetId,findingId),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
+ if(prior){if(prior.data.commandSha256!==commandSha256)throw blocked('The original corrected draft request changed.');return {receipt:deficiencyCorrectionReceipt(prior,s,packetId,findingId),replayed:true};}
+ const {facts,sha256}=await deficiencyDraftFacts(tx,s,packetId,findingId,c);if(sha256!==c.expectedSha256||facts.draftVersion!==c.draftVersion||normalized(c.source.reference)===normalized(facts.originalReference))throw blocked('The exact reported deficiency or native checklist changed, or the corrected reference is not distinct.');
+ if(c.source.kind==='recorded_job_reference'){const source=c.source;if(!facts.evidence.some(e=>e.id===source.evidenceId&&e.version===source.evidenceVersion&&e.reference===source.reference))throw blocked('The selected same-permit recorded source changed.');}
+ const next=facts.requirements.map((d,index)=>index===facts.lineIndex?{...d,reference:c.source.reference}:d);
+ const review=await saveSubmissionDraftLocked(tx,s,{expectedVersion:facts.draftVersion,requirements:next});if(review.draftVersion!==facts.draftVersion+1||JSON.stringify(review.requirements)!==JSON.stringify(next))throw blocked('The exact corrected checklist could not be verified.');
+ const payload={...strand(s),packetId,findingId,packetDigest:c.digest,receiptId:c.receiptId,actorId:s.actorId,requestId:c.requestId,previousDraftVersion:facts.draftVersion,nextDraftVersion:review.draftVersion,lineIndex:facts.lineIndex,label:facts.label,originalReference:facts.originalReference,source:c.source,reason:c.reason,reviewSha256:sha256,requirements:next,sourceReviewStillRequired:!!facts.templateDigest,statement:'Internal corrected draft only. No submission, approval or authority outcome recorded.'};
+ const raw=JSON.stringify(payload);const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:deficiencyDraftType,title:'Actual corrected native permit draft reference',status:'recorded',createdByUserId:s.actorId,data:{...strand(s),packetId,findingId,requestId:c.requestId,commandSha256,payload:raw,sha256:checksum(raw)}}).returning();await audit(tx,s,saved,'deficiency_draft_corrected');return {receipt:deficiencyCorrectionReceipt(saved,s,packetId,findingId),replayed:false};
+});}

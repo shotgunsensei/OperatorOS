@@ -1,4 +1,5 @@
 'use client';
+import {ConstructionDeficiencyDraftCorrection} from './ConstructionDeficiencyDraftCorrection';
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
@@ -32,6 +33,7 @@ export function ConstructionSubmissionPacket({tenantId,projectId,permitId,canWri
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
   const [working,setWorking]=useState(false);
+  const [activeCorrection,setActiveCorrection]=useState<string>();
   const [confirmed,setConfirmed]=useState(false);
   const [receiptConfirmed,setReceiptConfirmed]=useState(false);
   const abort=useRef<AbortController>();
@@ -55,7 +57,7 @@ export function ConstructionSubmissionPacket({tenantId,projectId,permitId,canWri
   }
   useEffect(()=>{
     const ctrl=new AbortController();abort.current=ctrl;
-    setIndex(undefined);setDocs(empty());setSelected('');setError('');setNotice('');setWorking(false);setConfirmed(false);setReceiptConfirmed(false);
+    setIndex(undefined);setDocs(empty());setSelected('');setActiveCorrection(undefined);setError('');setNotice('');setWorking(false);setConfirmed(false);setReceiptConfirmed(false);
     inFlight.current=false;prior.current=undefined;
     async function load(){
       try{
@@ -71,7 +73,7 @@ export function ConstructionSubmissionPacket({tenantId,projectId,permitId,canWri
     return ()=>ctrl.abort();
   },[base,tenantId]);
   async function run(op:(signal:AbortSignal)=>Promise<void>){
-    if(inFlight.current||!abort.current)return;
+    if(inFlight.current||!abort.current||activeCorrection)return;
     const {signal}=abort.current;
     inFlight.current=true;setWorking(true);setError('');setNotice('');
     try{await op(signal);}
@@ -109,7 +111,7 @@ export function ConstructionSubmissionPacket({tenantId,projectId,permitId,canWri
   }
   function logReceipt(e:FormEvent<HTMLFormElement>,packet:Packet){
     e.preventDefault();
-    if(!receiptConfirmed||working||!canWrite||packet.receipt)return;
+    if(!receiptConfirmed||locked||!canWrite||packet.receipt)return;
     const f=new FormData(e.currentTarget);
     const data={externalReference:value(f,'authorityRef'),submittedOn:value(f,'sentOn'),method:value(f,'method')};
     void run(async signal=>{
@@ -207,39 +209,40 @@ export function ConstructionSubmissionPacket({tenantId,projectId,permitId,canWri
     setDocs(old=>old.map((doc,n)=>n===i?{...doc,[key]:value}:doc));setConfirmed(false);
   }
   const dirty=JSON.stringify(docs)!==JSON.stringify(index?.review.requirements);
+  const locked=working||!!activeCorrection;
   const packet=index?.packets.find(p=>p.id===selected);
   const saveable=!!docs.length&&docs.every(d=>d.label.trim());
   return <section aria-label="Jurisdiction submission desk" style={panel}>
     <h4>Jurisdiction submission desk</h4>
     <p>Internal readiness is not submission or an authority decision. This desk stores references, not original documents, and never files anything.</p>
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
-    <button type="button" style={buttonStyles.secondary} disabled={working} onClick={()=>void run(refresh)}>Reload packet desk</button>
+    <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>void run(refresh)}>Reload packet desk</button>
     {index&&<>
       <p><strong>{index.review.authority}</strong> · Checklist revision {index.review.draftVersion||'not saved'}</p>
       <h5>Required document checklist</h5>
       {canWrite?<form style={stack} onSubmit={onChecklist}>
-        {docs.map((doc,i)=><fieldset key={i} style={{...stack,minWidth:0}}>
+        {docs.map((doc,i)=><fieldset key={i} disabled={locked} style={{...stack,minWidth:0}}>
           <legend>Required document {i+1}</legend>
           <label>Document label <input aria-label={'Document '+(i+1)+' label'} value={doc.label} onChange={e=>edit(i,'label',e.target.value)} required maxLength={160}/></label>
           <label>Existing reference <input aria-label={'Document '+(i+1)+' reference'} value={doc.reference} onChange={e=>edit(i,'reference',e.target.value)} maxLength={240}/></label>
           {docs.length>1&&<button type="button" style={buttonStyles.secondary} onClick={()=>{setConfirmed(false);setDocs(current=>current.filter((_,n)=>n!==i));}}>Remove document {i+1}</button>}
         </fieldset>)}
-        <button type="button" style={buttonStyles.secondary} disabled={docs.length>=14||working}
+        <button type="button" style={buttonStyles.secondary} disabled={docs.length>=14||locked}
           onClick={()=>{setConfirmed(false);setDocs(prev=>[...prev,...empty()]);}}>Add required document</button>
-        <button type="submit" style={buttonStyles.secondary} disabled={!dirty||!saveable||working}>Save document checklist</button>
+        <button type="submit" style={buttonStyles.secondary} disabled={!dirty||!saveable||locked}>Save document checklist</button>
       </form>:<ul>{index.review.requirements.map(d=><li key={d.label}>{d.label}: {d.reference||'Missing reference'}</li>)}</ul>}
       {index.review.missing.length>0&&<p>Missing required references: {index.review.missing.join(', ')}</p>}
       {index.review.alreadyReady&&!dirty&&<p>This exact checklist has an internally ready version below.</p>}
-      <ConstructionJurisdictionLibrary key={tenantId+projectId+permitId} tenantId={tenantId} projectId={projectId} permitId={permitId} draftVersion={index.review.draftVersion} dirty={dirty} canWrite={canWrite} onRefresh={async()=>{if(!abort.current)throw Error('Permit changed.');await refresh(abort.current.signal);}}/>
+      <ConstructionJurisdictionLibrary key={tenantId+projectId+permitId} tenantId={tenantId} projectId={projectId} permitId={permitId} draftVersion={index.review.draftVersion} dirty={dirty} canWrite={canWrite&&!activeCorrection} onRefresh={async()=>{if(!abort.current)throw Error('Permit changed.');await refresh(abort.current.signal);}}/>
       {canWrite&&index.review.readyForReview&&!index.review.alreadyReady&&!dirty&&<>
         <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact required-reference checklist. Mark ready internally only.</label>
-        <button type="button" style={buttonStyles.secondary} disabled={!confirmed||working} onClick={freeze}>Mark packet internally ready</button>
+        <button type="button" style={buttonStyles.secondary} disabled={!confirmed||locked} onClick={freeze}>Mark packet internally ready</button>
       </>}
       <h5>Ready versions and recorded receipts</h5>
       {!index.packets.length&&<p>No ready packet versions yet.</p>}
-      <ul>{index.packets.map(p=><li key={p.id}><button type="button" style={buttonStyles.secondary} aria-pressed={selected===p.id} disabled={working}
+      <ul>{index.packets.map(p=><li key={p.id}><button type="button" style={buttonStyles.secondary} aria-pressed={selected===p.id} disabled={locked}
         onClick={()=>{setSelected(p.id);setReceiptConfirmed(false);setNotice('');}}>Version {p.serial} · {p.receipt?'Receipt recorded':'Internally ready only'}</button></li>)}</ul>
-      {index.nextBefore&&<button type="button" style={buttonStyles.secondary} disabled={working}
+      {index.nextBefore&&<button type="button" style={buttonStyles.secondary} disabled={locked}
         onClick={()=>void run(async signal=>{
           const earlier=await request<Desk>('?before='+String(index.nextBefore),{signal});
           if(!signal.aborted)setIndex(old=>old?{...old,packets:[...old.packets,...earlier.packets],nextBefore:earlier.nextBefore}:old);
@@ -248,7 +251,7 @@ export function ConstructionSubmissionPacket({tenantId,projectId,permitId,canWri
         <h5>Version {packet.serial}</h5>
         <small style={{overflowWrap:'anywhere'}}>SHA-256: {packet.digest}</small>
         <ul>{packet.manifest.requirements.map(row=><li key={row.label}>{row.label}: {row.reference}</li>)}</ul>
-        <button type="button" style={buttonStyles.secondary} disabled={working} onClick={()=>void run(signal=>download(packet,signal))}>Download verified readiness manifest</button>
+        <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>void run(signal=>download(packet,signal))}>Download verified readiness manifest</button>
         {packet.receipt?<p>Actual submission recorded: {packet.receipt.submittedOn} · {packet.receipt.externalReference}</p>:
           canWrite&&<form style={stack} onSubmit={e=>logReceipt(e,packet)}>
             <label>Authority receipt reference <input name="authorityRef" required minLength={2} maxLength={240}/></label>
@@ -256,7 +259,7 @@ export function ConstructionSubmissionPacket({tenantId,projectId,permitId,canWri
             <label>How it was submitted <select name="method"><option value="authority_portal">Authority portal</option>
               <option value="in_person">In person</option><option value="mail">Mail</option><option value="other">Other</option></select></label>
             <label><input type="checkbox" checked={receiptConfirmed} onChange={e=>setReceiptConfirmed(e.target.checked)}/> I already submitted this exact version outside OperatorOS and have the authority receipt.</label>
-            <button type="submit" style={buttonStyles.secondary} disabled={!receiptConfirmed||working}>Record actual submission receipt</button>
+            <button type="submit" style={buttonStyles.secondary} disabled={!receiptConfirmed||locked}>Record actual submission receipt</button>
           </form>}
         {packet.receipt&&<section aria-label="Recorded packet deficiencies" style={stack}>
           <h5>Deficiencies and documented responses</h5>
@@ -264,9 +267,11 @@ export function ConstructionSubmissionPacket({tenantId,projectId,permitId,canWri
           {(packet.deficiencies??[]).map(row=><article key={row.id} style={stack}>
             <strong>{row.requirementLabel} · {row.deficiency==='missing'?'Reported missing':'Reported unusable'}</strong>
             <p>{row.reportedOn} UTC · {row.reference}</p>
+            {canWrite&&!row.response&&packet.serial===Math.max(...index.packets.map(p=>p.serial))&&packet.receipt&&<ConstructionDeficiencyDraftCorrection tenantId={tenantId} projectId={projectId} permitId={permitId} packetId={packet.id} packetDigest={packet.digest} receiptId={packet.receipt.id} findingId={row.id} canWrite={canWrite} disabled={working||dirty||!!activeCorrection&&activeCorrection!==row.id} onBusy={v=>setActiveCorrection(old=>v?row.id:old===row.id?undefined:old)} onSaved={async()=>{if(!abort.current)throw Error('Permit changed.');await refresh(abort.current.signal);}}/>}
+
             {row.response?<><p>Response documented: version {row.response.successorSerial} · submitted {row.response.submittedOn} UTC.</p>
               {row.verification?<p>Verified internally · {row.verification.verifiedAt.slice(0,10)} UTC. No authority acceptance recorded.</p>:
-                canWrite&&row.reviewBinding?<button style={buttonStyles.secondary} type="button" disabled={working}
+                canWrite&&row.reviewBinding?<button style={buttonStyles.secondary} type="button" disabled={locked}
                   onClick={()=>verifyResponse(packet,row)}>Verify filed response evidence</button>:
                   <p>Awaiting independent internal verification.</p>}</>:
               canWrite&&index.packets.some(p=>p.serial>packet.serial&&p.receipt)?<form onSubmit={e=>deficiency(e,packet,row)} style={stack}>
@@ -274,7 +279,7 @@ export function ConstructionSubmissionPacket({tenantId,projectId,permitId,canWri
                   <option value="" disabled>Choose the corrected version</option>
                   {index.packets.filter(p=>p.serial>packet.serial&&p.receipt).map(p=><option key={p.id} value={p.id}>Version {p.serial}</option>)}
                 </select></label>
-                <button style={buttonStyles.secondary} type="submit" disabled={working}>Record corrected submission evidence</button>
+                <button style={buttonStyles.secondary} type="submit" disabled={locked}>Record corrected submission evidence</button>
               </form>:<p>Awaiting a newer recorded submission with the corrected reference.</p>}
           </article>)}
           {canWrite&&packet.manifest.requirements.some((_,i)=>!(packet.deficiencies??[]).some(r=>r.requirementIndex===i))&&
@@ -288,7 +293,7 @@ export function ConstructionSubmissionPacket({tenantId,projectId,permitId,canWri
                 <label>What was reported <select name="deficiency"><option value="missing">Missing</option><option value="unusable">Unusable reference</option></select></label>
                 <label>Date reported (UTC) <input name="reportedOn" type="date" min={packet.receipt.submittedOn} max={new Date().toISOString().slice(0,10)} required/></label>
                 <label>Reported deficiency reference <input name="deficiencyRef" required minLength={2} maxLength={120}/></label>
-                <button style={buttonStyles.secondary} disabled={working}>Record exact filed deficiency</button>
+                <button style={buttonStyles.secondary} disabled={locked}>Record exact filed deficiency</button>
               </form>
             </details>}
         </section>}

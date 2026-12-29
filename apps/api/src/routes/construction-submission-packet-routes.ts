@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {freezeSubmissionReadiness,listMissingReferenceWork,reviewMissingReferences,applyMissingReferences,getSubmissionDesk,logActualSubmission,saveSubmissionDraft,SubmissionPacketError,recordSubmissionDeficiency,verifySubmissionResponse,getJurisdictionLibrary,saveJurisdictionTemplate,applyJurisdictionTemplate,recordSubmissionSourceReview,listTemplateBatchCandidates,previewTemplateBatch,applyTemplateBatch,readTemplateBatch,listReadyTemplateCandidates,previewReadyTemplateBatch,freezeReadyTemplateBatch,readReadyTemplateBatch} from '../lib/industry/construction-submission-packets.js';
+import {freezeSubmissionReadiness,listMissingReferenceWork,reviewMissingReferences,applyMissingReferences,getSubmissionDesk,logActualSubmission,saveSubmissionDraft,SubmissionPacketError,recordSubmissionDeficiency,verifySubmissionResponse,getJurisdictionLibrary,saveJurisdictionTemplate,applyJurisdictionTemplate,recordSubmissionSourceReview,listTemplateBatchCandidates,previewTemplateBatch,applyTemplateBatch,readTemplateBatch,listReadyTemplateCandidates,previewReadyTemplateBatch,freezeReadyTemplateBatch,readReadyTemplateBatch,deficiencyDraftBasis,deficiencyDraftCommand,reviewDeficiencyDraftCorrection,applyDeficiencyDraftCorrection,readDeficiencyDraftCorrection} from '../lib/industry/construction-submission-packets.js';
 
 const base='/v1/modules/permit-warranty/projects/:projectId/permits/:permitId/submission-packets';
 const uuid=z.string().uuid().transform(value=>value.toLowerCase());
@@ -101,6 +101,10 @@ export function registerConstructionSubmissionRoutes(app:FastifyInstance,manager
       return reply.code(result.replayed?200:201).send(result);
     }catch(e){return failure(reply,e);}
   });
+  const correctionPath=base+'/:id/deficiencies/:findingId/correct-draft';
+  app.post(correctionPath+'/review',{onRequest:noStore,preHandler:read,bodyLimit:1024},async(r,reply)=>{if(!currentManager(r))return hidden(reply);const p=receiptPath.extend({findingId:uuid}).safeParse(r.params),c=deficiencyDraftBasis.safeParse(r.body);if(!p.success||!c.success||!empty.safeParse(r.query).success)return invalid(reply);try{const {id,findingId,...parent}=p.data;return await reviewDeficiencyDraftCorrection(scope(r,parent),id,findingId,c.data);}catch(e){return failure(reply,e);}});
+  app.post(correctionPath,{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{if(!currentManager(r))return hidden(reply);const p=receiptPath.extend({findingId:uuid}).safeParse(r.params),c=deficiencyDraftCommand.safeParse(r.body);if(!p.success||!c.success||!empty.safeParse(r.query).success)return invalid(reply);try{const {id,findingId,...parent}=p.data;return await applyDeficiencyDraftCorrection(scope(r,parent),id,findingId,c.data);}catch(e){return failure(reply,e);}});
+  app.get(correctionPath+'/:requestId',{onRequest:noStore,preHandler:read},async(r,reply)=>{if(!currentManager(r))return hidden(reply);const p=receiptPath.extend({findingId:uuid,requestId:uuid}).safeParse(r.params);if(!p.success||!empty.safeParse(r.query).success)return invalid(reply);try{const {id,findingId,requestId,...parent}=p.data;return await readDeficiencyDraftCorrection(scope(r,parent),id,findingId,requestId);}catch(e){return failure(reply,e);}});
   app.post(base+'/:id/deficiencies/:findingId/verify-response',{onRequest:noStore,preHandler:write,bodyLimit:1024},async(r,reply)=>{
     if(!manager(r))return hidden(reply);
     const p=receiptPath.extend({findingId:uuid}).safeParse(r.params),digest=z.string().regex(/^[a-f0-9]{64}$/);
