@@ -422,7 +422,17 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await expect(setup.getByLabel('Assigned cashier').locator('option')).toHaveCount(2);
   await setup.getByLabel('Assigned cashier').selectOption({index:1});
   await setup.getByRole('button',{name:'Create station'}).click();
-  await expect(setup.getByText('Station Festival window created.')).toBeVisible();
+  await expect(page.getByText(/Station Festival window created\. Open the new station/)).toBeVisible();
   await expect(page.getByLabel('Register station').locator('option',{hasText:'Festival window'})).toHaveCount(1);
+  const newStation=page.getByLabel('Register station');
+  await expect(newStation.locator('option:checked')).toHaveText('Festival window');
+  await expect(page.getByRole('region',{name:'Manager station setup and menu'})).toBeFocused();
+  await page.getByText('Correct a new station label',{exact:true}).click();
+  const labelDesk=page.getByRole('region',{name:'Review and correct station label'});
+  await labelDesk.getByRole('button',{name:'Review current station label'}).click();
+  await labelDesk.getByLabel('Corrected station name').fill('Festival service window');
+  await labelDesk.getByRole('checkbox',{name:/I reviewed this exact station/}).check();
+  await labelDesk.getByRole('button',{name:'Record reviewed station label correction'}).click();
+  await expect(newStation.locator('option:checked')).toHaveText('Festival service window');
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });

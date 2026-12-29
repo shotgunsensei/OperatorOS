@@ -44,6 +44,7 @@ import FoodTruckQuickPick,{quickPickName} from './FoodTruckQuickPick';
 import {orderedFoodQuickPicks} from './food-quick-pick-order';
 import {foodRegisterMenuMatcher} from './food-register-menu-search';
 import FoodTruckRegisterSetup from './FoodTruckRegisterSetup';
+import FoodTruckStationIdentity from './FoodTruckStationIdentity';
 import FoodTruckCashierAssignment from './FoodTruckCashierAssignment';
 import FoodTruckStock from './FoodTruckStock';
 import type {FoodPrepAvailabilityHandoff} from './food-prep-availability-handoff';
@@ -119,6 +120,8 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage,initialSt
   const [sealedStation,setSealedStation]=useState('');
   const [prepAvailability,setPrepAvailability]=useState<FoodPrepAvailabilityHandoff|null>(null);
   const [openingChecked,setOpeningChecked]=useState(false);
+  const [newStationFocus,setNewStationFocus]=useState<string|null>(null);
+  const [newStationNotice,setNewStationNotice]=useState('');
   useEffect(()=>{setOpeningChecked(true);},[]);
   useEffect(()=>{
     const controller=new AbortController();
@@ -150,20 +153,26 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage,initialSt
   const openingBlocked=!!openingRecovery.marker||openingRecovery.unreadable;
   const controlsBlocked=!openingChecked||closeBlocked||openingBlocked;
   const reload=()=>{setError('');setLoading(true);setSealedStation('');setEpoch(value=>value+1);};
+  const stationCreated=(id:string,label:string)=>{setPrepAvailability(null);setStationId(id);setNewStationFocus(id);setNewStationNotice('Station '+label+' created.');reload();};
+  useEffect(()=>{
+    if(!loading&&!error&&station?.id===newStationFocus){
+      focusCounterDesk('counter-settings-'+newStationFocus);
+      setNewStationFocus(null);
+    }
+  },[loading,error,station?.id,newStationFocus]);
   return <section style={section} aria-label="Mobile register">
     <header style={{...counterPanel,padding:'clamp(16px,4vw,30px)',borderTop:'3px solid #ffbf6b',background:'linear-gradient(90deg,#0b131df5,#101a24c9),url(/app-brand/food-truck-ops-hero.webp) center/cover'}}>
       <small style={{fontWeight:900,letterSpacing:'.12em',color:'#ffbf6b'}}>FOOD TRUCK OPS / SERVICE COUNTER</small>
       <h2 style={{margin:0,fontSize:'clamp(26px,5vw,38px)'}}>Register</h2>
       <p style={{margin:0}}>Ring the order, review the exact ticket, record cash, then hand off. Cash only; internet required for the ordinary register.</p>
     </header>
-    {canWrite&&canManage&&!controlsBlocked&&!station&&<FoodTruckRegisterSetup tenant={tenantId} created={()=>{
-      setEpoch(value=>value+1);
-    }}/>}
+    {canWrite&&canManage&&!controlsBlocked&&!station&&<FoodTruckRegisterSetup tenant={tenantId} created={stationCreated}/>}
+    {newStationNotice&&<p role="status">{newStationNotice} Open the new station’s setup and menu before service.</p>}
     {loading&&<p role="status">Loading stations…</p>}
     {error&&<div><p role="alert">{error}</p><button style={button} onClick={reload}>Reload stations</button></div>}
     {openingRecovery.unreadable&&<p role="alert">This tab cannot verify the opening cash record. Ask a manager to reconcile the register before opening a drawer.</p>}
     {openingChecked&&!loading&&!error&&!openingRecovery.unreadable&&(openingRecovery.marker&&!station?<div role="alert">The original register station is unavailable. Check its saved opening before using a different station.<button style={button} type="button" onClick={reload}>Reload stations</button></div>:!station?<><p>{initialStationId?'This exact register is no longer available to your account.':'No register is assigned to you. Ask a manager to set one up.'}</p>{initialStationId&&stations.length>0&&<button type="button" style={button} onClick={()=>setStationId(stations[0].id)}>Choose an available register</button>}</>:<>
-      <label>Register station<select style={input} disabled={controlsBlocked} value={station.id} onChange={e=>{setPrepAvailability(null);setStationId(e.target.value);}}>
+      <label>Register station<select style={input} disabled={controlsBlocked} value={station.id} onChange={e=>{setNewStationNotice('');setPrepAvailability(null);setStationId(e.target.value);}}>
         {stations.map(s=><option value={s.id} key={s.id}>{s.label}</option>)}
       </select></label>
       <section aria-label="Counter work areas" style={counterPanel}>
@@ -194,7 +203,8 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage,initialSt
       {!controlsBlocked&&<div id={'counter-history-'+station.id} tabIndex={-1} style={{...counterPanel,scrollMarginTop:16}}><h3 style={{margin:0}}>Receipts and shift reports</h3><RegisterHistory key={'history:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} canManage={canManage&&canWrite} offlineActor={canWrite&&station.assignedToYou?station.cashierId:undefined} focusHistory={focusHistory&&station.id===initialStationId}/></div>}
       {canWrite&&canManage&&openingChecked&&!openingBlocked&&!closeUncertain&&<section id={'counter-settings-'+station.id} tabIndex={-1} aria-label="Manager station setup and menu" style={{...counterPanel,scrollMarginTop:16}}>
         <h3 style={{margin:0}}>Manager setup, pricing and stock</h3><p style={{margin:0}}>Set up the actual truck, program number, letter and icon quick picks, review menu pricing and configure station availability. No setup control is a sale.</p>
-        {!controlsBlocked&&<FoodTruckRegisterSetup tenant={tenantId} created={()=>{setStationId(station.id);setEpoch(value=>value+1);}}/>}
+        {!controlsBlocked&&<FoodTruckRegisterSetup tenant={tenantId} created={stationCreated}/>}
+      {!controlsBlocked&&<FoodTruckStationIdentity key={'identity:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} updated={()=>setEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&openingChecked&&!openingBlocked&&!closeUncertain&&<FoodTruckCashierAssignment key={'cashier:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} updated={()=>setEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&!controlsBlocked&&<FoodTruckQuickPriceRevision key={'prices:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} refresh={()=>setMenuEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&!controlsBlocked&&<FoodTruckMenuEditor key={'menu:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}

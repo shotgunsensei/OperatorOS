@@ -3086,7 +3086,20 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     {
       const handoffStation='/stations/'+randomUUID(),oldDrawer=randomUUID(),newDrawer=randomUUID();
       check(await call('PUT',handoffStation,manager,{...setup,label:'Synthetic shift cashier rotation'}),201);
+      const labelPath=handoffStation+'/label-review',labelBefore=check(await call('GET',labelPath,manager),200);
+      assert.equal(labelBefore.canRename,true);assert.equal(labelBefore.actorId,manager.id);
+      const renamePath=labelPath+'/'+randomUUID(),renameInput={expectedActorId:manager.id,expectedLabel:labelBefore.label,expectedRevision:0,label:'Synthetic reviewed shift rotation',reviewed:true};
+      check(await call('PUT',renamePath,cashier,{...renameInput,expectedActorId:cashier.id}),403);
+      check(await call('PUT',renamePath,manager,{...renameInput,expectedActorId:cashier.id}),404);
+      check(await call('PUT',renamePath,manager,{...renameInput,expectedRevision:1}),409);
+      const renamed=check(await call('PUT',renamePath,manager,renameInput),201);
+      assert.equal(renamed.revision,1);assert.deepEqual(check(await call('PUT',renamePath,manager,renameInput),200),renamed);
+      check(await call('PUT',renamePath,manager,{...renameInput,label:'Different label'}),409);
+      assert.equal(check(await call('GET',handoffStation+'/cashier-assignment',manager),200).cashierId,cashier.id);
       check(await call('PUT',handoffStation+'/drawers/'+oldDrawer,cashier,{floatCents:500}),201);
+      const labelAfter=check(await call('GET',labelPath,manager),200);assert.equal(labelAfter.label,renameInput.label);assert.equal(labelAfter.canRename,false);
+      check(await call('PUT',labelPath+'/'+randomUUID(),manager,{...renameInput,expectedLabel:labelAfter.label,expectedRevision:1,label:'Forbidden historical relabel'}),409);
+      assert.deepEqual(check(await call('PUT',renamePath,manager,renameInput),200),renamed);
       const reviewPath=handoffStation+'/cashier-assignment',review=check(await call('GET',reviewPath,manager),200);
       assert.equal(review.activeDrawer,true);assert.equal(review.revision,0);assert.equal(review.cashierId,cashier.id);
       const path=reviewPath+'/'+randomUUID(),input={expectedCashierId:cashier.id,expectedRevision:0,cashierId:coworker.id,reason:'Next scheduled crew shift',reviewed:true};
@@ -3094,6 +3107,8 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       check(await call('PUT',path,outsider,input,outsider.currentTenantId),404);
       check(await call('PUT',path,manager,input),409);
       const close=check(await call('PUT','/drawers/'+oldDrawer+'/close',cashier,{countedCents:500}),201);
+      assert.equal(check(await call('GET',labelPath,manager),200).canRename,false);
+      assert.equal(check(await call('PUT',labelPath+'/'+randomUUID(),manager,{...renameInput,expectedLabel:labelAfter.label,expectedRevision:1,label:'Forbidden closed-history relabel'}),409).code,'REGISTER_STATION_LABEL_HISTORY');
       assert.equal(check(await call('GET',reviewPath,manager),200).activeDrawer,false);
       check(await call('PUT',path,manager,{...input,cashierId:outsider.id}),404);
       const recorded=check(await call('PUT',path,manager,input),201);

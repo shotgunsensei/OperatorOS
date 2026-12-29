@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
-  reassignRegisterCashier,reviewCashierReassignment,cashierReassignmentInput,createRegisterStation, openRegisterDrawer, readRegisterCashiers, readRegisterStations, RegisterStationError,
+  reassignRegisterCashier,reviewCashierReassignment,cashierReassignmentInput,reviewStationLabel,renameRegisterStation,stationLabelInput,createRegisterStation, openRegisterDrawer, readRegisterCashiers, readRegisterStations, RegisterStationError,
 } from '../lib/industry/food-register-stations.js';
 import { publishRegisterMenu, readActiveRegisterMenu, registerMenuDefinition, RegisterMenuError,reviewRegisterMenuModifiers,registerPriceRevisionInput,publishRegisterPriceRevision } from '../lib/industry/food-register-menu.js';
 import {readCurrentRegisterStop,PickupMenuError} from '../lib/industry/food-pickup-menu.js';
@@ -52,6 +52,7 @@ const failure = {
   REGISTER_STATION_CONFLICT: [409,'This station reference is already in use.'],
   REGISTER_DRAWER_CONFLICT: [409,'This drawer reference is already in use.'],
   REGISTER_STATION_HAS_OPEN_DRAWER: [409,'Resume the open drawer for this station.'],
+  REGISTER_STATION_LABEL_HISTORY: [409,'This station has drawer history. Its label is retained for accurate historical reporting.'],
 } as const satisfies Record<RegisterStationError['code'], readonly [number, string]>;
 
 const menuFailures = {
@@ -289,6 +290,19 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
       const result = await createRegisterStation(tenantContext.tenantId, path.data.stationId, data.data);
       return reply.code(result.created ? 201 : 200).send(result.value);
     } catch (error) { return errorResponse(request,reply,error); }
+  });
+  app.get(root+'/:stationId/label-review',write,async(request,reply)=>{
+    if(!manager(request)||context(request).tenantContext.viaPlatformRole)return managerRequired(reply);
+    const p=stationPath.safeParse(request.params);if(!p.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{return await reviewStationLabel(tenantContext.tenantId,user.id,p.data.stationId);}catch(error){return errorResponse(request,reply,error);}
+  });
+  app.put(root+'/:stationId/label-review/:commandId',write,async(request,reply)=>{
+    if(!manager(request)||context(request).tenantContext.viaPlatformRole)return managerRequired(reply);
+    const p=stationPath.extend({commandId:identifier}).safeParse(request.params),b=stationLabelInput.safeParse(request.body);
+    if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{const r=await renameRegisterStation(tenantContext.tenantId,user.id,p.data.stationId,p.data.commandId,b.data);return reply.code(r.created?201:200).send(r.value);}catch(error){return errorResponse(request,reply,error);}
   });
   app.get(root+'/:stationId/cashier-assignment',write,async(request,reply)=>{
     if(!manager(request)||context(request).tenantContext.viaPlatformRole)return managerRequired(reply);
