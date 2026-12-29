@@ -630,7 +630,9 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
         return reply.code(404).send({ error: 'Job not found', code: 'SNAPPROOF_JOB_NOT_FOUND' });
       const [findings, notes, parts, labor, files, reports] = await Promise.all([
         db.execute(
-          sql`SELECT * FROM snapproof_findings WHERE tenant_id=${tenant(request)} AND case_id=${jobId} AND deleted_at IS NULL ORDER BY sort_order,created_at`,
+          sql`SELECT f.*,r.payload->'findingResolution' AS resolution_evidence FROM snapproof_findings f LEFT JOIN LATERAL (
+            SELECT c.payload FROM snapproof_custody_events c WHERE c.tenant_id=f.tenant_id AND c.case_id=f.case_id AND c.event_type='case_updated' AND c.payload->'findingResolution'->>'findingId'=f.id
+            ORDER BY c.sequence_number DESC LIMIT 1) r ON f.status='resolved' WHERE f.tenant_id=${tenant(request)} AND f.case_id=${jobId} AND f.deleted_at IS NULL ORDER BY f.sort_order,f.created_at`,
         ),
         db.execute(
           sql`SELECT * FROM snapproof_comments WHERE tenant_id=${tenant(request)} AND case_id=${jobId} ORDER BY created_at`,
@@ -740,36 +742,72 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
     }
   });
 
+  async function reviewedFindingEvidence(tx:GuideReviewTx,t:string,jobId:string,evidenceId:string,expectedVersion:number|undefined,expectedHash:string|null,moduleId:string){
+    const result=await tx.execute(sql`SELECT e.id,e.version,e.attachment_sha256,e.status,a.scan_status,a.sha256,a.deleted_at,a.blob_purged_at,a.module_id,a.object_type,a.object_id
+      FROM snapproof_evidence_items e JOIN shared_attachments a ON a.tenant_id=e.tenant_id AND a.id=e.attachment_id
+      WHERE e.tenant_id=${t} AND e.case_id=${jobId} AND e.id=${evidenceId} AND e.deleted_at IS NULL LIMIT 1 FOR SHARE OF e,a`);
+    const e=result.rows[0] as Row|undefined;
+    if(!e||e.module_id!==moduleId||e.object_type!=='snapproof_evidence'||e.object_id!==jobId||e.deleted_at||e.blob_purged_at||e.sha256!==e.attachment_sha256||expectedVersion!==undefined&&(e.version!==expectedVersion||e.attachment_sha256!==expectedHash||e.scan_status!=='clean'||!['captured','in_review','verified'].includes(e.status)))
+      throw new InputError('Exact same-job evidence changed or is not clean-scanned. Review the current captured file.','SNAPPROOF_FINDING_EVIDENCE_CHANGED',409);
+    return {evidenceId:e.id,evidenceVersion:e.version,sha256:e.attachment_sha256};
+  }
   app.post(`${base}/jobs/:id/findings`, { preHandler: writeGuards }, async (request, reply) => {
     try {
-      const input = body(request);
-      const jobId = identifier(request);
-      if (!(await job(tenant(request), jobId)))
-        return reply.code(404).send({ error: 'Job not found', code: 'SNAPPROOF_JOB_NOT_FOUND' });
-      const issue = text(input.issue ?? input.title, 'issue', 200, true)!;
-      const cause = text(input.cause ?? input.description, 'cause', 10000, true)!;
-      const result = await db.execute(
-        sql`INSERT INTO snapproof_findings(tenant_id,case_id,evidence_id,created_by_user_id,title,description,issue,cause,resolution,recommendation,category,severity,sort_order) VALUES (${tenant(request)},${jobId},${text(input.evidenceId, 'evidenceId', 36)},${actor(request)},${issue},${cause},${issue},${cause},${text(input.resolution, 'resolution', 10000)},${text(input.recommendation, 'recommendation', 10000)},${text(input.category, 'category', 60)},${enumeration(input.severity, 'severity', ['info', 'low', 'medium', 'high', 'critical'] as const, 'medium')},${integer(input.sortOrder, 'sortOrder', 0, 100000, 0)}) RETURNING *`,
-      );
-      await activity(
-        request,
-        'finding',
-        String(result.rows[0]!.id),
-        'created',
-        `Finding ${issue} added`,
-        { jobId },
-      );
-      return reply.code(201).send({ finding: camel(result.rows[0]) });
-    } catch (error) {
-      return fail(reply, error);
-    }
+      const input=body(request),jobId=identifier(request),t=tenant(request),a=actor(request),moduleId=await snapModuleId();
+      const evidenceId=text(input.evidenceId,'evidenceId',36),expectedVersion=input.expectedEvidenceVersion===undefined?undefined:integer(input.expectedEvidenceVersion,'expectedEvidenceVersion',1),expectedHash=text(input.expectedEvidenceSha256,'expectedEvidenceSha256',64);
+      if((expectedVersion!==undefined||expectedHash!==null)&&(!evidenceId||expectedVersion===undefined||typeof input.expectedEvidenceVersion!=='number'||!expectedHash||!/^[a-f0-9]{64}$/.test(expectedHash)))throw new InputError('Choose exact linked evidence and revision');
+      const findingId=input.commandId===undefined?randomUUID():text(input.commandId,'commandId',36,true)!;
+      if(!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(findingId))throw new InputError('Invalid finding command');
+      if(input.commandId!==undefined&&(input.expectedActorId!==a||input.expectedTenantId!==t))throw new InputError('Current finding account changed.','SNAPPROOF_FINDING_EVIDENCE_CHANGED',409);
+      const issue=text(input.issue??input.title,'issue',200,true)!,cause=text(input.cause??input.description,'cause',10000,true)!,resolution=text(input.resolution,'resolution',10000),recommendation=text(input.recommendation,'recommendation',10000),category=text(input.category,'category',60),severity=enumeration(input.severity,'severity',['info','low','medium','high','critical'] as const,'medium'),sortOrder=integer(input.sortOrder,'sortOrder',0,100000,0);
+      const result=await db.transaction(async tx=>{
+        const parent=await tx.execute(sql`SELECT status FROM snapproof_cases WHERE tenant_id=${t} AND id=${jobId} AND deleted_at IS NULL FOR UPDATE`);
+        if(!parent.rows[0])throw new InputError('Job not found','SNAPPROOF_JOB_NOT_FOUND',404);
+        const existing=await tx.execute(sql`SELECT * FROM snapproof_findings WHERE id=${findingId} AND tenant_id=${t} AND case_id=${jobId} AND created_by_user_id=${a} AND deleted_at IS NULL AND version=1 AND status='open' AND evidence_id IS NOT DISTINCT FROM ${evidenceId} AND issue=${issue} AND cause=${cause} AND resolution IS NOT DISTINCT FROM ${resolution} AND recommendation IS NOT DISTINCT FROM ${recommendation} AND category IS NOT DISTINCT FROM ${category} AND severity=${severity} AND sort_order=${sortOrder}`);
+        if(existing.rows[0]){if(expectedVersion!==undefined){const witness=await tx.execute(sql`SELECT 1 FROM snapproof_custody_events WHERE tenant_id=${t} AND case_id=${jobId} AND actor_user_id=${a} AND event_type='finding_added' AND payload->>'findingId'=${findingId} AND payload->'evidence'=${JSON.stringify({evidenceId,evidenceVersion:expectedVersion,sha256:expectedHash})}::jsonb`);if(witness.rows.length!==1)throw new InputError('Exact linked finding command changed.','SNAPPROOF_FINDING_EVIDENCE_CHANGED',409);}return {row:existing.rows[0],replayed:true};}
+        if(!['draft','collecting','rejected'].includes(String(parent.rows[0].status)))throw new InputError('Findings cannot be added in this proof state','SNAPPROOF_CASE_STATE_CONFLICT',409);
+        const evidence=evidenceId?await reviewedFindingEvidence(tx,t,jobId,evidenceId,expectedVersion,expectedHash,moduleId):null;
+        const inserted=await tx.execute(sql`INSERT INTO snapproof_findings(id,tenant_id,case_id,evidence_id,created_by_user_id,title,description,issue,cause,resolution,recommendation,category,severity,sort_order) VALUES (${findingId},${t},${jobId},${evidenceId},${a},${issue},${cause},${issue},${cause},${resolution},${recommendation},${category},${severity},${sortOrder}) ON CONFLICT(id) DO NOTHING RETURNING *`);
+        if(!inserted.rows[0])throw new InputError('Exact finding command changed.','SNAPPROOF_FINDING_EVIDENCE_CHANGED',409);
+        await appendCustody({tenantId:t,caseId:jobId,evidenceId,actorUserId:a,eventType:'finding_added',payload:{findingId,title:issue,severity,...(evidence?{evidence}:{})}},tx);
+        return {row:inserted.rows[0],replayed:false};
+      });
+      if(!result.replayed)await activity(request,'finding',findingId,'created','Finding added',{jobId});
+      return reply.code(result.replayed?200:201).send({finding:camel(result.row)});
+    }catch(error){return fail(reply,error);}
+  });
+  app.post(`${base}/findings/:id/review-resolution`,{preHandler:adminGuards},async(request,reply)=>{
+    try{
+      reply.header('Cache-Control','private, no-store');const input=body(request),findingId=identifier(request),t=tenant(request),a=actor(request),moduleId=await snapModuleId();
+      if(input.confirmed!==true||input.expectedActorId!==a||input.expectedTenantId!==t||typeof input.expectedVersion!=='number'||typeof input.expectedEvidenceVersion!=='number')throw new InputError('Confirm the actual reviewed correction with the current account.');
+      const jobId=text(input.jobId,'jobId',36,true)!,version=integer(input.expectedVersion,'expectedVersion',1,2147483646),evidenceId=text(input.evidenceId,'evidenceId',36,true)!,evidenceVersion=integer(input.expectedEvidenceVersion,'expectedEvidenceVersion',1),sha=text(input.expectedEvidenceSha256,'expectedEvidenceSha256',64,true)!,resolution=text(input.resolution,'resolution',10000,true)!,commandId=text(input.commandId,'commandId',36,true)!;
+      if(!/^[a-f0-9]{64}$/.test(sha)||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(commandId))throw new InputError('Invalid reviewed resolution command.');
+      return await db.transaction(async tx=>{
+        const parent=await tx.execute(sql`SELECT status FROM snapproof_cases WHERE tenant_id=${t} AND id=${jobId} AND deleted_at IS NULL FOR UPDATE`);
+        if(!parent.rows[0])throw new InputError('Job not found','SNAPPROOF_JOB_NOT_FOUND',404);
+        const found=await tx.execute(sql`SELECT * FROM snapproof_findings WHERE id=${findingId} AND tenant_id=${t} AND case_id=${jobId} AND deleted_at IS NULL FOR UPDATE`),f=found.rows[0] as Row|undefined;
+        if(!f)throw new InputError('Finding not found','SNAPPROOF_JOB_NOT_FOUND',404);
+        const exact={commandId,findingId,expectedVersion:version,resolvedVersion:version+1,evidenceId,evidenceVersion,sha256:sha};
+        if(f.status==='resolved'){
+          const prior=await tx.execute(sql`SELECT id FROM snapproof_custody_events WHERE tenant_id=${t} AND case_id=${jobId} AND actor_user_id=${a} AND event_type='case_updated' AND payload->'findingResolution'=${JSON.stringify(exact)}::jsonb`);
+          if(prior.rows.length!==1||f.resolved_by_user_id!==a||f.version!==version+1||f.resolution!==resolution)throw new InputError('Finding already resolved or command changed.','SNAPPROOF_FINDING_EVIDENCE_CHANGED',409);
+          return {finding:camel(f),receiptId:prior.rows[0].id,commandId};
+        }
+        if(!['draft','collecting','rejected'].includes(String(parent.rows[0].status))||!['open','accepted'].includes(f.status)||f.version!==version)throw new InputError('Proof or finding changed. Review again.','SNAPPROOF_FINDING_EVIDENCE_CHANGED',409);
+        if(f.evidence_id===evidenceId)throw new InputError('Choose separate corrective evidence, not the original finding file.','SNAPPROOF_FINDING_EVIDENCE_CHANGED',409);
+        await reviewedFindingEvidence(tx,t,jobId,evidenceId,evidenceVersion,sha,moduleId);
+        const saved=await tx.execute(sql`UPDATE snapproof_findings SET status='resolved',resolution=${resolution},resolved_by_user_id=${a},resolved_at=NOW(),version=version+1,updated_at=NOW() WHERE tenant_id=${t} AND id=${findingId} AND case_id=${jobId} AND version=${version} RETURNING *`);
+        const receipt=await appendCustody({tenantId:t,caseId:jobId,evidenceId,actorUserId:a,eventType:'case_updated',payload:{fields:['finding_status','resolution'],findingResolution:exact}},tx);
+        return {finding:camel(saved.rows[0]),receiptId:receipt.id,commandId};
+      });
+    }catch(error){return fail(reply,error);}
   });
   app.patch(`${base}/findings/:id`, { preHandler: writeGuards }, async (request, reply) => {
     try {
       const input = body(request);
       const findingId = identifier(request);
       const result = await db.execute(
-        sql`UPDATE snapproof_findings SET issue=COALESCE(${text(input.issue, 'issue', 200)},issue),title=COALESCE(${text(input.issue, 'issue', 200)},title),cause=COALESCE(${text(input.cause, 'cause', 10000)},cause),description=COALESCE(${text(input.cause, 'cause', 10000)},description),resolution=CASE WHEN ${'resolution' in input} THEN ${text(input.resolution, 'resolution', 10000)} ELSE resolution END,recommendation=CASE WHEN ${'recommendation' in input} THEN ${text(input.recommendation, 'recommendation', 10000)} ELSE recommendation END,severity=COALESCE(${input.severity === undefined ? null : enumeration(input.severity, 'severity', ['info', 'low', 'medium', 'high', 'critical'] as const, 'medium')},severity),sort_order=COALESCE(${input.sortOrder === undefined ? null : integer(input.sortOrder, 'sortOrder', 0, 100000)},sort_order),updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${findingId} AND deleted_at IS NULL AND EXISTS(SELECT 1 FROM snapproof_cases WHERE tenant_id=${tenant(request)} AND id=snapproof_findings.case_id AND status NOT IN ('approved','archived')) RETURNING *`,
+        sql`UPDATE snapproof_findings SET issue=COALESCE(${text(input.issue, 'issue', 200)},issue),title=COALESCE(${text(input.issue, 'issue', 200)},title),cause=COALESCE(${text(input.cause, 'cause', 10000)},cause),description=COALESCE(${text(input.cause, 'cause', 10000)},description),resolution=CASE WHEN ${'resolution' in input} THEN ${text(input.resolution, 'resolution', 10000)} ELSE resolution END,recommendation=CASE WHEN ${'recommendation' in input} THEN ${text(input.recommendation, 'recommendation', 10000)} ELSE recommendation END,severity=COALESCE(${input.severity === undefined ? null : enumeration(input.severity, 'severity', ['info', 'low', 'medium', 'high', 'critical'] as const, 'medium')},severity),sort_order=COALESCE(${input.sortOrder === undefined ? null : integer(input.sortOrder, 'sortOrder', 0, 100000)},sort_order),version=version+1,updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${findingId} AND status IN ('open','accepted') AND deleted_at IS NULL AND EXISTS(SELECT 1 FROM snapproof_cases WHERE tenant_id=${tenant(request)} AND id=snapproof_findings.case_id AND status NOT IN ('approved','archived')) RETURNING *`,
       );
       if (!result.rows[0])
         return reply.code(409).send({
@@ -786,7 +824,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
     try {
       const findingId = identifier(request);
       const result = await db.execute(
-        sql`UPDATE snapproof_findings SET deleted_at=NOW(),updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${findingId} AND deleted_at IS NULL AND EXISTS(SELECT 1 FROM snapproof_cases WHERE tenant_id=${tenant(request)} AND id=snapproof_findings.case_id AND status NOT IN ('approved','archived')) RETURNING id`,
+        sql`UPDATE snapproof_findings SET deleted_at=NOW(),updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${findingId} AND status IN ('open','accepted') AND deleted_at IS NULL AND EXISTS(SELECT 1 FROM snapproof_cases WHERE tenant_id=${tenant(request)} AND id=snapproof_findings.case_id AND status NOT IN ('approved','archived')) RETURNING id`,
       );
       if (!result.rows[0])
         return reply.code(409).send({

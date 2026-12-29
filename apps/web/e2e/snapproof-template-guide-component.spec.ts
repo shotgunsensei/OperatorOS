@@ -18,11 +18,11 @@ test.beforeAll(async () => {
       import {createRoot} from 'react-dom/client';
       import Field from './src/components/module-shells/SnapProofFieldWorkspace';
       function Example() {
-        const [tab, setTab] = useState(location.hash.startsWith('#report-') ? 'reports' : location.hash==='#guide-closeout'?'jobs':['#unavailable','#guided-capture'].includes(location.hash) ? 'capture' : 'templates');
-        const [job, setJob] = useState(location.hash.startsWith('#report-')||location.hash==='#guide-closeout' ? 'boiler' : location.hash === '#unavailable' ? 'unavailable' : location.hash==='#guided-capture'?'boiler':null);
+        const [tab, setTab] = useState(location.hash.startsWith('#report-') ? 'reports' : location.hash==='#guide-closeout'?'jobs':location.hash==='#finding-review'?'work':['#unavailable','#guided-capture'].includes(location.hash) ? 'capture' : 'templates');
+        const [job, setJob] = useState(location.hash.startsWith('#report-')||['#guide-closeout','#finding-review'].includes(location.hash) ? 'boiler' : location.hash === '#unavailable' ? 'unavailable' : location.hash==='#guided-capture'?'boiler':null);
         return <>
           <button onClick={() => setTab('capture')}>Open Mobile Capture</button>
-          <Field tab={tab} selectedJobId={job} onSelectJob={setJob} onOpenCapture={id=>{setJob(id);setTab('capture')}} canWrite={location.hash !== '#viewer'} canManage={['#custom-guide','#edit-guide','#guide-closeout'].includes(location.hash)}/>
+          <Field tab={tab} selectedJobId={job} onSelectJob={setJob} onOpenCapture={id=>{setJob(id);setTab('capture')}} canWrite={location.hash !== '#viewer'} canManage={['#custom-guide','#edit-guide','#guide-closeout','#finding-review'].includes(location.hash)}/>
         </>;
       }
       createRoot(document.querySelector('main')).render(<Example/>);
@@ -56,16 +56,20 @@ test.beforeAll(async () => {
               ...(location.hash==='#edit-guide'?{templateId:templates.at(-1).id,jobType:'field_service',sourceContext:{templateVersion:1,templateName:templates.at(-1).name,templateSections:templates.at(-1).sections}}:{}),
               ...(location.hash.startsWith('#report-handoff-')?{sourceContext:{sourceModule:'tradeflowkit',jobId:'b9000000-0000-4000-8000-000000000001'}}:{})},
           ];
+          let findingRows=[];
+          const linkedFiles=[{id:'original-file',caseId:'boiler',title:'Before file',originalName:'before.pdf',scanStatus:'clean',status:'captured',version:1,attachmentSha256:'a'.repeat(64)},{id:'fix-file',caseId:'boiler',title:'Correction file',originalName:'after.pdf',scanStatus:'clean',status:'captured',version:1,attachmentSha256:'b'.repeat(64)}];
           export const moduleShellApi={snapproofos:{
             templates:async()=>({templates}),
             createTemplate:async payload=>{window.customGuideWrites=(window.customGuideWrites??0)+1;const existing=templates.find(t=>t.id===payload.templateId);if(!existing)templates.push({...payload,id:payload.templateId,isSystem:false,version:1});throw Error('Synthetic lost response');},
             updateTemplate:async(id,payload)=>{window.guideEdits=(window.guideEdits??0)+1;const guide=templates.find(t=>t.id===id);if(!guide||guide.version!==payload.expectedVersion)throw Error('Wrong guide revision');Object.assign(guide,{name:payload.name,description:payload.description,defaultJobType:payload.defaultJobType,sections:payload.sections,version:guide.version+1});throw Error('Synthetic lost edit response');},
+            createJobFinding:async(id,p)=>{if(id!=='boiler'||p.evidenceId!=='original-file'||p.expectedEvidenceVersion!==1||p.expectedEvidenceSha256!=='a'.repeat(64))throw Error('Wrong original file pin');window.findingWrites=(window.findingWrites??0)+1;const f={...p,id:p.commandId,caseId:id,status:'open',version:1};findingRows=[f];return {finding:f};},
+            reviewFindingResolution:async(id,p)=>{if(id!==findingRows[0].id||p.evidenceId!=='fix-file'||p.expectedEvidenceVersion!==1||p.expectedEvidenceSha256!=='b'.repeat(64)||p.expectedVersion!==1||!p.confirmed)throw Error('Wrong corrective file pin');window.resolutionWrites=(window.resolutionWrites??0)+1;findingRows=[{...findingRows[0],status:'resolved',version:2,resolution:p.resolution,resolutionEvidence:{evidenceId:p.evidenceId,evidenceVersion:p.expectedEvidenceVersion}}];return {finding:findingRows[0],receiptId:'receipt',commandId:p.commandId};},
             customers:async()=>({customers:[]}),team:async()=>({members:[]}),
             jobs:async()=>({jobs}),
             guideReadiness:async id=>{const job=jobs.find(j=>j.id===id);window.guideChecks=(window.guideChecks??0)+1;const clean=window.guideChecks>1;return {jobId:id,version:job.version,jobStatus:job.status,proofStatus:job.proofStatus,templateId:job.templateId,templateVersion:1,templateName:'Installation handoff',steps:[{stepKey:'before',label:'Before the install',cleanCount:clean?1:0,otherCount:clean?0:1}],missing:clean?0:1,reviewDigest:(clean?'a':'b').repeat(64),canComplete:clean};},
             completeReviewedGuide:async (id,p)=>{window.guideCompletions=(window.guideCompletions??0)+1;if(id!=='boiler'||p.expectedVersion!==7||p.reviewDigest!=='a'.repeat(64)||!p.confirmed||p.expectedActorId!=='fixture-user'||p.expectedTenantId!=='fixture-tenant')throw Error('Wrong completion pin');jobs=jobs.map(j=>j.id===id?{...j,status:'completed',version:8}:j);return {jobId:id,receiptId:'receipt',commandId:p.commandId,expectedVersion:7,completedVersion:8,reviewDigest:p.reviewDigest,currentStatus:'completed'};},
 
-            job:async id=>({job:jobs.find(job=>job.id===id),files:[],reports:location.hash.startsWith('#report-')?
+            job:async id=>({job:jobs.find(job=>job.id===id),files:location.hash==='#finding-review'?linkedFiles:[],findings:findingRows,reports:location.hash.startsWith('#report-')?
               [{id:'approved-boiler',title:'Synthetic approved boiler report',status:'approved',version:3}]:[]}),
             listExports:async()=>{
               if(location.hash.startsWith('#report-handoff-')){
@@ -131,7 +135,7 @@ async function mount(page: Page, hash = '') {
   await page.goto(origin+'/'+hash);
   if (css) await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: script });
-  if (!['#unavailable','#guided-capture','#guide-closeout'].includes(hash) && !hash.startsWith('#report-')) await expect(page.getByRole('button',{name:/Warranty repair/})).toBeVisible();
+  if (!['#unavailable','#guided-capture','#guide-closeout','#finding-review'].includes(hash) && !hash.startsWith('#report-')) await expect(page.getByRole('button',{name:/Warranty repair/})).toBeVisible();
   return imageRequests;
 }
 
@@ -439,5 +443,19 @@ test('phone manager reviews actual guided coverage, missing files are not comple
  await desk.getByLabel(/I personally reviewed/).check();await desk.getByRole('button',{name:'Mark reviewed field work complete'}).click();
  await expect.poll(()=>page.evaluate(()=>Number((window as any).guideCompletions))).toBe(1);
  await expect(page.getByRole('button',{name:'Submit proof for review'})).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('phone field manager records evidence-linked issue then reviews separate corrective file without changing proof approval',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await mount(page,'#finding-review');
+ await page.getByLabel('Link clean-scanned captured evidence (optional)').selectOption('original-file');
+ await page.getByLabel('Issue',{exact:true}).fill('Observed issue');await page.getByLabel('Cause',{exact:true}).fill('Loose fitting');
+ await page.getByRole('button',{name:'Add finding'}).click();await expect(page.getByText('Original linked evidence: Before file')).toBeVisible();
+ const review=page.getByLabel('Review actual finding resolution',{exact:true});await review.locator('summary').click();
+ await review.getByLabel('Corrective evidence').selectOption('fix-file');await review.getByLabel('Actual reviewed correction').fill('Replaced and checked fitting');
+ await expect(review.getByRole('button',{name:'Record reviewed finding resolution'})).toBeDisabled();await review.getByLabel(/I reviewed the actual correction/).check();
+ await review.getByRole('button',{name:'Record reviewed finding resolution'}).click();
+ await expect(page.getByText(/Corrective evidence recorded: Correction file/)).toBeVisible();await expect(page.getByText('Original linked evidence: Before file')).toBeVisible();
+ expect(await page.evaluate(()=>[(window as any).findingWrites,(window as any).resolutionWrites])).toEqual([1,1]);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

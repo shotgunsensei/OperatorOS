@@ -425,6 +425,7 @@ export default function SnapProofFieldWorkspace({
       )}{' '}
       {tab === 'work' && (
         <Work
+          key={`${captureScope?.tenantId??''}:${captureScope?.userId??''}:${selectedJobId??''}`}
           jobs={jobs}
           detail={detail}
           selectedJobId={selectedJobId}
@@ -432,6 +433,8 @@ export default function SnapProofFieldWorkspace({
           saving={saving}
           mutate={mutate}
           canWrite={canWrite}
+          canManage={canManage}
+          bindCapture={bindCapture}
         />
       )}{' '}
       {tab === 'costs' && (
@@ -1191,7 +1194,7 @@ function Work({
   onSelect,
   saving,
   mutate,
-  canWrite,
+  canWrite,canManage,bindCapture,
 }: {
   jobs: Row[];
   detail: Row | null;
@@ -1199,8 +1202,12 @@ function Work({
   onSelect: (id: string) => void;
   saving: boolean;
   mutate: (task: () => Promise<unknown>) => void;
-  canWrite: boolean;
+  canWrite: boolean;canManage:boolean;bindCapture:()=>CaptureBinding|null;
 }) {
+  const [evidenceId,setEvidenceId]=useState(''),[findingIntent,setFindingIntent]=useState<Record<string,unknown>|null>(null);
+  const exactJob=detail?.job?.id===selectedJobId?detail?.job:null;
+  const cleanFiles:Row[]=exactJob&&Array.isArray(detail?.files)?detail!.files.filter((f:Row)=>f.caseId===selectedJobId&&f.scanStatus==='clean'&&['captured','in_review','verified'].includes(f.status)&&Number.isSafeInteger(f.version)&&typeof f.attachmentSha256==='string'&&/^[a-f0-9]{64}$/.test(f.attachmentSha256)):[];
+  const selectedEvidence=cleanFiles.find(f=>f.id===evidenceId);
   const [issue, setIssue] = useState('');
   const [cause, setCause] = useState('');
   const [resolution, setResolution] = useState('');
@@ -1210,14 +1217,15 @@ function Work({
   const [voice, setVoice] = useState<File | null>(null);
   const finding = (event: FormEvent) => {
     event.preventDefault();
-    if (!canWrite || !selectedJobId) return;
+    const binding=bindCapture();if (!canWrite || !selectedJobId||!exactJob||!binding?.current()||evidenceId&&!selectedEvidence) return;
+    const p=findingIntent??{commandId:crypto.randomUUID(),expectedActorId:binding.scope.userId,expectedTenantId:binding.scope.tenantId,issue,cause,resolution:resolution||null,severity,...(selectedEvidence?{evidenceId:selectedEvidence.id,expectedEvidenceVersion:selectedEvidence.version,expectedEvidenceSha256:selectedEvidence.attachmentSha256}:{})};
+    setFindingIntent(p);
     void mutate(async () => {
-      await moduleShellApi.snapproofos.createJobFinding(selectedJobId, {
-        issue,
-        cause,
-        resolution: resolution || null,
-        severity,
-      });
+      if(!binding.current())throw Error('Current account changed.');
+      const v=await moduleShellApi.snapproofos.createJobFinding(selectedJobId,p);
+      if(!binding.current())return;
+      if(v.finding?.id!==p.commandId||v.finding?.caseId!==selectedJobId||v.finding?.issue!==p.issue||v.finding?.evidenceId!==(p.evidenceId??null))throw Error('Exact finding not confirmed. Retry the same reviewed finding.');
+      setFindingIntent(null);setEvidenceId('');
       setIssue('');
       setCause('');
       setResolution('');
@@ -1246,12 +1254,15 @@ function Work({
       <Select
         name="Job"
         value={selectedJobId || ''}
-        set={onSelect}
+        set={id=>{if(findingIntent||issue.trim()||cause.trim()||resolution.trim()||note.trim()||voice)return;setEvidenceId('');onSelect(id);}}
         required
         rows={jobs.map((item) => [item.id, `${item.reference} · ${item.title}`])}
       />
       <div style={{ height: 12 }} />
-      {canWrite && <><Form onSubmit={finding}>
+      {canWrite&&exactJob&&<><Form onSubmit={finding}>
+        <fieldset disabled={saving||!!findingIntent} style={{border:0,padding:0,minWidth:0,display:'grid',gap:8}}>
+        <Select name="Link clean-scanned captured evidence (optional)" value={evidenceId} set={setEvidenceId} rows={cleanFiles.map(f=>[f.id,`${f.title} · ${f.originalName||'Captured file'}`])}/>
+        {selectedEvidence&&<p>Exact current file revision {selectedEvidence.version}. Clean scanning does not prove the issue itself.</p>}
         <Text name="Issue" value={issue} set={setIssue} required />
         <Text name="Cause" value={cause} set={setCause} required />
         <Text name="Resolution" value={resolution} set={setResolution} />
@@ -1262,7 +1273,9 @@ function Work({
           required
           rows={['low', 'medium', 'high', 'critical'].map((value) => [value, value])}
         />
-        <Submit saving={saving} label="Add finding" />
+        </fieldset>
+        <Submit saving={saving} disabled={!!evidenceId&&!selectedEvidence} label={findingIntent?'Recover exact finding':'Add finding'} />
+        {findingIntent&&<button type="button" style={quiet} disabled={saving} onClick={()=>{setFindingIntent(null);setEvidenceId('');setIssue('');setCause('');setResolution('');}}>Clear uncertain draft and review current findings</button>}
       </Form>
       <Form onSubmit={addNote}>
         <Text name="Note" value={note} set={setNote} required />
@@ -1288,9 +1301,9 @@ function Work({
         <Submit saving={saving} label="Add note" />
       </Form></>}
       <div style={grid}>
-        {detail?.findings?.map((item: Row) => (
+        {exactJob&&detail?.findings?.map((item: Row) => (
           <article key={item.id} style={card}>
-            <Status value={item.severity} />
+            <Status value={item.severity} /> <Status value={item.status} />
             <h3>{item.issue || item.title}</h3>
             <p>
               <strong>Cause:</strong> {item.cause || item.description}
@@ -1298,9 +1311,12 @@ function Work({
             <p>
               <strong>Resolution:</strong> {item.resolution || 'Pending'}
             </p>
+            {item.status==='resolved'&&item.resolutionEvidence?.evidenceId&&<p>Corrective evidence recorded: {detail?.files?.find((x:Row)=>x.id===item.resolutionEvidence.evidenceId&&x.caseId===selectedJobId)?.title??'Current file unavailable'} · revision {item.resolutionEvidence.evidenceVersion}</p>}
+            {item.evidenceId&&<p>Original linked evidence: {detail?.files?.find((x:Row)=>x.id===item.evidenceId&&x.caseId===selectedJobId)?.title??'Current file unavailable'}</p>}
+            {canManage&&canWrite&&['open','accepted'].includes(item.status)&&['draft','collecting','rejected'].includes(exactJob.proofStatus)&&<FindingResolutionReview key={item.id+':'+item.version} jobId={selectedJobId!} finding={item} files={cleanFiles} bindCapture={bindCapture} saving={saving} mutate={mutate}/>}
           </article>
         ))}
-        {detail?.notes?.map((item: Row) => (
+        {exactJob&&detail?.notes?.map((item: Row) => (
           <article key={item.id} style={card}>
             <Status value={item.noteType} />
             <p>{item.body}</p>
@@ -1322,6 +1338,29 @@ function Work({
       </div>
     </Section>
   );
+}
+
+function FindingResolutionReview({jobId,finding,files,bindCapture,saving,mutate}:{jobId:string;finding:Row;files:Row[];bindCapture:()=>CaptureBinding|null;saving:boolean;mutate:(task:()=>Promise<unknown>)=>void}){
+ const [evidenceId,setEvidenceId]=useState(''),[resolution,setResolution]=useState(''),[confirmed,setConfirmed]=useState(false),[intent,setIntent]=useState<Record<string,unknown>|null>(null);
+ const choices=files.filter(f=>f.id!==finding.evidenceId),e=choices.find(f=>f.id===evidenceId);
+ function save(){
+  const binding=bindCapture();if(!binding?.current()||saving||!e||!resolution.trim()||!confirmed&&!intent)return;
+  const p=intent??{commandId:crypto.randomUUID(),jobId,expectedVersion:finding.version,evidenceId:e.id,expectedEvidenceVersion:e.version,expectedEvidenceSha256:e.attachmentSha256,resolution:resolution.trim(),confirmed:true,expectedActorId:binding.scope.userId,expectedTenantId:binding.scope.tenantId};setIntent(p);
+  mutate(async()=>{if(!binding.current())throw Error('Current account changed');const v=await moduleShellApi.snapproofos.reviewFindingResolution(finding.id,p);
+   if(!binding.current())return;if(v.commandId!==p.commandId||!v.receiptId||v.finding?.id!==finding.id||v.finding?.caseId!==jobId||v.finding?.status!=='resolved'||v.finding?.version!==finding.version+1||v.finding?.resolution!==p.resolution)throw Error('Resolution not confirmed. Recover original reviewed action.');
+   setIntent(null);setConfirmed(false);
+  });
+ }
+ return <details aria-label="Review actual finding resolution" style={{...card,display:'grid',gap:8,minWidth:0}}><summary>Review actual finding resolution</summary>
+  <p>Choose separate clean-scanned corrective evidence and describe the actual reviewed correction. Resolution text may appear in a client report; do not include private notes. This does not approve the job or report.</p>
+  {!choices.length?<p>No separate clean-scanned corrective file available.</p>:<fieldset disabled={saving||!!intent} style={{border:0,padding:0,display:'grid',gap:8,minWidth:0}}>
+   <Select name="Corrective evidence" value={evidenceId} set={value=>{setEvidenceId(value);setConfirmed(false);}} rows={choices.map(f=>[f.id,`${f.title} · revision ${f.version}`])}/>
+   <label>Actual reviewed correction<textarea style={{...input,width:'100%'}} value={resolution} maxLength={10000} onChange={ev=>{setResolution(ev.target.value);setConfirmed(false);}}/></label>
+   <label><input type="checkbox" checked={confirmed} onChange={ev=>setConfirmed(ev.target.checked)}/> I reviewed the actual correction and selected evidence.</label>
+  </fieldset>}
+  <button type="button" style={{...button,minHeight:44}} disabled={saving||!e||!resolution.trim()||!confirmed&&!intent} onClick={save}>{intent?'Recover reviewed resolution':'Record reviewed finding resolution'}</button>
+  {intent&&<button type="button" style={quiet} disabled={saving} onClick={()=>{setIntent(null);setConfirmed(false);}}>Clear uncertain resolution draft</button>}
+ </details>;
 }
 
 function Costs({
