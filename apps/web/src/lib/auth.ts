@@ -2149,6 +2149,7 @@ export const moduleShellApi = {
     createPublicIntakePolicy: (input: unknown) => apiFetch('/modules/pulsedesk/public-intake-policies', { method: 'POST', body: JSON.stringify(input) }) as Promise<any>,
     getServiceDeskDashboard: (): Promise<PulseDeskServiceDashboard> =>
       apiFetch('/modules/pulsedesk/dashboard') as Promise<PulseDeskServiceDashboard>,
+    pendingCallIntakes:(tenant:string,after?:string):Promise<{tenantId:string;entries:Array<{id:string;humanId:string;priority:string;createdAt:string;version:number}>;nextCursor:string|null}>=>apiFetch('/modules/pulsedesk/call-intakes/pending'+(after?'?after='+encodeURIComponent(after):''),{headers:{'X-Tenant-Id':tenant}}) as Promise<{tenantId:string;entries:Array<{id:string;humanId:string;priority:string;createdAt:string;version:number}>;nextCursor:string|null}>,
     listServiceTickets: (query = ''): Promise<{ tickets: PulseDeskServiceTicket[]; pagination: { limit: number; offset: number; total: number } }> =>
       apiFetch(`/modules/pulsedesk/tickets${query ? `?${query}` : ''}`) as Promise<any>,
     getServiceTicket: (id: string): Promise<PulseDeskServiceTicketDetail> =>
