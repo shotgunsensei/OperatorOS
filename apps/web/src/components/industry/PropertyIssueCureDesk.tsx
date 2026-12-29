@@ -3,6 +3,7 @@ import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import PropertyIssueMaintenance from './PropertyIssueMaintenance';
+import PropertyIssueMaintenanceCheck from './PropertyIssueMaintenanceCheck';
 const root='/api/modules/hoa-property-management/issue-cure';
 const card={...cardStyle,display:'grid',gap:space.sm,padding:space.md,minWidth:0} as const;
 const field={display:'grid',gap:4,minWidth:0} as const;
@@ -21,7 +22,7 @@ type InvestigatorReplacement={issueId:string;unitId:string;oldInvestigatorId:str
 type ReviewerReplacement={issueId:string;unitId:string;oldReviewerId:string;newReviewerId:string;investigatorId:string;fromRevision:number;revision:number;reason:string;sourceDigest?:string};
 type FollowRound={entries:{issueId:string;unitId:string;revision:number;digest:string;oldDueOn:string;newDueOn:string;reason:string;internalOnlyConfirmed:true}[]};
 type FollowUp={issueId:string;unitId:string;fromRevision:number;revision:number;oldDueOn:string;newDueOn:string;sourceDigest:string;reason:string};
-type Detail={current:Row;canCreateMaintenance?:true;maintenance?:{workId:string;status:string};canCorrectInitialDraft?:true;canRescheduleFollowUp?:true;followUpHistory?:FollowUp[];canFieldRound?:true;canRoute:boolean;canAdd:boolean;canResolve:boolean;canRecuse?:true;canReplaceInvestigator?:true;canReplaceReviewer?:true;reviewerReplacements?:ReviewerReplacement[];investigatorReplacements?:InvestigatorReplacement[];recusals?:{reviewerId:string;reason:string;returnedRevision:number}[];appealDisposition?:AppealDisposition;
+type Detail={current:Row;maintenanceCheckBasis?:{workId:string;workVersion:number;workDigest:string};maintenanceCheckRecorded?:{evidenceId:string;workId:string;workVersion:number};canCreateMaintenance?:true;maintenance?:{workId:string;status:string};canCorrectInitialDraft?:true;canRescheduleFollowUp?:true;followUpHistory?:FollowUp[];canFieldRound?:true;canRoute:boolean;canAdd:boolean;canResolve:boolean;canRecuse?:true;canReplaceInvestigator?:true;canReplaceReviewer?:true;reviewerReplacements?:ReviewerReplacement[];investigatorReplacements?:InvestigatorReplacement[];recusals?:{reviewerId:string;reason:string;returnedRevision:number}[];appealDisposition?:AppealDisposition;
   reinspection?:{canOpen:boolean;earliestDue:string;successor:{id:string;dueOn:string}|null};
   predecessor?:{id:string;resolutionHash:string}};
 type FieldEntry={issueId:string;unitId:string;revision:number;digest:string;evidenceId:string;kind:'observation'|'cure_check';sourceRef:string;notes:string};
@@ -451,6 +452,10 @@ function Desk({tenantId}:{tenantId:string}){
       {current.summary&&<p style={wrap}>{current.summary}</p>}
       {current.ownerReceiptId&&<p style={wrap}>Verified owner designation as of {current.representedOn}: {current.ownerReceiptId}</p>}
       {details.maintenance&&<p style={wrap}>Linked operational maintenance reference: {details.maintenance.workId} · Current work status: {details.maintenance.status}. This is not an independent issue disposition.</p>}
+      {details.maintenanceCheckRecorded&&<p style={wrap}>Performed field check recorded against accepted work version {details.maintenanceCheckRecorded.workVersion}. Independent issue review remains separate.</p>}
+      {details.maintenanceCheckBasis&&current.unitId&&current.digest&&<PropertyIssueMaintenanceCheck key={current.id+':'+current.revision} tenantId={tenantId}
+        issue={{id:current.id,unitId:current.unitId,revision:current.revision,digest:current.digest}} basis={details.maintenanceCheckBasis} disabled={locked}
+        onChanged={()=>choose(current.id,current)}/>}
       {details.canCreateMaintenance&&current.unitId&&current.digest&&<PropertyIssueMaintenance key={current.id+':'+current.revision} tenantId={tenantId}
         issue={{id:current.id,unitId:current.unitId,revision:current.revision,digest:current.digest}} disabled={locked}
         onSaved={()=>choose(current.id,current)}/>}

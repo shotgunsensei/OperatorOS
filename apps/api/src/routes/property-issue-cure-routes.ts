@@ -79,6 +79,14 @@ export function registerPropertyIssueCureRoutes(app:FastifyInstance,service=prop
       return reply.code(result.created?201:200).send(result.issue);
     }catch(error){return sendError(reply,request,error);}
   });
+  app.put(base+'/:issueId/accepted-maintenance-check',write,async(request,reply)=>{
+    try{empty.parse(request.query);const input=z.object({revision,issueDigest:z.string().regex(/^[a-f0-9]{64}$/),workId:uuid,workVersion:z.number().int().positive(),
+      workDigest:z.string().regex(/^[a-f0-9]{64}$/),evidenceId:uuid,notes:z.string().trim().min(5).max(600),performedConfirmed:z.literal(true)}).strict().parse(request.body);
+      const {performedConfirmed:_confirmed,...command}=input;
+      const result=await service.recordMaintenanceCheck(actor(request),issuePath.parse(request.params).issueId,command);
+      return reply.code(result.created?201:200).send({issue:result.issue,evidence:result.evidence,link:result.link});
+    }catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:issueId/create-maintenance',write,async(request,reply)=>{
     try{empty.parse(request.query);const input=z.object({revision,digest:z.string().regex(/^[a-f0-9]{64}$/),title:z.string().trim().min(4).max(160),
       description:z.string().trim().min(10).max(2000),category:z.enum(['plumbing','electrical','exterior','grounds','common_area','other']),

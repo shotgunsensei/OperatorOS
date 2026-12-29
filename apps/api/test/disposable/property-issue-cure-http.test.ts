@@ -439,6 +439,36 @@ test('HOA insufficient evidence leads to one exact new internal reinspection and
     assert.deepEqual(operationalAfter.current,observedOperational.current);assert.deepEqual(operationalAfter.maintenance,{workId:nativeOrderId,status:'reported'});
     assert.equal((await call('GET',operationalIssue,reviewer)).json().maintenance,undefined);
     assert.equal((await call('PUT',operationalPath,manager,{...operationalCommand,description:'Different operational scope.'})).statusCode,409);
+    const postRepairPath=operationalIssue+'/accepted-maintenance-check';
+    const initialPostRepair={revision:operationalAfter.current.revision,issueDigest:operationalAfter.current.digest,workId:nativeOrderId,workVersion:1,
+      workDigest:'a'.repeat(64),evidenceId:randomUUID(),notes:'Personally checked the mounting brackets after the actual repair.',performedConfirmed:true};
+    assert.equal((await call('PUT',postRepairPath,manager,initialPostRepair)).statusCode,409);
+    let nativeVersion=1;
+    for(const [status,data,who] of [
+      ['assigned',{assignee:'Synthetic maintenance worker'},alternate],
+      ['scheduled',{scheduledDate:'2026-12-30'},alternate],
+      ['awaiting_acceptance',{resolution:'Synthetic work completed and ready for independent verification.'},alternate],
+      ['accepted',{reviewNote:'Separate manager reviewed the actual synthetic repair.'},replacement],
+    ] as const){
+      const changed=await api.inject({method:'PATCH',url:'/v1/modules/'+slug+'/industry-operations/'+nativeOrderId,headers:signed(who),
+        payload:{expectedVersion:nativeVersion,status,data}});assert.equal(changed.statusCode,200,changed.body);nativeVersion=changed.json().version;
+    }
+    const acceptedOperational=(await call('GET',operationalIssue,manager)).json();
+    assert.equal(acceptedOperational.maintenanceCheckBasis.workVersion,nativeVersion);
+    assert.equal((await call('GET',operationalIssue,reviewer)).json().maintenanceCheckBasis,undefined);
+    const observedRepair={...initialPostRepair,...acceptedOperational.maintenanceCheckBasis};
+    assert.equal((await call('PUT',postRepairPath,reviewer,observedRepair)).statusCode,404);
+    assert.equal((await call('PUT',postRepairPath,manager,{...observedRepair,workDigest:'f'.repeat(64)})).statusCode,409);
+    const checkPair=await Promise.all([1,2].map(()=>call('PUT',postRepairPath,manager,observedRepair)));
+    assert.deepEqual(checkPair.map(r=>r.statusCode).sort(),[200,201],checkPair.map(r=>r.body).join(' '));assert.deepEqual(checkPair[0].json(),checkPair[1].json());
+    assert.equal(checkPair[0].json().evidence.kind,'cure_check');assert.equal(checkPair[0].json().evidence.notes,observedRepair.notes);
+    assert.equal(checkPair[0].json().issue.status,'routed');
+    assert.equal((await call('PUT',postRepairPath,manager,{...observedRepair,notes:'Different actual observation.'})).statusCode,409);
+    const afterWorkCheck=(await call('GET',operationalIssue,reviewer)).json();
+    assert.equal(afterWorkCheck.current.outcome,null);assert.equal(afterWorkCheck.current.evidence.length,2);assert.equal(afterWorkCheck.canResolve,true);
+    assert.equal(afterWorkCheck.maintenanceCheckRecorded,undefined);
+    const workUnchanged=await databasePool.query<{status:string;version:number}>(`SELECT status,version FROM module_workflow_items WHERE tenant_id=$1 AND id=$2`,[tenant,nativeOrderId]);
+    assert.deepEqual(workUnchanged.rows[0],{status:'accepted',version:nativeVersion});
     await databasePool.query("UPDATE module_workflow_items SET status='archived' WHERE tenant_id=$1 AND id=$2",[tenant,unit.id]);
     assert.equal((await call('PUT',command,manager,plan)).statusCode,404);
     const inactive=(await call('GET',active,alternate)).json();
