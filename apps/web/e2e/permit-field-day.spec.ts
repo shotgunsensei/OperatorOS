@@ -4,7 +4,8 @@ import {dirname,resolve} from 'node:path';
 const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
 test('390px personal field day prioritizes current native tasks and preserves exact job handoff',async({page})=>{
  const tenant='synthetic-tenant',origin='https://field-day.invalid',base='/api/modules/permit-warranty';
- const crew={id:'visit-a',projectId:'job-a',projectTitle:'East site',milestoneId:'milestone-a',milestoneTitle:'Crew start',version:1,status:'scheduled',startsAt:'2027-01-01T09:00:00Z',canAcknowledge:true};
+ let crew={id:'visit-a',projectId:'job-a',projectTitle:'East site',milestoneId:'milestone-a',milestoneTitle:'Crew start',version:1,milestoneVersion:1,milestoneStatus:'scheduled',status:'scheduled',startsAt:'2027-01-01T09:00:00Z',endsAt:'2027-01-01T10:00:00Z',canAcknowledge:true,canReportBlocker:false,canOpenHandoff:false,fieldBlockCode:null as string|null,fieldBlockReason:null as string|null,crew:'Crew A',workArea:'East entry',assignmentNote:'Inspect actual access',dependencyBlocked:false};
+ const crewVisitPath=base+'/projects/job-a/crew-dispatch/visit-a';
  const crewHandoff={...crew,id:'visit-done',milestoneId:'milestone-done',milestoneTitle:'Crew handoff',milestoneVersion:2,status:'acknowledged',canAcknowledge:false,canOpenHandoff:true};
  const crewHandoffPath=base+'/projects/job-a/crew-dispatch/visit-done/completion-handoff';
  let punch={id:'punch-a',projectId:'job-b',jobTitle:'West site',title:'Door seal',version:2,status:'rework',canSubmit:true,ownAssignment:true,location:'West door',trade:'Seal',instructions:'Repair actual seal',beforeReference:'BEFORE-REF',afterReference:null as string|null};
@@ -30,6 +31,12 @@ test('390px personal field day prioritizes current native tasks and preserves ex
    expect(r.headers()['x-tenant-id']).toBe(tenant);if(r.method()!=='GET')writes++;
    const headers={'cache-control':'private, no-store'};
    if(u.pathname===base+'/my-crew-work')return route.fulfill({headers,json:{assignments:[crew,crewHandoff],truncated:false}});
+   if(u.pathname===crewVisitPath&&r.method()==='PATCH'){
+    const c=r.postDataJSON();
+    if(c.action==='acknowledge'){expect(c).toEqual({action:'acknowledge',expectedVersion:1});crew={...crew,version:2,status:'acknowledged',canAcknowledge:false,canReportBlocker:true};}
+    else{expect(c).toEqual({action:'report_blocker',expectedVersion:2,expectedMilestoneVersion:1,reasonCode:'access_unavailable',reason:'Actual entrance access unavailable'});crew={...crew,version:3,status:'field_blocked',canReportBlocker:false,fieldBlockCode:c.reasonCode,fieldBlockReason:c.reason};}
+    return route.fulfill({headers,json:{appointment:crew}});
+   }
    if(u.pathname===base+'/punch-agenda')return route.fulfill({headers,json:{rows:[punch,otherPunch,blockedPunch,foreignBlocked],truncated:false}});
    if(u.pathname===punchPath+'/capture-after-work'&&r.method()==='POST'){
     const c=r.postDataJSON();expect(c).toMatchObject({expectedVersion:2,reference:'SEAL-REF',observation:'Actual seal corrected',category:'correction',confirmedActualReference:true});
@@ -59,7 +66,15 @@ test('390px personal field day prioritizes current native tasks and preserves ex
  });
  await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:built.outputFiles[0].text});
  await page.getByRole('button',{name:'Load my field day'}).click();await expect(page.getByRole('alert')).toContainText('field day is incomplete');await expect(page.getByText('Other worker hidden')).toHaveCount(0);
- await page.getByRole('button',{name:'Acknowledge scheduled visit: Crew start'}).click();await expect(page.locator('#handoff')).toHaveText('crew:job-a:milestone-a');
+ await page.getByRole('button',{name:'Acknowledge scheduled visit: Crew start'}).click();
+ const crewDesk=page.getByRole('region',{name:'My crew work across jobs'});
+ await crewDesk.getByRole('button',{name:'Load exact assigned crew visit'}).click();
+ await expect(crewDesk.getByText('East site / Crew start')).toBeVisible();await expect(crewDesk.getByText('East site / Crew handoff')).toHaveCount(0);
+ await crewDesk.getByRole('button',{name:'Acknowledge this exact visit'}).click();await expect(crewDesk.getByRole('status')).toContainText('Exact appointment acknowledged.');
+ await crewDesk.getByRole('button',{name:'Report an actual field blocker'}).click();await expect(page.getByRole('button',{name:'Close exact completion work'})).toBeDisabled();
+ await crewDesk.getByLabel('Field blocker reason').selectOption('access_unavailable');await crewDesk.getByLabel('Actual field observation').fill('Actual entrance access unavailable');
+ await crewDesk.getByRole('button',{name:'Save actual field blocker'}).click();await expect(crewDesk.getByRole('status')).toContainText('Actual field blocker recorded');await expect(crewDesk.getByText('Field blocker: Access unavailable - Actual entrance access unavailable')).toBeVisible();
+ expect(writes).toBe(2);await page.getByRole('button',{name:'Close exact completion work'}).click();
  await page.getByRole('button',{name:'Record corrected after-work proof: Door seal'}).click();
  const punchDesk=page.getByRole('region',{name:'Exact assigned field punch repair'});
  await punchDesk.getByRole('button',{name:'Load exact assigned punch repair'}).click();
@@ -71,7 +86,7 @@ test('390px personal field day prioritizes current native tasks and preserves ex
  await punchDesk.getByLabel('I recorded my actual later observation and reference for this exact assigned punch repair.').check();
  await punchDesk.getByRole('button',{name:'Record actual punch proof and submit'}).click();await expect(punchDesk.getByText('Exact actual after-work reference submitted for independent manager review.',{exact:false})).toBeVisible();
  await expect(punchDesk.getByText('Verified original receipt: SEAL-REF',{exact:false})).toBeVisible();
- await expect(punchDesk.getByRole('button',{name:'Review completed work'})).toHaveCount(0);expect(writes).toBe(1);
+ await expect(punchDesk.getByRole('button',{name:'Review completed work'})).toHaveCount(0);expect(writes).toBe(3);
  await page.getByRole('button',{name:'Close exact completion work'}).click();
  await page.getByRole('button',{name:'Respond to the exact scope edition: Roof direction'}).click();await expect(page.locator('#handoff')).toHaveText('scope:job-c:scope-a');
  failCorrection=false;await page.getByRole('button',{name:'Load my field day'}).click();await page.getByRole('button',{name:'Record fresh repair evidence: Repair bracket'}).click();
@@ -81,9 +96,9 @@ test('390px personal field day prioritizes current native tasks and preserves ex
  await page.getByLabel('New actual repair reference').fill('BRACKET-REF');await page.getByLabel('Actual repair observation').fill('Actual bracket repaired');
  await page.getByLabel('I recorded this actual new repair observation and reference for this exact assigned inspection correction.').check();
  await page.getByRole('button',{name:'Record and submit actual repair reference'}).click();await expect(page.getByText('Actual new repair reference recorded and submitted for independent manager review.',{exact:false})).toBeVisible();
- await expect(page.getByText('Due 2027-01-02; submitted. Assignment: Repair the bracket')).toBeVisible();expect(writes).toBe(2);
+ await expect(page.getByText('Due 2027-01-02; submitted. Assignment: Repair the bracket')).toBeVisible();expect(writes).toBe(4);
  await page.getByRole('button',{name:'Close exact completion work'}).click();
- await expect(page.getByRole('alert')).toHaveCount(0);expect(writes).toBe(2);
+ await expect(page.getByRole('alert')).toHaveCount(0);expect(writes).toBe(4);
  await expect(page.getByText('Other blocked repair hidden')).toHaveCount(0);
  await page.getByRole('button',{name:'Check my reported work blocker: My waiting repair'}).click();await expect(page.locator('#handoff')).toHaveText('punch:job-b:punch-blocked');
  await page.getByRole('button',{name:'Record actual arrival or handback: Warranty fitting'}).click();
@@ -92,7 +107,7 @@ test('390px personal field day prioritizes current native tasks and preserves ex
  await expect(page.getByText('Server-stamped arrival recorded.')).toBeVisible();
  await expect(page.getByRole('button',{name:'Submit repair proof'})).toBeVisible();
  await expect(page.getByText('Record service acceptance',{exact:true})).toHaveCount(0);
- expect(writes).toBe(3);
+ expect(writes).toBe(5);
  await page.getByRole('button',{name:'Close exact warranty visit'}).click();
  await page.getByRole('button',{name:'Report actual work or check completion handoff: Crew handoff'}).click();
  await page.getByText('Field-work completion handoff',{exact:true}).click();await page.getByRole('button',{name:'Load this handoff'}).click();
@@ -105,7 +120,7 @@ test('390px personal field day prioritizes current native tasks and preserves ex
  await page.getByLabel('Opaque proof reference').fill('ROOF-PROOF');await page.getByLabel('Actual completed scope summary').fill('Installed the actual scoped material');
  await page.getByLabel('I performed this scope and checked the exact reference.').check();await page.getByRole('button',{name:'Report actual scope completion'}).click();
  await expect(page.getByText('Exact scope completion receipt verified.',{exact:false})).toBeVisible();
- await expect(page.getByRole('button',{name:'Verify internal completed scope'})).toHaveCount(0);expect(writes).toBe(4);
+ await expect(page.getByRole('button',{name:'Verify internal completed scope'})).toHaveCount(0);expect(writes).toBe(6);
  await page.getByRole('button',{name:'Close exact completion work'}).click();
  await page.getByRole('button',{name:'Open original warranty callback: Warranty fitting'}).click();
  await expect(page.locator('#handoff')).toHaveText('warranty:job-w:claim-w');
