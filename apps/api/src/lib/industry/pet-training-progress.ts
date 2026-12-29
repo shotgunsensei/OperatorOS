@@ -66,6 +66,15 @@ export async function enforcePetTrainingProgress({tx,tenantId,kind,next,current,
     delete next.data.achievementVisitVersion;
     return;
   }
+  if(kind==='service_booking'&&next.status==='completed'&&current?.status==='arrived'){
+    // A worker's explicitly stopped activity cannot later be described as fully completed.
+    // Preserve the private reason; owner reports are optional and independently composed.
+    const stopped=await tx.select().from(items).where(and(eq(items.tenantId,tenantId),eq(items.moduleSlug,'pet-service-manager'),eq(items.itemType,'industry_v1:private_active_visit_milestone'),sql`${items.data}->>'visitId'=${current.id} and ${items.data}->>'milestone'='activity_ended_early'`)).limit(2).for('share');
+    if(stopped.length){const r=stopped[0],d=r.data;
+      if(stopped.length!==1||r.deletedAt||r.status!=='recorded'||r.version!==1||r.createdByUserId!==current.data.actualArrivalWorkerId||d.workerId!==current.data.actualArrivalWorkerId||d.qualificationId!==current.data.workerQualificationId||d.visitVersion!==current.version||d.arrivedAt!==current.data.actualArrivedAt||!['pet_needed_rest','environment_unsuitable','operational_limit','worker_safety'].includes(String(d.stopReason)))throw badState('Exact stopped activity evidence needs manager review.');
+      if(next.data.careActivity==='completed'||next.data.careOutcome!==undefined&&next.data.careOutcome!=='ended_early'||next.data.trainingTrialSourceId!==undefined)throw badState('Activity ended early. Review the actual care checklist and choose ended early if providing an owner report; do not import a finished activity counter.');
+    }
+  }
   if(kind!=='service_booking'||typeof next.data.trainingGoalId!=='string')return;
   if(next.status!=='completed')throw badState('Training progress belongs to a completed visit.');
   if(['goalLabelSnapshot','targetPercentSnapshot','minimumTrialsSnapshot'].some(key=>next.data[key]!==current?.data[key]))

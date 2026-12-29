@@ -84,6 +84,20 @@ test('signed Pet completed care handoff opens and acknowledges once without leak
     const [unchangedGoal]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,goal.id));assert.equal(unchangedGoal.status,'working');assert.equal(unchangedGoal.version,goal.version);
     const archivedTimeline=check(await req('GET',timelineUrl(done.version),workerAccount),200);assert.deepEqual(archivedTimeline.events,finished.events);assert.deepEqual(archivedTimeline.available,[]);assert.deepEqual([archivedTimeline.training.attempts,archivedTimeline.training.successes],[2,1]);
     check(await req('POST',timeline,workerAccount,{...next(finished.events.at(-1).id,'rest_break_provided'),visitVersion:done.version}),404);
+    const earlyBooked=await post('service_booking','Synthetic interrupted training',{petId:pet.id,date,startTime:'11:30',duration:30,serviceType:'training',staff:workerAccount.name,location:'Synthetic location',instruction:'',followUp:'',workerQualificationId:worker.id});
+    const earlyArrived=await patch(earlyBooked,workerAccount,{status:'arrived'}),earlyKey={visitId:earlyArrived.id,visitVersion:earlyArrived.version};
+    const earlyStart=check(await req('POST',timeline,workerAccount,{...earlyKey,commandId:randomUUID(),previousId:null,milestone:'activity_started',confirmed:true}),200);
+    const earlyStop={...earlyKey,commandId:randomUUID(),previousId:earlyStart.events[0].id,milestone:'activity_ended_early',stopReason:'environment_unsuitable',confirmed:true};
+    check(await req('POST',timeline,manager,earlyStop),404);
+    const stopped=check(await req('POST',timeline,workerAccount,earlyStop),200);assert.equal(stopped.activityState,'ended_early');assert.equal(stopped.events.at(-1).stopReason,'environment_unsuitable');assert.deepEqual(check(await req('POST',timeline,workerAccount,earlyStop),200),stopped);
+    check(await req('POST',timeline,workerAccount,{...earlyStop,stopReason:'worker_safety'}),409);
+    check(await req('POST',timeline,workerAccount,{...earlyKey,commandId:randomUUID(),previousId:stopped.events.at(-1).id,milestone:'activity_finished',confirmed:true}),409);
+    const finishEarly=(data:Record<string,unknown>)=>req('PATCH',ops+'/'+earlyArrived.id,workerAccount,{expectedVersion:earlyArrived.version,status:'completed',data});
+    check(await finishEarly({followUp:'Actual stop recorded',careOutcome:'as_planned',ownerSummary:'Synthetic report'}),409);
+    check(await finishEarly({followUp:'Actual stop recorded',careOutcome:'ended_early',ownerSummary:'Synthetic report',careWater:'offered',careActivity:'completed',careCondition:'settled',shareCareChecklist:false}),409);
+    const earlyDone=check(await finishEarly({followUp:'Actual stop recorded',careOutcome:'ended_early',ownerSummary:'Planned activity ended early.'}),200);assert.equal(earlyDone.data.careOutcome,'ended_early');assert.equal(earlyDone.data.stopReason,undefined);
+    const earlyHistory=check(await req('GET',timeline+'?'+new URLSearchParams({visitId:earlyDone.id,visitVersion:String(earlyDone.version)}),workerAccount),200);assert.equal(earlyHistory.activityState,'ended_early');assert.deepEqual(earlyHistory.available,[]);assert.equal(earlyHistory.events.at(-1).stopReason,'environment_unsuitable');
+
 
     const endpoint=ops+'/completed-care-handoff',args={visitId:done.id,expectedVersion:done.version};
     const url=(version=done.version)=>endpoint+'?'+new URLSearchParams({visitId:done.id,expectedVersion:String(version)});
