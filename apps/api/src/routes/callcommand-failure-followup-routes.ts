@@ -12,6 +12,9 @@ const slug='callcommand-ai',base='/v1/modules/'+slug+'/product/failure-followup'
 const id=z.string().uuid(),sourceVersion=z.string().max(40).refine(s=>Number.isFinite(Date.parse(s))&&new Date(s).toISOString()===s);
 const command=z.object({sourceVersion,failureKind:z.enum(['ai-failure','transfer-failure','carrier-failure']),confirmed:z.literal(true)}).strict();
 const outcome=z.enum(['configuration-reviewed','provider-review-needed','operator-review-needed']);
+const callerPriority=z.enum(['low','medium','high','urgent']);
+const taskPriority=(v:unknown)=>callerPriority.safeParse(v).success?String(v):'medium';
+const taskDue=(v:unknown)=>v==null?null:iso(v);
 const progress=z.discriminatedUnion('action',[
  z.object({action:z.literal('start'),taskId:id,expectedUpdatedAt:sourceVersion,confirmed:z.literal(true)}).strict(),
  z.object({action:z.literal('complete'),taskId:id,expectedUpdatedAt:sourceVersion,outcome,confirmed:z.literal(true)}).strict(),
@@ -96,7 +99,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
   const a=actor(req);
   return await transaction(a,'caller-workday',async tx=>{
    const limit=100;
-   const r=await tx.execute(sql`SELECT task.id,task.call_id,task.status,task.assigned_user_id,task.created_at,task.updated_at,
+   const r=await tx.execute(sql`SELECT task.id,task.call_id,task.status,task.assigned_user_id,task.created_at,task.updated_at,task.priority,task.due_at AT TIME ZONE 'UTC' AS due_at,
      ch.name AS line_name,ch.deleted_at IS NOT NULL OR ch.status='archived' OR ch.lifecycle_state='RELEASED' AS line_retired
      FROM callcommand_tasks task JOIN callcommand_action_runs run ON run.tenant_id=task.tenant_id AND run.id=task.action_run_id AND run.call_id=task.call_id
      JOIN callcommand_calls c ON c.tenant_id=task.tenant_id AND c.id=task.call_id
@@ -107,7 +110,8 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
      AND run.reservation_status='completed' AND run.status='completed'
      AND c.provider='twilio' AND c.direction='inbound' AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL
      AND ch.product_mode='general' AND ch.routing_mode<>'msp' AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts m WHERE m.tenant_id=c.tenant_id AND m.call_id=c.id)
-     ORDER BY (task.assigned_user_id=${a.userId}) DESC NULLS LAST,task.created_at,task.id LIMIT ${limit+1}`);
+     ORDER BY (task.assigned_user_id=${a.userId}) DESC NULLS LAST,CASE WHEN task.due_at<=(NOW() AT TIME ZONE 'UTC') THEN 0 ELSE 1 END,
+       CASE task.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,task.due_at NULLS LAST,task.created_at,task.id LIMIT ${limit+1}`);
    const routed=await tx.execute(sql`SELECT task.id,task.call_id,task.status,task.assigned_user_id,task.updated_at,task.created_at,run.id AS run_id,
      run.safe_result->>'callerNativeDestination' AS native_destination,run.safe_result->>'callerNativeRecordId' AS native_record,
      run.safe_result->'callerNativeReviewReceipts' AS native_reviews,ch.name AS line_name,
@@ -136,7 +140,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
       lineName:String(row.line_name??'Business number'),lineRetired:row.line_retired===true,receipt});
    }
    return {truncated:r.rows.length>limit,work:r.rows.slice(0,limit).map(row=>({taskId:String(row.id),callId:String(row.call_id),status:String(row.status),
-     assignedToMe:row.assigned_user_id===a.userId,unassigned:row.assigned_user_id===null,updatedAt:iso(row.updated_at),createdAt:iso(row.created_at),
+     assignedToMe:row.assigned_user_id===a.userId,unassigned:row.assigned_user_id===null,updatedAt:iso(row.updated_at),createdAt:iso(row.created_at),priority:taskPriority(row.priority),dueAt:taskDue(row.due_at),
      lineName:String(row.line_name??'Business number'),lineRetired:row.line_retired===true})),handoffs,handoffsTruncated:routed.rows.length>limit};
   });
  }catch(e){return fail(reply,e);}});
@@ -220,7 +224,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
   z.object({action:z.literal('review-native'),taskId:id,expectedUpdatedAt:sourceVersion,reviewDigest:z.string().regex(/^[a-f0-9]{64}$/),confirmed:z.literal(true)}).strict()
  ]);
  async function callerTasks(tx:Tx,a:Actor,callId:string){
-  const rows=(await tx.execute(sql`SELECT task.id,task.status,task.assigned_user_id,task.updated_at,run.id AS run_id,run.safe_result->>'callerReviewOutcome' AS outcome,run.safe_result->>'callerNativeDestination' AS native_destination,run.safe_result->>'callerNativeRecordId' AS native_record,run.safe_result->'callerNativeReviewReceipts' AS native_reviews
+  const rows=(await tx.execute(sql`SELECT task.id,task.status,task.assigned_user_id,task.updated_at,task.priority,task.due_at AT TIME ZONE 'UTC' AS due_at,run.id AS run_id,run.safe_result->>'callerReviewOutcome' AS outcome,run.safe_result->>'callerNativeDestination' AS native_destination,run.safe_result->>'callerNativeRecordId' AS native_record,run.safe_result->'callerNativeReviewReceipts' AS native_reviews
     FROM callcommand_tasks task JOIN callcommand_action_runs run ON run.tenant_id=task.tenant_id AND run.call_id=task.call_id AND run.id=task.action_run_id
     WHERE task.tenant_id=${a.tenantId} AND task.call_id=${callId} AND run.provider='operatoros' AND run.action_type='task'
     AND run.status='completed' AND run.reservation_status='completed' AND run.safe_result->>'callerRequestedFollowup'='true'
@@ -229,10 +233,30 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
   if(rows.length>10)throw stale();
   return rows;
  }
- const callerTaskView=async(tx:Tx,a:Actor,row:Record<string,unknown>)=>({id:String(row.id),status:String(row.status),assignedToMe:row.assigned_user_id===a.userId,unassigned:!row.assigned_user_id,updatedAt:iso(row.updated_at),outcome:callerOutcome.safeParse(row.outcome).success?String(row.outcome):null,nativeReceipt:await nativeReceipt(tx,a,row)});
+ const callerTaskView=async(tx:Tx,a:Actor,row:Record<string,unknown>)=>({id:String(row.id),status:String(row.status),assignedToMe:row.assigned_user_id===a.userId,unassigned:!row.assigned_user_id,updatedAt:iso(row.updated_at),priority:taskPriority(row.priority),dueAt:taskDue(row.due_at),outcome:callerOutcome.safeParse(row.outcome).success?String(row.outcome):null,nativeReceipt:await nativeReceipt(tx,a,row)});
  app.get(base+'/:id/caller-requests',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
   const a=actor(req),{id:callId}=z.object({id}).strict().parse(req.params);
   return await transaction(a,callId,async tx=>{const current=await recorded(tx,a,callId);return {callId,sourceVersion:current.sourceVersion,nativeRoute:await nativeRoute(tx,a,callId),tasks:await Promise.all((await callerTasks(tx,a,callId)).map(row=>callerTaskView(tx,a,row)))};});
+ }catch(e){return fail(reply,e);}});
+ // Persist an internal review commitment on the original caller task, not
+ // a promised callback or scheduled dial. Current reviewer or tenant manager.
+ const callerSchedule=z.object({expectedUpdatedAt:sourceVersion,priority:callerPriority,dueAt:sourceVersion.nullable(),confirmed:z.literal(true)}).strict();
+ app.patch(base+'/:id/caller-requests/:taskId/schedule',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
+  const a=actor(req),p=z.object({id,taskId:id}).strict().parse(req.params),input=callerSchedule.parse(req.body);
+  if(input.dueAt&&(Date.parse(input.dueAt)<=Date.now()||Date.parse(input.dueAt)>Date.now()+366*86400000))throw new Refusal(400,'Choose a future internal review deadline within one year, or leave it unset.');
+  return await transaction(a,p.id,async tx=>{
+   await recorded(tx,a,p.id);const row=(await callerTasks(tx,a,p.id)).find(r=>r.id===p.taskId);
+   if(!row||!a.tenantManager&&row.assigned_user_id!==a.userId)throw missing();
+   if(!['open','in_progress'].includes(String(row.status))||iso(row.updated_at)!==input.expectedUpdatedAt||
+     taskPriority(row.priority)===input.priority&&taskDue(row.due_at)===input.dueAt)throw stale();
+   const result=await tx.execute(sql`UPDATE callcommand_tasks SET priority=${input.priority},due_at=CASE WHEN ${input.dueAt}::text IS NULL THEN NULL ELSE ${input.dueAt}::timestamptz AT TIME ZONE 'UTC' END,updated_at=NOW()
+      WHERE tenant_id=${a.tenantId} AND id=${p.taskId} AND status=${String(row.status)} RETURNING id`);
+   if(result.rows.length!==1)throw stale();
+   await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'callcommand.caller_request.schedule_reviewed',entityType:'task',entityId:p.taskId,
+     metadata:{moduleSlug:slug,callId:p.id,previousPriority:taskPriority(row.priority),previousDueAt:taskDue(row.due_at),priority:input.priority,dueAt:input.dueAt}});
+   const saved=(await callerTasks(tx,a,p.id)).find(r=>r.id===p.taskId);if(!saved||taskPriority(saved.priority)!==input.priority||taskDue(saved.due_at)!==input.dueAt)throw stale();
+   return {callId:p.id,taskId:p.taskId,priority:taskPriority(saved.priority),dueAt:taskDue(saved.due_at),updatedAt:iso(saved.updated_at)};
+  });
  }catch(e){return fail(reply,e);}});
  // Dispatch a real caller request to an existing authorized team member.
  // Only an actual tenant administrator may choose or replace its reviewer.
@@ -323,23 +347,23 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
     if(input.matchedIdentityDigest&&matched?.digest!==input.matchedIdentityDigest)throw new Refusal(409,'The current matched caller association changed. Reload and review before including identity.');
     const identityNote=matched?securityIdentityText({outcome:'code_matched',name:matched.name,company:matched.company,email:matched.email}):'No caller identity is asserted.';
     const description='Recorded caller requested human follow-up after an unsuccessful transfer. No requested issue, AI summary, or completed contact is asserted. Original CallCommand call: '+callId+'\n\n'+identityNote;
-    const destination=input.destination;
+    const destination=input.destination,priority=taskPriority(row.priority);
     let recordId:string;
     if(destination==='tradeflowkit'){
      const inserted=await tx.execute(sql`INSERT INTO tradeflowkit_leads(tenant_id,created_by_user_id,source,status,name,email,service_type,description,urgency,source_id)
-      VALUES(${a.tenantId},${a.userId},'phone','new',${matched?.name??'Unverified inbound caller'},${matched?.email??null},'Human follow-up',${description},'normal',${'caller-request:'+callId}) RETURNING id`);
+      VALUES(${a.tenantId},${a.userId},'phone','new',${matched?.name??'Unverified inbound caller'},${matched?.email??null},'Human follow-up',${description},${priority==='urgent'?'urgent':'normal'},${'caller-request:'+callId}) RETURNING id`);
      recordId=String(inserted.rows[0]?.id);
     }else if(destination==='techdeck'){
      const seq=await tx.execute(sql`INSERT INTO techdeck_ticket_sequences(tenant_id,last_number) VALUES(${a.tenantId},1)
        ON CONFLICT(tenant_id) DO UPDATE SET last_number=techdeck_ticket_sequences.last_number+1,updated_at=NOW() RETURNING last_number`);
      const inserted=await tx.execute(sql`INSERT INTO techdeck_tickets(tenant_id,number,created_by_user_id,title,description,priority,status)
-       VALUES(${a.tenantId},${Number(seq.rows[0]?.last_number)},${a.userId},${title},${description},'medium','open') RETURNING id`);
+       VALUES(${a.tenantId},${Number(seq.rows[0]?.last_number)},${a.userId},${title},${description},${priority==='urgent'?'critical':priority},'open') RETURNING id`);
      recordId=String(inserted.rows[0]?.id);
     }else{
      const seq=await tx.execute(sql`INSERT INTO pulsedesk_request_sequences(tenant_id,last_number) VALUES(${a.tenantId},1)
        ON CONFLICT(tenant_id) DO UPDATE SET last_number=pulsedesk_request_sequences.last_number+1,updated_at=NOW() RETURNING last_number`);
      const inserted=await tx.execute(sql`INSERT INTO pulsedesk_requests(tenant_id,number,created_by_user_id,summary,description,category,priority,status,location_label)
-       VALUES(${a.tenantId},${Number(seq.rows[0]?.last_number)},${a.userId},${title},${description},'administrative','normal','new','CallCommand intake') RETURNING id`);
+       VALUES(${a.tenantId},${Number(seq.rows[0]?.last_number)},${a.userId},${title},${description},'administrative',${priority==='urgent'?'critical':priority==='medium'?'normal':priority},'new','CallCommand intake') RETURNING id`);
      recordId=String(inserted.rows[0]?.id);
     }
     if(!id.safeParse(recordId).success)throw stale();

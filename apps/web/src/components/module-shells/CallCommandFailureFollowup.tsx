@@ -81,7 +81,7 @@ export default function CallCommandFailureFollowup({callId,disabled,hrefFor,onRe
  </details>;
 }
 
-type WorkdayItem={taskId:string;callId:string;status:'open'|'in_progress';assignedToMe:boolean;unassigned?:boolean;updatedAt:string;createdAt:string;lineName:string;failureKind:FailureKind|null};
+type WorkdayItem={taskId:string;callId:string;status:'open'|'in_progress';assignedToMe:boolean;unassigned?:boolean;updatedAt:string;createdAt:string;priority?:CallerPriority;dueAt?:string|null;lineName:string;failureKind:FailureKind|null};
 export function CallCommandInvestigationWorkday({disabled,canAdmin,hrefFor,onRecorded}:{disabled:boolean;canAdmin:boolean;hrefFor:(path:string)=>string;onRecorded?:()=>void}){
  const tenant=getActiveTenantId()??'',active=useRef<AbortController|null>(null),[list,setList]=useState<WorkdayItem[]|null>(null),[selected,setSelected]=useState(''),[busy,setBusy]=useState(false),[note,setNote]=useState(''),[truncated,setTruncated]=useState(false);
  useEffect(()=>{const clear=()=>{active.current?.abort();active.current=null;setList(null);setSelected('');setBusy(false);setNote('');};clear();window.addEventListener('storage',clear);window.addEventListener('offline',clear);return()=>{active.current?.abort();window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);};},[tenant]);
@@ -113,7 +113,11 @@ type CallerMatchedIdentity={name:string;company:string;email:string;digest:strin
 type CallerRoute={destination:CallerDestination;digest:string;matchedIdentity?:CallerMatchedIdentity|null};
 const validMatchedIdentity=(v:CallerMatchedIdentity|null|undefined)=>v==null||typeof v.name==='string'&&v.name.trim().length>0&&typeof v.company==='string'&&v.company.trim().length>0&&typeof v.email==='string'&&v.email.includes('@')&&/^[a-f0-9]{64}$/.test(v.digest);
 type NativeReceipt={destination:CallerDestination;path:string|null;currentStatus:string|null;recordVersion:number|null;terminal:boolean;reviewed:boolean;reviewDigest:string|null;lastReview:{status:string;recordVersion:number;reviewedAt:string}|null};
-type CallerReviewTask={id:string;status:string;assignedToMe:boolean;unassigned:boolean;updatedAt:string;outcome:'no-further-action'|'operator-reported-handled'|'native-request-created'|null;nativeReceipt?:NativeReceipt|null};
+type CallerPriority='low'|'medium'|'high'|'urgent';
+const callerPriorities:CallerPriority[]=['low','medium','high','urgent'];
+const validSchedule=(x:{priority?:CallerPriority;dueAt?:string|null})=>(x.priority===undefined||callerPriorities.includes(x.priority))&&(x.dueAt==null||Number.isFinite(Date.parse(x.dueAt)));
+const dueLabel=(v:string|null|undefined)=>v?(Date.parse(v)<=Date.now()?'Overdue: ':'Review by: ')+new Date(v).toLocaleString():'No review deadline';
+type CallerReviewTask={id:string;status:string;assignedToMe:boolean;unassigned:boolean;updatedAt:string;priority?:CallerPriority;dueAt?:string|null;outcome:'no-further-action'|'operator-reported-handled'|'native-request-created'|null;nativeReceipt?:NativeReceipt|null};
 function isNativeReceipt(x:NativeReceipt):boolean {
  return !!x&&Object.hasOwn(destinationLabels,x.destination)&&(x.path===null||new RegExp('^/modules/'+x.destination+'/'+(x.destination==='tradeflowkit'?'leads':'tickets')+'/[a-f0-9-]{36}$','i').test(x.path))&&
   (x.currentStatus===null||typeof x.currentStatus==='string')&&(x.recordVersion===null||Number.isSafeInteger(x.recordVersion)&&x.recordVersion>0)&&
@@ -134,7 +138,7 @@ export function CallCommandCallerRequests({callId,disabled,onRecorded,focusTaskI
    const r=await fetch(root+encodeURIComponent(callId)+'/caller-requests',{method:body?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,
     headers:{'X-Tenant-Id':tenant,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
    const v=await r.json();if(c.signal.aborted||getActiveTenantId()!==tenant)return;
-   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||v.callId!==callId||!Number.isFinite(Date.parse(v.sourceVersion))||v.nativeRoute!==null&&(!v.nativeRoute||!Object.hasOwn(destinationLabels,v.nativeRoute.destination)||!/^[a-f0-9]{64}$/.test(v.nativeRoute.digest)||!validMatchedIdentity(v.nativeRoute.matchedIdentity))||!Array.isArray(v.tasks)||v.tasks.length>10||v.tasks.some((x:CallerReviewTask)=>!x||!/^[a-f0-9-]{36}$/i.test(x.id)||!['open','in_progress','completed','canceled'].includes(x.status)||typeof x.assignedToMe!=='boolean'||typeof x.unassigned!=='boolean'||!Number.isFinite(Date.parse(x.updatedAt))||x.nativeReceipt!=null&&!isNativeReceipt(x.nativeReceipt)))throw Error('Exact caller request could not be verified.');
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||v.callId!==callId||!Number.isFinite(Date.parse(v.sourceVersion))||v.nativeRoute!==null&&(!v.nativeRoute||!Object.hasOwn(destinationLabels,v.nativeRoute.destination)||!/^[a-f0-9]{64}$/.test(v.nativeRoute.digest)||!validMatchedIdentity(v.nativeRoute.matchedIdentity))||!Array.isArray(v.tasks)||v.tasks.length>10||v.tasks.some((x:CallerReviewTask)=>!x||!/^[a-f0-9-]{36}$/i.test(x.id)||!['open','in_progress','completed','canceled'].includes(x.status)||typeof x.assignedToMe!=='boolean'||typeof x.unassigned!=='boolean'||!Number.isFinite(Date.parse(x.updatedAt))||!validSchedule(x)||x.nativeReceipt!=null&&!isNativeReceipt(x.nativeReceipt)))throw Error('Exact caller request could not be verified.');
    const saved=task&&v.tasks.find((x:CallerReviewTask)=>x.id===task.id);
    if(action&&(!saved||action==='claim'&&(!saved.assignedToMe||saved.status!=='in_progress')||action==='release'&&(!saved.unassigned||saved.status!=='open')||action==='complete'&&(saved.status!=='completed'||saved.outcome!==outcome)||action==='route-native'&&(saved.status!=='completed'||saved.outcome!=='native-request-created'||saved.nativeReceipt?.destination!==route?.destination||!saved.nativeReceipt?.path)||action==='review-native'&&(!saved.nativeReceipt?.reviewed||saved.nativeReceipt.lastReview?.recordVersion!==task?.nativeReceipt?.recordVersion||saved.nativeReceipt.lastReview?.status!==task?.nativeReceipt?.currentStatus)))throw Error('Exact caller request result unconfirmed. Reload.');
    setTasks(v.tasks);setRoute(v.nativeRoute);setSourceVersion(v.sourceVersion);setIncludeMatched(false);setReview(null);setCloseout(null);setOutcome(null);setConfirmed(false);
@@ -165,6 +169,8 @@ export function CallCommandCallerRequests({callId,disabled,onRecorded,focusTaskI
      <button style={button} type="button" disabled={disabled||busy||!confirmed} onClick={()=>void act('review-native',closeout)}>Record reviewed native disposition</button>
      <button style={button} type="button" disabled={busy} onClick={()=>{setCloseout(null);setConfirmed(false);}}>Cancel native disposition review</button></section>}
    </section>}
+   {task.priority&&<p><strong>{task.priority} priority</strong> / {dueLabel(task.dueAt)}</p>}
+   {(canAdmin||task.assignedToMe)&&['open','in_progress'].includes(task.status)&&<CallerSchedule key={task.id+':schedule:'+task.updatedAt} callId={callId} task={task} disabled={disabled||busy} onSaved={()=>{void act();onRecorded?.();}}/>}
    {canAdmin&&['open','in_progress'].includes(task.status)&&<CallerDispatch key={task.id+':'+task.updatedAt} callId={callId} task={task} disabled={disabled||busy} onSaved={()=>{void act();onRecorded?.();}}/>}
    {task.status==='open'&&task.unassigned&&<button style={button} type="button" disabled={disabled||busy} onClick={()=>void act('claim',task)}>Take caller request for review</button>}
    {task.status==='in_progress'&&task.assignedToMe&&<><button style={button} type="button" disabled={disabled||busy} onClick={()=>void act('release',task)}>Return caller request to queue</button><button style={button} type="button" disabled={disabled||busy} onClick={()=>{setReview(task);setCloseout(null);setOutcome(null);setConfirmed(false);setIncludeMatched(false);}}>Review closing caller request</button></>}
@@ -178,6 +184,39 @@ export function CallCommandCallerRequests({callId,disabled,onRecorded,focusTaskI
  </section></details>;
 }
 
+
+function localDateInput(iso:string|null|undefined){
+ if(!iso)return '';const d=new Date(iso);return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
+}
+function CallerSchedule({callId,task,disabled,onSaved}:{callId:string;task:CallerReviewTask;disabled:boolean;onSaved:()=>void}){
+ const tenant=getActiveTenantId()??'',active=useRef<AbortController|null>(null),[priority,setPriority]=useState<CallerPriority>(task.priority??'medium'),[date,setDate]=useState(localDateInput(task.dueAt)),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ useEffect(()=>{const clear=()=>{active.current?.abort();active.current=null;setBusy(false);setPriority(task.priority??'medium');setDate(localDateInput(task.dueAt));setConfirmed(false);setNote('');};const hidden=()=>{if(document.visibilityState!=='visible')clear();};
+  window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hidden);
+  return()=>{active.current?.abort();window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hidden);};},[tenant,task.id,task.updatedAt,task.priority,task.dueAt]);
+ const dueAt=date&&Number.isFinite(Date.parse(date))?new Date(date).toISOString():null;
+ const exactDue=date===localDateInput(task.dueAt)?task.dueAt??null:dueAt;
+ const valid=confirmed&&(!date||!!dueAt&&Date.parse(dueAt)>Date.now()&&Date.parse(dueAt)<=Date.now()+366*86400000)&&(priority!==(task.priority??'medium')||exactDue!==(task.dueAt??null));
+ async function save(){
+  if(!valid||active.current||disabled||!tenant||getActiveTenantId()!==tenant||!navigator.onLine||document.visibilityState!=='visible')return;
+  const c=new AbortController();active.current=c;setBusy(true);setNote('');
+  try{const r=await fetch(root+encodeURIComponent(callId)+'/caller-requests/'+encodeURIComponent(task.id)+'/schedule',{method:'PATCH',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,
+    headers:{'X-Tenant-Id':tenant,'Content-Type':'application/json'},body:JSON.stringify({expectedUpdatedAt:task.updatedAt,priority,dueAt:exactDue,confirmed:true})}),v=await r.json();
+   if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||v.callId!==callId||v.taskId!==task.id||v.priority!==priority||v.dueAt!==exactDue||!Number.isFinite(Date.parse(v.updatedAt)))throw Error('Exact review deadline not confirmed. Reload current task before editing.');
+   setConfirmed(false);setNote('Saved the internal review priority and deadline. No callback or message was scheduled.');onSaved();}
+  catch(e){if(!c.signal.aborted){setConfirmed(false);setNote(e instanceof Error?e.message:'Review deadline unconfirmed.');}}
+  finally{if(active.current===c){active.current=null;setBusy(false);}}
+ }
+ return <details><summary>Set internal review priority and deadline</summary><div style={{display:'grid',gap:8,padding:8}}>
+  <p>Set when the assigned team should review this original caller request. This does not schedule or promise a callback, and does not contact the caller. Priority is carried to newly created native work using the destination's existing priority levels.</p>
+  <label>Review priority <select value={priority} disabled={disabled||busy} onChange={e=>{setPriority(e.target.value as CallerPriority);setConfirmed(false);}}>{callerPriorities.map(p=><option key={p} value={p}>{p}</option>)}</select></label>
+  <label>Internal review deadline (your local time) <input type="datetime-local" value={date} disabled={disabled||busy} onChange={e=>{setDate(e.target.value);setConfirmed(false);}}/></label>
+  <button type="button" style={button} disabled={disabled||busy||!date} onClick={()=>{setDate('');setConfirmed(false);}}>Clear review deadline</button>
+  <label><input type="checkbox" checked={confirmed} disabled={disabled||busy} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed the internal priority and deadline for this exact request.</label>
+  <button type="button" style={button} disabled={!valid||disabled||busy} onClick={()=>void save()}>Save internal caller review deadline</button>
+  {note&&<p role="status">{note}</p>}
+ </div></details>;
+}
 
 type CallerDispatchView={callId:string;taskId:string;taskVersion:string;currentAssigneeId:string|null;status:string;candidates:{id:string;name:string}[];reviewDigest:string};
 function CallerDispatch({callId,task,disabled,onSaved}:{callId:string;task:CallerReviewTask;disabled:boolean;onSaved:()=>void}){
@@ -232,7 +271,7 @@ export function CallCommandCallerWorkday({disabled,hrefFor,canAdmin=false}:{disa
    if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||typeof v.truncated!=='boolean'||!Array.isArray(v.work)||v.work.length>100||
     new Set(v.work.map((x:CallerWorkdayItem)=>x?.taskId)).size!==v.work.length||v.work.some((x:CallerWorkdayItem)=>!x||
       !/^[a-f0-9-]{36}$/i.test(x.taskId)||!/^[a-f0-9-]{36}$/i.test(x.callId)||!['open','in_progress'].includes(x.status)||
-      typeof x.assignedToMe!=='boolean'||x.status==='open'&&x.assignedToMe||x.status==='in_progress'&&!x.assignedToMe&&!canAdmin||x.unassigned!==undefined&&x.unassigned!==(x.status==='open')||typeof x.lineName!=='string'||typeof x.lineRetired!=='boolean'||!Number.isFinite(Date.parse(x.createdAt))||!Number.isFinite(Date.parse(x.updatedAt))))throw Error('Current caller workday could not be verified.');
+      typeof x.assignedToMe!=='boolean'||x.status==='open'&&x.assignedToMe||x.status==='in_progress'&&!x.assignedToMe&&!canAdmin||x.unassigned!==undefined&&x.unassigned!==(x.status==='open')||typeof x.lineName!=='string'||typeof x.lineRetired!=='boolean'||!Number.isFinite(Date.parse(x.createdAt))||!Number.isFinite(Date.parse(x.updatedAt))||!validSchedule(x)))throw Error('Current caller workday could not be verified.');
    if(typeof v.handoffsTruncated!=='boolean'||!Array.isArray(v.handoffs)||v.handoffs.length>100||new Set(v.handoffs.map((x:CallerHandoffItem)=>x?.taskId)).size!==v.handoffs.length||
     v.handoffs.some((x:CallerHandoffItem)=>!x||!/^[a-f0-9-]{36}$/i.test(x.taskId)||!/^[a-f0-9-]{36}$/i.test(x.callId)||typeof x.lineName!=='string'||typeof x.lineRetired!=='boolean'||
       typeof x.assignedToMe!=='boolean'||!Number.isFinite(Date.parse(x.updatedAt))||!Number.isFinite(Date.parse(x.createdAt))||!isNativeReceipt(x.receipt)||x.receipt.reviewed))throw Error('Current routed follow-through could not be verified.');
@@ -245,7 +284,7 @@ export function CallCommandCallerWorkday({disabled,hrefFor,canAdmin=false}:{disa
   <button style={button} type="button" disabled={disabled||busy} onClick={()=>void load()}>Load caller follow-up workday</button>
   {work&&<><p role="status">{work.filter(x=>x.assignedToMe).length} assigned to you; {work.filter(x=>x.status==='open').length} waiting for review{canAdmin?'; '+work.filter(x=>x.status==='in_progress'&&!x.assignedToMe).length+' assigned to other reviewers':''}. {truncated?'More are waiting; refresh after completing review.':''}</p>
    {work.map(item=><article key={item.taskId} style={{padding:8,borderTop:'1px solid currentColor'}}><strong>{item.lineName}{item.lineRetired?' (historical retired line)':''}</strong>
-    <p>{item.assignedToMe?'Assigned to you':item.status==='in_progress'?'Assigned to another reviewer':'Waiting for reviewer'} - {new Date(item.createdAt).toLocaleString()}</p>
+    <p>{item.assignedToMe?'Assigned to you':item.status==='in_progress'?'Assigned to another reviewer':'Waiting for reviewer'} - {new Date(item.createdAt).toLocaleString()}</p>{item.priority&&<p><strong>{item.priority} priority</strong> / {dueLabel(item.dueAt)}</p>}
     <button style={button} type="button" disabled={disabled||busy} onClick={()=>setSelected(item)} aria-pressed={selected?.taskId===item.taskId}>Work on this caller request</button> <a href={hrefFor('/calls/'+encodeURIComponent(item.callId))}>Original call history</a></article>)}
    <section aria-label="Routed native follow-through" style={{display:'grid',gap:8,minWidth:0}}>
     <h4 style={{margin:0}}>Routed work awaiting disposition review ({handoffs.length})</h4>
