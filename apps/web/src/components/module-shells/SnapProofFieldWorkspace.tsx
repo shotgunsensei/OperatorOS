@@ -18,6 +18,7 @@ import SharedCustomerPicker from './SharedCustomerPicker';
 import SnapProofTemplateHelp from './SnapProofTemplateHelp';
 import {SnapProofEvidenceDownload} from './SnapProofEvidenceDownload';
 import {SnapProofReportReview} from './SnapProofReportReview';
+import {SnapProofReportReviewWork} from './SnapProofReportReviewWork';
 import {SnapProofShareReview} from './SnapProofShareReview';
 import { matchesSnapProofGuide, matchesSnapProofGuideFamily, snapProofGuideFamilies, type SnapProofGuideFamily } from './snapproof-guide-search';
 
@@ -486,6 +487,7 @@ export default function SnapProofFieldWorkspace({
           />
         </div>
       )}
+      {tab==='reports'&&canManage&&canWrite&&<SnapProofReportReviewWork key={JSON.stringify(captureScope)} canManage={canManage} canWrite={canWrite} saving={saving} onRecorded={()=>void loadDetail()}/>}
       {['reports', 'share', 'exports'].includes(tab) && !selected && (
         <State>{canWrite ? 'Create or select a job before generating a report, export, or secure share.' : 'Select a job to review its reports, exports, and secure shares.'}</State>
       )}

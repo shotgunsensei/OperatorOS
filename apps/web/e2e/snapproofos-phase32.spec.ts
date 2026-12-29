@@ -240,12 +240,13 @@ test.describe('Phase 32 SnapProofOS field product contract',()=>{
     const [submitted]=await Promise.all([page.waitForResponse(res=>res.request().method()==='POST'&&new URL(res.url()).pathname.endsWith('/reports/'+result.report.id+'/submit')),current.getByRole('button',{name:'Submit for review',exact:true}).click()]);
     expect(submitted.status()).toBe(200);expect(await submitted.json()).toMatchObject({id:result.report.id,contentHash:result.report.contentHash,version:result.report.version+1,status:'in_review',replayed:false,submissionReceiptId:expect.any(String),requestId:expect.any(String)});
     await expect(current.getByText('Report submitted for review', {exact:false})).toBeVisible();
-    await preview.getByRole('button',{name:'Load exact saved report preview'}).click();await expect(preview.getByRole('status')).toContainText('Private saved report snapshot loaded');
-    await expect(preview.getByRole('option',{name:'Approve exact report'})).toBeDisabled();
-    await preview.getByLabel('Review decision note').fill('Synthetic reviewer requested corrected evidence.');
-    await preview.getByLabel('I reviewed this exact saved report revision and checked the native evidence separately.').check();
-    const [decision]=await Promise.all([page.waitForResponse(res=>res.request().method()==='POST'&&new URL(res.url()).pathname.endsWith('/reports/'+result.report.id+'/decision')),preview.getByRole('button',{name:'Record exact report review decision'}).click()]);
-    expect(decision.status()).toBe(200);expect(await decision.json()).toMatchObject({id:result.report.id,caseId:created.job.id,status:'rejected',version:result.report.version+2,contentHash:result.report.contentHash});
+    const queue=persisted.getByRole('region',{name:'Manager report review across jobs'});await queue.getByRole('button',{name:'Open report review work'}).click();await queue.getByRole('button',{name:'Load current submitted field reports'}).click();await queue.getByRole('button',{name:'Review exact report: '+result.report.title}).click();
+    const managerPreview=queue.getByRole('region',{name:'Private saved report review'});await managerPreview.getByRole('button',{name:'Load exact saved report preview'}).click();await expect(managerPreview.getByRole('status')).toContainText('Private saved report snapshot loaded');
+    await expect(managerPreview.getByRole('option',{name:'Approve exact report'})).toBeDisabled();await expect(managerPreview).toContainText(issue);
+    await managerPreview.getByLabel('Review decision note').fill('Synthetic reviewer requested corrected evidence.');
+    await managerPreview.getByLabel('I reviewed this exact saved report revision and checked the native evidence separately.').check();
+    const [decision]=await Promise.all([page.waitForResponse(res=>res.request().method()==='POST'&&new URL(res.url()).pathname.endsWith('/reports/'+result.report.id+'/decision')),managerPreview.getByRole('button',{name:'Record exact report review decision'}).click()]);
+    expect(decision.status()).toBe(200);expect(await decision.json()).toMatchObject({id:result.report.id,caseId:created.job.id,status:'rejected',version:result.report.version+2,contentHash:result.report.contentHash,decisionReceipt:{id:expect.any(String),requestId:expect.any(String),custodyEventId:expect.any(String),status:'rejected'},replayed:false});await expect(queue.getByRole('status')).toContainText('Original manager report decision confirmed');
     await expect(current.getByText('rejected',{exact:true})).toBeVisible();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
     // No real customer, photo, attachment upload, send, share or provider operation.

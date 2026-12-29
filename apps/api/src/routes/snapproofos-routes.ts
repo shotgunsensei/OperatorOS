@@ -781,7 +781,7 @@ export async function registerSnapProofOsRoutes(app: FastifyInstance): Promise<v
       const linked=await tx.execute(sql`SELECT case_id FROM snapproof_reports WHERE tenant_id=${tenantId} AND id=${reportId} LIMIT 1`);
       const caseId=linked.rows[0]?.case_id;if(typeof caseId!=='string'||!await scopedCase(tenantId,caseId,tx,true))return null;
       const current=await tx.execute(sql`SELECT * FROM snapproof_reports WHERE tenant_id=${tenantId} AND case_id=${caseId} AND id=${reportId} FOR UPDATE`);
-      const row=current.rows[0] as Record<string,any>|undefined;if(!row||row.content_hash!==input.expectedContentHash)return null;
+      const row=current.rows[0] as Record<string,any>|undefined;if(!row||row.content_hash!==input.expectedContentHash||(row.content?.fingerprintEncoding==='canonical-json-v1'&&sha256Json(row.content)!==row.content_hash))return null;
       const mod=await moduleId(tx);
       const prior=await tx.execute(sql`SELECT id,actor_user_id,metadata_json FROM shared_activity_events WHERE tenant_id=${tenantId} AND module_id=${mod} AND object_type='snapproof_report' AND object_id=${reportId} AND event_type='report_submitted' AND correlation_id=${input.requestId} LIMIT 2`);
       if(prior.rows.length){
@@ -797,41 +797,68 @@ export async function registerSnapProofOsRoutes(app: FastifyInstance): Promise<v
     });
     return result??conflict(reply,'Report snapshot or review state changed','SNAPPROOF_REPORT_STATE_CONFLICT');
   });
+  // Manager workday: current frozen field reports only, with minimal job context.
+  app.get(`${base}/report-review-work`,{preHandler:adminGuards},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');if((request as any).tenantContext.viaPlatformRole)return notFound(reply,'review work');
+    if(Object.keys(request.query as Record<string,unknown>).length)return reply.code(400).send({error:'Load current report review work.'});
+    const {tenantId}=(request as any).tenantContext as Context;
+    const rows=await db.execute(sql`SELECT r.id,r.case_id,r.title,r.status,r.version,r.content_hash,r.updated_at,c.title AS job_title,c.reference AS job_reference,c.status AS proof_status,c.version AS case_version FROM snapproof_reports r JOIN snapproof_cases c ON c.id=r.case_id AND c.tenant_id=r.tenant_id AND c.deleted_at IS NULL WHERE r.tenant_id=${tenantId} AND r.status='in_review' AND c.status<>'archived' AND r.content->>'schema'='operatoros.snapproof.report.v2' ORDER BY r.updated_at,r.id LIMIT 101`);
+    return {work:rows.rows.slice(0,100).map(row=>safeRow(row as Record<string,unknown>)),truncated:rows.rows.length>100};
+  });
+  const decisionUuid=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(v);
+  function publicReportDecision(row:Record<string,any>){const m=row.metadata_json;
+    if(!m||!decisionUuid(row.id)||!decisionUuid(m.caseId)||!decisionUuid(m.reportId)||!decisionUuid(m.custodyEventId)||!Number.isSafeInteger(m.expectedVersion)||m.version!==m.expectedVersion+1||!Number.isSafeInteger(m.caseVersion)||!['approved','rejected'].includes(m.status)||typeof m.contentHash!=='string'||!/^[a-f0-9]{64}$/.test(m.contentHash)||typeof m.snapshotSha256!=='string'||!/^[a-f0-9]{64}$/.test(m.snapshotSha256)||typeof m.custodyEventHash!=='string'||!/^[a-f0-9]{64}$/.test(m.custodyEventHash)||!decisionUuid(row.correlation_id))return null;
+    return {id:row.id,requestId:row.correlation_id,caseId:m.caseId,reportId:m.reportId,previousVersion:m.expectedVersion,version:m.version,caseVersion:m.caseVersion,contentHash:m.contentHash,snapshotSha256:m.snapshotSha256,status:m.status,custodyEventId:m.custodyEventId,custodyEventHash:m.custodyEventHash};
+  }
+  async function verifiedReportDecision(row:Record<string,any>,tenantId:string,userId:string,executor:Executor){
+    const receipt=publicReportDecision(row);if(!receipt)return null;
+    const found=await executor.execute(sql`SELECT event_type,event_hash,payload FROM snapproof_custody_events WHERE tenant_id=${tenantId} AND case_id=${receipt.caseId} AND id=${receipt.custodyEventId} AND actor_user_id=${userId} LIMIT 1`);
+    const native=found.rows[0] as Record<string,any>|undefined,payload=native?.payload;
+    if(!native||native.event_hash!==receipt.custodyEventHash||native.event_type!==(receipt.status==='approved'?'report_approved':'report_rejected')||payload?.reportId!==receipt.reportId||payload?.requestId!==receipt.requestId||payload?.contentHash!==receipt.contentHash||payload?.snapshotSha256!==receipt.snapshotSha256||payload?.previousReportVersion!==receipt.previousVersion||payload?.caseVersion!==receipt.caseVersion)return null;
+    return receipt;
+  }
   app.post(`${base}/reports/:id/decision`, { preHandler: adminGuards }, async (request, reply) => {
-    let input;
-    try { input = parseDecisionInput(request.body); } catch (error) { if (validation(reply, error)) return; throw error; }
+    reply.header('Cache-Control','private, no-store');
+    let input;try { input = parseDecisionInput(request.body); } catch (error) { if (validation(reply, error)) return; throw error; }
+    const raw=request.body as Record<string,unknown>,exact='requestId' in raw||'expectedContentHash' in raw||'expectedCaseVersion' in raw;
+    if(exact&&(!decisionUuid((request.params as any).id)||!decisionUuid(raw.requestId)||typeof raw.expectedContentHash!=='string'||!/^[a-f0-9]{64}$/.test(raw.expectedContentHash)||typeof raw.expectedCaseVersion!=='number'||!Number.isSafeInteger(raw.expectedCaseVersion)||raw.expectedCaseVersion<1||raw.expectedCaseVersion>2147483647||typeof raw.expectedVersion!=='number'||!Number.isSafeInteger(raw.expectedVersion)||raw.expectedVersion<1||raw.expectedVersion>2147483647||Object.keys(raw).some(k=>!['requestId','expectedContentHash','expectedCaseVersion','expectedVersion','decision','reason'].includes(k))))return reply.code(400).send({error:'Choose an exact report and case edition and review request identity.'});
+    if(exact&&(request as any).tenantContext.viaPlatformRole)return notFound(reply,'report');
     const { tenantId } = (request as any).tenantContext as Context;
-    const user = (request as any).user as User;
-    const reportId = (request.params as any).id;
-    const status = input.decision === 'approve' ? 'approved' : 'rejected';
-    const eventType = input.decision === 'approve' ? 'report_approved' : 'report_rejected';
-    const row = await db.transaction(async tx => {
-      // Serialize both review outcomes with the case-first report submission lock.
-      const caseState = await tx.execute(sql`
-        SELECT c.status
-        FROM snapproof_reports r
-        JOIN snapproof_cases c ON c.tenant_id=r.tenant_id AND c.id=r.case_id
-        WHERE r.tenant_id=${tenantId} AND r.id=${reportId} AND c.deleted_at IS NULL
-        FOR UPDATE OF c
-      `);
-      if(!caseState.rows[0]||(input.decision==='approve'&&caseState.rows[0].status!=='approved'))return null;
+    const user = (request as any).user as User,reportId = (request.params as any).id;
+    const status = input.decision === 'approve' ? 'approved' : 'rejected',eventType = input.decision === 'approve' ? 'report_approved' : 'report_rejected';
+    const commandSha256=exact?sha256Json({reportId,...input,expectedCaseVersion:raw.expectedCaseVersion,expectedContentHash:raw.expectedContentHash,requestId:raw.requestId}):'';
+    const result = await db.transaction(async tx => {
+      const caseState=await tx.execute(sql`SELECT c.id,c.status,c.version FROM snapproof_reports r JOIN snapproof_cases c ON c.tenant_id=r.tenant_id AND c.id=r.case_id WHERE r.tenant_id=${tenantId} AND r.id=${reportId} AND c.deleted_at IS NULL FOR UPDATE OF c`);
+      const caseRow=caseState.rows[0] as Record<string,any>|undefined;if(!caseRow)return null;
+      const mod=exact?await moduleId(tx):null;
+      if(exact){
+        const saved=await tx.execute(sql`SELECT id,actor_user_id,metadata_json,correlation_id FROM shared_activity_events WHERE tenant_id=${tenantId} AND module_id=${mod} AND object_type='snapproof_report' AND object_id=${reportId} AND event_type='report_decision_recorded' AND correlation_id=${raw.requestId} LIMIT 2`);
+        if(saved.rows.length){const prior=saved.rows[0] as Record<string,any>,receipt=await verifiedReportDecision(prior,tenantId,user.id,tx);if(saved.rows.length!==1||prior.actor_user_id!==user.id||prior.metadata_json?.commandSha256!==commandSha256||!receipt||receipt.caseId!==caseRow.id||receipt.reportId!==reportId)return null;return {id:reportId,caseId:receipt.caseId,version:receipt.version,status:receipt.status,contentHash:receipt.contentHash,decisionReceipt:receipt,replayed:true};}
+      }
+      if((input.decision==='approve'&&caseRow.status!=='approved')||(exact&&(caseRow.version!==raw.expectedCaseVersion||caseRow.status==='archived')))return null;
+      const checked=await tx.execute(sql`SELECT content,content_hash FROM snapproof_reports WHERE tenant_id=${tenantId} AND case_id=${caseRow.id} AND id=${reportId} AND status='in_review' AND version=${input.expectedVersion} ${exact?sql`AND content_hash=${raw.expectedContentHash}`:sql``} FOR UPDATE`);const content=checked.rows[0]?.content as Record<string,unknown>|undefined;if(!content)return null;const snapshotSha256=sha256Json(content);if(content.fingerprintEncoding==='canonical-json-v1'&&snapshotSha256!==checked.rows[0].content_hash)return null;
       const updated = await tx.execute(sql`
         UPDATE snapproof_reports SET status=${status},
           approved_by_user_id=CASE WHEN ${status}='approved' THEN ${user.id} ELSE NULL END,
           approved_at=CASE WHEN ${status}='approved' THEN NOW() ELSE NULL END,
           version=version+1,updated_at=NOW()
-        WHERE tenant_id=${tenantId} AND id=${reportId} AND status='in_review' AND version=${input.expectedVersion}
+        WHERE tenant_id=${tenantId} AND id=${reportId} AND case_id=${caseRow.id} AND status='in_review' AND version=${input.expectedVersion}
+          ${exact?sql`AND content_hash=${raw.expectedContentHash}`:sql``}
         RETURNING *
       `);
-      const value = updated.rows[0] as Record<string, any> | undefined;
-      if (!value) return null;
-      await appendCustody({
-        tenantId, caseId: String(value.case_id), actorUserId: user.id, eventType,
-        payload: { reportId, contentHash: value.content_hash, reason: input.reason },
-      }, tx);
-      return value;
+      const value = updated.rows[0] as Record<string, any> | undefined;if(!value)return null;
+      const custody=await appendCustody({tenantId,caseId:String(value.case_id),actorUserId:user.id,eventType,payload:{reportId,contentHash:value.content_hash,reason:input.reason,...(exact?{requestId:raw.requestId,previousReportVersion:input.expectedVersion,caseVersion:caseRow.version,snapshotSha256}:{})}},tx);
+      if(!exact)return safeRow(value);
+      const event=await appendActivityEvent({tenantId,moduleId:mod!,actorUserId:user.id,objectType:'snapproof_report',objectId:reportId,eventType:'report_decision_recorded',summary:'Recorded exact report manager review decision',correlationId:String(raw.requestId),metadata:{reportId,caseId:caseRow.id,commandSha256,expectedVersion:input.expectedVersion,version:value.version,caseVersion:caseRow.version,contentHash:value.content_hash,snapshotSha256,status,custodyEventId:custody.id,custodyEventHash:custody.event_hash}},tx);
+      const receipt=await verifiedReportDecision(event,tenantId,user.id,tx);if(!receipt)throw Error('Exact report decision receipt unavailable.');return {...safeRow(value),decisionReceipt:receipt,replayed:false};
     });
-    return row ? safeRow(row) : conflict(reply, 'Report review state or version changed');
+    return result??conflict(reply,'Report review state, case, exact content or original request changed');
+  });
+  app.get(`${base}/reports/:id/decision-receipts/:requestId`,{preHandler:adminGuards},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');const {tenantId}=(request as any).tenantContext as Context,user=(request as any).user as User,{id,requestId}=request.params as Record<string,string>;
+    if((request as any).tenantContext.viaPlatformRole||!decisionUuid(id)||!decisionUuid(requestId)||Object.keys(request.query as Record<string,unknown>).length)return notFound(reply,'decision receipt');
+    const rows=await db.execute(sql`SELECT a.id,a.metadata_json,a.correlation_id FROM shared_activity_events a JOIN modules m ON m.id=a.module_id AND m.slug='snapproofos' JOIN snapproof_reports r ON r.tenant_id=a.tenant_id AND r.id=a.object_id JOIN snapproof_cases c ON c.tenant_id=r.tenant_id AND c.id=r.case_id AND c.deleted_at IS NULL WHERE a.tenant_id=${tenantId} AND a.actor_user_id=${user.id} AND a.object_type='snapproof_report' AND a.object_id=${id} AND a.event_type='report_decision_recorded' AND a.correlation_id=${requestId} LIMIT 2`);
+    const receipt=rows.rows.length===1?await verifiedReportDecision(rows.rows[0] as Record<string,any>,tenantId,user.id,db):null;if(!receipt||receipt.reportId!==id)return notFound(reply,'decision receipt');return {decisionReceipt:receipt};
   });
 
   app.get(`${base}/reports/:id/export`, { preHandler: readGuards }, async (request, reply) => {
