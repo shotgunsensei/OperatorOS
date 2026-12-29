@@ -1255,22 +1255,59 @@ async function addVendorEngagement(request: FastifyRequest, reply: FastifyReply)
   } catch (error) { if (handleError(reply, error)) return; throw error; }
 }
 
+// Native vendor follow-through preserves a single current engagement. No vendor
+// is contacted: status and ETA are the operator's observed operational facts.
+const vendorFollowThrough='exact_vendor_followthrough';
+async function readVendorFollowThrough(request:FastifyRequest,reply:FastifyReply){
+ reply.header('Cache-Control','private, no-store');
+ const {id,engagementId}=request.params as {id:string;engagementId:string},t=tenant(request),actor=user(request);
+ if(!z.string().uuid().safeParse(id).success||!z.string().uuid().safeParse(engagementId).success||Object.keys(request.query as object).length)return reply.code(400).send({error:'Choose the exact vendor engagement.'});
+ const result=await db.transaction(async tx=>{
+  const [ticket]=await tx.select().from(pulsedeskRequests).where(and(eq(pulsedeskRequests.tenantId,t),eq(pulsedeskRequests.id,id),isNull(pulsedeskRequests.archivedAt))).limit(1);
+  const [row]=await tx.select().from(pulsedeskVendorEngagements).where(and(eq(pulsedeskVendorEngagements.tenantId,t),eq(pulsedeskVendorEngagements.ticketId,id),eq(pulsedeskVendorEngagements.id,engagementId))).limit(1);
+  if(!ticket||!row)return null;
+  const [event]=await tx.select().from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,t),eq(pulsedeskRequestEvents.requestId,id),eq(pulsedeskRequestEvents.visibility,'internal'),eq(pulsedeskRequestEvents.eventType,'vendor_updated'),sql`${pulsedeskRequestEvents.metadata}->>'action'=${vendorFollowThrough}`,sql`${pulsedeskRequestEvents.metadata}->>'engagementId'=${engagementId}`,sql`${pulsedeskRequestEvents.metadata}->>'savedVersion'=${String(row.version)}`)).limit(1);
+  return {tenantId:t,ticketId:id,ticketVersion:ticket.version,engagement:row,commandId:event?.actorUserId===actor?event.metadata?.commandId??null:null};
+ },{isolationLevel:'repeatable read',accessMode:'read only'});
+ return result??notFound(reply,'vendor engagement');
+}
 async function updateVendorEngagement(request: FastifyRequest, reply: FastifyReply) {
+  reply.header('Cache-Control','private, no-store');
   try {
     const body = pulseDeskObject(request.body); const { id, engagementId } = request.params as { id: string; engagementId: string };
-    if (!await ticketRow(tenant(request), id)) return notFound(reply, 'ticket');
-    const [row] = await db.update(pulsedeskVendorEngagements).set({
+    const t=tenant(request),actor=user(request),expected=versionValue(body.expectedVersion),exact=body.commandId!==undefined||body.expectedTicketVersion!==undefined;
+    if(exact&&(!z.string().uuid().safeParse(body.commandId).success||!Object.hasOwn(body,'expectedTicketVersion')||Object.keys(body).some(k=>!['expectedVersion','expectedTicketVersion','commandId','status','referenceCode','expectedAt'].includes(k))))
+     return reply.code(400).send({error:'Review the exact current vendor engagement before saving.'});
+    const ticketVersion=exact?versionValue(body.expectedTicketVersion):null;
+    const changes={
       ...(body.status !== undefined ? { status: pulseDeskEnum(body.status, 'status', ['requested', 'acknowledged', 'scheduled', 'waiting', 'completed', 'cancelled'] as const) } : {}),
       ...(body.referenceCode !== undefined ? { referenceCode: pulseDeskText(body.referenceCode, 'referenceCode', 120, { nullable: true, singleLine: true }) } : {}),
       ...(body.expectedAt !== undefined ? { expectedAt: dateValue(body.expectedAt, 'expectedAt') } : {}),
-      updatedByUserId: user(request), updatedAt: new Date(), version: sql`${pulsedeskVendorEngagements.version} + 1`,
-    }).where(and(eq(pulsedeskVendorEngagements.tenantId, tenant(request)), eq(pulsedeskVendorEngagements.ticketId, id), eq(pulsedeskVendorEngagements.id, engagementId), eq(pulsedeskVendorEngagements.version, versionValue(body.expectedVersion)))).returning();
-    if (!row) throw new PulseDeskServiceDeskError('Vendor engagement changed or was not found', 'PULSEDESK_VERSION_CONFLICT', 'expectedVersion', 409);
-    await db.transaction(async (tx) => {
-      await tx.insert(pulsedeskRequestEvents).values({ tenantId: tenant(request), requestId: id, actorUserId: user(request), eventType: 'vendor_updated', visibility: 'requester', metadata: { vendorEngagementId: engagementId, status: row.status } });
-      await audit(tx, { tenantId: tenant(request), userId: user(request), action: 'vendor_updated', entityType: 'ticket', entityId: id, metadata: { vendorEngagementId: engagementId, status: row.status } });
+    };
+    if(exact&&!Object.keys(changes).length)return reply.code(400).send({error:'Choose an actual vendor update.'});
+    const digest=intakeDigest({tenantId:t,actor,id,engagementId,expected,ticketVersion,changes});
+    const result=await db.transaction(async tx=>{
+      const [ticket]=await tx.select().from(pulsedeskRequests).where(and(eq(pulsedeskRequests.tenantId,t),eq(pulsedeskRequests.id,id),isNull(pulsedeskRequests.archivedAt))).limit(1).for('update');
+      if(!ticket)return null;
+      const [before]=await tx.select().from(pulsedeskVendorEngagements).where(and(eq(pulsedeskVendorEngagements.tenantId,t),eq(pulsedeskVendorEngagements.ticketId,id),eq(pulsedeskVendorEngagements.id,engagementId))).limit(1).for('update');
+      if(!before)throw new PulseDeskServiceDeskError('Vendor engagement changed or was not found','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+      if(exact){
+       const prior=await tx.select().from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,t),eq(pulsedeskRequestEvents.requestId,id),eq(pulsedeskRequestEvents.visibility,'internal'),eq(pulsedeskRequestEvents.eventType,'vendor_updated'),sql`${pulsedeskRequestEvents.metadata}->>'action'=${vendorFollowThrough}`,sql`${pulsedeskRequestEvents.metadata}->>'commandId'=${String(body.commandId)}`)).limit(2);
+       if(prior.length){
+        if(prior.length===1&&prior[0].actorUserId===actor&&prior[0].metadata?.digest===digest&&prior[0].metadata?.engagementId===engagementId&&prior[0].metadata?.savedVersion===before.version)return before;
+        throw new PulseDeskServiceDeskError('Vendor review changed; reopen the exact engagement','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+       }
+       if(ticket.version!==ticketVersion)throw new PulseDeskServiceDeskError('Ticket changed; reopen vendor follow-through','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+      }
+      const [row]=await tx.update(pulsedeskVendorEngagements).set({...changes,updatedByUserId:actor,updatedAt:new Date(),version:sql`${pulsedeskVendorEngagements.version} + 1`})
+       .where(and(eq(pulsedeskVendorEngagements.tenantId,t),eq(pulsedeskVendorEngagements.ticketId,id),eq(pulsedeskVendorEngagements.id,engagementId),eq(pulsedeskVendorEngagements.version,expected))).returning();
+      if(!row)throw new PulseDeskServiceDeskError('Vendor engagement changed or was not found','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+      await tx.insert(pulsedeskRequestEvents).values({tenantId:t,requestId:id,actorUserId:actor,eventType:'vendor_updated',visibility:'requester',metadata:{vendorEngagementId:engagementId,status:row.status}});
+      if(exact)await tx.insert(pulsedeskRequestEvents).values({tenantId:t,requestId:id,actorUserId:actor,eventType:'vendor_updated',visibility:'internal',metadata:{action:vendorFollowThrough,engagementId,commandId:body.commandId,digest,savedVersion:row.version}});
+      await audit(tx,{tenantId:t,userId:actor,action:'vendor_updated',entityType:'ticket',entityId:id,metadata:{vendorEngagementId:engagementId,status:row.status}});
+      return row;
     });
-    return row;
+    return result??notFound(reply,'ticket');
   } catch (error) { if (handleError(reply, error)) return; throw error; }
 }
 
@@ -1607,6 +1644,7 @@ export async function registerPulseDeskServiceDeskRoutes(app: FastifyInstance) {
   app.post('/v1/modules/pulsedesk/tickets/:id/actions/:action', { preHandler: internalGuards }, transitionTicket);
   app.post('/v1/modules/pulsedesk/tickets/:id/sla/evaluate', { preHandler: internalGuards }, evaluateSla);
   app.post('/v1/modules/pulsedesk/tickets/:id/vendor-engagements', { preHandler: internalGuards }, addVendorEngagement);
+  app.get('/v1/modules/pulsedesk/tickets/:id/vendor-engagements/:engagementId', {preHandler:internalGuards}, readVendorFollowThrough);
   app.patch('/v1/modules/pulsedesk/tickets/:id/vendor-engagements/:engagementId', { preHandler: internalGuards }, updateVendorEngagement);
   app.get('/v1/modules/pulsedesk/tickets/:id/attachments', { preHandler: readGuards }, (request, reply) => ticketAttachments(request, reply, 'list'));
   app.post('/v1/modules/pulsedesk/tickets/:id/attachments', { preHandler: writeGuards }, (request, reply) => ticketAttachments(request, reply, 'create'));
