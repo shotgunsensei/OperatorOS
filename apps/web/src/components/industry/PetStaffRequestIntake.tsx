@@ -4,6 +4,7 @@ import {forwardRef,useImperativeHandle,useRef,useState,type FormEvent,type CSSPr
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import {petRequestEligibilityTarget,type PetEligibilityTarget} from './PetEligibilityDesk';
+import {PetStaffTimingAmendment} from './PetStaffTimingAmendment';
 import {PetStaleRequestBatch} from './PetStaleRequestBatch';
 import {PetRequestSlotReview,currentAppliedMove,verifiedAppliedClosure} from './PetRequestSlotReview';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
@@ -124,6 +125,7 @@ export const PetStaffRequestIntake=forwardRef<PetStaffRequestIntakeHandle,{
         <strong>{pet?.title??'Existing pet'} · {requestLabel(row.data.requestType)}</strong>
         <p>{appliedClosure?'Closed: reviewed appointment move recorded':labels[row.status]} · original visit {row.data.originalDate} at {row.data.originalTime}</p>
         {row.data.preferredDate&&<p>Requested: {row.data.preferredDate} · {row.data.preferredWindow}</p>}
+        {canWrite&&row.data.requestType==='alternate_time'&&<PetStaffTimingAmendment tenantId={tenantId} row={row} visit={visits.find(r=>r.id===row.data.visitId)} pet={pet} house={store.records.find(r=>r.kind==='household'&&r.id===row.data.householdId)} ready={ready} reload={store.reload}/>}
         {row.data.requestType==='alternate_time'&&<PetRequestSlotReview request={row} store={store} current={current} canWrite={canWrite}/>}
         {isSafetyReview&&canWrite&&(eligibility?
           <div><button type="button" style={buttonStyles.secondary} disabled={store.loading||store.working||store.refreshRequired||Boolean(store.error)}

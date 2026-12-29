@@ -55,6 +55,7 @@ import {registerPetOwnerReports,Refusal as PetPrivateRefusal} from './pet-owner-
 import {registerPetOwnerWaiver} from './pet-owner-waiver-routes.js';
 import {registerPetOwnerTiming} from './pet-owner-timing-routes.js';
 import {registerPetStaffNewVisit} from './pet-staff-new-visit-routes.js';
+import {registerPetStaffTimingAmendment} from './pet-staff-timing-amendment-routes.js';
 import {registerPetNewVisitRequest} from './pet-new-visit-request-routes.js';
 import {registerPetClassCloseout} from './pet-class-closeout-routes.js';
 import {registerPetSeriesCancellation} from './pet-series-cancellation-routes.js';
@@ -491,6 +492,13 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           try{const contract=kinds.package_renewal;if(next.status==='approved'||!['draft','paused','voided'].includes(next.status)||current&&!contract.transitions[current.status]?.includes(next.status))throw badState('Only unissued renewal transitions are allowed.');
             await enforce(tx,tenantId,slug,'package_renewal',contract,next,actorId,current,true);}
           catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
+        });
+      registerPetStaffTimingAmendment(app,path+'/staff-timing-amendment',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next,current)=>{
+          try{const contract=kinds.staff_request_intake;
+            if(current?current.status!=='pending'||next.status!=='declined':next.status!=='pending')throw badState('Only exact pending staff timing amendment is allowed.');
+            contract.validateState?.(next,current);await enforce(tx,tenantId,slug,'staff_request_intake',contract,next,actorId,current,true);
+          }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetStaleRequestBatch(app,path+'/stale-request-batch',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next,current)=>{

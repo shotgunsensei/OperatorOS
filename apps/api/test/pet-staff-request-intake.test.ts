@@ -100,6 +100,25 @@ test('signed staff intake pins an exact Pet booking while authorizing no booking
     assert.deepEqual(check(await req('GET',endpoint+'/receipt?commandId='+cmd.commandId),200),recordedBatch);
     check(await req('POST',endpoint,manager,{...cmd,reviewDigest:'0'.repeat(64)}),409);
     const terminalRecord=check(await req('GET',ops),200).records.find((r:any)=>r.id===terminal.id);assert.deepEqual(terminalRecord,terminal);
+    // Changed verified preference replaces ordinary pending timing intake without
+    // moving the original booked visit or carrying over any owner/review evidence.
+    const amendVisit=await post('service_booking','Third synthetic booking',{petId:pet.id,date:'2027-06-16',startTime:'09:00',duration:30,staff:'PRIVATE',location:'PRIVATE',instruction:'',followUp:''});
+    const originalTiming=check(await send({...terms,visitId:amendVisit.id,visitVersion:amendVisit.version,preferredDate:'2027-06-17'}),201);
+    const amendPath=ops+'/staff-timing-amendment',amend={requestId:originalTiming.id,requestVersion:originalTiming.version,visitId:amendVisit.id,visitVersion:amendVisit.version,petId:pet.id,petVersion:pet.version,householdId:household.id,householdVersion:household.version,commandId:randomUUID(),preferredDate:'2027-06-18',preferredWindow:'morning',source:'in_person_verified',confirmed:true};
+    assert.ok([403,404].includes((await req('POST',amendPath,viewer,amend)).statusCode));
+    check(await req('POST',amendPath,manager,{...amend,preferredDate:'2027-07-20'}),409);
+    const [existingReview]=await db.insert(moduleWorkflowItems).values({tenantId,moduleSlug:'pet-service-manager',itemType:'industry_v1:request_slot_review',status:'recorded',title:'Synthetic linked review',createdByUserId:manager.id,data:{requestId:originalTiming.id}}).returning();
+    check(await req('POST',amendPath,manager,amend),409);
+    await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,existingReview.id));
+    const exact=check(await req('POST',amendPath,manager,amend),200).receipt;
+    assert.equal(exact.currentReplacementStatus,'pending');assert.deepEqual(check(await req('POST',amendPath,manager,amend),200).receipt,exact);
+    assert.deepEqual(check(await req('GET',amendPath+'/receipt?requestId='+amend.requestId),200).receipt,exact);
+    const nextRows=check(await req('GET',ops),200).records;
+    const obsolete=nextRows.find((r:any)=>r.id===originalTiming.id),revised=nextRows.find((r:any)=>r.id===exact.replacementId);
+    assert.equal(obsolete.status,'declined');assert.equal(obsolete.data.preferredDate,'2027-06-17');assert.equal(revised.status,'pending');assert.equal(revised.data.preferredDate,'2027-06-18');
+    assert.deepEqual(nextRows.find((r:any)=>r.id===amendVisit.id),amendVisit);
+    check(await req('POST',amendPath,manager,{...amend,requestId:revised.id,requestVersion:revised.version,commandId:randomUUID(),preferredDate:'2027-06-19'}),409);
+    check(await req('POST',amendPath,manager,{...amend,preferredDate:'2027-06-19'}),409);
     // PET-05 internal new-service intake does not require an existing visit or household grant.
     const newPath=ops+'/staff-new-visit',today=new Date().toISOString().slice(0,10),when=new Date(Date.now()+3*86400000).toISOString().slice(0,10),through=new Date(Date.now()+30*86400000).toISOString().slice(0,10);
     const qualification=await post('worker_qualification',manager.name,{workerId:manager.id,effectiveFrom:today,validThrough:through});
