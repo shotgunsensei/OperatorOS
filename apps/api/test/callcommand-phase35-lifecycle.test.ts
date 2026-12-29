@@ -961,6 +961,16 @@ test('expired rejected realtime parent requires exact provider terminal evidence
     const blockedCall=(await db.execute(sql`SELECT id,started_at,created_at FROM callcommand_calls WHERE tenant_id=${tenantId} AND provider_call_sid=${blockedSid}`)).rows[0];
     const blockedTerminal=await injectSigned(`/v1/modules/callcommand-ai/twilio/voice/status?call_id=${blockedCall.id}`,{CallSid:blockedSid,CallStatus:'completed',SequenceNumber:'1',CallDuration:'4',Timestamp:new Date(Date.now()+5_000).toUTCString()});assert.equal(blockedTerminal.statusCode,200,blockedTerminal.body);
     const denied=(await db.execute(sql`SELECT status,error_code,provider_outcome FROM callcommand_calls WHERE id=${blockedCall.id}`)).rows[0];assert.equal(denied.status,'blocked');assert.equal(denied.error_code,'CAPACITY_CALLCOMMAND_RECONCILIATION_REQUIRED');assert.equal(denied.provider_outcome,'completed');
+    const evidencePath='/v1/modules/callcommand-ai/product/ticket-routing/lines/'+channelId+'/evidence';
+    const beforeEvidence=await app.inject({method:'GET',url:evidencePath,headers:authHeaders()});
+    assert.equal(beforeEvidence.statusCode,200,beforeEvidence.body);
+    const admissionEvidence=beforeEvidence.json();
+    assert.equal(admissionEvidence.lastInbound.callId,String(blockedCall.id));
+    assert.equal(admissionEvidence.lastInbound.admissionBlock,'CAPACITY_CALLCOMMAND_RECONCILIATION_REQUIRED');
+    assert.deepEqual({...admissionEvidence.capacity,checkedAt:undefined},{checkedAt:undefined,admittedLanes:1,occupiedLanes:1,unresolvedExpired:1,locallyExpirable:0,availableWithoutExpiry:0,availableAfterLocalExpiry:0,overflowPolicy:'refuse'});
+    assert.equal(calls,1,'read-only evidence did not contact carrier');assert.doesNotMatch(beforeEvidence.body,/15550107130|15550107131|rtc_|providerCallSid/);
+    assert.equal((await db.execute(sql`SELECT status FROM callcommand_lane_leases WHERE id=${old.lease_id}`)).rows[0].status,'active');
+    const foreignEvidence=await app.inject({method:'GET',url:evidencePath,headers:authHeaders(ownerB)});assert.equal(foreignEvidence.statusCode,404);
     providerStatus='completed';
     const admittedSid=`CA${randomBytes(16).toString('hex')}`;
     const admitted=await injectSigned(INCOMING_PATH,{CallSid:admittedSid,From:'+15550107132',To:GENERAL_PHONE});
@@ -971,6 +981,10 @@ test('expired rejected realtime parent requires exact provider terminal evidence
     assert.equal(recovered.status,'failed');assert.equal(recovered.error_code,'CALLCOMMAND_REALTIME_FAILED_BEFORE_CONNECTION');assert.equal(recovered.provider_outcome,'completed');assert.equal(recovered.terminal_reconciled_at,null);assert.equal(recovered.usage_count,0);assert.equal(recovered.lease_status,'released');assert.equal(recovered.release_reason,'provider_terminal_confirmed_recovery');assert.equal(recovered.session_state,'failed');assert.ok(recovered.ended_at&&recovered.session_end);
     const [{id:newId}]=(await db.execute(sql`SELECT id FROM callcommand_calls WHERE tenant_id=${tenantId} AND provider_call_sid=${admittedSid}`)).rows;
     const { releaseCallCommandLane }=await import('../src/lib/callcommand-capacity.js');await releaseCallCommandLane({tenantId,callId:String(newId),reason:'test_completed'});
+    const recoveredCapacity=(await app.inject({method:'GET',url:evidencePath,headers:authHeaders()})).json().capacity;
+    assert.equal(recoveredCapacity.unresolvedExpired,0);assert.equal(recoveredCapacity.availableWithoutExpiry,1);
+    assert.equal(calls,2,'post-recovery evidence did not contact carrier');
+
   }finally{globalThis.fetch=originalFetch;}
 });
 

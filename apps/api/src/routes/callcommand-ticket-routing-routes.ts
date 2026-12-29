@@ -10,6 +10,7 @@ import {enqueueOutboundWebhook,validateOutboundWebhookUrl} from '../lib/shared-o
 import {sanitizeSharedMetadata} from '../lib/shared-service-safety.js';
 import {CALLCOMMAND_LIVE_BEHAVIORS,CALLCOMMAND_AFTER_HOURS,isWithinBusinessHours,validateFlowGraph} from '../lib/callcommand-phase35.js';
 import {withCallCommandRoutingLock} from '../lib/callcommand-routing-controls.js';
+import {inspectCallCommandAdmissionCapacity} from '../lib/callcommand-capacity.js';
 import {securityIdentityForCall,securityIdentityText,securityLineReadiness} from '../lib/callcommand-security-confirmation-service.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -162,17 +163,18 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
   if(latestRoute?.id!==route?.id||latestRoute?.version!==route?.version)return reply.code(409).send({error:'The preferred destination changed; reload and check again.'});
   const latestConfirmation=await securityLineReadiness(tenant,String(params.id),flowReady?flowId:null,flowReady?flowVersion:null);
   if(latestConfirmation.state!==callerConfirmation.state||latestConfirmation.revision!==callerConfirmation.revision)return reply.code(409).send({error:'Caller confirmation changed; reload and check again.'});
+  const capacity=await inspectCallCommandAdmissionCapacity(tenant).catch(()=>null);
   const recentInbound=callResult.rows.filter(c=>uuid(c.id)).map(c=>({callId:String(c.id),createdAt:ts(c.created_at),completedAt:ts(c.completed_at),endedAt:ts(c.ended_at),
       status:safe(c.status,['ringing','in_progress','answered','connected','completed','failed','canceled','blocked','pending','queued']),
       realtimeStatus:safe(c.realtime_status,['pending','connecting','connected','completed','failed','disabled']),realtimeConnectedAt:ts(c.realtime_connected_at),
-      realtimeErrorCode:safe(c.realtime_error_code,knownErrors),setupBlockReason:c.error_code==='CALLCOMMAND_SECURITY_CONFIRMATION_REVIEW_REQUIRED'?'security-confirmation-review-required':null,terminalReconciledAt:ts(c.terminal_reconciled_at),
+      realtimeErrorCode:safe(c.realtime_error_code,knownErrors),admissionBlock:safe(c.error_code,['CAPACITY_NO_ACTIVE_CAPACITY','CAPACITY_CAPACITY_EXHAUSTED','CAPACITY_CALLCOMMAND_RECONCILIATION_REQUIRED','CAPACITY_CALL_ALREADY_RELEASED','CAPACITY_REFUSED']),setupBlockReason:c.error_code==='CALLCOMMAND_SECURITY_CONFIRMATION_REVIEW_REQUIRED'?'security-confirmation-review-required':null,terminalReconciledAt:ts(c.terminal_reconciled_at),
       providerOutcome:safe(c.provider_outcome,['completed','failed','busy','no_answer','canceled','refused','voicemail','transferred']),
       profileMatch:profileReady&&uuid(c.profile_id)?c.profile_id===profileId?'matches-id':'different-id':'unconfirmed',
       workflowTrace:flowReady&&c.flow_trace===true&&uuid(c.flow_id)&&version(c.flow_version)?c.flow_id===flowId&&c.flow_version===flowVersion?'matches-revision':'different-revision':'unconfirmed'
     }));
   return {lineId:params.id,lineVersion:Number(line.version),callerConfirmationState:callerConfirmation.state,profileId,profileReady,profileVersion:version(line.profile_version)?line.profile_version:null,
     flowId,flowVersion,flowReady,ticketDestination:flowReady?destination:null,ticketRouteRevision:flowReady?choice.revision:null,ticketDestinationState:destinationState,
-    checkedAt:new Date().toISOString(),lastInbound:recentInbound[0]??null,recentInbound};
+    checkedAt:new Date().toISOString(),lastInbound:recentInbound[0]??null,recentInbound,capacity};
  });
  // Finish missing native saved defaults without buying, activating or changing
  // provider routing. A valid existing assigned component is never replaced.
