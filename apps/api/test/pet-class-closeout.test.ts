@@ -109,6 +109,21 @@ test('actual manager bulk class closeout records explicit outcomes, rolls back n
   check(await call('POST',path,manager,{...iCommand,interrupted:undefined}),400);
   const iReceipt=check(await call('POST',path,manager,iCommand),200).receipt;assert.equal(iReceipt.interrupted,true);assert.deepEqual(iReceipt.choices,iCommand.choices);assert.deepEqual(check(await call('POST',path,manager,iCommand),200).receipt,iReceipt);
   const releasedSeat=iReceipt.choices.find((c:any)=>c.outcome==='cancelled');const [actualSeat]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,releasedSeat.seatId));assert.equal(actualSeat.status,'cancelled');
+  const later=new Date(Date.now()+7*86400000).toISOString().slice(0,10);
+  const replacementSession=await post('group_class','Later interrupted class',{classLabel:'Interrupted class',date:later,startTime:'13:00',duration:45,capacity:2,timeZone:'UTC'});
+  const terms={sourceEnrollmentId:actualSeat.id,targetClassId:replacementSession.id,reason:'interrupted_service_recovery'};
+  check(await call('POST',base,staff,{kind:'class_makeup',title:'Unauthorized',data:terms}),403);
+  const wrong=await call('POST',base,manager,{kind:'class_makeup',title:'Incorrect no-show recovery',data:{...terms,reason:'service_recovery'}});assert.ok([400,409].includes(wrong.statusCode),wrong.body);
+  const ordinaryClass=await post('group_class','Earlier ordinary class',{classLabel:'Interrupted class',date,startTime:'15:00',duration:45,capacity:2,timeZone:'UTC'});
+  const ordinarySeat=await post('class_enrollment','Ordinary seat',{classId:ordinaryClass.id,petId:pets[3].id});
+  await patch(ordinarySeat,{status:'cancelled'});await patch(ordinaryClass,{status:'completed'});
+  const unsupported=await call('POST',base,manager,{kind:'class_makeup',title:'No verified interruption',data:{...terms,sourceEnrollmentId:ordinarySeat.id}});assert.ok([400,409].includes(unsupported.statusCode),unsupported.body);
+  const reviewMakeup=await post('class_makeup','Interrupted service recovery',terms);
+  const issued=await patch(reviewMakeup,{status:'approved'});
+  const records=await ordinary();assert.equal(records.find(r=>r.id===issued.data.enrollmentId).status,'reserved');
+  assert.equal(records.find(r=>r.id===actualSeat.id).status,'cancelled');
+  const duplicate=await call('POST',base,manager,{kind:'class_makeup',title:'Duplicate recovery',data:terms});assert.ok([400,409].includes(duplicate.statusCode),duplicate.body);
+
 
  }finally{
   await app.close();const ids=people.map(p=>p.currentTenantId);
