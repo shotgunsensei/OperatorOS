@@ -13,6 +13,8 @@ const button={minHeight:44,whiteSpace:'normal' as const,background:'#102630',col
 const primary={...button,background:'#126a58',fontWeight:700};
 type Config={revision:number;destination:TicketDestination;email:string|null;endpointId:string|null;endpointVersion:number|null};
 type Flow={id:string;name?:string;status:string;activeVersion?:number};
+type LineReview={reviewDigest:string;affectedLines:{id:string;name:string;version:number;lifecycleState:string}[]};
+const exactLineReview=(v:LineReview|null|undefined,lineId:string):v is LineReview=>!!v&&/^[a-f0-9]{64}$/.test(v.reviewDigest)&&Array.isArray(v.affectedLines)&&v.affectedLines.length<=100&&new Set(v.affectedLines.map(l=>l.id)).size===v.affectedLines.length&&v.affectedLines.every(l=>typeof l.id==='string'&&typeof l.name==='string'&&Number.isSafeInteger(l.version)&&l.version>0&&typeof l.lifecycleState==='string')&&v.affectedLines.some(l=>l.id===lineId&&!['RELEASED','RELEASE_PENDING'].includes(l.lifecycleState));
 type Endpoint={id:string;label:string;host:string;version:number};
 type CallerIdentity={outcome:string;name:string|null;email:string|null;company:string|null};
 const external=(v:unknown)=>v==='email'||v==='webhook';
@@ -29,36 +31,37 @@ export function TicketRoutingSettings({flows,lines,canAdmin}:{flows:Flow[];lines
   {!canAdmin?<p>An organization administrator can set this preference.</p>:<>
    <label>Phone line for ticket routing<select value={line?.id??''} style={field} onChange={e=>setSelection(e.target.value)}><option value="">Choose phone line</option>{eligible.map(l=><option key={l.id} value={l.id}>{lineLabel(l)} — {published.find(f=>f.id===l.activeFlowId)?.name??'No published assignment'}</option>)}</select></label>
    {line&&!chosen&&<p role="status">This phone line has no assigned published workflow. Save a workflow assignment first.</p>}
-   {chosen&&key&&tenant&&<><p style={{margin:0}}><strong>Current workflow:</strong> {chosen.name??'Workflow'} · published revision {chosen.activeVersion}</p><TicketRouteEditor key={tenant+':'+key} tenant={tenant} flowId={chosen.id} flowVersion={chosen.activeVersion!}/></>}
+   {chosen&&key&&tenant&&<><p style={{margin:0}}><strong>Current workflow:</strong> {chosen.name??'Workflow'} · published revision {chosen.activeVersion}</p><TicketRouteEditor key={tenant+':'+line!.id+':'+key} tenant={tenant} lineId={String(line!.id)} flowId={chosen.id} flowVersion={chosen.activeVersion!}/></>}
   </>}
  </section>;
 }
-export function TicketRouteEditor({tenant,flowId,flowVersion,onContinue}:{tenant:string;flowId:string;flowVersion:number;onContinue?:()=>void}){
+export function TicketRouteEditor({tenant,lineId,flowId,flowVersion,onContinue}:{tenant:string;lineId:string;flowId:string;flowVersion:number;onContinue?:()=>void}){
  const [config,setConfig]=useState<Config|null>(null),[saved,setSaved]=useState<Config|null>(null),[endpoints,setEndpoints]=useState<Endpoint[]>([]),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const [lineReview,setLineReview]=useState<LineReview|null>(null),[sharedConfirmed,setSharedConfirmed]=useState(false);
  const [prior,setPrior]=useState<{flowVersion:number;configuration:Config}|null>(null);
  const ctl=useRef<AbortController|null>(null),path='/flows/'+encodeURIComponent(flowId)+'/'+flowVersion;
  const load=useCallback(async()=>{
-  if(ctl.current)return;const c=new AbortController();ctl.current=c;setBusy(true);setConfig(null);setSaved(null);setPrior(null);setNote('');
+  if(ctl.current)return;const c=new AbortController();ctl.current=c;setBusy(true);setConfig(null);setSaved(null);setPrior(null);setLineReview(null);setSharedConfirmed(false);setNote('');
   try{const data=await request(tenant,path,'GET',undefined,c.signal);
    if(c.signal.aborted||getActiveTenantId()!==tenant)return;
-   if(data.flowId!==flowId||data.flowVersion!==flowVersion||!configValid(data.configuration))throw new Error('Could not verify this workflow revision.');
-   setConfig(data.configuration);setSaved(data.configuration);setEndpoints(Array.isArray(data.endpoints)?data.endpoints:[]);
+   if(data.flowId!==flowId||data.flowVersion!==flowVersion||!configValid(data.configuration)||!exactLineReview(data.lineReview,lineId))throw new Error('Could not verify this workflow revision and selected number. Reload the line assignment.');
+   setConfig(data.configuration);setSaved(data.configuration);setLineReview(data.lineReview);setEndpoints(Array.isArray(data.endpoints)?data.endpoints:[]);
   }catch(e){if(!c.signal.aborted)setNote(e instanceof Error?e.message:'Could not verify ticket route.');}
   finally{if(ctl.current===c)ctl.current=null;if(!c.signal.aborted)setBusy(false);}
- },[tenant,path,flowId,flowVersion]);
+ },[tenant,lineId,path,flowId,flowVersion]);
  useEffect(()=>{void load();return()=>{ctl.current?.abort();ctl.current=null;};},[load]);
- async function save(){if(ctl.current||!config)return;const c=new AbortController();ctl.current=c;setBusy(true);setNote('');
-  try{const data=await request(tenant,path,'PUT',{expectedRevision:config.revision,destination:config.destination,email:config.destination==='email'?config.email:null,endpointId:config.destination==='webhook'?config.endpointId:null,endpointVersion:config.destination==='webhook'?config.endpointVersion:null},c.signal);
+ async function save(){if(ctl.current||!config||!lineReview||lineReview.affectedLines.length>1&&!sharedConfirmed)return;const c=new AbortController();ctl.current=c;setBusy(true);setNote('');
+  try{const data=await request(tenant,path,'PUT',{expectedRevision:config.revision,destination:config.destination,email:config.destination==='email'?config.email:null,endpointId:config.destination==='webhook'?config.endpointId:null,endpointVersion:config.destination==='webhook'?config.endpointVersion:null,selectedLineId:lineId,lineReviewDigest:lineReview.reviewDigest},c.signal);
    if(c.signal.aborted||getActiveTenantId()!==tenant)return;if(data.flowId!==flowId||data.flowVersion!==flowVersion||!configValid(data.configuration)||data.configuration.destination!==config.destination||
-      data.configuration.revision!==config.revision+1||
+      data.configuration.revision!==config.revision+1||!exactLineReview(data.lineReview,lineId)||data.lineReview.reviewDigest!==lineReview.reviewDigest||
       data.configuration.email!==(config.destination==='email'?config.email:null)||
       data.configuration.endpointId!==(config.destination==='webhook'?config.endpointId:null)||
       data.configuration.endpointVersion!==(config.destination==='webhook'?config.endpointVersion:null))throw new Error('Could not verify this saved ticket destination. Reload before changing or continuing.');
-   setConfig(data.configuration);setSaved(data.configuration);setPrior(null);setNote('Preferred destination saved. No ticket or message was created.');
-  }catch(e){if(!c.signal.aborted){setConfig(null);setSaved(null);setNote(e instanceof Error?e.message:'Could not verify ticket route.');}}finally{if(ctl.current===c)ctl.current=null;if(!c.signal.aborted)setBusy(false);}}
+   setConfig(data.configuration);setSaved(data.configuration);setPrior(null);setLineReview(data.lineReview);setSharedConfirmed(false);setNote('Preferred destination saved. No ticket or message was created.');
+  }catch(e){if(!c.signal.aborted){setConfig(null);setSaved(null);setLineReview(null);setSharedConfirmed(false);setNote(e instanceof Error?e.message:'Could not verify ticket route.');}}finally{if(ctl.current===c)ctl.current=null;if(!c.signal.aborted)setBusy(false);}}
  async function refreshEndpoints(){if(ctl.current||!config)return;const c=new AbortController();ctl.current=c;setBusy(true);setNote('');try{const data=await request(tenant,path,'GET',undefined,c.signal);if(c.signal.aborted||getActiveTenantId()!==tenant)return;
-   if(data.flowId!==flowId||data.flowVersion!==flowVersion||!configValid(data.configuration)||!Array.isArray(data.endpoints))throw Error('Could not verify refreshed endpoints.');
-   if(JSON.stringify(data.configuration)!==JSON.stringify(saved)){setSaved(data.configuration);setConfig(data.configuration);setNote('The saved route changed. Review this current configuration.');}else setNote('Endpoint list refreshed. Select the exact current endpoint and save the preference.');setEndpoints(data.endpoints);
+   if(data.flowId!==flowId||data.flowVersion!==flowVersion||!configValid(data.configuration)||!Array.isArray(data.endpoints)||!exactLineReview(data.lineReview,lineId))throw Error('Could not verify refreshed endpoints and line assignments.');
+   if(JSON.stringify(data.configuration)!==JSON.stringify(saved)){setSaved(data.configuration);setConfig(data.configuration);setNote('The saved route changed. Review this current configuration.');}else setNote('Endpoint list refreshed. Select the exact current endpoint and save the preference.');setEndpoints(data.endpoints);setLineReview(data.lineReview);setSharedConfirmed(false);
  }catch(e){if(!c.signal.aborted)setNote(e instanceof Error?e.message:'Could not verify endpoints.');}finally{if(ctl.current===c)ctl.current=null;if(!c.signal.aborted)setBusy(false);}}
  async function reviewPrior(){if(ctl.current||!saved||saved.revision!==0)return;const c=new AbortController();ctl.current=c;setBusy(true);setPrior(null);setNote('');
   try{const data=await request(tenant,path+'/prior-destination','GET',undefined,c.signal);if(c.signal.aborted||getActiveTenantId()!==tenant)return;
@@ -71,6 +74,7 @@ export function TicketRouteEditor({tenant,flowId,flowVersion,onContinue}:{tenant
  }
  const label=(d:TicketDestination)=>options.find(x=>x[0]===d)?.[1];
  const changed=!!config&&!!saved&&JSON.stringify(config)!==JSON.stringify(saved);
+ useEffect(()=>setSharedConfirmed(false),[config?.destination,config?.email,config?.endpointId,config?.endpointVersion,lineReview?.reviewDigest]);
  const select=(d:TicketDestination)=>{if(config)setConfig({...config,destination:d,email:d===saved?.destination?saved.email:null,endpointId:d===saved?.destination?saved.endpointId:null,endpointVersion:d===saved?.destination?saved.endpointVersion:null});};
  return <div style={{display:'grid',gap:8,minWidth:0}}>
   {saved?<div style={{...cardStyle,padding:10,overflowWrap:'anywhere'}}><strong>Current saved destination: {label(saved.destination)}</strong>{saved.destination==='email'&&<div>{saved.email}</div>}{saved.destination==='webhook'&&<div>{endpoints.find(e=>e.id===saved.endpointId&&e.version===saved.endpointVersion)?.label??'Saved endpoint is unavailable or changed'}</div>}</div>:busy?<p role="status">Loading current ticket destination…</p>:<button type="button" style={button} onClick={()=>void load()}>Reload destination settings</button>}
@@ -82,8 +86,11 @@ export function TicketRouteEditor({tenant,flowId,flowVersion,onContinue}:{tenant
    <small>{config.destination==='none'?'Choose a destination when reviewing a call.':external(config.destination)?'External delivery requires a separate review and confirmation.':'A native OperatorOS app; its existing access and review requirements still apply.'}</small>
    {config.destination==='email'&&<label>External ticket intake email<input type="email" style={field} disabled={busy} value={config.email??''} onChange={e=>setConfig({...config,email:e.target.value})}/></label>}
    {config.destination==='webhook'&&<><label>Approved signed API endpoint<select style={field} disabled={busy} value={endpoints.some(e=>e.id===config.endpointId&&e.version===config.endpointVersion)?config.endpointId??'':''} onChange={e=>{const ep=endpoints.find(x=>x.id===e.target.value);setConfig({...config,endpointId:ep?.id??null,endpointVersion:ep?.version??null});}}><option value="">Choose endpoint</option>{endpoints.map(e=><option key={e.id} value={e.id}>{e.label} ({e.host})</option>)}</select></label><small>Configure a tenant CallCommand signed HTTPS endpoint for event <code>callcommand.ticket.requested.v1</code> in the shared integration settings first. No arbitrary URL, API key or credentials here.</small><a href="/app?page=tenant-shared-services&setup=callcommand-ticket#webhook-management" target="_blank" rel="noopener noreferrer" style={{...button,display:'block',textAlign:'center'}}>Open signed API connection setup</a><button type="button" style={button} disabled={busy} onClick={()=>void refreshEndpoints()}>Refresh configured API endpoints</button></>}
-   <button type="button" style={primary} disabled={busy||!changed||(config.destination==='email'&&!config.email?.includes('@'))||(config.destination==='webhook'&&!endpoints.some(ep=>ep.id===config.endpointId&&ep.version===config.endpointVersion))} onClick={()=>void save()}>Save preferred ticket destination</button></>}
-  {onContinue&&saved&&!changed&&!busy&&(saved.destination!=='webhook'||endpoints.some(ep=>ep.id===saved.endpointId&&ep.version===saved.endpointVersion))&&<button type="button" style={button} onClick={onContinue}>Continue with this saved destination to actual call readiness</button>}
+   {lineReview&&<div style={{...cardStyle,padding:9}}><strong>{lineReview.affectedLines.length>1?'Shared workflow - exact affected business numbers':'Exact selected business number'}</strong>
+    <ul aria-label="Current numbers affected by ticket routing" style={{paddingInlineStart:20}}>{lineReview.affectedLines.map(l=><li key={l.id}>{l.name}{l.id===lineId?' (selected)':''}</li>)}</ul>
+    {changed&&lineReview.affectedLines.length>1&&<label><input type="checkbox" checked={sharedConfirmed} disabled={busy} onChange={e=>setSharedConfirmed(e.target.checked)}/> I reviewed this destination for all listed business numbers.</label>}</div>}
+   <button type="button" style={primary} disabled={busy||!lineReview||lineReview.affectedLines.length>1&&!sharedConfirmed||!changed||(config.destination==='email'&&!config.email?.includes('@'))||(config.destination==='webhook'&&!endpoints.some(ep=>ep.id===config.endpointId&&ep.version===config.endpointVersion))} onClick={()=>void save()}>Save preferred ticket destination</button></>}
+  {onContinue&&saved&&lineReview&&!changed&&!busy&&(saved.destination!=='webhook'||endpoints.some(ep=>ep.id===saved.endpointId&&ep.version===saved.endpointVersion))&&<button type="button" style={button} onClick={onContinue}>Continue with this saved destination to actual call readiness</button>}
   {note&&<p role="status">{note}</p>}
  </div>;
 }
