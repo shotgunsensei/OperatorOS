@@ -84,9 +84,56 @@ async function retainedReady(tx:Tx,s:Scope,serviceId:string,requestId:string,mem
  const {membershipId:_,...view}=fact;
  return {id:row.id,recordedAt:row.createdAt.toISOString(),...view};
 }
+const seriesBase='/v1/modules/'+slug+'/industry-operations/service-stop-series/:serviceId',seriesKind='food_service_stop_series_v1';
+const dateText=z.string().regex(/^20\d{2}-\d{2}-\d{2}$/).refine(v=>Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v);
+const seriesInput=z.object({requestId:id,expectedActorId:id,serviceVersion:version,firstDate:dateText,count:z.number().int().min(2).max(12),crewLead:z.string().trim().min(1).max(100),brief:z.string().trim().max(700),confirmed:z.literal(true)}).strict();
+const seriesEntry=z.object({id,version:z.literal(1),status:z.literal('planned'),title:z.string(),date:dateText,startTime:z.string(),location:z.string(),lead:z.string(),brief:z.string()}).strict();
+const seriesReceipt=z.object({tenantId:id,serviceId:id,actorId:id,membershipId:id,requestId:id,serviceVersion:version,inputSha256:sha,entries:z.array(seriesEntry).min(2).max(12)}).strict();
+type SeriesReceipt=z.infer<typeof seriesReceipt>;
+async function retainedSeries(tx:Tx,s:Scope,sourceId:string,requestId:string,mid:string){
+ const rows=await tx.select().from(items).where(and(...producerScope(s.tenantId,seriesKind),eq(producerField('eventId'),sourceId),eq(producerField('requestId'),requestId))).limit(2);
+ if(rows.length>1)throw changed();const row=rows[0];if(!row)return null;
+ if(row.createdByUserId!==s.actorId||row.status!=='recorded'||row.version!==1||typeof row.data.payload!=='string'||typeof row.data.sha256!=='string')throw missing();
+ const p=seriesReceipt.safeParse(JSON.parse(row.data.payload));if(!p.success||digest(p.data)!==row.data.sha256||p.data.tenantId!==s.tenantId||p.data.serviceId!==sourceId||p.data.requestId!==requestId||p.data.actorId!==s.actorId||p.data.membershipId!==mid)throw missing();
+ const {membershipId:_,...view}=p.data;return {...view,recordedAt:row.createdAt.toISOString()};
+}
+function seriesDates(first:string,count:number){return Array.from({length:count},(_,i)=>new Date(Date.parse(first+'T00:00:00Z')+i*7*86400000).toISOString().slice(0,10));}
 export function registerFoodPrepItemBatchRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean){
  const guards=[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess];
  const noStore=async(_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
+ app.get(seriesBase+'/receipts/:requestId',{onRequest:noStore,preHandler:guards},async(r,reply)=>{
+  const p=readKeys.safeParse(r.params);if(!p.success||!z.object({}).strict().safeParse(r.query).success)return invalid(reply);
+  if(!manager(r))return reply.code(404).send({error:missing().message});const s=scope(r);
+  try{return await db.transaction(async tx=>{await lock(tx,s);const mid=await member(tx,s);const saved=await retainedSeries(tx,s,p.data.serviceId,p.data.requestId,mid);if(!saved)throw missing();return saved;});}catch(e){return refuse(reply,e);}
+ });
+ app.post(seriesBase,{onRequest:noStore,preHandler:guards,bodyLimit:8192},async(r,reply)=>{
+  const p=keys.safeParse(r.params),c=seriesInput.safeParse(r.body);if(!p.success||!c.success||!z.object({}).strict().safeParse(r.query).success)return invalid(reply);
+  if(!manager(r))return reply.code(404).send({error:missing().message});const s=scope(r),sourceId=p.data.serviceId;
+  if(c.data.expectedActorId!==s.actorId)return reply.code(404).send({error:missing().message});
+  try{
+   const result=await db.transaction(async tx=>{
+    await lock(tx,s);const mid=await member(tx,s),inputSha256=digest(c.data),prior=await retainedSeries(tx,s,sourceId,c.data.requestId,mid);
+    if(prior){if(prior.inputSha256!==inputSha256)throw changed();return {view:prior,replay:true};}
+    const source=await service(tx,s,sourceId),base=foodContract.service_event.parse(source.data);
+    if(source.version!==c.data.serviceVersion||source.status==='cancelled'||c.data.firstDate<=String(base.date))throw new Refusal(409,'The original stop changed or the new dates are not after it.');
+    const dates=seriesDates(c.data.firstDate,c.data.count);if(dates.some(d=>!dateText.safeParse(d).success))throw new Refusal(400,'Check the return dates.');
+    const occupying=await tx.select().from(items).where(and(...producerScope(s.tenantId,'service_event'),inArray(producerField('date'),dates))).limit(1001);
+    if(occupying.length>1000||occupying.some(o=>o.status!=='cancelled'&&String(o.data.startTime)===String(base.startTime)&&String(o.data.location).trim().toLowerCase()===String(base.location).trim().toLowerCase()))throw new Refusal(409,'An existing service stop occupies a proposed date, time and venue. Nothing was added.');
+    const entries:SeriesReceipt['entries']=[];
+    for(const date of dates){
+     const data=foodContract.service_event.parse({date,startTime:base.startTime,location:base.location,lead:c.data.crewLead,brief:c.data.brief,ordersServed:null,closeout:''});
+     foodContract.service_event.validateState({status:'planned',data});
+     const [created]=await tx.insert(items).values({tenantId:s.tenantId,createdByUserId:s.actorId,moduleSlug:slug,itemType:'industry_v1:service_event',title:source.title,status:'planned',data}).returning({id:items.id,version:items.version});
+     if(!created||created.version!==1)throw changed();entries.push(seriesEntry.parse({id:created.id,version:1,status:'planned',title:source.title,date,startTime:data.startTime,location:data.location,lead:data.lead,brief:data.brief}));
+     await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,action:slug+'_industry_created',entityType:'industry_v1:service_event',entityId:created.id,metadata:{moduleSlug:slug,status:'planned',requestId:c.data.requestId}});
+    }
+    const fact=seriesReceipt.parse({tenantId:s.tenantId,serviceId:sourceId,actorId:s.actorId,membershipId:mid,requestId:c.data.requestId,serviceVersion:source.version,inputSha256,entries});
+    await tx.insert(items).values({tenantId:s.tenantId,createdByUserId:s.actorId,moduleSlug:slug,itemType:'industry_v1:'+seriesKind,title:'Planned weekly return stop series receipt',status:'recorded',data:{eventId:sourceId,requestId:c.data.requestId,payload:JSON.stringify(fact),sha256:digest(fact)}});
+    const view=await retainedSeries(tx,s,sourceId,c.data.requestId,mid);if(!view)throw changed();return {view,replay:false};
+   });return reply.code(result.replay?200:201).send(result.view);
+  }catch(e){return refuse(reply,e);}
+ });
+
  app.get(base+'/ready/receipts/:requestId',{onRequest:noStore,preHandler:guards},async(r,reply)=>{
   const p=readKeys.safeParse(r.params);if(!p.success||!z.object({}).strict().safeParse(r.query).success)return invalid(reply);
   if(!manager(r))return reply.code(404).send({error:missing().message});const s=scope(r);

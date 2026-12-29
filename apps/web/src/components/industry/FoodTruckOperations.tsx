@@ -10,6 +10,7 @@ import FoodTruckKitchen from './FoodTruckKitchen';
 import FoodTruckCatering from './FoodTruckCatering';
 import FoodTruckPickupCapacity from './FoodTruckPickupCapacity';
 import FoodTruckStopPrepBatch from './FoodTruckStopPrepBatch';
+import FoodTruckStopSeries from './FoodTruckStopSeries';
 import FoodTruckStopPrepReadyBatch from './FoodTruckStopPrepReadyBatch';
 import FoodTruckUpcomingStopMenus from './FoodTruckUpcomingStopMenus';
 import FoodTruckStopComparison from './FoodTruckStopComparison';
@@ -265,6 +266,7 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
       <FoodTruckKitchen key={tenantId} tenant={tenantId} canManage={store.canManage} initialLane={kitchenFocus}/> : <>
     {(error || store.mutationError) && <p role="alert">{error || store.mutationError}</p>}
     {loading && <p role="status">Loading the run sheet…</p>}
+    {canWrite&&store.canManage&&<FoodTruckStopSeries tenant={tenantId} stop={selected} disabled={!ready||store.refreshRequired} onSaved={reload}/>}
     {canWrite&&store.canManage&&<FoodTruckUpcomingStopMenus key={tenantId+':next-service-menus'} tenant={tenantId}/>}
     {canWrite&&store.canManage&&<FoodTruckStopComparison key={tenantId+':close-comparison'} tenant={tenantId}/>}
 
