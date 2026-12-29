@@ -374,6 +374,14 @@ export async function transcribeCallAudio(content: Buffer, fileName = 'recording
   return { transcript, provider: 'openai', model: process.env.OPENAI_TRANSCRIPTION_MODEL || 'gpt-4o-mini-transcribe' };
 }
 
+// A required recording consent never changes the selected closed-hours route.
+// Only the configured after-hours automated intake can solicit intake consent.
+export function legacyConsentPromptBehavior(open:boolean,liveBehavior:string,afterHoursBehavior:string,required:boolean):string|null {
+  if(!required)return null;
+  if(open)return liveBehavior;
+  return afterHoursBehavior==='ai_intake'?'ai_after_hours_intake':null;
+}
+
 export function buildIncomingTwiml(input: { greeting: string; consentRequired: boolean; consentAction: string; gatherAction: string; behavior: string; forwardPhone?: string | null; recordingCallback?: string | null; voicemailAllowed?: boolean }): string {
   const lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<Response>', `<Say voice="Polly.Joanna">${xml(input.greeting)}</Say>`];
   if (input.consentRequired) {

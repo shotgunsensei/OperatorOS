@@ -23,6 +23,7 @@ import {
   executeFlowGraph,
   hashValue,
   isWithinBusinessHours,
+  legacyConsentPromptBehavior,
   nextIntakeQuestion,
   normalizeIntakeSchema,
   parseIntakeAnswer,
@@ -1254,6 +1255,13 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
           ?buildIncomingTwiml({greeting:String(channel.greeting),consentRequired:false,consentAction:consent,gatherAction:gather,behavior:'voicemail_only',recordingCallback:recording,voicemailAllowed:true})
           :buildAfterHoursTwiml({behavior:'voicemail',greeting:`${channel.greeting} We are currently closed.`,gatherAction:gather,recordingCallback:recording,voicemailAllowed:true}));
       }
+      const consentBehavior=legacyConsentPromptBehavior(open,String(channel.live_behavior),String(channel.after_hours_behavior),requiresConsent);
+      if(!open&&requiresConsent&&consentBehavior===null&&!duplicate){
+        // Direct closed-hours forwarding/hangup must not become a receptionist
+        // or open an unconsented recording. No recording was started.
+        await db.execute(sql`UPDATE callcommand_calls SET recording_status='disabled',updated_at=NOW() WHERE tenant_id=${channel.tenant_id} AND id=${call.id} AND recording_sid IS NULL`);
+        await db.execute(sql`UPDATE callcommand_live_sessions SET state=${channel.after_hours_behavior==='forward'?'transferring':'ringing'},sequence=sequence+1,updated_at=NOW() WHERE tenant_id=${channel.tenant_id} AND call_id=${call.id} AND ended_at IS NULL`);
+      }
       let recordingUnavailable = false;
       if (!duplicate && recordingEnabledForCall && !requiresConsent) {
         const started = await startTwilioCallRecording({ callSid: sid, recordingStatusCallbackUrl: recording });
@@ -1266,8 +1274,8 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
         await db.execute(sql`UPDATE callcommand_live_sessions SET state='failed',ended_at=NOW(),updated_at=NOW() WHERE tenant_id=${channel.tenant_id} AND call_id=${call.id} AND ended_at IS NULL`);
         return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>This call cannot continue safely right now. Please try again later.</Say><Hangup/></Response>');
       }
-      const twiml = open||requiresConsent
-        ? buildIncomingTwiml({ greeting:`${channel.greeting}${recordingUnavailable ? ' Recording is currently unavailable; this call will continue without recording.' : ''}`,consentRequired:legacyRecordingConsentRequired(channel),consentAction:consent,gatherAction:gather,behavior:String(channel.live_behavior),forwardPhone:channel.forward_phone_e164,recordingCallback:recording })
+      const twiml = open||consentBehavior!==null
+        ? buildIncomingTwiml({ greeting:`${channel.greeting}${!open?' We are currently closed.':''}${recordingUnavailable ? ' Recording is currently unavailable; this call will continue without recording.' : ''}`,consentRequired:consentBehavior!==null,consentAction:consent,gatherAction:gather,behavior:consentBehavior??String(channel.live_behavior),forwardPhone:channel.forward_phone_e164,recordingCallback:recording })
         : buildAfterHoursTwiml({ behavior:String(channel.after_hours_behavior),greeting:`${channel.greeting} We are currently closed.`,forwardPhone:channel.forward_phone_e164,gatherAction:gather,recordingCallback:recording });
       return sendTwiml(reply,twiml);
   }
@@ -1435,6 +1443,15 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
       }
       const activeLease = await db.execute(sql`SELECT id FROM callcommand_lane_leases WHERE tenant_id=${call.tenant_id} AND call_id=${call.id} AND status='active' AND expires_at>NOW() LIMIT 1`);
       if (!activeLease.rows[0]) throw new CallCommandPhase35Error('Call capacity is no longer active','CALLCOMMAND_LANE_NOT_ACTIVE',409);
+      if(channel.product_mode!=='msp'&&channel.routing_mode!=='msp'&&value.Digits==='1'&&
+        !isWithinBusinessHours(channel.business_hours,new Date(),String(channel.timezone))&&channel.after_hours_behavior!=='ai_intake'){
+        // A consent response cannot authorize a different route after schedule
+        // transition. End safely rather than recording or redialing unexpectedly.
+        await db.execute(sql`UPDATE callcommand_calls SET recording_status='disabled',status='blocked',error_code='CALLCOMMAND_CLOSED_HOURS_ROUTE_CHANGED',completed_at=NOW(),ended_at=NOW(),updated_at=NOW() WHERE tenant_id=${call.tenant_id} AND id=${call.id} AND recording_sid IS NULL`);
+        await db.execute(sql`UPDATE callcommand_live_sessions SET state='failed',ended_at=NOW(),sequence=sequence+1,updated_at=NOW() WHERE tenant_id=${call.tenant_id} AND call_id=${call.id} AND ended_at IS NULL`);
+        await releaseCallCommandLane({tenantId:String(call.tenant_id),callId:String(call.id),reason:'closed_hours_route_changed'});
+        return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>Business hours have changed. Please call again to use the current routing options.</Say><Hangup/></Response>');
+      }
       const eventId = `${sid}:consent:${value.Digits || (String((request.query as Row)?.timeout)==='1' ? 'timeout' : 'none')}`; const replay = await recordIngestion({ tenantId:String(call.tenant_id),source:'twilio',eventId,payloadHash:providerPayloadHash(value),callId:String(call.id) });
       const gather = `/v1/modules/callcommand-ai/twilio/voice/gather?call_id=${encodeURIComponent(String(call.id))}`; const recording = `/v1/modules/callcommand-ai/twilio/voice/recording?call_id=${encodeURIComponent(String(call.id))}`;
       if (value.Digits === '1') {
@@ -1463,7 +1480,11 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
           await db.execute(sql`UPDATE callcommand_calls SET status='failed',realtime_status='failed',error_code='MSP_REALTIME_UNAVAILABLE',completed_at=NOW(),ended_at=NOW(),updated_at=NOW() WHERE tenant_id=${call.tenant_id} AND id=${call.id}`);
           return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>Automated intake is unavailable. Please contact your support provider directly.</Say><Hangup/></Response>');
         }
-        const recordingEnabled = legacyRecordingPermitted(channel);
+        // The MSP branch above exits independently. Preserve the existing
+        // authorized Realtime policy; strict legacy permission applies only to
+        // the legacy route.
+        const recordingEnabled = channel.commercial_realtime_ready===true&&isRealtimeCallEligible(channel)
+          ? realtimeRecordingEnabled(channel) : legacyRecordingPermitted(channel);
         let recordingReady = !recordingEnabled || ['pending','ready'].includes(String(call.recording_status));
         if (!replay.duplicate && recordingEnabled) {
           const started = await startTwilioCallRecording({ callSid:sid,recordingStatusCallbackUrl:recording });
