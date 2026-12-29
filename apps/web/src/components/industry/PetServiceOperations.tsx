@@ -35,6 +35,7 @@ import {PetEligibilityDesk,petRequestEligibilityTarget,type PetEligibilityTarget
 import {PetStaffRequestIntake} from './PetStaffRequestIntake';
 import {PetOwnerTimingDesk} from './PetOwnerTiming';
 import {PetNewVisitDesk,saveReviewedNewVisit,type NewVisitDraft} from './PetNewVisitRequest';
+import {PetWorkerDispatch} from './PetWorkerDispatch';
 import { PetDispatchFromVisit, PetVisitDispatch, type PetDispatchHandle } from './PetVisitDispatch';
 import { PetTrainingGoals } from './PetTrainingGoals';
 import { PetPrivateVisitSeries } from './PetPrivateVisitSeries';
@@ -433,7 +434,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     const row=agenda.find(v=>v.id===workdayTarget.id&&v.version===workdayTarget.version&&v.tenantId===tenantId);
     if(!row){setWorkdayTarget(null);return;}
     const article=document.getElementById('pet-agenda-booking-'+row.id);
-    const target=workdayTarget.action==='timeline'?article?.querySelector<HTMLDetailsElement>('details[aria-label="In-service care timeline"]'):
+    const target=workdayTarget.action==='dispatch-delay'?article?.querySelector<HTMLDetailsElement>('details[aria-label="Assigned worker delay report"]'):
+      workdayTarget.action==='timeline'?article?.querySelector<HTMLDetailsElement>('details[aria-label="In-service care timeline"]'):
       workdayTarget.action==='arrival'?article?.querySelector<HTMLDetailsElement>('details[aria-label="Pre-service access or assignment exception"]'):
       workdayTarget.action==='training'?article?.querySelector<HTMLDetailsElement>('details[aria-label="Training follow-up plan"]'):
       workdayTarget.action==='training-outcome'?article?.querySelector<HTMLDetailsElement>('details[aria-label="Completed training plan outcome"]'):null;
@@ -823,11 +825,13 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
               {row.data.visitSeriesId&&<p style={css.quiet}>Weekly series occurrence · originally {row.data.seriesOriginalDate}</p>}
               {row.data.workerQualificationId && <p style={css.quiet}>Only the qualified assigned account can check in and complete this visit.</p>}
               {canWrite&&store.canManage&&row.status==='booked'&&typeof row.data.workerQualificationId==='string'&&
-                <PetDispatchFromVisit key={tenantId+':'+row.id+':'+row.version} row={row} store={store} ready={ready}/>}
+                <PetDispatchFromVisit key={tenantId+':manager-dispatch:'+row.id+':'+row.version} row={row} store={store} ready={ready}/>}
+              {canWrite&&row.status==='booked'&&workerChoices.some(q=>q.tenantId===tenantId&&q.id===row.data.workerQualificationId&&q.data.workerId===user?.id)&&
+                <PetWorkerDispatch key={tenantId+':worker-dispatch:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} visitVersion={row.version} ready={ready&&!store.refreshRequired}/>}
               {row.data.instruction && <p style={css.quiet}>Service handoff: {s(row, 'instruction')}</p>}
               {canWrite&&row.status==='booked'&&typeof row.data.workerQualificationId==='string'&&
                 typeof row.data.instruction==='string'&&row.data.instruction.trim()&&
-                <PetBookedHandoff key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} id={row.id}
+                <PetBookedHandoff key={tenantId+':booked-handoff:'+row.id+':'+row.version} tenantId={tenantId} id={row.id}
                   version={row.version} ready={ready&&!store.refreshRequired}/>}
               {canWrite&&row.status==='booked'&&typeof row.data.workerQualificationId==='string'&&<PetArrivalException key={tenantId+':arrival-exception:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} visitVersion={row.version} ready={ready&&!store.refreshRequired} onChange={()=>setExceptionRevision(v=>v+1)}/>}
               {canWrite&&row.status==='booked'&&row.data.serviceType==='training'&&typeof row.data.workerQualificationId==='string'&&
