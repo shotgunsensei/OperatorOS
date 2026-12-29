@@ -32,6 +32,25 @@ export async function loadModifierRecipe(s:Scope,menu:string,input:z.infer<typeo
     if(result.state==='invalid')throw conflict();return {recipe:result.state==='found'?result.value:null};
   },{isolationLevel:'repeatable read',accessMode:'read only'});
 }
+/** Historical complete configuration templates are source evidence only, never inherited. */
+export async function listModifierRecipeCarryForward(s:Scope,menu:string,input:z.infer<typeof selection>){
+  return db.transaction(async tx=>{
+    await authorizeFoodStockManager(tx,s,false);await checkMenu(tx,s,menu,input);
+    const menus=await tx.execute<{id:string;definition:unknown}>(sql`SELECT m.id,m.definition FROM food_register_menus m WHERE m.tenant_id=${s.tenant} AND m.station_id=${s.station} AND m.id<>${menu} AND m.effective_at<=statement_timestamp() AND EXISTS(SELECT 1 FROM module_workflow_items w WHERE ${modifierPrivate(s.tenant)} AND w.data->>'stationId'=${s.station} AND w.data->>'menuId'=m.id::text AND w.data->>'itemId'=${input.itemId} AND w.data->>'variantId'=${input.variantId} AND w.data->'modifierIds'=${JSON.stringify(input.modifierIds)}::jsonb) ORDER BY m.effective_at DESC,m.id LIMIT 25`);
+    const current=await tx.execute<{id:string;name:string;unit:string}>(sql`SELECT id,name,unit FROM food_register_ingredients WHERE tenant_id=${s.tenant} AND station_id=${s.station}`);
+    const ingredients=new Map(current.rows.map(row=>[row.id,row]));
+    const candidates=[];
+    for(const source of menus.rows){
+      const parsed=registerMenuDefinition.safeParse(source.definition);if(!parsed.success)continue;
+      try{quoteRegisterMenuSelection(parsed.data,{tipCents:0,lines:[{...input,quantity:1}]});}catch{continue;}
+      const historical=await readModifierRecipe(tx,{...s,menu:source.id,...input});if(historical.state!=='found')continue;
+      const value=historical.value;if(value.ingredients.some(c=>ingredients.get(c.ingredientId)?.unit!==c.unit))continue;
+      const item=parsed.data.items.find(i=>i.id===input.itemId),variant=item?.variants.find(v=>v.id===input.variantId);if(!item||!variant)continue;
+      candidates.push({...value,sourceMenuLabel:parsed.data.label,sourceItemName:item.name,sourceVariantName:variant.name,sourceOptionNames:item.modifierGroups.flatMap(g=>g.options.filter(o=>input.modifierIds.includes(o.id)).map(o=>o.name))});
+    }
+    return {stationId:s.station,menuId:menu,...input,candidates};
+  },{isolationLevel:'repeatable read',accessMode:'read only'});
+}
 export async function publishModifierRecipe(s:Scope,menu:string,commandId:string,input:Input){
   return db.transaction(async tx=>{
     await authorizeFoodStockManager(tx,s,true);
