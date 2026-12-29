@@ -163,6 +163,18 @@ test('signed preferred published workflow route and reviewed external ticket que
   const savedLine=(await db.execute(sql`SELECT business_hours,timezone FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${channel}`)).rows[0];
   assert.deepEqual(savedLine.business_hours,hours);assert.equal(savedLine.timezone,'UTC');
   await call('PATCH',schedulePath,409,scheduleBody);assert.deepEqual((await call('GET',policy,200)).schedule,hours);
+  const availability=route+'/transfer-targets/'+target+'/availability';
+  await call('GET',availability,403,undefined,staff);await call('GET',availability,404,undefined,foreign,foreign.currentTenantId);
+  const priorAvailability=await call('GET',availability,200);assert.equal(priorAvailability.eligible,true);
+  const availabilityEdit={digest:priorAvailability.digest,confirmed:true,schedule:{always:false,timezone:'America/New_York',weekly:{mon:[],tue:[],wed:[],thu:[],fri:[],sat:[],sun:[]}}};
+  await call('PATCH',availability,400,{...availabilityEdit,schedule:{...availabilityEdit.schedule,timezone:'invalid'}});
+  await db.execute(sql`UPDATE callcommand_calls SET status='in_progress' WHERE tenant_id=${tenant} AND id=${live}`);
+  await call('PATCH',availability,409,availabilityEdit);
+  await db.execute(sql`UPDATE callcommand_calls SET status='completed' WHERE tenant_id=${tenant} AND id=${live}`);
+  const availableSaved=await call('PATCH',availability,200,availabilityEdit);assert.deepEqual(availableSaved.schedule,availabilityEdit.schedule);
+  await call('PATCH',availability,409,availabilityEdit);
+  const scheduledTarget=(await db.execute(sql`SELECT business_hours,verified_at,status FROM callcommand_transfer_targets WHERE tenant_id=${tenant} AND id=${target}`)).rows[0];assert.deepEqual(scheduledTarget.business_hours,availabilityEdit.schedule);assert.equal(scheduledTarget.status,'active');assert.ok(scheduledTarget.verified_at);
+  const {isWithinBusinessHours}=await import('../src/lib/callcommand-phase35.js');assert.equal(isWithinBusinessHours(scheduledTarget.business_hours,new Date(),'UTC'),false);
   const retirement=route+'/transfer-targets/'+target+'/retirement';
   await call('GET',retirement,403,undefined,staff);await call('GET',retirement,404,undefined,foreign,foreign.currentTenantId);
   const blockedTarget=await call('GET',retirement,200);assert.equal(blockedTarget.eligible,false);assert.ok(blockedTarget.reasons.some((r:string)=>r.includes('last verified')));

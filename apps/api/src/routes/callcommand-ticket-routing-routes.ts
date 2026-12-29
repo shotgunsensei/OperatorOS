@@ -357,6 +357,36 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
   });return v??reply.code(409).send({error:'Saved destination or routing changed, or an active dependency prevents retirement. Review again.'});}
   catch{return reply.code(409).send({error:'Destination retirement unconfirmed. Reload its saved status.'});}
  });
+ // The saved schedule is used by general Realtime AI transfers, not physical
+ // availability or unrelated explicit carrier forwarding routes.
+ async function transferHours(tx:Tx,tenant:string,id:string,write=false){
+   const review=await transferRetirement(tx,tenant,id,write);if(!review)return null;
+   const target=(await tx.execute(sql`SELECT business_hours FROM callcommand_transfer_targets WHERE tenant_id=${tenant} AND id=${id} AND kind='external' AND deleted_at IS NULL`)).rows[0];if(!target)return null;
+   const raw=target.business_hours as Record<string,unknown>|null;
+   // A missing legacy timezone is line-relative. Require an explicit zone
+   // before saving a new schedule; do not silently normalize the old one.
+   const current=raw?.always===true?savedSchedule(raw,'UTC'):typeof raw?.timezone==='string'?savedSchedule(raw,raw.timezone):null;
+   const reasons=review.reasons.filter(r=>!r.startsWith('This is the last verified'));
+   if(!review.verified||review.status!=='active')reasons.push('Only an active, verified external destination can be scheduled.');
+   return {targetId:id,label:review.label,affectedLines:review.affectedLines,eligible:!reasons.length,reasons,
+     schedule:current,digest:digest([review.digest,raw]),legacyTimezoneRelative:raw?.always!==true&&typeof raw?.timezone!=='string'};
+ }
+ app.get(root+'/transfer-targets/:id/availability',{preHandler:admin},async(req,reply)=>{
+   reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req);if(!uuid(params.id))return reply.code(404).send({error:'Saved human destination unavailable.'});
+   const v=await withCallCommandRoutingLock(tenant,tx=>transferHours(tx,tenant,params.id));return v??reply.code(404).send({error:'Saved transfer schedule unavailable.'});
+ });
+ app.patch(root+'/transfer-targets/:id/availability',{preHandler:admin,bodyLimit:6000},async(req,reply)=>{
+   reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
+   if(!uuid(params.id)||!exact(raw,['digest','schedule','confirmed'])||raw.confirmed!==true||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest))return reply.code(400).send({error:'Review the exact human destination schedule.'});
+   const next=schedule(raw.schedule);if(!next)return reply.code(400).send({error:'Choose valid weekly hours and an explicit timezone.'});
+   try{const saved=await withCallCommandRoutingLock(tenant,async tx=>{
+     const before=await transferHours(tx,tenant,params.id,true);if(!before?.eligible||before.digest!==raw.digest||JSON.stringify(before.schedule)===JSON.stringify(next))return null;
+     const result=await tx.execute(sql`UPDATE callcommand_transfer_targets SET business_hours=${JSON.stringify(next)}::jsonb,updated_at=NOW() WHERE tenant_id=${tenant} AND id=${params.id} AND status='active' AND verified_at IS NOT NULL RETURNING id`);
+     if(!result.rows[0])return null;
+     await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.transfer_target.hours.updated',entityType:'transfer_target',entityId:params.id,metadata:{alwaysOpen:next.always,timezone:next.timezone}});
+     return transferHours(tx,tenant,params.id);
+   });return saved??reply.code(409).send({error:'Destination, routing, or unfinished calls changed; review again.'});}catch{return reply.code(409).send({error:'Human destination schedule unconfirmed. Reload before editing.'});}
+ });
  app.get(root+'/flows/:id/:version',{preHandler:admin},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req),v=Number(params.version);if(!uuid(params.id)||!version(v)||!await flow(db,tenant,params.id,v))return reply.code(404).send({error:'Published general workflow revision not available.'});
   return {flowId:params.id,flowVersion:v,configuration:configView(await config(db,tenant,params.id,v)),endpoints:(await endpointOptions(db,tenant)).map(({id,label,host,version})=>({id,label,host,version})),eventType};});
  // The latest published revision starts with no preference. Explicitly inspect

@@ -219,7 +219,7 @@ function LineAnsweringPolicy({tenant,line,profileId,flowId,flowVersion,disabled,
     {!afterChoices.some(([id])=>id===after)&&<option value={after}>Current saved mode: {after.replaceAll('_',' ')}</option>}
     {afterChoices.map(([id,label])=><option key={id} value={id}>{label}</option>)}
    </select></label>
-   <p>{view.verifiedTargets.length?view.verifiedTargets.length+' saved verified tenant transfer destinations eligible for the current runtime. These are not exclusive assignments to this line and do not prove live availability.':'No currently verified external human-help destination. Transfer mode cannot be saved.'}</p>
+   <p>{view.verifiedTargets.length?view.verifiedTargets.length+' saved verified tenant transfer destinations. Scheduled availability is checked when an AI transfer is offered and attempted. These are not exclusive assignments to this line and do not prove live availability.':'No currently verified external human-help destination. Transfer mode cannot be saved.'}</p>
    {view.verifiedTargets.length>0&&<ul aria-label="Saved verified tenant transfer destinations" style={{margin:0,paddingInlineStart:20}}>{view.verifiedTargets.map(target=><li key={target.id}>{target.label}</li>)}</ul>}
    <p>Human-help verification is managed under Advanced setup, human help and alerts. An AI receptionist may still offer human help if its separate fallback is set to transfer.</p>
    <button type="button" style={button} disabled={busy||disabled} onClick={onHumanHelp}>Review receptionist fallback behavior</button>

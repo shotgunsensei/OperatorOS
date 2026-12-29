@@ -1637,7 +1637,7 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
       const targetPhone = /^tel:\+[1-9][0-9]{7,14}$/.test(value.ReferTransferTarget ?? '')
         ? value.ReferTransferTarget.slice(4) : null;
       const pending = await db.execute(sql`
-        SELECT log.id,target.phone_e164,target.business_hours AS target_business_hours,channel.business_hours AS channel_business_hours,channel.timezone FROM callcommand_transfer_logs log
+        SELECT log.id,target.phone_e164,target.business_hours AS target_business_hours,channel.business_hours AS channel_business_hours,channel.timezone,channel.product_mode,channel.routing_mode FROM callcommand_transfer_logs log
         JOIN callcommand_transfer_targets target ON target.tenant_id=log.tenant_id AND target.id=log.target_id
           AND target.kind='external' AND target.status='active' AND target.verified_at IS NOT NULL AND target.deleted_at IS NULL
         JOIN callcommand_channels channel ON channel.tenant_id=log.tenant_id AND channel.id=${call.channel_id}
@@ -1650,13 +1650,29 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
       `);
       const transfer = pending.rows[0] as Row | undefined;
       if (!transfer) throw new CallCommandPhase35Error('Transfer is not authorized','TARGET_NOT_SERVER_VERIFIED',403);
-      await db.transaction(async tx => {
+      const closedGeneral=transfer.product_mode==='general'&&transfer.routing_mode!=='msp'&&!isWithinBusinessHours(transfer.target_business_hours,new Date(),String(transfer.timezone));
+      const closedNow=await db.transaction(async tx => {
         const receipt = await recordIngestion({tenantId:String(call.tenant_id),source:'twilio_refer',
           eventId:`${sid}:refer:${transfer.id}`,payloadHash:providerPayloadHash(value),callId:String(call.id)},tx);
         if (!receipt.duplicate) await tx.execute(sql`
-          UPDATE callcommand_transfer_logs SET status='dialing' WHERE tenant_id=${call.tenant_id} AND id=${transfer.id}
+          UPDATE callcommand_transfer_logs SET status=${closedGeneral?'failed':'dialing'},completed_at=CASE WHEN ${closedGeneral} THEN NOW() ELSE completed_at END WHERE tenant_id=${call.tenant_id} AND id=${transfer.id}
         `);
+        if(closedGeneral&&!receipt.duplicate){
+          await tx.execute(sql`INSERT INTO callcommand_events(tenant_id,call_id,event_type,safe_payload)
+            VALUES (${call.tenant_id},${call.id},'provider.twilio.transfer_schedule_closed',${JSON.stringify({carrierConnectionConfirmed:false,humanConnectionConfirmed:false,outcome:'outside_schedule'})}::jsonb)`);
+          await tx.execute(sql`UPDATE callcommand_calls SET status='completed',disposition='follow_up_required',realtime_status='completed',
+            completed_at=COALESCE(completed_at,NOW()),ended_at=COALESCE(ended_at,NOW()),updated_at=NOW()
+            WHERE tenant_id=${call.tenant_id} AND id=${call.id}`);
+          await tx.execute(sql`UPDATE callcommand_live_sessions SET state='completed',ended_at=COALESCE(ended_at,NOW()),sequence=sequence+1,updated_at=NOW()
+            WHERE tenant_id=${call.tenant_id} AND call_id=${call.id} AND ended_at IS NULL`);
+        }
+        return closedGeneral&&!receipt.duplicate;
       });
+      if(closedNow){
+        closeCallCommandRealtimeSideband(String(call.id));
+        await releaseCallCommandLane({tenantId:String(call.tenant_id),callId:String(call.id),reason:'realtime_transfer_finished'});
+        return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>The requested team is outside its scheduled hours. Please call during business hours.</Say><Hangup/></Response>');
+      }
       const firstContact=await db.execute(sql`SELECT GREATEST(0,FLOOR(EXTRACT(EPOCH FROM event.created_at+INTERVAL '5 minutes'-NOW())))::integer AS remaining_seconds
         FROM callcommand_msp_call_contexts context JOIN callcommand_msp_call_events event
           ON event.tenant_id=context.tenant_id AND event.call_context_id=context.id AND event.event_type='unverified.voice.admitted'

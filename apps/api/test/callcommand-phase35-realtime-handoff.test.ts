@@ -383,6 +383,24 @@ test('signed REFER dials only the preauthorized tenant target and no-answer reco
   assert.deepEqual(fact.safe_payload,{carrierConnectionConfirmed:false,humanConnectionConfirmed:false,outcome:'no-answer'});
 });
 
+test('signed general REFER outside a verified destination schedule does not dial and releases its lane',async()=>{
+  const sid=callSid('7');
+  const incoming=await injectSigned(INCOMING_PATH,{CallSid:sid,From:phone(70),To:phone(1)});
+  assert.equal(incoming.statusCode,200,incoming.body);
+  const call=await callBySid(sid);
+  await db.execute(sql`UPDATE callcommand_calls SET status='in_progress',openai_realtime_call_id='call_carrier_closed_schedule_fixture' WHERE tenant_id=${owner.currentTenantId} AND id=${call.id}`);
+  const target=(await db.execute(sql`INSERT INTO callcommand_transfer_targets(tenant_id,created_by_user_id,label,kind,phone_e164,verified_at,status,business_hours)
+    VALUES (${owner.currentTenantId},${owner.id},'Synthetic closed schedule','external',${phone(92)},NOW(),'active','{"always":false,"timezone":"UTC","weekly":{}}'::jsonb) RETURNING id`)).rows[0];
+  const transfer=(await db.execute(sql`INSERT INTO callcommand_transfer_logs(tenant_id,call_id,target_id,requested_by_user_id,provider,status,reason)
+    VALUES (${owner.currentTenantId},${call.id},${target.id},${owner.id},'openai','requested','Synthetic scheduled transfer') RETURNING id`)).rows[0];
+  const response=await injectSigned('/v1/modules/callcommand-ai/twilio/voice/refer?call_id='+call.id,{CallSid:sid,To:SIP_DESTINATION,ReferTransferTarget:'tel:'+phone(92)});
+  assert.equal(response.statusCode,200,response.body);assert.doesNotMatch(response.body,/<Dial/);assert.match(response.body,/outside its scheduled hours/);
+  const saved=(await db.execute(sql`SELECT c.disposition,l.status AS transfer_status,lease.status AS lease_status FROM callcommand_calls c
+    JOIN callcommand_transfer_logs l ON l.tenant_id=c.tenant_id AND l.call_id=c.id JOIN callcommand_lane_leases lease ON lease.tenant_id=c.tenant_id AND lease.call_id=c.id
+    WHERE c.tenant_id=${owner.currentTenantId} AND c.id=${call.id} AND l.id=${transfer.id}`)).rows[0];
+  assert.deepEqual(saved,{disposition:'follow_up_required',transfer_status:'failed',lease_status:'released'});
+});
+
 test('flowless and incompatible live or after-hours configurations never emit OpenAI SIP and recording-disabled calls remain disabled', async () => {
   const cases = [
     { marker: 'b', to: phone(2), channelId: flowlessChannelId, label: 'flowless' },
