@@ -83,7 +83,7 @@ test('Newcomer consent and exact reference intake isolate an internal owner and 
     assert.equal(complete.alias,null);
     assert.ok(complete.acknowledgedAt);
     assert.ok(complete.completedAt);
-    const anonymous=check(await intake({...details,reference:'VC-G7H8J9',alias:'',contact:'opted-out'}),201);
+    const anonymous=check(await intake({...details,reference:'VC-G7H8J9',alias:'',contact:'opted-out',visitDate:new Date(Date.now()-2*86400000).toISOString().slice(0,10),due:new Date(Date.now()+86400000).toISOString().slice(0,10)}),201);
     const route='/'+anonymous.id+'/reassign';
     const transfer={expectedVersion:anonymous.version,expectedOwnerUserId:assignee.id,nextOwnerUserId:other.id,
       requestId:randomUUID(),reason:'owner-unavailable',confirmed:true};
