@@ -17,6 +17,7 @@ const draft=z.object({unitId:uuid,title:z.string().trim().min(4).max(120),expect
   summary:z.string().trim().min(10).max(1500),amendmentReason:z.string().trim().min(8).max(300).nullable(),
   previousDecisionHash:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
 const assignment=z.object({reviewerId:uuid}).strict();
+const replaceUnavailable=z.object({requestId:uuid,digest:z.string().regex(/^[a-f0-9]{64}$/),replacementId:uuid,reason:z.string().trim().min(8).max(260),unchangedEvidenceConfirmed:z.literal(true)}).strict();
 const recusal=z.object({reason:z.string().trim().min(5).max(300)}).strict();
 const decision=z.object({digest:z.string().regex(/^[a-f0-9]{64}$/),internalOnlyConfirmed:z.literal(true),
   outcome:z.enum(['recommended','not_recommended','more_information']),reason:z.string().trim().min(5).max(600)}).strict();
@@ -69,6 +70,12 @@ export function registerPropertyArcRoutes(app:FastifyInstance,service=propertyAr
     try{
       empty.parse(request.query);const {caseId,revision}=versionPath.parse(request.params);
       return await service.assign(actor(request),caseId,revision,assignment.parse(request.body).reviewerId);
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:caseId/revisions/:revision/replace-unavailable',write,async(request,reply)=>{
+    try{empty.parse(request.query);const {caseId,revision}=versionPath.parse(request.params);const input=replaceUnavailable.parse(request.body);
+      const result=await service.replaceUnavailable(actor(request),caseId,revision,input.requestId,input.digest,input.replacementId,input.reason);
+      return reply.code(result.created?201:200).send(result.packet);
     }catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:caseId/revisions/:revision/recuse',write,async(request,reply)=>{

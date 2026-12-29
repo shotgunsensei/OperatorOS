@@ -186,16 +186,17 @@ export function propertyArcService(pool:Pick<Pool,'connect'>){
         if(!packet)throw missing();
         const author=c.author_id===actor.userId;
         const reviewer=packet.reviewer_id===actor.userId&&!packet.recused_at&&await eligible(db,actor,c,actor.userId);
-        const history=author?await db.query<{revision:number;outcome:Packet['outcome'];decided_at:Date|null;decision_hash:string|null;decision_reason:string|null}>(`
-          SELECT revision,outcome,decided_at,decision_hash,decision_reason FROM hoa_arc_packets WHERE tenant_id=$1 AND case_id=$2
+        const history=author?await db.query<{revision:number;outcome:Packet['outcome'];decided_at:Date|null;decision_hash:string|null;decision_reason:string|null;reviewer_id:string|null;amendment_reason:string|null;recused_at:Date|null}>(`
+          SELECT revision,outcome,decided_at,decision_hash,decision_reason,reviewer_id,amendment_reason,recused_at FROM hoa_arc_packets WHERE tenant_id=$1 AND case_id=$2
           ORDER BY revision DESC LIMIT 100
         `,[actor.tenantId,id]):null;
         return {current:view(c,packet,author||reviewer),canEdit:author&&(!packet.decided_at||packet.outcome==='more_information'),
           canResubmit:author&&Boolean(declinedBasis(c,packet)),
+          canReplaceUnavailable:author&&!!packet.reviewer_id&&!packet.recused_at&&!packet.decided_at&&!(await eligible(db,actor,c,packet.reviewer_id)),
           canAssign:!packet.reviewer_id&&!packet.decided_at&&!packet.recused_at,canDecide:reviewer&&!packet.decided_at,
           canRecuse:packet.reviewer_id===actor.userId&&!packet.recused_at&&!packet.decided_at,
           history:history?history.rows.map(row=>({revision:row.revision,outcome:row.outcome,decidedAt:row.decided_at,
-            decisionHash:row.decision_hash,decisionReason:row.decision_reason})):[]};
+            decisionHash:row.decision_hash,decisionReason:row.decision_reason,reviewerId:row.reviewer_id,amendmentReason:row.amendment_reason,recusedAt:row.recused_at})):[]};
       });
     },
     save(actor:PropertyActor,id:string,draftId:string,input:Draft){
@@ -249,6 +250,27 @@ export function propertyArcService(pool:Pick<Pool,'connect'>){
           UPDATE hoa_arc_packets SET reviewer_id=$4,assigned_by=$5 WHERE tenant_id=$1 AND case_id=$2 AND revision=$3 RETURNING ${fields}
         `,[actor.tenantId,id,revision,user,actor.userId]);
         return view(c,updated.rows[0],c.author_id===actor.userId);
+      });
+    },
+    replaceUnavailable(actor:PropertyActor,id:string,revision:number,requestId:string,sourceDigest:string,replacementId:string,reason:string){
+      return managed(actor,async db=>{
+        const c=await arc(db,actor.tenantId,id,true);
+        if(c.author_id!==actor.userId)throw missing();
+        await unit(db,actor.tenantId,c.unit_id);
+        const preceding=(await db.query<Packet>(`SELECT ${fields} FROM hoa_arc_packets WHERE tenant_id=$1 AND case_id=$2 AND revision=$3`,[actor.tenantId,id,revision])).rows[0];
+        if(!preceding||!preceding.reviewer_id||preceding.decided_at||preceding.recused_at||digest(c,preceding)!==sourceDigest||replacementId===preceding.reviewer_id||replacementId===actor.userId)throw conflict();
+        const replay=(await db.query<Packet>(`SELECT ${fields} FROM hoa_arc_packets WHERE tenant_id=$1 AND case_id=$2 AND draft_id=$3`,[actor.tenantId,id,requestId])).rows[0];
+        const amendment='Unavailable reviewer replacement: '+reason;
+        if(replay){
+          if(replay.revision!==revision+1||replay.summary!==preceding.summary||replay.amendment_reason!==amendment||replay.reviewer_id!==replacementId||replay.assigned_by!==actor.userId)throw conflict();
+          return {created:false,packet:view(c,replay,true)};
+        }
+        const current=await latest(db,actor.tenantId,id);
+        if(!current||current.revision!==revision||revision>=10000||await eligible(db,actor,c,preceding.reviewer_id)||!(await eligible(db,actor,c,replacementId)))throw conflict();
+        // Never mark a different officer as recused. Preserve the exact prior packet, then freeze its identical evidence in a new assigned revision.
+        const saved=await db.query<Packet>(`INSERT INTO hoa_arc_packets(tenant_id,case_id,revision,draft_id,summary,amendment_reason,reviewer_id,assigned_by)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING ${fields}`,[actor.tenantId,id,revision+1,requestId,preceding.summary,amendment,replacementId,actor.userId]);
+        return {created:true,packet:view(c,saved.rows[0],true)};
       });
     },
     recuse(actor:PropertyActor,id:string,revision:number,reason:string){
