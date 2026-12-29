@@ -17,6 +17,7 @@ const draft=z.object({unitId:uuid,title:z.string().trim().min(4).max(120),expect
   summary:z.string().trim().min(10).max(1500),amendmentReason:z.string().trim().min(8).max(300).nullable(),
   previousDecisionHash:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
 const assignment=z.object({reviewerId:uuid}).strict();
+const routeRound=z.object({entries:z.array(z.object({caseId:uuid,unitId:uuid,revision:z.number().int().min(1).max(10000),draftId:uuid,reviewerId:uuid}).strict()).min(2).max(8),routingOnlyConfirmed:z.literal(true)}).strict();
 const replaceUnavailable=z.object({requestId:uuid,digest:z.string().regex(/^[a-f0-9]{64}$/),replacementId:uuid,reason:z.string().trim().min(8).max(260),unchangedEvidenceConfirmed:z.literal(true)}).strict();
 const recusal=z.object({reason:z.string().trim().min(5).max(300)}).strict();
 const decision=z.object({digest:z.string().regex(/^[a-f0-9]{64}$/),internalOnlyConfirmed:z.literal(true),
@@ -56,6 +57,14 @@ export function registerPropertyArcRoutes(app:FastifyInstance,service=propertyAr
   });
   app.get(base+'/:caseId',read,async(request,reply)=>{
     try{empty.parse(request.query);return await service.read(actor(request),meetingPath.parse(request.params).caseId);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/routing-round',write,async(request,reply)=>{
+    try{empty.parse(request.query);return reply.code(201).send(await service.routeRound(actor(request),routeRound.parse(request.body).entries));}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/routing-round/verify',write,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.routeRound(actor(request),routeRound.parse(request.body).entries,true);}
     catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:caseId/drafts/:draftId',write,async(request,reply)=>{
