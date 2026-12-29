@@ -816,7 +816,15 @@ test('route contract compiles stored profile knowledge and keeps simulation outs
   assert.match(route, /callcommand_agent_knowledge/);
   assert.match(route, /reconcileCallCommandTerminalUsage/);
   assert.match(route, /operator_session_end/);
-  assert.match(route, /<Record maxLength="120"/);
+  const twiml = readFileSync(new URL('../src/lib/callcommand-phase35.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(route, /<Record(?:\s|\/?>)/);
+  assert.match(twiml, /<Record maxLength="180" playBeep="true" recordingStatusCallback="\$\{xml\(input\.recordingCallback\)\}"/);
+  assert.match(twiml, /input\.voicemailAllowed\s*===\s*true\s*&&\s*input\.recordingCallback/);
+  assert.match(twiml, /input\.voicemailAllowed\s*!==\s*true\s*\|\|\s*!input\.recordingCallback/);
+  assert.match(route, /!legacyVoicemailPermitted\(channel,call\)\s*\|\|\s*duplicate/);
+  assert.match(route, /eventId:`\$\{sid\}:voicemail-authorized`/);
+  assert.match(route, /recordingCallback:recording,voicemailAllowed:true/);
+  assert.match(route, /!issued\s*\|\|\s*!legacyVoicemailPermitted\(saved,saved\)/);
   assert.match(route, /<Dial answerOnBridge="true">/);
   assert.match(route, /<Enqueue>/);
   const simulation = route.slice(route.indexOf("app.post(`${base}/simulate`"), route.indexOf("app.post(`${base}/switchboard/sessions/:id/end`"));
