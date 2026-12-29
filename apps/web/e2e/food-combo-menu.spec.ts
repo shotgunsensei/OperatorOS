@@ -92,6 +92,15 @@ test('manager publishes meal combo, assigned cashier chooses courses and reopens
     await expect(cashier.getByText('Selected line before tax: $8.25 each · $8.25 total.')).toBeVisible();
     await cashier.getByRole('button',{name:'Add to ticket'}).click();
     const draft=cashier.getByRole('region',{name:'Ticket draft'});
+    await draft.getByRole('button',{name:'Copy choices from Lunch special line 1'}).click();
+    await expect(cashier.getByRole('group',{name:'Main (1)'}).getByLabel(/Taco combo \/ Regular/)).toBeChecked();
+    await expect(cashier.getByRole('group',{name:'Side (1)'}).getByLabel(/Taco combo \/ Regular/)).toBeChecked();
+    await cashier.getByRole('group',{name:'Side (1)'}).getByLabel(/Synthetic tea \/ Regular/).check();
+    await expect(draft.getByRole('button',{name:/Remove Lunch special/})).toHaveCount(1);
+    await cashier.getByRole('button',{name:'Add separate configured item'}).click();
+    await expect(draft.getByRole('button',{name:/Remove Lunch special/})).toHaveCount(2);
+    await expect(draft).toContainText('Draft line $8.25 before tax');await expect(draft).toContainText('Draft line $7.00 before tax');
+    await draft.getByRole('button',{name:'Remove Lunch special 2',exact:true}).click();
     await draft.getByRole('button',{name:'Edit choices for Lunch special line 1'}).click();
     await expect(cashier.getByRole('group',{name:'Side (1)'}).getByLabel(/Taco combo \/ Regular/)).toBeChecked();
     await cashier.getByRole('button',{name:'Set quantity to 2'}).click();

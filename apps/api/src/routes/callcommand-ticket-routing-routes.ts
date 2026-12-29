@@ -408,24 +408,30 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
   reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
   const safeText=(value:unknown,max:number,min=0):value is string=>typeof value==='string'&&value===value.trim()&&value.length>=min&&value.length<=max&&!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value);
   const fields=['digest','confirmed','greeting','voiceId','fallbackBehavior','afterHoursInstructions','voicemailGreeting'];
-  if(!uuid(params.id)||!(exact(raw,fields)||exact(raw,[...fields,'businessContext'])||exact(raw,[...fields,'callGuidance'])||exact(raw,[...fields,'businessContext','callGuidance']))||raw.confirmed!==true||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||
+  if(!uuid(params.id)||!raw||typeof raw!=='object'||!exact(raw,[...fields,...['businessContext','callGuidance','profileName'].filter(key=>Object.hasOwn(raw,key))])||raw.confirmed!==true||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||
     !safeText(raw.greeting,1000,1)||typeof raw.voiceId!=='string'||!voices.includes(raw.voiceId)||typeof raw.fallbackBehavior!=='string'||!fallbacks.includes(raw.fallbackBehavior)||!safeText(raw.afterHoursInstructions,4000)||!safeText(raw.voicemailGreeting,2000))return reply.code(400).send({error:'Review the exact receptionist settings and affected phone lines.'});
   if(Object.hasOwn(raw,'callGuidance')&&!safeText(raw.callGuidance,4000))return reply.code(400).send({error:'Keep call handling guidance within the receptionist runtime limit.'});
-  const callGuidance=typeof raw.callGuidance==='string'?raw.callGuidance:undefined;
+  if(Object.hasOwn(raw,'profileName')&&(!safeText(raw.profileName,120,1)||/[\x00-\x1f\x7f]/.test(raw.profileName)))return reply.code(400).send({error:'Enter a short recognizable receptionist name.'});
+  const profileName=typeof raw.profileName==='string'?raw.profileName:undefined,callGuidance=typeof raw.callGuidance==='string'?raw.callGuidance:undefined;
   const business=raw.businessContext;
   if(Object.hasOwn(raw,'businessContext')&&(!exact(business,['businessName','department','purpose','description'])||
     !safeText(business.businessName,160)||!safeText(business.department,120)||!safeText(business.purpose,1500)||!safeText(business.description,2000)))
     return reply.code(400).send({error:'Keep public business context within the receptionist runtime limits.'});
   const context=business as {businessName:string;department:string;purpose:string;description:string}|undefined;
   try{const saved=await withCallCommandRoutingLock(tenant,async tx=>{
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-capacity:'+tenant},0))`);
     const before=await receptionist(tx,tenant,params.id,true);if(!before||before.digest!==raw.digest)return null;
-    const open=await tx.execute(sql`SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant} AND (profile_id=${before.profileId} OR channel_id IN (SELECT id FROM callcommand_channels WHERE tenant_id=${tenant} AND profile_id=${before.profileId} AND deleted_at IS NULL)) AND provider='twilio' AND status IN ('queued','ringing','in_progress','answered','connected') LIMIT 1`);
+    const open=await tx.execute(sql`SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant} AND (profile_id=${before.profileId} OR channel_id IN (SELECT id FROM callcommand_channels WHERE tenant_id=${tenant} AND profile_id=${before.profileId} AND deleted_at IS NULL)) AND provider='twilio' AND (status IN ('queued','ringing','in_progress','answered','connected') OR EXISTS(SELECT 1 FROM callcommand_lane_leases l WHERE l.tenant_id=callcommand_calls.tenant_id AND l.call_id=callcommand_calls.id AND l.status='active')) LIMIT 1`);
     if(open.rows[0])return null;
-    const result=await tx.execute(sql`UPDATE callcommand_profiles SET greeting=${raw.greeting as string},voice_id=${String(raw.voiceId)},fallback_behavior=${String(raw.fallbackBehavior)},after_hours_instructions=${raw.afterHoursInstructions as string},voicemail_greeting=${raw.voicemailGreeting as string}${callGuidance!==undefined?sql`,script=${callGuidance}`:sql``}${context?sql`,business_name=${context.businessName},department_name=${context.department},agent_purpose=${context.purpose},business_description=${context.description}`:sql``},version=version+1,updated_at=NOW()
+    if(profileName!==undefined&&profileName!==before.profileName){
+      const duplicate=await tx.execute(sql`SELECT id FROM callcommand_profiles WHERE tenant_id=${tenant} AND id<>${before.profileId} AND product_mode='general' AND deleted_at IS NULL AND status<>'archived' AND lower(name)=lower(${profileName}) LIMIT 1`);
+      if(duplicate.rows.length)return null;
+    }
+    const result=await tx.execute(sql`UPDATE callcommand_profiles SET ${profileName!==undefined?sql`name=${profileName},`:sql``}greeting=${raw.greeting as string},voice_id=${String(raw.voiceId)},fallback_behavior=${String(raw.fallbackBehavior)},after_hours_instructions=${raw.afterHoursInstructions as string},voicemail_greeting=${raw.voicemailGreeting as string}${callGuidance!==undefined?sql`,script=${callGuidance}`:sql``}${context?sql`,business_name=${context.businessName},department_name=${context.department},agent_purpose=${context.purpose},business_description=${context.description}`:sql``},version=version+1,updated_at=NOW()
       WHERE tenant_id=${tenant} AND id=${before.profileId} AND version=${before.profileVersion} AND status='active' AND deleted_at IS NULL RETURNING id`);
-    if(!result.rows[0])return null;await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.receptionist.behavior.updated',entityType:'receptionist_profile',entityId:before.profileId,metadata:{lineId:params.id,profileVersion:before.profileVersion+1}});
+    if(!result.rows[0])return null;await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.receptionist.behavior.updated',entityType:'receptionist_profile',entityId:before.profileId,metadata:{lineId:params.id,profileVersion:before.profileVersion+1,...(profileName!==undefined&&profileName!==before.profileName?{renamed:true}: {})}});
     return receptionist(tx,tenant,params.id);
-  });return saved??reply.code(409).send({error:'The receptionist, affected lines or unfinished live calls changed. Reload before editing.'});}
+  });return saved??reply.code(409).send({error:'The receptionist, affected lines or unfinished live calls changed, or the new name is already in use. Reload before editing.'});}
   catch{return reply.code(409).send({error:'The exact receptionist change could not be confirmed. Refresh before retrying.'});}
  });
  // Split one number from a shared general receptionist, without widening its

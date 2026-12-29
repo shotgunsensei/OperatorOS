@@ -2,11 +2,12 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import PropertyAdvisoryReviewerRecovery,{type ReviewerRecoveryReceipt} from './PropertyAdvisoryReviewerRecovery';
 type Choice={id:string;label:string};
 type Officer={id:string;name:string};
 type FollowUp={pollId:string;digest:string};
 type Draft={followUpOf?:FollowUp;id:string;version:number;status:'draft'|'reviewed'|'returned'|'frozen'|'withdrawn';question:string;choices:Choice[];officerIds:string[];reviewerId:string;digest:string;
-  canEdit:boolean;canReview:boolean;canFreeze:boolean;returnReason?:string;canWithdraw?:boolean;withdrawalReason?:string};
+  canEdit:boolean;canReview:boolean;canFreeze:boolean;returnReason?:string;canWithdraw?:boolean;withdrawalReason?:string;canReplaceUnavailable?:boolean;reviewerRecoveryHistory?:ReviewerRecoveryReceipt[]};
 type Content={followUpOf?:FollowUp;question:string;choices:Choice[];officerIds:string[];reviewerId:string};
 type Command={id:string;version:number;kind:'save'|'review'|'return'|'freeze'|'withdraw';content:Content;digest?:string;reason?:string;path:string;body:unknown};
 const card={...cardStyle,display:'grid',gridTemplateColumns:'minmax(0, 1fr)',gap:space.sm,minWidth:0,maxWidth:'100%',boxSizing:'border-box',overflowWrap:'anywhere',padding:space.md} as const;
@@ -114,6 +115,9 @@ export default function PropertyReviewedAdvisoryDrafts({tenantId,officers,onFroz
       <p>Proposed eligible officers: {current.officerIds.length}</p>
       <ul>{current.officerIds.map(id=><li key={id}>{officers.find(o=>o.id===id)?.name??'Previously selected officer'}</li>)}</ul>
       <p>Review officer: {officers.find(o=>o.id===current.reviewerId)?.name??'Previously selected officer'}</p>
+      {current.reviewerRecoveryHistory?.map(r=><p key={r.requestId} style={{overflowWrap:'anywhere'}}>Retained reviewer recovery v{r.previousVersion} → v{r.newVersion}: {r.reason}. Prior {r.previousStatus==='reviewed'?'approval':'pending draft'} retained; fresh review required.</p>)}
+      {current.canReplaceUnavailable&&<PropertyAdvisoryReviewerRecovery key={current.id+':'+current.version} tenantId={tenantId} draftId={current.id} version={current.version} digest={current.digest} reviewerId={current.reviewerId} officers={officers} disabled={locked} onChanged={()=>run(async signal=>{await load(signal);})}/>}
+
       {current.canEdit&&<button type="button" disabled={locked} style={buttons.secondary} onClick={()=>{setEdit({question:current.question,choices:current.choices,officerIds:current.officerIds,reviewerId:current.reviewerId,...(current.followUpOf?{followUpOf:current.followUpOf}:{})});setConfirmed(false);}}>Revise poll draft</button>}
       {(current.canReview||current.canFreeze)&&<label><input type="checkbox" checked={confirmed} disabled={locked} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed the exact nonbinding question, choices and proposed eligible roster.</label>}
       {current.status==='returned'&&current.returnReason&&<p style={{overflowWrap:'anywhere'}}>Correction requested: {current.returnReason}</p>}

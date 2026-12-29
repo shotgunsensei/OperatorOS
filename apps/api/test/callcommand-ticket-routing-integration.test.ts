@@ -71,6 +71,16 @@ test('signed preferred published workflow route and reviewed external ticket que
   assert.equal(storedGuidance.script,callGuidance);
   assert.ok(compileCallCommandInstructions({script:storedGuidance.script},[]).includes(callGuidance));
 
+  const otherNamed=(await call('POST','/profiles',201,{name:'Synthetic alternate receptionist',mode:'receptionist',productMode:'general',greeting:'Synthetic alternative'})).profile.id;
+  const rename={...behavior,digest:savedGuidance.digest,profileName:'Main service desk receptionist'};
+  await call('PATCH',behaviorPath,400,{...rename,profileName:'Bad\nname'});
+  await call('PATCH',behaviorPath,409,{...rename,profileName:'synthetic alternate receptionist'});
+  await call('PATCH',behaviorPath,403,rename,staff);
+  const renamed=await call('PATCH',behaviorPath,200,rename);assert.equal(renamed.profileId,profile);assert.equal(renamed.profileName,rename.profileName);assert.equal(renamed.profileVersion,savedGuidance.profileVersion+1);
+  assert.deepEqual(renamed.businessContext,businessContext);assert.equal(renamed.callGuidance,callGuidance);
+  assert.equal((await db.execute(sql`SELECT profile_id FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${channel}`)).rows[0].profile_id,profile);
+  assert.equal((await db.execute(sql`SELECT name FROM callcommand_profiles WHERE tenant_id=${tenant} AND id=${otherNamed}`)).rows[0].name,'Synthetic alternate receptionist');
+  await call('PATCH',behaviorPath,409,rename);
   const faqPath=route+'/lines/'+channel+'/public-faq';
   await call('GET',faqPath,403,undefined,staff);await call('GET',faqPath,404,undefined,foreign,foreign.currentTenantId);
   const emptyFaq=await call('GET',faqPath,200);assert.deepEqual(emptyFaq.faqs,[]);

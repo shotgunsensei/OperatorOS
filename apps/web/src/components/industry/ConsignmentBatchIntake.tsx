@@ -1,6 +1,7 @@
 'use client';
 import ConsignmentIntakeCsv from './ConsignmentIntakeCsv';
-import {useEffect,useRef,useState,type FormEvent} from 'react';
+import ConsignmentCameraScan from './ConsignmentCameraScan';
+import {useEffect,useRef,useState,useId,type FormEvent} from 'react';
 import {getActiveTenantId,industryOperationsApi} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {intakeBatchPreview,similarBatchDraft} from './consignment-intake-price-preview';
@@ -44,6 +45,7 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
   tenantId:string;ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;notice:string;onNotice:(text:string)=>void;initialConsignorId?:string;
   onOpenMatched?:(batch:IndustryRecord,review:IndustryRecord,exact:IndustryRecord)=>void;
 }){
+  const [captureTag,setCaptureTag]=useState(''),[captureNotice,setCaptureNotice]=useState(''),captureInput=useRef<HTMLInputElement>(null),categoryListId=useId();
   const [rows,setRows]=useState<Draft[]>([blank()]),[consignor,setConsignor]=useState(initialConsignorId??''),[error,setError]=useState('');
   const [reference,setReference]=useState(''),[manualShare,setManualShare]=useState(''),[reviewedBasis,setReviewedBasis]=useState('');
   const [preparation,setPreparation]=useState<{basis:string;value:Preparation}|null>(null),[preparing,setPreparing]=useState(false),[preparationAttempted,setPreparationAttempted]=useState(false);
@@ -52,6 +54,22 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
   const skuInputs=useRef<Record<number,HTMLInputElement|null>>({}),titleInputs=useRef<Record<number,HTMLInputElement|null>>({});
   const focusNextSku=useRef<number|null>(null);
   const skus=rows.map(row=>row.sku.trim().toUpperCase());
+  const existingTags=ops.records.filter(r=>r.tenantId===tenantId&&['stock_item','owned_stock_item'].includes(r.kind)).map(r=>String(r.data.sku??'').trim().toUpperCase());
+  const knownCategories=Array.from(new Set(ops.records.filter(r=>r.tenantId===tenantId&&r.kind==='stock_item'&&typeof r.data.batchCategory==='string'&&r.data.batchCategory.trim().length>=2&&r.data.batchCategory.length<=32).map(r=>String(r.data.batchCategory)))).sort().slice(0,40);
+  const observedConditions=rows.every(r=>Object.hasOwn(conditions,r.condition));
+  function capture(raw=captureTag){
+    if(!canEdit||uncertain||preparing||ops.refreshRequired||getActiveTenantId()!==tenantId)return;
+    const tag=raw.trim().toUpperCase();
+    if(!/^[A-Z0-9][A-Z0-9_. /-]{0,47}$/.test(tag)){setCaptureNotice('Use the actual supported physical tag; no item was staged.');return;}
+    if(skus.includes(tag)||existingTags.includes(tag)){setCaptureNotice('This scanned tag is already staged or assigned in the loaded shop stock. Recheck the actual tag; nothing was added.');return;}
+    const index=rows.findIndex(r=>!r.sku.trim()&&!r.title.trim()&&!r.price.trim()&&!r.category.trim());
+    if(index===-1&&rows.length>=8){setCaptureNotice('Eight tags are staged. Finish this original intake review before starting another.');return;}
+    // The scanner stages identity only. Physical condition, price and title
+    // remain blank until an employee explicitly enters the observed facts.
+    setRows(old=>index<0?[...old,{...blank(),sku:tag,condition:''}]:old.map((r,i)=>i===index?{...r,sku:tag,condition:''}:r));setReviewedBasis('');setPreparation(null);setCaptureTag('');
+    setCaptureNotice('Staged exact tag '+tag+'. Enter its actual title, condition, category and price before sealing.');captureInput.current?.focus();
+  }
+
   const duplicateAt=(index:number)=>!!skus[index]&&skus.some((sku,i)=>i!==index&&sku===skus[index]);
   useEffect(()=>{if(focusNextSku.current!==null){skuInputs.current[focusNextSku.current]?.focus();focusNextSku.current=null;}},[rows.length]);
   const formRef=useRef<HTMLFormElement>(null),locked=useRef(false),reader=useRef<AbortController|null>(null),mounted=useRef(false);
@@ -67,11 +85,11 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
   const basis=JSON.stringify([tenantId,party?.id,party?.version,reference,active?.id,active?.version,split,rows]);
   const latestBasis=useRef(basis);latestBasis.current=basis;
   const prepared=preparation?.basis===basis?preparation.value:null;
-  const reviewed=Boolean(party&&estimate&&reviewedBasis===basis);
+  const reviewed=Boolean(party&&estimate&&observedConditions&&reviewedBasis===basis);
   function addRow(similar:boolean){
     if(!canEdit||uncertain||rows.length>=8)return;
     setReviewedBasis('');focusNextSku.current=rows.length;
-    setRows(current=>[...current,similar?similarBatchDraft(current[current.length-1]):blank()]);
+    setRows(current=>[...current,similar?{...similarBatchDraft(current[current.length-1]),...(current[current.length-1].condition===''?{condition:''}:{})}:blank()]);
   }
   const receipts=ops.records.filter(item=>item.kind==='batch_intake');
   function update(index:number,key:keyof Draft,value:string){
@@ -79,7 +97,7 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
     setRows(current=>current.map((row,i)=>i===index?{...row,[key]:value}:row));
   }
   function reset(){
-    formRef.current?.reset();setRows([blank()]);setConsignor('');setReference('');setManualShare('');setReviewedBasis('');setPreparation(null);setPreparationAttempted(false);setUncertain(null);
+    formRef.current?.reset();setCaptureTag('');setCaptureNotice('');setRows([blank()]);setConsignor('');setReference('');setManualShare('');setReviewedBasis('');setPreparation(null);setPreparationAttempted(false);setUncertain(null);
   }
   async function checkReceipt(){
     if(!uncertain||locked.current||!ops.canManage||getActiveTenantId()!==tenantId)return;
@@ -105,7 +123,7 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
     finally{reader.current=null;locked.current=false;if(mounted.current)setChecking(false);}
   }
   async function prepare(){
-    if(!canEdit||!ops.canManage||ops.refreshRequired||uncertain||locked.current||prepareReader.current||!party||!estimate||getActiveTenantId()!==tenantId)return;
+    if(!canEdit||!ops.canManage||ops.refreshRequired||uncertain||locked.current||prepareReader.current||!party||!estimate||!observedConditions||getActiveTenantId()!==tenantId)return;
     const ctl=new AbortController(),pin=basis;prepareReader.current=ctl;setPreparationAttempted(true);setPreparing(true);setPreparation(null);setReviewedBasis('');setError('');
     try{
       const packed=rows.map((row,i)=>({title:row.title.trim(),sku:skus[i],askingCents:decimal(row.price,99_999_999,1),condition:row.condition,category:row.category.trim()}));
@@ -164,6 +182,8 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
       {active?<p>Current written split: {(Number(active.data.consignorShareBps)/100).toFixed(2)}% · Frozen on receipt.</p>:
         <label>Reviewed consignor share (%) <input name="share" value={manualShare} onChange={e=>{setManualShare(e.target.value);setReviewedBasis('');}} inputMode="decimal" maxLength={6} required/></label>}
       <ConsignmentIntakeCsv mode="consigned" tenantId={tenantId} enabled={canEdit&&!uncertain&&ops.canManage} existingTags={ops.records.filter(r=>r.kind==="stock_item"||r.kind==="owned_stock_item").map(r=>String(r.data.sku??""))} hasDraft={rows.some(r=>!!(r.title||r.sku||r.price||r.category||r.condition!=='good'))} onStage={staged=>{setReviewedBasis("");setRows(staged);setError("");}}/>
+      <section style={panel} aria-label="Scan receiving tags into one batch"><strong>Capture actual receiving tags first</strong><p>Scan each physical label in succession before entering the remaining item details. Each scan stages only a distinct SKU, never condition, title or an assumed price.</p><label>Scan next receiving tag<input ref={captureInput} value={captureTag} autoComplete="off" autoCorrect="off" spellCheck={false} maxLength={48} onChange={e=>{setCaptureTag(e.target.value);setCaptureNotice('');}} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();capture();}}} style={{minHeight:44,width:'100%',boxSizing:'border-box'}}/></label><button type="button" style={{...buttonStyles.primary,minHeight:44}} disabled={!canEdit||preparing||!!uncertain||!captureTag.trim()} onClick={()=>capture()}>Stage scanned receiving tag</button><ConsignmentCameraScan tenantId={tenantId} disabled={!canEdit||preparing||!!uncertain||ops.refreshRequired} onTag={tag=>capture(tag)}/><small>{skus.filter(Boolean).length} / 8 original tags staged. Native intake will recheck all current tag assignments.</small>{captureNotice&&<p role="status">{captureNotice}</p>}</section>
+      <datalist id={categoryListId}>{knownCategories.map(c=><option key={c} value={c}/>)}</datalist>
       {rows.map((row,index)=><fieldset key={index} style={panel}>
         <legend>Intake item {index+1}</legend>
         <label>Exact item SKU <input ref={node=>{skuInputs.current[index]=node;}} value={row.sku} onChange={e=>update(index,'sku',e.target.value)}
@@ -173,9 +193,9 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
         <label>Item title <input ref={node=>{titleInputs.current[index]=node;}} value={row.title} onChange={e=>update(index,'title',e.target.value)} minLength={2} maxLength={96} required/></label>
         <label>Asking price (USD) <input value={row.price} onChange={e=>update(index,'price',e.target.value)} inputMode="decimal" maxLength={9} required/></label>
         <label>Condition <select value={row.condition} onChange={e=>update(index,'condition',e.target.value)} required>
-          {Object.entries(conditions).map(([key,label])=><option key={key} value={key}>{label}</option>)}
-        </select></label>
-        <label>Category <input value={row.category} onChange={e=>update(index,'category',e.target.value)} minLength={2} maxLength={32} required/></label>
+          <option value="">Choose observed condition</option>{Object.entries(conditions).map(([key,label])=><option key={key} value={key}>{label}</option>)}
+        </select></label><div aria-label={'Observed condition shortcuts for item '+(index+1)} role="group" style={{display:'flex',gap:4,flexWrap:'wrap'}}>{Object.entries(conditions).map(([key,label])=><button type="button" key={key} aria-pressed={row.condition===key} style={{...(row.condition===key?buttonStyles.primary:buttonStyles.secondary),minHeight:44}} onClick={()=>update(index,'condition',key)}>{label}</button>)}</div>
+        <label>Category <input list={categoryListId} value={row.category} onChange={e=>update(index,'category',e.target.value)} minLength={2} maxLength={32} required/></label>
         {rows.length>1&&<button type="button" style={buttonStyles.secondary} onClick={()=>{setReviewedBasis('');setRows(current=>current.filter((_,i)=>i!==index));}}>Remove item {index+1}</button>}
       </fieldset>)}
       <button type="button" style={buttonStyles.secondary} disabled={rows.length>=8||!canEdit} onClick={()=>addRow(false)}>Add another intake item</button>
@@ -189,7 +209,7 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
       {party&&!estimate&&<small>Enter a valid asking price for every item and an exact split to see the batch estimate.</small>}
       <section style={panel} aria-label="Prepare exact intake draft">
         <strong>Check today's actual intake basis before sealing</strong><p>Check all tags across the shop, including retained sold and shop-owned stock, the receipt reference, and current written terms. This does not receive any items.</p>
-        <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={!canEdit||!party||!estimate||preparing||!!uncertain} onClick={()=>void prepare()}>{preparing?'Checking current draft…':'Check tags, reference and current terms'}</button>
+        <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={!canEdit||!party||!estimate||!observedConditions||preparing||!!uncertain} onClick={()=>void prepare()}>{preparing?'Checking current draft…':'Check tags, reference and current terms'}</button>
         {preparation&&!prepared&&<p role="alert">The original preparation changed. Check the current draft again.</p>}
         {prepared&&<article style={panel}>
           {prepared.ready?<strong>All original tags and reference are available now. Terms are pinned for the native intake.</strong>:<strong role="alert">Resolve these issues before receiving any item.</strong>}
@@ -201,7 +221,7 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
           <small>Availability is not a reservation. The native locked intake rechecks this source before recording.</small>
         </article>}
       </section>
-      <label><input name="verified" type="checkbox" checked={reviewed} disabled={!party||!estimate||preparing||preparationAttempted&&(!prepared||!prepared.ready)} onChange={e=>setReviewedBasis(e.currentTarget.checked?basis:'')} required/> I reviewed the physical items, tags, condition, prices, and consignor. This records intake only.</label>
+      <label><input name="verified" type="checkbox" checked={reviewed} disabled={!party||!estimate||!observedConditions||preparing||preparationAttempted&&(!prepared||!prepared.ready)} onChange={e=>setReviewedBasis(e.currentTarget.checked?basis:'')} required/> I reviewed the physical items, tags, condition, prices, and consignor. This records intake only.</label>
       <button style={buttonStyles.primary} disabled={!canEdit||!parties.length||!!uncertain||preparing||preparationAttempted&&(!prepared||!prepared.ready)}>Seal reviewed batch intake</button>
       </fieldset>
     </form>

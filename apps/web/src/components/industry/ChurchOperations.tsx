@@ -71,6 +71,8 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const [mode, setMode] = useState<'upcoming' | 'attention' | 'all'>('upcoming');
   const [serviceLocation,setServiceLocation]=useState('');
   const [serviceId, setServiceId] = useState('');
+  const [serviceSearch,setServiceSearch]=useState('');
+  useEffect(()=>setServiceSearch(''),[tenantId]);
   const [roleWorklist,setRoleWorklist]=useState<{tenantId:string;serviceId:string;mode:CoverageWorklist}>({tenantId:'',serviceId:'',mode:'all'});
   const [blockerJump,setBlockerJump]=useState<ChurchBlockerTarget|null>(null);
   const [replacementJump,setReplacementJump]=useState<{tenantId:string;roleId:string;roleVersion:number;serviceVersion:number;requestId:string;reviewedVacancy?:true;candidate?:{id:string;version:number}}|null>(null);
@@ -140,6 +142,18 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const selected = visibleServices.find(r => r.id === serviceId)
     ?? visibleServices.find(r => r.status === 'planned' && String(r.data.date) >= today)
     ?? visibleServices.find(r => r.status === 'planned') ?? visibleServices[0];
+  const scopedServices=services.filter(row=>row.tenantId===tenantId);
+  const todayServices=scopedServices.filter(row=>row.status==='planned'&&row.data.date===today);
+  const nextService=scopedServices.find(row=>row.status==='planned'&&String(row.data.date)>today);
+  const coverageNext=scopedServices.find(row=>row.status==='planned'&&String(row.data.date)>=today&&needsCoverage(row.id));
+  const folded=(value:string)=>value.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase();
+  const searchTerms=folded(serviceSearch.trim()).split(/\s+/).filter(Boolean);
+  const matchedServices=searchTerms.length?scopedServices.filter(row=>searchTerms.every(term=>folded([row.title,row.data.date,row.data.time,row.data.location,row.status].join(' ')).includes(term))):[];
+  function selectWorkday(id:string){
+    const exact=scopedServices.find(row=>row.id===id);
+    if(!currentDesk||!exact)return;
+    setMode('all');setServiceLocation('');setServiceId(exact.id);setReplacementJump(null);setBlockerJump(null);setServiceSearch('');
+  }
   const template = showCreate ? services.find(entry => entry.id === templateId) : undefined;
   const templates = records.filter(row => row.kind === 'service_template' && row.status === 'active')
     .sort((a,b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
@@ -318,9 +332,24 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
       </div>
       <div style={{padding:14,display:'grid',gap:12}}>
        {!currentDesk&&<p role="status" style={muted}>Current service records require a refresh. No new review is opened from this desk.</p>}
-       {services.length>0&&<label style={{display:'grid',gap:5,fontWeight:700}}>Choose service for workday<select style={{width:'100%',minWidth:0,minHeight:44}} disabled={!currentDesk}
-         value={selected?.id??''} onChange={e=>{const exact=services.find(row=>row.id===e.target.value&&row.tenantId===tenantId);if(!currentDesk||!exact)return;setMode('all');setServiceLocation('');setServiceId(exact.id);setReplacementJump(null);setBlockerJump(null);}}>
-        <option value="">Choose a service</option>{services.filter(row=>row.tenantId===tenantId).map(row=><option key={row.id} value={row.id}>{String(row.data.date)} · {String(row.data.time)} · {row.title} ({row.status})</option>)}</select></label>}
+       {scopedServices.length>0&&<>
+        <div aria-label="Quick service selection" style={{display:'grid',gap:8,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,168px),1fr))'}}>
+         {todayServices.slice(0,6).map(row=><button key={row.id} type="button" aria-pressed={selected?.id===row.id} style={{...(selected?.id===row.id?buttonStyles.primary:buttonStyles.secondary),minHeight:52,whiteSpace:'normal',textAlign:'left'}} disabled={!currentDesk} onClick={()=>selectWorkday(row.id)}><strong>Today · {String(row.data.time)}</strong><br/>{row.title} · {String(row.data.location)}</button>)}
+         {nextService&&<button type="button" style={{...buttonStyles.secondary,minHeight:52,whiteSpace:'normal',textAlign:'left'}} disabled={!currentDesk} onClick={()=>selectWorkday(nextService.id)}><strong>Next scheduled service</strong><br/>{String(nextService.data.date)} · {nextService.title}</button>}
+         {coverageNext&&<button type="button" style={{...buttonStyles.secondary,minHeight:52,whiteSpace:'normal',textAlign:'left'}} disabled={!currentDesk} onClick={()=>selectWorkday(coverageNext.id)}><strong>Next service needing coverage</strong><br/>{String(coverageNext.data.date)} · {coverageNext.title}</button>}
+        </div>
+        {todayServices.length>6&&<small>{todayServices.length-6} additional planned services today. Find them below.</small>}
+        <label style={{display:'grid',gap:5,fontWeight:700}}>Find a loaded service by name, location, date or time
+         <input type="search" value={serviceSearch} maxLength={100} autoComplete="off" placeholder="Sanctuary, Sunday, 2026-12-29…" disabled={!currentDesk} onChange={e=>setServiceSearch(e.target.value)} style={{width:'100%',minWidth:0,minHeight:44,boxSizing:'border-box'}}/>
+        </label>
+        {searchTerms.length>0&&<section aria-label="Matching loaded service plans" style={{display:'grid',gap:6}}>
+         <p role="status" style={{margin:0}}>{matchedServices.length} matching loaded service{matchedServices.length===1?'':'s'}. {matchedServices.length>8?'Showing the first eight; refine the search.':''}</p>
+         {matchedServices.slice(0,8).map(row=><button key={row.id} type="button" aria-pressed={selected?.id===row.id} style={{...buttonStyles.secondary,minHeight:44,textAlign:'left',whiteSpace:'normal'}} disabled={!currentDesk} onClick={()=>selectWorkday(row.id)}>{String(row.data.date)} · {String(row.data.time)} · {row.title} · {String(row.data.location)} ({row.status})</button>)}
+        </section>}
+        <label style={{display:'grid',gap:5,fontWeight:700}}>Choose service for workday<select style={{width:'100%',minWidth:0,minHeight:44}} disabled={!currentDesk}
+         value={selected?.id??''} onChange={e=>selectWorkday(e.target.value)}>
+         <option value="">Choose a service</option>{scopedServices.map(row=><option key={row.id} value={row.id}>{String(row.data.date)} · {String(row.data.time)} · {row.title} ({row.status})</option>)}</select></label>
+       </>}
        {selected&&<>
         <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,135px),1fr))',gap:8}}>
          {([{heading:'Open blockers',value:openBlockers,icon:ClipboardCheck},{heading:'Confirmed roles',value:confirmed+' / '+slots.length,icon:Users},{heading:'Waiting run-sheet cues',value:waitingCues,icon:ListMusic}]).map(item=><article key={item.heading} style={{border:'1px solid rgba(167,139,250,.35)',borderRadius:10,padding:12,display:'grid',gap:4,minWidth:0}}>
