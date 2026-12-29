@@ -87,6 +87,16 @@ export function registerPropertyArcConditionRoutes(app:FastifyInstance,service=p
       return reply.code(201).send(await service.inspectVisit(actor(request),entries));}
     catch(error){return sendError(reply,request,error);}
   });
+  const transferPath=z.object({conditionId:uuid,requestId:uuid}).strict();
+  app.put(base+'/:conditionId/inspector-reassignments/:requestId',write,async(request,reply)=>{
+    try{empty.parse(request.query);const {conditionId,requestId}=transferPath.parse(request.params),input=z.object({previousInspectorId:uuid,inspectorId:uuid,snapshotDigest:digest,reason:z.string().trim().min(8).max(500),confirmed:z.literal(true)}).strict().parse(request.body);
+      const {confirmed:_confirmed,...command}=input,result=await service.reassignInspector(actor(request),conditionId,requestId,command);return reply.code(result.created?201:200).send(result.receipt);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.get(base+'/:conditionId/inspector-reassignments/:requestId',read,async(request,reply)=>{
+    try{empty.parse(request.query);const {conditionId,requestId}=transferPath.parse(request.params);return await service.recoverInspector(actor(request),conditionId,requestId);}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:conditionId/inspections/:attemptId',write,async(request,reply)=>{
     try{
       empty.parse(request.query);const {conditionId,attemptId}=inspectionPath.parse(request.params);

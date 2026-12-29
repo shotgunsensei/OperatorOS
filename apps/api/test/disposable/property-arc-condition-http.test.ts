@@ -37,19 +37,19 @@ test('ARC condition follow-through preserves exact approved unit and immutable r
   const modules:string[]=[];
   let app:FastifyInstance | undefined;
   try {
-    for(let index=0;index<6;index++) users.push(await createTestUser());
-    const [manager,resident,reviewer,vendor,outsider,alternate]=users;
+    for(let index=0;index<7;index++) users.push(await createTestUser());
+    const [manager,resident,reviewer,vendor,outsider,alternate,replacement]=users;
     const tenant=manager.currentTenantId;
     tenants.push(tenant, outsider.currentTenantId);
     const module = await createTestModule(slug);
     modules.push(module.id);
-    await db.insert(tenantUsers).values([resident,reviewer,vendor,alternate].map(user=>({
+    await db.insert(tenantUsers).values([resident,reviewer,vendor,alternate,replacement].map(user=>({
       tenantId:tenant,userId:user.id,role:user===vendor?'member' as const:'admin' as const,
     })));
     await db.insert(tenantModules).values(tenants.map(tenantId=>({
       tenantId,moduleId:module.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
     })));
-    await db.insert(tenantUserModuleAccess).values([resident,reviewer,vendor,alternate].map(user=>({
+    await db.insert(tenantUserModuleAccess).values([resident,reviewer,vendor,alternate,replacement].map(user=>({
       tenantId:tenant,userId:user.id,moduleId:module.id,accessLevel:'user' as const,
     })));
     const [unit]=await db.insert(moduleWorkflowItems).values({
@@ -206,6 +206,29 @@ test('ARC condition follow-through preserves exact approved unit and immutable r
     assert.equal((await call('GET','/'+condition2,alternate)).json().condition.state,'reinspection_due');
     assert.equal((await call('PUT','/inspection-round',alternate,{entries:[round.entries[0],{...round.entries[1],attemptId:randomUUID()}]})).statusCode,409);
     assert.equal((await call('GET','/'+condition2,alternate)).json().attempts.length,1);
+    const reassignedId=randomUUID(),reassignedPath='/'+reassignedId;
+    assert.equal((await call('PUT',reassignedPath,manager,{...body,title:'Synthetic replacement inspector work'})).statusCode,201);
+    const basis=(await call('GET',reassignedPath,manager)).json(),transferPath=reassignedPath+'/inspector-reassignments/'+randomUUID();
+    assert.equal(basis.canReassign,true);assert.equal(basis.previousInspectorId,alternate.id);
+    const command={previousInspectorId:alternate.id,inspectorId:replacement.id,snapshotDigest:basis.condition.digest,reason:'Original inspector unavailable for internal visit.',confirmed:true};
+    assert.equal((await call('PUT',transferPath,alternate,command)).statusCode,404);
+    assert.equal((await call('PUT',transferPath,reviewer,command)).statusCode,404);
+    assert.equal((await call('PUT',transferPath,manager,{...command,inspectorId:reviewer.id})).statusCode,409);
+    assert.equal((await call('PUT',transferPath,manager,{...command,snapshotDigest:'0'.repeat(64)})).statusCode,409);
+    const transfers=await Promise.all([call('PUT',transferPath,manager,command),call('PUT',transferPath,manager,command)]);
+    assert.deepEqual(transfers.map(r=>r.statusCode).sort(),[200,201]);assert.deepEqual(transfers[0].json(),transfers[1].json());
+    assert.equal(transfers[0].json().dueOn,body.dueOn);assert.equal(transfers[0].json().sourceHash,source.decisionHash);
+    assert.equal((await call('GET',reassignedPath,alternate)).statusCode,404);
+    assert.equal((await call('GET',transferPath,replacement)).statusCode,404);
+    assert.deepEqual((await call('GET',transferPath,manager)).json(),transfers[0].json());
+    assert.doesNotMatch(transfers[0].body,/Original inspector unavailable/);
+    const replacementBasis=(await call('GET',reassignedPath,replacement)).json();assert.equal(replacementBasis.canInspect,true);assert.equal(replacementBasis.condition.count,0);
+    assert.equal(replacementBasis.condition.digest,transfers[0].json().newDigest);
+    assert.equal((await call('PUT',reassignedPath+'/inspections/'+randomUUID(),alternate,{...final,expectedCount:0,snapshotDigest:basis.condition.digest})).statusCode,404);
+    assert.equal((await call('PUT',reassignedPath+'/inspections/'+randomUUID(),replacement,{...final,expectedCount:0,snapshotDigest:replacementBasis.condition.digest})).statusCode,201);
+    const after=(await call('GET',reassignedPath,manager)).json();assert.equal(after.condition.state,'satisfied');assert.equal(after.reassignmentHistory.length,1);
+    assert.deepEqual((await call('GET',transferPath,manager)).json(),transfers[0].json());
+    assert.equal((await call('PUT',reassignedPath+'/inspector-reassignments/'+randomUUID(),manager,{...command,previousInspectorId:replacement.id,inspectorId:alternate.id,snapshotDigest:after.condition.digest})).statusCode,409);
     await databasePool.query('UPDATE module_workflow_items SET deleted_at=now() WHERE tenant_id=$1 AND id=$2',[tenant,unit2.id]);
     await databasePool.query('UPDATE module_workflow_items SET deleted_at=now() WHERE tenant_id=$1 AND id=$2',[tenant,unit.id]);
     assert.deepEqual((await call('GET','',alternate)).json().dueQueue,[]);
