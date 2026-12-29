@@ -430,6 +430,72 @@ export async function registerNinjamationRoutes(app: FastifyInstance) {
     }
   });
 
+  // Explicit independent review desk for organization-owned drafts. The
+  // existing per-script decision and review records remain the authority.
+  const reviewBatchBase='/v1/modules/ninjamation/review-batch';
+  const reviewBatchUuid=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(v);
+  const reviewBatchHash=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+  const reviewBatchVersion=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0&&v<=2147483647;
+  const reviewBatchAllowed=(request:FastifyRequest)=>!(request as any).tenantContext.viaPlatformRole;
+  app.get(reviewBatchBase,{preHandler:adminGuards},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');if(!reviewBatchAllowed(request))return notFound(reply);
+    if(Object.keys(request.query as Row).length)return reply.code(400).send({error:'Load the current independent review queue.'});
+    const {tenantId,userId}=context(request);
+    const result=await db.execute(sql`SELECT s.id,s.name,s.language,s.category,s.risk_tier,s.version,s.current_version_number,v.id AS script_version_id,v.content_sha256,v.static_analysis
+      FROM ninjamation_scripts s JOIN ninjamation_script_versions v ON v.tenant_id=s.tenant_id AND v.script_id=s.id AND v.version_number=s.current_version_number
+      WHERE s.tenant_id=${tenantId} AND s.deleted_at IS NULL AND s.status='review' AND s.sync_state='active' AND s.source IN ('manual','ai_generated')
+      AND s.created_by_user_id IS NOT NULL AND v.created_by_user_id IS NOT NULL AND s.created_by_user_id IS DISTINCT FROM ${userId} AND s.owner_user_id IS DISTINCT FROM ${userId} AND v.created_by_user_id IS DISTINCT FROM ${userId}
+      ORDER BY s.updated_at,s.id LIMIT 101`);
+    return {scripts:result.rows.slice(0,100).map(row=>camel(row as Row,false)),truncated:result.rows.length>100};
+  });
+  app.post(reviewBatchBase,{preHandler:adminGuards,bodyLimit:32768},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');if(!reviewBatchAllowed(request))return notFound(reply);
+    const {tenantId,userId}=context(request),raw=request.body as Row;
+    if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).sort().join(',')!=='confirmed,items,requestId'||raw.confirmed!==true||!reviewBatchUuid(raw.requestId)||!Array.isArray(raw.items)||raw.items.length<2||raw.items.length>8||Object.keys(request.query as Row).length)return reply.code(400).send({error:'Choose two to eight exact independently reviewed source editions.'});
+    const items=raw.items as Row[];
+    if(items.some(i=>!i||typeof i!=='object'||Array.isArray(i)||Object.keys(i).sort().join(',')!=='decision,expectedSha256,expectedSourceVersion,expectedVersion,id,note,scriptVersionId'||!reviewBatchUuid(i.id)||!reviewBatchUuid(i.scriptVersionId)||!reviewBatchVersion(i.expectedVersion)||!reviewBatchVersion(i.expectedSourceVersion)||!reviewBatchHash(i.expectedSha256)||!['approve','reject'].includes(i.decision)||typeof i.note!=='string'||i.note.trim().length<6||i.note.trim().length>2000)||new Set(items.map(i=>i.id)).size!==items.length)return reply.code(400).send({error:'Each distinct source requires its own exact revision, decision and actual review note.'});
+    try{
+      const commands=items.map(i=>({id:i.id,scriptVersionId:i.scriptVersionId,expectedVersion:i.expectedVersion,expectedSourceVersion:i.expectedSourceVersion,expectedSha256:i.expectedSha256,decision:i.decision,note:parseLifecycle({expectedVersion:i.expectedVersion,note:i.note}).note}));
+      const commandSha256=sha256(JSON.stringify(commands)),requestId=String(raw.requestId);
+      const result=await db.transaction(async tx=>{
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'ninjamation-review-batch:'+tenantId+':'+requestId},0))`);
+        const module=await tx.execute(sql`SELECT id FROM modules WHERE slug='ninjamation' LIMIT 1`);if(!module.rows[0])return null;const modId=String(module.rows[0].id);
+        const prior=await tx.execute(sql`SELECT id,actor_user_id,metadata_json FROM shared_activity_events WHERE tenant_id=${tenantId} AND module_id=${modId} AND object_type='ninjamation_review_batch' AND object_id=${requestId} AND event_type='review.batch_recorded' AND correlation_id=${requestId} LIMIT 2`);
+        if(prior.rows.length){const r=prior.rows[0] as Row;if(prior.rows.length!==1||r.actor_user_id!==userId||r.metadata_json?.commandSha256!==commandSha256||!Array.isArray(r.metadata_json?.items)||r.metadata_json.items.length!==commands.length)return null;return {id:String(r.id),requestId,items:r.metadata_json.items,replayed:true};}
+        const sources=new Map<string,Row>();
+        // Lock all source rows in a deterministic order and verify before making any decision.
+        for(const c of [...commands].sort((a,b)=>a.id.localeCompare(b.id))){
+          const locked=await tx.execute(sql`SELECT s.*,v.id AS script_version_id,v.content,v.content_sha256,v.static_analysis,v.created_by_user_id AS source_creator
+            FROM ninjamation_scripts s JOIN ninjamation_script_versions v ON v.tenant_id=s.tenant_id AND v.script_id=s.id AND v.version_number=s.current_version_number
+            WHERE s.tenant_id=${tenantId} AND s.id=${c.id} AND s.deleted_at IS NULL FOR UPDATE OF s`);
+          const row=locked.rows[0] as Row|undefined;if(!row||row.status!=='review'||row.sync_state!=='active'||!['manual','ai_generated'].includes(row.source)||!row.created_by_user_id||!row.source_creator||[row.created_by_user_id,row.owner_user_id,row.source_creator].includes(userId)||row.version!==c.expectedVersion||row.current_version_number!==c.expectedSourceVersion||row.script_version_id!==c.scriptVersionId||row.content_sha256!==c.expectedSha256||typeof row.content!=='string'||sha256(row.content)!==c.expectedSha256)return null;
+          const analysis=analyzeScript(row.content);if(c.decision==='approve'&&(analysis.criticalCount>0||Number(row.static_analysis?.criticalCount??0)>0))return null;
+          sources.set(c.id,row);
+        }
+        const receipts=[];
+        for(const c of commands){
+          const approved=c.decision==='approve',status=approved?'approved':'draft',decision=approved?'approved':'rejected',source=sources.get(c.id)!;
+          const updated=await tx.execute(sql`UPDATE ninjamation_scripts SET status=${status},approved_by_user_id=CASE WHEN ${approved} THEN ${userId}::varchar ELSE approved_by_user_id END,approved_at=CASE WHEN ${approved} THEN NOW() ELSE approved_at END,retired_at=CASE WHEN ${approved} THEN NULL ELSE retired_at END,version=version+1,updated_at=NOW() WHERE tenant_id=${tenantId} AND id=${c.id} AND status='review' AND version=${c.expectedVersion} RETURNING version`);
+          if(!updated.rows[0])throw Error('Locked ScriptOps review source unexpectedly changed.');
+          const review=await tx.execute(sql`INSERT INTO ninjamation_reviews(tenant_id,script_id,script_version_id,reviewer_user_id,decision,note) VALUES (${tenantId},${c.id},${source.script_version_id},${userId},${decision},${c.note}) RETURNING id`);
+          await appendActivityEvent({tenantId,moduleId:modId,actorUserId:userId,objectType:'ninjamation_script',objectId:c.id,eventType:approved?'script.approved':'review.rejected',summary:approved?'Script Ops script approved for download.':'Script Ops script returned to draft.',metadata:{contentSha256:c.expectedSha256,reviewId:String(review.rows[0]!.id),batchRequestId:requestId},correlationId:requestId},tx);
+          receipts.push({scriptId:c.id,scriptVersionId:c.scriptVersionId,sourceVersion:c.expectedSourceVersion,contentSha256:c.expectedSha256,previousVersion:c.expectedVersion,version:Number(updated.rows[0].version),status,decision,reviewId:String(review.rows[0]!.id)});
+        }
+        const saved=await appendActivityEvent({tenantId,moduleId:modId,actorUserId:userId,objectType:'ninjamation_review_batch',objectId:requestId,eventType:'review.batch_recorded',summary:'Recorded explicitly reviewed organization script decisions together.',metadata:{commandSha256,items:receipts},correlationId:requestId},tx);
+        return {id:String(saved.id),requestId,items:receipts,replayed:false};
+      });
+      if(!result)return reply.code(409).send({error:'A current source, independent reviewer, exact edition, critical finding or original receipt changed. No new decisions were saved.'});
+      return reply.code(result.replayed?200:201).send(result);
+    }catch(error){if(validation(reply,error))return;throw error;}
+  });
+  app.get(reviewBatchBase+'/receipts/:requestId',{preHandler:adminGuards},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');const {tenantId,userId}=context(request),requestId=(request.params as Row).requestId;
+    if(!reviewBatchAllowed(request)||!reviewBatchUuid(requestId)||Object.keys(request.query as Row).length)return notFound(reply);
+    const r=await db.execute(sql`SELECT a.id,a.metadata_json FROM shared_activity_events a JOIN modules m ON m.id=a.module_id AND m.slug='ninjamation' WHERE a.tenant_id=${tenantId} AND a.actor_user_id=${userId} AND a.object_type='ninjamation_review_batch' AND a.object_id=${requestId} AND a.event_type='review.batch_recorded' AND a.correlation_id=${requestId} LIMIT 2`);
+    const row=r.rows[0] as Row|undefined;if(r.rows.length!==1||!row||!Array.isArray(row.metadata_json?.items)||!reviewBatchHash(row.metadata_json?.commandSha256))return notFound(reply);
+    return {id:String(row.id),requestId,items:row.metadata_json.items};
+  });
+
   app.post('/v1/modules/ninjamation/scripts/:id/approve', { preHandler: adminGuards }, async (request, reply) => {
     try {
       const input = parseLifecycle(request.body);

@@ -3,7 +3,7 @@
 import {TicketRoutingSettings,TicketRouteChoice,type TicketDestination} from './CallCommandTicketRouting';
 import {UnusedRouteCleanup,RoutingAssignments,ArchiveRouteButton,IncomingLineEvidence,assignedLines,lineLabel} from './CallCommandRoutingControls';
 import {CallCommandSecurityConfirmation} from './CallCommandSecurityConfirmation';
-import {isLiveProviderCall,aiHistoryOutcome,carrierHistoryOutcome,hasRecordedCarrierTerminal,aiHistoryConnected,safeRealtimeFailureReference,safeHistoryLineMask} from './callcommand-live-history';
+import {isLiveProviderCall,aiHistoryOutcome,carrierHistoryOutcome,hasRecordedCarrierTerminal,aiHistoryConnected,safeRealtimeFailureReference,safeHistoryLineMask,transferHistoryOutcome} from './callcommand-live-history';
 import {callCommandRealtimeHealth} from './callcommand-realtime-health';
 import CallCommandRealtimeHealth from './CallCommandRealtimeHealth';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -162,7 +162,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
     setProduct(value);
     const generalChannels = value.channels.filter(isGeneralProduct);
     const generalChannelIds = new Set(generalChannels.map(item => String(item.id)));
-    const generalCalls = value.calls.filter(item => isLiveProviderCall(item)&&generalChannelIds.has(String(item.channelId ?? '')));
+    const generalCalls = value.calls.filter(item => isLiveProviderCall(item)&&(item.generalHistoryVerified===true||generalChannelIds.has(String(item.channelId ?? ''))));
     setFlow(current => ({
       ...current,
       channelId: generalChannelIds.has(current.channelId) ? current.channelId : generalChannels[0]?.id || '',
@@ -184,13 +184,13 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
   useEffect(() => {
     if (!selectedCallId || !product) { setCallDetail(null); setCallDetailLoading(false); return; }
     const generalChannelIds = new Set(product.channels.filter(isGeneralProduct).map(item => String(item.id)));
-    const selected = product.calls.find(item => String(item.id) === selectedCallId && isLiveProviderCall(item)&&generalChannelIds.has(String(item.channelId ?? '')));
+    const selected = product.calls.find(item => String(item.id) === selectedCallId && isLiveProviderCall(item)&&(item.generalHistoryVerified===true||generalChannelIds.has(String(item.channelId ?? ''))));
     if (!selected && selectedCallId!==recordId) { setCallDetail(null); setCallDetailLoading(false); return; }
     let active = true;
     setCallDetail(null);
     setCallDetailLoading(true);
     moduleShellApi.callcommand.productCall(selectedCallId)
-      .then(value => { if(active){const result=value as Row;if(result.call?.id===selectedCallId&&isLiveProviderCall(result.call)&&generalChannelIds.has(String(result.call?.channelId??'')))setCallDetail(result);else setCallDetail(null);}})
+      .then(value => { if(active){const result=value as Row;if(result.call?.id===selectedCallId&&isLiveProviderCall(result.call)&&(result.call.generalHistoryVerified===true||generalChannelIds.has(String(result.call?.channelId??''))))setCallDetail(result);else setCallDetail(null);}})
       .catch(caught => { if (active) { setCallDetail(null); setError(errorMessage(caught, 'This call record could not be loaded.')); } })
       .finally(() => { if (active) setCallDetailLoading(false); });
     return () => { active = false; };
@@ -245,7 +245,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
   const allGeneralFlows = (product?.flows ?? []).filter(isGeneralProduct);
   const generalFlows=allGeneralFlows.filter(x=>x.status!=='archived');
   const generalChannelIds = new Set(generalChannels.map(item => String(item.id)));
-  const generalCalls = (product?.calls ?? []).filter(item => isLiveProviderCall(item)&&generalChannelIds.has(String(item.channelId ?? '')));
+  const generalCalls = (product?.calls ?? []).filter(item => isLiveProviderCall(item)&&(item.generalHistoryVerified===true||generalChannelIds.has(String(item.channelId ?? ''))));
   const generalCallIds = new Set(generalCalls.map(item => String(item.id)));
   const commercialProduct = product ? {
     ...product,
@@ -1013,7 +1013,7 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
               <span style={{ flex:'1 1 180px',minWidth:0,overflowWrap:'anywhere' }}>
                 <strong>{item.subjectName ?? item.phoneMasked ?? 'Caller'}</strong>
                 <small style={{ display: 'block', color: semantic.textMuted, marginTop: 4 }}>{item.direction} · Live provider call record</small>
-                <small style={{ display: 'block', color: semantic.textMuted, marginTop: 4 }}>{carrierHistoryOutcome(item)}{item.summary ? ` · ${item.summary}` : ''}</small>
+                <small style={{ display: 'block', color: semantic.textMuted, marginTop: 4 }}>{carrierHistoryOutcome(item)}{transferHistoryOutcome(item)?' - '+transferHistoryOutcome(item):''}{item.summary ? ` · ${item.summary}` : ''}</small>
               </span>
               <Badge tone={item.realtimeStatus==='failed'?'warn':item.realtimeStatus==='completed'&&aiHistoryConnected(item)?'good':'neutral'}>{aiHistoryOutcome(item)}</Badge>
             </button>
@@ -1041,6 +1041,8 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
               </div>
             ))}
           </div>
+          {call.historicalLineRetired===true&&<p>Historical call on retired line: {String(call.historicalLineName??'Business number')}. The original line no longer appears in current setup.</p>}
+          {transferHistoryOutcome(call)&&<p role="status"><strong>Human transfer:</strong> {transferHistoryOutcome(call)}. Review the exact recorded call for available follow-up work.</p>}
           {call.realtimeStatus==='failed' && <div role="status" style={{color:'#fde68a',overflowWrap:'anywhere',padding:12,border:'1px solid rgba(251,191,36,.35)',borderRadius:9,marginBottom:14}}>
             <strong>{aiHistoryConnected(call)?'The AI connection was confirmed before the failure.':'No AI conversation was confirmed for this call.'}</strong>
             {!hasRecordedCarrierTerminal(call)&&<p>A final carrier status has not been recorded. This does not establish that the call is still connected or that it completed.</p>}

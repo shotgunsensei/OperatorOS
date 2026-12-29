@@ -51,3 +51,8 @@ export function aiHistoryConnected(call:CallHistoryRow):boolean {
 export function safeHistoryLineMask(value:unknown):string|null {
  return typeof value==='string'&&/^[+0-9]{0,3}[*•]{3,6}[0-9]{4}$/.test(value)?value:null;
 }
+
+export function transferHistoryOutcome(call:CallHistoryRow):string|null {
+ const labels:Record<string,string>={completed:'Carrier transfer completed; human answer not confirmed',busy:'Human destination busy','no-answer':'Human destination did not answer',failed:'Human transfer failed',canceled:'Human transfer canceled',outside_schedule:'Human transfer refused outside destination hours'};
+ return typeof call.transferOutcome==='string'&&Object.hasOwn(labels,call.transferOutcome)?labels[call.transferOutcome]:null;
+}

@@ -591,6 +591,25 @@ test('PulseDesk internal shift handoff exact actor version and no requester deli
  const newView=check(await inject('GET',ackPath,ownerA),200);assert.equal(newView.handoff.messageId,newer.message.id);assert.equal(newView.canAcknowledge,true);
  check(await inject('POST',ackPath,ownerA,{...cmd,commandId:randomUUID()}),409);
  assert.deepEqual(check(await inject('GET',ackPath+'?commandId='+cmd.commandId,ownerA),200).receipt,recorded);
+ const unclear={commandId:randomUUID(),messageId:newView.handoff.messageId,expectedVersion:routed.version,sourceDigest:newView.handoff.sourceDigest,confirmedRead:true,decision:'clarification_required',reason:'missing_next_action'};
+ const {reason:omitted,...incomplete}=unclear;check(await inject('POST',ackPath,ownerA,incomplete),409);
+ const clarification=check(await inject('POST',ackPath,ownerA,unclear),200).receipt;
+ assert.equal(clarification.decision,'clarification_required');assert.equal(clarification.reason,'missing_next_action');assert.deepEqual(check(await inject('POST',ackPath,ownerA,unclear),200).receipt,clarification);
+ check(await inject('POST',ackPath,ownerA,{...unclear,reason:'unclear_observed_state'}),409);
+ const senderView=check(await inject('GET',ackPath,member),200);assert.equal(senderView.canRespond,true);assert.equal(senderView.canAcknowledge,false);
+ const receiverView=check(await inject('GET',ackPath,ownerA),200);assert.equal(receiverView.canRespond,false);assert.equal(receiverView.canAcknowledge,false);
+ const revisionKey='pulsedesk:handoff:'+randomUUID(),revision={...input,body:input.body+' Revised evidence: inspect switch port after confirming link.',expectedVersion:routed.version,respondTo:{receiptId:clarification.id,sourceDigest:clarification.sourceDigest}};
+ const {respondTo:omittedSource,...ordinaryRevision}=revision;
+ check(await inject('POST',path,member,ordinaryRevision,{'idempotency-key':revisionKey}),409);
+ check(await inject('POST',path,ownerA,revision,{'idempotency-key':revisionKey}),409);
+ check(await inject('POST',path,member,{...revision,respondTo:{...revision.respondTo,sourceDigest:'b'.repeat(64)}},{'idempotency-key':revisionKey}),409);
+ const revised=check(await inject('POST',path,member,revision,{'idempotency-key':revisionKey}),201);
+ assert.equal(revised.notification,null);assert.equal(check(await inject('POST',path,member,revision,{'idempotency-key':revisionKey}),200).message.id,revised.message.id);
+ const exactRevision=check(await inject('GET',path+'/by-key?key='+encodeURIComponent(revisionKey),member),200);assert.deepEqual(exactRevision.respondTo,revision.respondTo);
+ const finalView=check(await inject('GET',ackPath,ownerA),200);assert.equal(finalView.handoff.messageId,revised.message.id);assert.equal(finalView.canAcknowledge,true);assert.equal(finalView.receipt,null);
+ assert.deepEqual(check(await inject('GET',ackPath+'?commandId='+unclear.commandId,ownerA),200).receipt,clarification);
+ const [afterRevision]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,ticket.id));assert.equal(afterRevision.version,routed.version);assert.equal(afterRevision.status,routed.status);assert.equal(afterRevision.assignedToUserId,ownerA.id);
+
  const afterRequester=check(await inject('GET','/v1/modules/pulsedesk/tickets/'+ticket.id,viewer),200);assert.equal(afterRequester.messages.length,0);assert.ok(afterRequester.events.every((e:any)=>e.visibility==='requester'));assert.doesNotMatch(JSON.stringify(afterRequester.events),/exact_handoff_acknowledgement|Source|Next shift check/);
 
 });

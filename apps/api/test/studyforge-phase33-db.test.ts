@@ -220,6 +220,26 @@ test('quiz, flashcard, and plan sessions persist review/history exactly once', a
   assert.equal((await app.inject({method:'GET',url:receiptUrl,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
 
 
+  const remediationUrl=`/v1/modules/studyforge-ai/study-sets/${setId}/quiz-attempts/${quizReceipt.json().attempt.id}/remediation`;
+  const remediation=await app.inject({method:'GET',url:remediationUrl,headers:headers(ownerA,ownerA.currentTenantId)});
+  assert.equal(remediation.statusCode,200,remediation.body);assert.equal(remediation.json().session,null);
+  assert.equal(remediation.json().missedCount,quizReceipt.json().attempt.totalCount-quizReceipt.json().attempt.correctCount);
+  assert.equal((await app.inject({method:'GET',url:remediationUrl,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
+  assert.equal((await app.inject({method:'PUT',url:remediationUrl,headers:headers(viewer,ownerA.currentTenantId),payload:{confirmed:true,scheduledFor:'2028-01-20'}})).statusCode,403);
+  const remediationCommand={confirmed:true,scheduledFor:'2028-01-20'};
+  const createPractice=()=>app.inject({method:'PUT',url:remediationUrl,headers:headers(ownerA,ownerA.currentTenantId),payload:remediationCommand});
+  const plannedPractice=await Promise.all([createPractice(),createPractice()]);
+  assert.deepEqual(plannedPractice.map(r=>r.statusCode).sort(),[200,201],plannedPractice.map(r=>r.body).join(' '));
+  assert.equal(plannedPractice[0].json().session.id,plannedPractice[1].json().session.id);
+  assert.equal(plannedPractice[0].json().session.completedAt,null);
+  const readPractice=await app.inject({method:'GET',url:remediationUrl,headers:headers(ownerA,ownerA.currentTenantId)});
+  assert.deepEqual(readPractice.json().session,plannedPractice[0].json().session);
+  assert.match(readPractice.json().session.focus,/Recall and explain the missed questions/);
+  const retryOtherDate=await app.inject({method:'PUT',url:remediationUrl,headers:headers(ownerA,ownerA.currentTenantId),payload:{...remediationCommand,scheduledFor:'2028-02-01'}});
+  assert.equal(retryOtherDate.statusCode,200);assert.deepEqual(retryOtherDate.json().session,readPractice.json().session);
+  const countRemediation=await db.execute(sql`SELECT count(*)::int AS n FROM studyforge_plan_sessions WHERE tenant_id=${ownerA.currentTenantId} AND id=${readPractice.json().sessionId}`);
+  assert.equal(Number(countRemediation.rows[0].n),1);
+
   const started = await app.inject({ method: 'POST', url: `/v1/modules/studyforge-ai/study-sets/${setId}/flashcard-sessions`, headers: headers(ownerA, ownerA.currentTenantId), payload: { idempotencyKey: 'phase33-flash-session-0001' } });
   assert.equal(started.statusCode, 201, started.body);
   const sessionId = started.json().id;

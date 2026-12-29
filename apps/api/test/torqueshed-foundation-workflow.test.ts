@@ -580,3 +580,23 @@ test('TorqueShed owner converts exact observed diagnostic into one reviewed work
   assert.equal(check(await inject('GET',path,ownerA),200).service.status,'completed');assert.equal(check(await inject('GET',base+'/diagnostics/'+diagnostic.id,ownerA),200).diagnostic.status,diagnostic.status);
  }finally{await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${ownerA.currentTenantId} AND module_slug='torqueshed' AND item_type='private_torqueshed_diagnostic_service_plan_v1' AND id=${command}`);}
 });
+
+test('TorqueShed owner reschedules and cancels one unstarted service plan without changing cost or actual work',async()=>{
+ const base='/v1/modules/torqueshed',check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const vehicle=check(await inject('POST',base+'/vehicles',ownerA,{year:2000,make:'Synthetic',model:'Workshop schedule fixture',currentMileage:21000,visibility:'private'}),201);
+ const path=base+'/vehicles/'+vehicle.id,planDate=new Date(Date.now()+3600000).toISOString();
+ const planned=check(await inject('POST',path+'/service-records',ownerA,{title:'Planned inspection',kind:'inspection',status:'planned',occurredAt:planDate,description:'Preserved original work instructions'}),201);
+ const command=randomUUID(),cancelCommand=randomUUID(),schedule=path+'/service-records/'+planned.id+'/schedule/',endpoint=schedule+command;
+ const input={expectedVersion:planned.version,action:'reschedule',targetAt:new Date(Date.now()+7200000).toISOString(),reason:'Workshop staffing change',reviewed:true};
+ const later={action:'cancel',expectedVersion:planned.version+1,reason:'Owner canceled unstarted work',reviewed:true};
+ try{
+  check(await inject('PUT',endpoint,viewer,input),403);check(await inject('PUT',endpoint,member,input),404);check(await inject('PUT',endpoint,ownerB,input),404);
+  check(await inject('PUT',endpoint,ownerA,{...input,expectedVersion:planned.version+1}),409);
+  const reschedule=check(await inject('PUT',endpoint,ownerA,input),201);assert.equal(reschedule.originalTargetAt,planDate);assert.equal(reschedule.targetAt,input.targetAt);assert.equal(reschedule.status,'planned');assert.deepEqual(check(await inject('PUT',endpoint,ownerA,input),200),reschedule);
+  check(await inject('PUT',endpoint,ownerA,{...input,reason:'Changed reason'}),409);
+  const canceled=check(await inject('PUT',schedule+cancelCommand,ownerA,later),201);assert.equal(canceled.originalTargetAt,input.targetAt);assert.equal(canceled.targetAt,input.targetAt);assert.equal(canceled.status,'canceled');assert.deepEqual(check(await inject('PUT',schedule+cancelCommand,ownerA,later),200),canceled);check(await inject('PUT',schedule+randomUUID(),ownerA,{...later,expectedVersion:canceled.version}),409);
+  const detail=check(await inject('GET',path,ownerA),200);assert.equal(detail.vehicle.currentMileage,21000);assert.equal(detail.serviceRecords.length,1);const record=detail.serviceRecords[0];assert.equal(record.id,planned.id);assert.equal(record.status,'canceled');assert.equal(record.title,planned.title);assert.equal(record.description,planned.description);assert.equal(record.occurredAt,input.targetAt);for(const key of ['mileage','laborMinutes','laborCostMinor','partsCostMinor','otherCostMinor'])assert.equal(record[key],null);
+  check(await inject('PUT',path+'/service-records/'+planned.id+'/closeout/'+randomUUID(),ownerA,{expectedVersion:canceled.version,occurredAt:new Date(Date.now()-1000).toISOString(),mileage:null,laborMinutes:null,laborCostMinor:null,partsCostMinor:null,otherCostMinor:null,workPerformed:'Not actually completed',parts:[],reviewed:true}),409);
+  const actual=check(await inject('POST',path+'/service-records',ownerA,{title:'Planned with cost evidence',kind:'inspection',status:'planned',occurredAt:planDate,laborCostMinor:100}),201);check(await inject('PUT',path+'/service-records/'+actual.id+'/schedule/'+randomUUID(),ownerA,{...later,expectedVersion:actual.version}),409);
+ }finally{await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${ownerA.currentTenantId} AND module_slug='torqueshed' AND item_type='private_torqueshed_workshop_schedule_v1' AND id IN (${command},${cancelCommand})`);}
+});

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sql } from 'drizzle-orm';
 import { db } from '../db.js';
@@ -813,6 +813,63 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
       return reply.code(result.replayed ? 200 : 201).send({ attempt: camel(result.row), replayed: result.replayed });
     } catch (error) { return failure(reply, error); }
   });
+
+  // Turn actual missed questions from one exact stored quiz attempt into a
+  // native unperformed plan session, without scoring or provider calls again.
+  async function quizRemediation(request:FastifyRequest,reply:FastifyReply,write:boolean){
+    reply.header('Cache-Control','no-store');
+    try{
+      const tenantId=tenant(request),userId=actor(request),setId=identifier(request,'setId'),attemptId=identifier(request,'attemptId');
+      const input=write?body(request):null;
+      if(input&&(input.confirmed!==true||Object.keys(input).some(k=>!['scheduledFor','confirmed'].includes(k))))throw new InputError('Review actual missed questions before adding practice');
+      const scheduledFor=input?date(input.scheduledFor,'scheduledFor',true):null;
+      const conflict=()=>new InputError('Exact quiz assessment or native learning plan is unavailable','STUDYFORGE_QUIZ_REMEDIATION_CONFLICT',409);
+      const result=await db.transaction(async tx=>{
+        const set=await loadStudySet(tenantId,userId,setId,tx,true);
+        if(set.status!=='active')throw conflict();
+        const attempts=await tx.execute(sql`SELECT id,quiz_id,correct_count,total_count,review_json,completed_at FROM studyforge_quiz_attempts
+          WHERE tenant_id=${tenantId} AND user_id=${userId} AND quiz_id=${set.quiz_id} AND id=${attemptId} FOR SHARE`);
+        const attempt=attempts.rows[0] as Row|undefined;
+        if(!attempt)throw new InputError('Quiz attempt receipt not found','STUDYFORGE_QUIZ_RECEIPT_NOT_FOUND',404);
+        const reviewed=attempt.review_json;
+        if(!Array.isArray(reviewed)||reviewed.length<1||reviewed.length>50||reviewed.length!==Number(attempt.total_count)||
+          new Set(reviewed.map(row=>row?.questionId)).size!==reviewed.length||reviewed.some(row=>!row||typeof row.correct!=='boolean'||
+          !Number.isSafeInteger(row.correctIndex)||!Number.isSafeInteger(row.selectedIndex)||row.correct!==(row.correctIndex===row.selectedIndex))||
+          reviewed.filter(row=>row.correct).length!==Number(attempt.correct_count))throw conflict();
+        const missed=reviewed.filter(row=>row.correct===false);
+        if(!missed.length)throw conflict();
+        const questions=(await tx.execute(sql`SELECT id,position,question,correct_index FROM studyforge_questions
+          WHERE tenant_id=${tenantId} AND quiz_id=${set.quiz_id} AND deleted_at IS NULL AND updated_at<=${attempt.completed_at}
+          ORDER BY position FOR SHARE`)).rows as Row[];
+        if(reviewed.some(row=>!questions.some(q=>q.id===row.questionId&&Number(q.correct_index)===row.correctIndex)))throw conflict();
+        const missedQuestions=questions.filter(q=>missed.some(row=>row.questionId===q.id));
+        const indices=missedQuestions.map(q=>Number(q.position)+1);
+        const title='Review missed quiz questions ('+missed.length+')';
+        const sample=missedQuestions.slice(0,8).map(q=>'Question '+(Number(q.position)+1)+': '+String(q.question).slice(0,150)).join('\n');
+        const focus='Recall and explain the missed questions from the saved quiz without looking at the solution. Original question numbers: '+indices.join(', ')+'.\n'+sample+(missed.length>8?'\nReview the remaining listed question numbers in the saved attempt.':'');
+        const minutes=Math.max(15,Math.min(90,missed.length*5));
+        const key=createHash('sha256').update(JSON.stringify(['studyforge-quiz-remediation-v1',tenantId,userId,setId,attemptId])).digest('hex');
+        const sessionId=key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);
+        const plan=await tx.execute(sql`SELECT id FROM studyforge_plans WHERE tenant_id=${tenantId} AND id=${set.plan_id} AND deleted_at IS NULL AND status<>'archived' FOR UPDATE`);
+        if(!plan.rows[0])throw conflict();
+        let session=(await tx.execute(sql`SELECT * FROM studyforge_plan_sessions WHERE tenant_id=${tenantId} AND plan_id=${set.plan_id} AND id=${sessionId} FOR UPDATE`)).rows[0] as Row|undefined;
+        let created=false;
+        if(session&&(session.title!==title||session.focus!==focus))throw conflict();
+        if(write&&!session){
+          const count=(await tx.execute(sql`SELECT count(*)::int AS total,COALESCE(MAX(position),-1)+1 AS position FROM studyforge_plan_sessions WHERE tenant_id=${tenantId} AND plan_id=${set.plan_id}`)).rows[0] as Row;
+          if(Number(count.total)>=200)throw conflict();
+          session=(await tx.execute(sql`INSERT INTO studyforge_plan_sessions(id,tenant_id,plan_id,position,title,focus,scheduled_for,estimated_minutes)
+            VALUES(${sessionId},${tenantId},${set.plan_id},${Number(count.position)},${title},${focus},${scheduledFor},${minutes})
+            ON CONFLICT DO NOTHING RETURNING *`)).rows[0] as Row|undefined;
+          if(!session)throw conflict();created=true;
+        }
+        return {created,studySetId:setId,attemptId,sessionId,missedCount:missed.length,title,focus,estimatedMinutes:minutes,session:session?camel(session):null};
+      });
+      return reply.code(result.created?201:200).send(result);
+    }catch(error){return failure(reply,error);}
+  }
+  app.get(`${base}/study-sets/:setId/quiz-attempts/:attemptId/remediation`,{preHandler:readGuards},(request,reply)=>quizRemediation(request,reply,false));
+  app.put(`${base}/study-sets/:setId/quiz-attempts/:attemptId/remediation`,{preHandler:writeGuards},(request,reply)=>quizRemediation(request,reply,true));
 
   app.get(`${base}/study-sets/:id/quiz-attempts/receipt`, { preHandler: readGuards }, async (request, reply) => {
     try {

@@ -685,6 +685,19 @@ async function processCall(input: { tenantId: string; userId: string; callId: st
   return { call: camel(updated), actions: actionResults, flow: flowResult, fabric, provenance: { provider: resolved.provider, model: resolved.model, mode: resolved.provenance } };
 }
 
+// General live history is based on the retained exact line, not whether the
+// line remains available for setup. Never admit an MSP or simulated call.
+const generalHistoryScope=sql`c.provider='twilio' AND c.direction IN ('inbound','outbound') AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL
+  AND EXISTS(SELECT 1 FROM callcommand_channels ch WHERE ch.tenant_id=c.tenant_id AND ch.id=c.channel_id AND ch.product_mode='general' AND ch.routing_mode<>'msp')
+  AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts ctx WHERE ctx.tenant_id=c.tenant_id AND ctx.call_id=c.id)`;
+const signedTransferOutcome=sql`(SELECT CASE WHEN e.safe_payload->>'outcome' IN ('completed','busy','no-answer','failed','canceled','outside_schedule')
+  THEN e.safe_payload->>'outcome' ELSE NULL END FROM callcommand_events e
+  WHERE e.tenant_id=c.tenant_id AND e.call_id=c.id
+  AND e.event_type IN ('provider.twilio.transfer_result','provider.twilio.transfer_schedule_closed')
+  AND e.safe_payload->>'humanConnectionConfirmed'='false'
+  AND ((e.safe_payload->>'outcome'='completed' AND e.safe_payload->>'carrierConnectionConfirmed'='true') OR
+    (e.safe_payload->>'outcome' IN ('busy','no-answer','failed','canceled','outside_schedule') AND e.safe_payload->>'carrierConnectionConfirmed'='false'))
+  ORDER BY e.created_at DESC,e.id DESC LIMIT 1)`;
 export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
   app.get(`${base}/call-history`, {preHandler:reads}, async(request,reply)=>{
     reply.header('Cache-Control','private, no-store');
@@ -694,18 +707,21 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
     const q=parsed.data,tenantId=tenant(request);
     // Restrict the source to actual general-mode provider records before search and pagination.
     // The client receives just list fields; transcript, raw phone, provider SID and credentials are never selected.
-    const result=await db.execute(sql`WITH eligible AS (
+    const result=await db.execute(sql`WITH facts AS (
       SELECT c.id,c.channel_id,c.created_at,c.direction,c.status,c.phone_masked,c.subject_name,left(c.summary,300) AS summary,
-        c.realtime_status,c.realtime_connected_at,c.terminal_reconciled_at,c.provider_outcome
+        c.realtime_status,c.realtime_connected_at,c.terminal_reconciled_at,c.provider_outcome,
+        ${signedTransferOutcome} AS transfer_outcome,ch.name AS historical_line_name,(ch.deleted_at IS NOT NULL OR ch.status='archived') AS historical_line_retired
       FROM callcommand_calls c JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
-      WHERE c.tenant_id=${tenantId} AND c.provider='twilio' AND c.direction IN ('inbound','outbound') AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL
-      AND ch.deleted_at IS NULL AND ch.product_mode='general' AND ch.routing_mode<>'msp'
-      AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts ctx WHERE ctx.tenant_id=c.tenant_id AND ctx.call_id=c.id)
+      WHERE c.tenant_id=${tenantId} AND ${generalHistoryScope}
       AND (${q.line??null}::varchar IS NULL OR c.channel_id=${q.line??null})
       AND (${q.direction??null}::text IS NULL OR c.direction=${q.direction??null})
-      AND (${q.outcome??null}::text IS NULL OR CASE ${q.outcome??null}::text WHEN 'failed' THEN c.status='failed' OR c.realtime_status='failed'
-          WHEN 'completed' THEN c.status='completed' WHEN 'unfinished' THEN c.status IN ('queued','ringing','in_progress') ELSE FALSE END)
-      AND (${q.search??''}='' OR strpos(lower(concat_ws(' ',c.subject_name,c.phone_masked,c.summary,c.status,c.realtime_status)),lower(${q.search??''}))>0)
+    ), eligible AS (
+      SELECT * FROM facts WHERE
+      (${q.outcome??null}::text IS NULL OR CASE ${q.outcome??null}::text WHEN 'failed' THEN status IN ('failed','blocked','canceled') OR realtime_status='failed'
+          OR (terminal_reconciled_at IS NOT NULL AND provider_outcome IN ('failed','busy','no_answer','canceled','refused'))
+          OR transfer_outcome IN ('busy','no-answer','failed','canceled','outside_schedule')
+          WHEN 'completed' THEN status='completed' WHEN 'unfinished' THEN status IN ('queued','ringing','in_progress','pending','answered','connected') ELSE FALSE END)
+      AND (${q.search??''}='' OR strpos(lower(concat_ws(' ',subject_name,phone_masked,summary,status,realtime_status,transfer_outcome,historical_line_name)),lower(${q.search??''}))>0)
     ), anchor AS (SELECT created_at,id FROM eligible WHERE id=${q.after??null}), page AS (
       SELECT * FROM eligible WHERE (${q.after??null}::varchar IS NULL OR (created_at,id)<(SELECT created_at,id FROM anchor))
       ORDER BY created_at DESC,id DESC LIMIT 51)
@@ -718,9 +734,7 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
     // Customer history must filter native provider-backed inbound and outbound records before
     // the bounded list, not hide simulations after they displace real calls.
     const liveHistory=(request.query as {history?:string})?.history==='live';
-    const liveCall=sql`provider='twilio' AND direction IN ('inbound','outbound') AND NULLIF(btrim(provider_call_sid),'') IS NOT NULL`;
-    const callScope=liveHistory?sql`AND ${liveCall}`:sql``;
-    const linkedScope=liveHistory?sql`AND (call_id IS NULL OR call_id IN (SELECT id FROM callcommand_calls WHERE tenant_id=${tenantId} AND ${liveCall}))`:sql``;
+    const linkedScope=liveHistory?sql`AND (call_id IS NULL OR call_id IN (SELECT c.id FROM callcommand_calls c WHERE c.tenant_id=${tenantId} AND ${generalHistoryScope}))`:sql``;
     const [channels, profiles, targets, flows, rules, calls, tickets, leads, tasks, sessions, actionRuns, activityRows, usage, telephony, providers, endpoints] = await Promise.all([
       db.execute(sql`SELECT * FROM callcommand_channels WHERE tenant_id=${tenantId} AND deleted_at IS NULL ORDER BY updated_at DESC`),
       db.execute(sql`SELECT * FROM callcommand_profiles WHERE tenant_id=${tenantId} AND deleted_at IS NULL ORDER BY updated_at DESC`),
@@ -732,7 +746,7 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
         ) v ON TRUE WHERE t.tenant_id=${tenantId} AND t.deleted_at IS NULL ORDER BY t.priority,t.label`),
       db.execute(sql`SELECT * FROM callcommand_flows WHERE tenant_id=${tenantId} AND deleted_at IS NULL ORDER BY updated_at DESC`),
       db.execute(sql`SELECT * FROM callcommand_automation_rules WHERE tenant_id=${tenantId} AND deleted_at IS NULL ORDER BY priority,id`),
-      db.execute(sql`SELECT * FROM callcommand_calls WHERE tenant_id=${tenantId} ${callScope} ORDER BY created_at DESC,id DESC LIMIT 100`),
+      liveHistory?db.execute(sql`SELECT c.*,TRUE AS general_history_verified,${signedTransferOutcome} AS transfer_outcome FROM callcommand_calls c WHERE c.tenant_id=${tenantId} AND ${generalHistoryScope} ORDER BY c.created_at DESC,c.id DESC LIMIT 100`):db.execute(sql`SELECT * FROM callcommand_calls WHERE tenant_id=${tenantId} ORDER BY created_at DESC,id DESC LIMIT 100`),
       db.execute(sql`SELECT * FROM callcommand_tickets WHERE tenant_id=${tenantId} ${linkedScope} ORDER BY updated_at DESC LIMIT 100`),
       db.execute(sql`SELECT * FROM callcommand_leads WHERE tenant_id=${tenantId} ${linkedScope} ORDER BY updated_at DESC LIMIT 100`),
       db.execute(sql`SELECT * FROM callcommand_tasks WHERE tenant_id=${tenantId} ${linkedScope} ORDER BY updated_at DESC LIMIT 100`),
@@ -1015,10 +1029,12 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
 
   app.get(`${base}/calls/:id`, { preHandler: reads }, async (request, reply) => {
     try {
-      const call = await loadCall(tenant(request), id(request));
-      if((request.query as {history?:string})?.history==='live'&&
-        (call.provider!=='twilio'||!['inbound','outbound'].includes(String(call.direction))||typeof call.provider_call_sid!=='string'||!call.provider_call_sid.trim()))
-        return reply.code(404).send({error:'Live call not found.',code:'CALLCOMMAND_CALL_NOT_FOUND'});
+      const liveHistory=(request.query as {history?:string})?.history==='live';
+      const call = liveHistory?(await db.execute(sql`SELECT c.*,TRUE AS general_history_verified,${signedTransferOutcome} AS transfer_outcome,
+        ch.name AS historical_line_name,(ch.deleted_at IS NOT NULL OR ch.status='archived') AS historical_line_retired
+        FROM callcommand_calls c JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
+        WHERE c.tenant_id=${tenant(request)} AND c.id=${id(request)} AND ${generalHistoryScope} LIMIT 1`)).rows[0] as Row|undefined:await loadCall(tenant(request),id(request));
+      if(!call)return reply.code(404).send({error:'Live call not found.',code:'CALLCOMMAND_CALL_NOT_FOUND'});
       const [events,traces,actions,reports] = await Promise.all([
         db.execute(sql`SELECT * FROM callcommand_events WHERE tenant_id=${tenant(request)} AND call_id=${call.id} ORDER BY created_at,id`),
         db.execute(sql`SELECT * FROM callcommand_flow_traces WHERE tenant_id=${tenant(request)} AND call_id=${call.id} ORDER BY sequence`),

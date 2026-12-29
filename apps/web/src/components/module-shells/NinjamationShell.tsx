@@ -6,6 +6,7 @@ import {ScriptOpsRunbookReceipt} from './ScriptOpsRunbookReceipt';
 import {ScriptOpsRevisionComparison} from './ScriptOpsRevisionComparison';
 import {ScriptOpsLocalFileCheck} from './ScriptOpsLocalFileCheck';
 import {ScriptOpsReviewWorksheet} from './ScriptOpsReviewWorksheet';
+import {ScriptOpsIndependentBatch} from './ScriptOpsIndependentBatch';
 import {ScriptOpsAdaptation,ScriptOpsDraftEditor,ScriptOpsAdaptationLineage} from './ScriptOpsAdaptation';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -895,6 +896,7 @@ export default function NinjamationShell({
                     </button>
                   </div>
                 </section>
+                {canManage&&canWrite&&<ScriptOpsIndependentBatch disabled={Boolean(busy)} onRecorded={()=>void loadLibrary().catch(caught=>setError(errorMessage(caught,'Review queue changed; refresh the library')))}/> }
                 {Number(workspace?.catalog?.reviewedCount??0)>0&&<ScriptOpsReviewedCatalog canAdopt={canManage&&canWrite} onAdopted={chooseReadyAutomationPacks} onOpen={id=>void openNewDraft(id).catch(caught=>setError(errorMessage(caught,'Could not open the reviewed script')))}/>}
                 <form
                   onSubmit={search}
