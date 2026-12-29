@@ -471,6 +471,21 @@ test('signed preferred published workflow route and reviewed external ticket que
   await call('GET',route+'/flows/'+recovered.flow.id+'/1',404);
   assert.equal((await db.execute(sql`SELECT count(*)::int n FROM callcommand_channels WHERE tenant_id=${tenant} AND active_flow_id=${recovered.flow.id}`)).rows[0].n,0);
   assert.equal((await db.execute(sql`SELECT count(*)::int n FROM module_workflow_items WHERE tenant_id=${tenant} AND module_slug='callcommand-ticket-routing-private' AND item_type='ticket_route_v1' AND data->>'flowId'=${recovered.flow.id}`)).rows[0].n,0);
+  const reviewedDraftPath=route+'/draft-workflows/'+recovered.flow.id+'/publish';
+  await call('GET',reviewedDraftPath,403,undefined,staff);
+  await call('GET',reviewedDraftPath,404,undefined,foreign,foreign.currentTenantId);
+  const reviewedBasicDraft=await call('GET',reviewedDraftPath,200);
+  assert.equal(reviewedBasicDraft.eligible,true);assert.equal(reviewedBasicDraft.taskTitle,'Follow up');assert.equal(reviewedBasicDraft.version,1);
+  const publishRecovered={reviewDigest:reviewedBasicDraft.reviewDigest,confirmed:true};
+  await call('POST',reviewedDraftPath,403,publishRecovered,staff);
+  await call('POST',reviewedDraftPath,409,{...publishRecovered,reviewDigest:'0'.repeat(64)});
+  const publishedRecovered=await call('POST',reviewedDraftPath,200,publishRecovered);
+  assert.deepEqual(publishedRecovered,{flowId:recovered.flow.id,name:restore.name,version:1,activeVersion:1,status:'active',assigned:false});
+  await call('POST',reviewedDraftPath,409,publishRecovered);
+  assert.equal((await db.execute(sql`SELECT status FROM callcommand_flows WHERE tenant_id=${tenant} AND id=${cleanupFlow}`)).rows[0].status,'archived');
+  assert.equal((await db.execute(sql`SELECT count(*)::int n FROM callcommand_channels WHERE tenant_id=${tenant} AND active_flow_id=${recovered.flow.id}`)).rows[0].n,0);
+  assert.equal((await call('GET',route+'/flows/'+recovered.flow.id+'/1',200)).configuration.destination,'none');
+
   const lastLine=(await call('GET','/workspace',200)).channels.find((x:any)=>x.id===channel);
   await call('PATCH','/channels/'+channel,409,{profileId:replacement,activeFlowId:another,expectedVersion:lastLine.version-1});
   await db.execute(sql`UPDATE callcommand_calls SET status='in_progress' WHERE tenant_id=${tenant} AND id=${live}`);

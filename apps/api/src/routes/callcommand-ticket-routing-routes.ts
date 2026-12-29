@@ -168,6 +168,57 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
   catch{return reply.code(409).send({error:'Draft copy unconfirmed. Review the exact original request before trying again.'});}
  });
 
+ // Publish an existing reviewed basic task draft without assigning a phone
+ // number or turning on any prior external routing/security configuration.
+ async function basicDraftPublishReview(tx:Tx,tenant:string,id:string,write=false){
+  const row=(await tx.execute(sql`SELECT f.id,f.name,f.status,f.version,f.active_version,f.updated_at,f.start_node_key,v.graph_json
+    FROM callcommand_flows f JOIN callcommand_flow_versions v ON v.tenant_id=f.tenant_id AND v.flow_id=f.id AND v.version=f.version
+    WHERE f.tenant_id=${tenant} AND f.id=${id} AND f.status='draft' AND f.product_mode='general' AND f.deleted_at IS NULL LIMIT 1
+    ${write?sql`FOR UPDATE OF f`:sql`FOR SHARE OF f`} FOR SHARE OF v`)).rows[0];
+  if(!row||!version(row.version))return null;
+  let graph:ReturnType<typeof validateFlowGraph>['graph']|null=null;try{graph=validateFlowGraph(row.graph_json).graph;}catch{/* Invalid drafts cannot publish here. */}
+  const node=graph?.nodes[0],basic=!!graph&&graph.nodes.length===1&&!!node&&graph.start===node.key&&row.start_node_key===node.key&&node.type==='action'&&!node.next&&!node.yes&&!node.no&&
+    exact(node.config,['actionType','title'])&&node.config.actionType==='task'&&typeof node.config.title==='string'&&node.config.title.trim().length>0;
+  const refs=(await tx.execute(sql`SELECT
+    EXISTS(SELECT 1 FROM callcommand_channels WHERE tenant_id=${tenant} AND active_flow_id=${id} AND deleted_at IS NULL AND status<>'archived' AND lifecycle_state<>'RELEASED') AS assigned,
+    (EXISTS(SELECT 1 FROM callcommand_setup_orders WHERE tenant_id=${tenant} AND flow_id=${id} AND status NOT IN ('ready','canceled')) OR
+    EXISTS(SELECT 1 FROM callcommand_number_orders WHERE tenant_id=${tenant} AND requested_flow_id=${id} AND operation_type='provision' AND provisioning_state NOT IN ('ACTIVE','RELEASED'))) AS pending,
+    EXISTS(SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant} AND flow_id=${id}) AS history,
+    EXISTS(SELECT 1 FROM module_workflow_items WHERE tenant_id=${tenant} AND deleted_at IS NULL AND
+      ((module_slug=${lane} AND item_type=${configKind}) OR (module_slug='callcommand-security-confirmation-private' AND item_type='security_confirmation_config_v1'))
+      AND data->>'flowId'=${id}) AS prior_policy`)).rows[0];
+  if(!refs)return null;
+  const reasons:string[]=[];
+  if(!basic)reasons.push('This review supports only a single internal follow-up task. More complex workflows require their own reviewed setup.');
+  if(refs.assigned)reasons.push('A saved phone line already references this draft.');
+  if(refs.pending)reasons.push('An unfinished number setup references this draft.');
+  if(refs.history)reasons.push('An original call references this draft.');
+  if(refs.prior_policy)reasons.push('A prior caller confirmation or ticket-routing policy references this draft.');
+  const facts={flowId:id,name:String(row.name),version:Number(row.version),eligible:reasons.length===0,taskTitle:basic?String(node!.config.title):null,reasons};
+  return {...facts,reviewDigest:digest([tenant,facts,String(row.updated_at),row.active_version,graph])};
+ }
+ app.get(root+'/draft-workflows/:id/publish',{preHandler:admin},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req);
+  if(!uuid(params.id))return reply.code(404).send({error:'Draft workflow unavailable.'});
+  const review=await db.transaction(tx=>basicDraftPublishReview(tx,tenant,params.id));
+  return review??reply.code(404).send({error:'Draft workflow unavailable.'});
+ });
+ app.post(root+'/draft-workflows/:id/publish',{preHandler:admin,bodyLimit:1024},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
+  if(!uuid(params.id)||!exact(raw,['reviewDigest','confirmed'])||typeof raw.reviewDigest!=='string'||!/^[a-f0-9]{64}$/.test(raw.reviewDigest)||raw.confirmed!==true)return reply.code(400).send({error:'Review and confirm the exact existing draft.'});
+  try{const saved=await withCallCommandRoutingLock(tenant,async tx=>{
+   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-capacity:'+tenant},0))`);
+   const review=await basicDraftPublishReview(tx,tenant,params.id,true);
+   if(!review?.eligible||review.reviewDigest!==raw.reviewDigest)return null;
+   const updated=(await tx.execute(sql`UPDATE callcommand_flows SET status='active',active_version=version,updated_at=NOW()
+    WHERE tenant_id=${tenant} AND id=${params.id} AND status='draft' AND version=${review.version} RETURNING id,name,version,active_version,status`)).rows[0];
+   if(!updated||updated.active_version!==review.version||updated.status!=='active')throw Error('Exact draft publication unconfirmed.');
+   await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.workflow.basic_draft_published',entityType:'call_flow',entityId:params.id,
+    metadata:{version:review.version,assigned:false}});
+   return {flowId:params.id,name:String(updated.name),version:review.version,activeVersion:review.version,status:'active',assigned:false};
+  });return saved??reply.code(409).send({error:'The exact draft, revision or current references changed. Review again; no assignment was changed.'});}
+  catch{return reply.code(409).send({error:'Draft publication unconfirmed. Refresh saved workflows before retrying.'});}
+ });
  // Account-level live readiness is not evidence for the exact business number.
  // Read only persisted native call/trace and current route configuration, with no
  // provider probe, caller identifiers, transcript, destination address or secret.
