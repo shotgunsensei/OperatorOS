@@ -383,7 +383,20 @@ test('signed preferred published workflow route and reviewed external ticket que
   assert.equal(returnReview.currentAssigneeId,staff.id);
   const returned=await call('POST',investigationAssignment,200,{...delegate,reviewDigest:returnReview.reviewDigest,assigneeId:owner.id});
   assert.equal(returned.status,'in_progress');assert.equal(returned.assignedUserId,owner.id);
-  const reviewedTask=await call('POST',failure+'/progress',200,{...complete,expectedUpdatedAt:returned.updatedAt});
+  const investigationSchedule=failure+'/investigation/'+taskResult.task.id+'/schedule';
+  const investigationDueAt=new Date(Date.now()+3600000).toISOString();
+  const scheduleInvestigation={expectedUpdatedAt:returned.updatedAt,priority:'urgent',dueAt:investigationDueAt,confirmed:true};
+  await call('PATCH',investigationSchedule,404,scheduleInvestigation,staff);
+  await call('PATCH',investigationSchedule,404,scheduleInvestigation,foreign,foreign.currentTenantId);
+  await call('PATCH',investigationSchedule,400,{...scheduleInvestigation,dueAt:'2000-01-01T00:00:00.000Z'});
+  const scheduledInvestigation=await call('PATCH',investigationSchedule,200,scheduleInvestigation);
+  assert.equal(scheduledInvestigation.priority,'urgent');assert.equal(scheduledInvestigation.dueAt,investigationDueAt);
+  await call('PATCH',investigationSchedule,409,scheduleInvestigation);
+  const investigationDay=await call('GET','/failure-followup/workday',200);
+  assert.equal(investigationDay.work[0].priority,'urgent');assert.equal(investigationDay.work[0].dueAt,investigationDueAt);
+  assert.equal(investigationDay.work[0].status,'in_progress');assert.equal(investigationDay.work[0].assignedToMe,true);
+  const reviewedTask=await call('POST',failure+'/progress',200,{...complete,expectedUpdatedAt:scheduledInvestigation.updatedAt});
+  await call('PATCH',investigationSchedule,409,{...scheduleInvestigation,expectedUpdatedAt:reviewedTask.task.updatedAt,priority:'low'});
 
   assert.equal(reviewedTask.task.status,'completed');assert.equal(reviewedTask.task.outcome,'provider-review-needed');
   assert.deepEqual((await call('GET','/failure-followup/workday',200)).work,[]);

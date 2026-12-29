@@ -46,12 +46,12 @@ async function recorded(tx:Tx,a:Actor,callId:string){
  return {callId,sourceVersion:iso(row.updated_at),failureKind};
 }
 async function priorTask(tx:Tx,a:Actor,callId:string){
- const r=await tx.execute(sql`SELECT task.id,task.status,task.title,task.assigned_user_id,task.updated_at,run.safe_result->>'investigationOutcome' AS outcome FROM callcommand_action_runs run
+ const r=await tx.execute(sql`SELECT task.id,task.status,task.title,task.assigned_user_id,task.updated_at,task.priority,task.due_at AT TIME ZONE 'UTC' AS due_at,run.safe_result->>'investigationOutcome' AS outcome FROM callcommand_action_runs run
    JOIN callcommand_tasks task ON task.tenant_id=run.tenant_id AND task.call_id=run.call_id AND task.action_run_id=run.id
    WHERE run.tenant_id=${a.tenantId} AND run.call_id=${callId} AND run.idempotency_key=${key(callId)}
    AND run.action_type='task' AND run.provider='operatoros' AND run.reservation_status='completed' AND run.status='completed' LIMIT 2`);
  if(r.rows.length>1)throw stale();const row=r.rows[0];return row?{id:String(row.id),status:String(row.status),assignedToMe:row.assigned_user_id===a.userId,
-  title:String(row.title),updatedAt:iso(row.updated_at),outcome:outcome.safeParse(row.outcome).success?String(row.outcome):null}:null;
+  title:String(row.title),updatedAt:iso(row.updated_at),priority:taskPriority(row.priority),dueAt:taskDue(row.due_at),outcome:outcome.safeParse(row.outcome).success?String(row.outcome):null}:null;
 }
 export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
  const opts={preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:512};
@@ -78,7 +78,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
   const a=actor(req);
   return await transaction(a,'workday',async tx=>{
    const limit=100;
-   const r=await tx.execute(sql`SELECT task.id,task.call_id,task.status,task.assigned_user_id,task.updated_at,task.created_at,
+   const r=await tx.execute(sql`SELECT task.id,task.call_id,task.status,task.assigned_user_id,task.updated_at,task.created_at,task.priority,task.due_at AT TIME ZONE 'UTC' AS due_at,
      run.safe_result->>'failureKind' AS failure_kind,ch.name AS line_name
      FROM callcommand_tasks task JOIN callcommand_action_runs run ON run.tenant_id=task.tenant_id AND run.id=task.action_run_id AND run.call_id=task.call_id
      JOIN callcommand_calls c ON c.tenant_id=task.tenant_id AND c.id=task.call_id
@@ -87,9 +87,10 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
      AND run.action_type='task' AND run.provider='operatoros' AND run.reservation_status='completed' AND run.status='completed'
      AND c.provider='twilio' AND c.direction='inbound' AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL
      AND ch.product_mode='general' AND ch.routing_mode<>'msp' AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts m WHERE m.tenant_id=c.tenant_id AND m.call_id=c.id)
-     ORDER BY (task.assigned_user_id=${a.userId}) DESC NULLS LAST,task.created_at,task.id LIMIT ${limit+1}`);
+     ORDER BY (task.assigned_user_id=${a.userId}) DESC NULLS LAST,(task.due_at IS NOT NULL AND task.due_at<=NOW() AT TIME ZONE 'UTC') DESC,
+        CASE task.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,task.due_at ASC NULLS LAST,task.created_at,task.id LIMIT ${limit+1}`);
    return {truncated:r.rows.length>limit,work:r.rows.slice(0,limit).map(row=>({taskId:String(row.id),callId:String(row.call_id),status:String(row.status),assignedToMe:row.assigned_user_id===a.userId,
-      updatedAt:iso(row.updated_at),createdAt:iso(row.created_at),lineName:String(row.line_name??'Business number'),failureKind:command.shape.failureKind.safeParse(row.failure_kind).success?String(row.failure_kind):null}))};
+      updatedAt:iso(row.updated_at),createdAt:iso(row.created_at),priority:taskPriority(row.priority),dueAt:taskDue(row.due_at),lineName:String(row.line_name??'Business number'),failureKind:command.shape.failureKind.safeParse(row.failure_kind).success?String(row.failure_kind):null}))};
   });
  }catch(e){return fail(reply,e);}});
  // A recovery desk is not a technical investigation or generic action list.
@@ -451,6 +452,28 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
    await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'callcommand.failure_followup.dispatched',entityType:'task',entityId:p.taskId,
     metadata:{moduleSlug:slug,callId:p.id,priorAssignee:previous,assignedUserId:input.assigneeId,status:v.basis.status,reason:input.reason}});
    return {callId:p.id,taskId:p.taskId,assignedUserId:input.assigneeId,status:v.basis.status,updatedAt:iso(saved.updated_at)};
+  });
+ }catch(e){return fail(reply,e);}});
+ // Internal investigation deadlines are operational commitments, not a
+ // promise of restored service or a scheduled customer/provider callback.
+ app.patch(base+'/:id/investigation/:taskId/schedule',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
+  const a=actor(req),p=dispatchParams.parse(req.params),input=callerSchedule.parse(req.body);
+  return await transaction(a,p.id,async tx=>{
+   await recorded(tx,a,p.id);
+   const rows=await tx.execute(sql`SELECT task.id,task.status,task.assigned_user_id,task.updated_at,task.priority,task.due_at AT TIME ZONE 'UTC' AS due_at
+      FROM callcommand_action_runs run JOIN callcommand_tasks task ON task.tenant_id=run.tenant_id AND task.call_id=run.call_id AND task.action_run_id=run.id
+      WHERE run.tenant_id=${a.tenantId} AND run.call_id=${p.id} AND run.idempotency_key=${key(p.id)} AND task.id=${p.taskId}
+      AND run.action_type='task' AND run.provider='operatoros' AND run.reservation_status='completed' AND run.status='completed' FOR UPDATE OF task,run`);
+   const row=rows.rows[0];if(rows.rows.length!==1||!a.tenantManager&&row.assigned_user_id!==a.userId)throw missing();
+   const previousPriority=taskPriority(row.priority),previousDueAt=taskDue(row.due_at);
+   if(!['open','in_progress'].includes(String(row.status))||iso(row.updated_at)!==input.expectedUpdatedAt||previousPriority===input.priority&&previousDueAt===input.dueAt)throw stale();
+   if(input.dueAt!==previousDueAt&&input.dueAt&&(Date.parse(input.dueAt)<=Date.now()||Date.parse(input.dueAt)>Date.now()+366*86400000))throw new Refusal(400,'Choose a future internal investigation deadline within one year, or leave it unset.');
+   const result=await tx.execute(sql`UPDATE callcommand_tasks SET priority=${input.priority},due_at=CASE WHEN ${input.dueAt}::text IS NULL THEN NULL ELSE ${input.dueAt}::timestamptz AT TIME ZONE 'UTC' END,updated_at=NOW()
+    WHERE tenant_id=${a.tenantId} AND id=${p.taskId} AND status=${String(row.status)} RETURNING id,status,assigned_user_id,priority,due_at AT TIME ZONE 'UTC' AS due_at,updated_at`);
+   const saved=result.rows[0];if(result.rows.length!==1||saved.status!==row.status||saved.assigned_user_id!==row.assigned_user_id||taskPriority(saved.priority)!==input.priority||taskDue(saved.due_at)!==input.dueAt)throw stale();
+   await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'callcommand.failure_followup.schedule_reviewed',entityType:'task',entityId:p.taskId,
+    metadata:{moduleSlug:slug,callId:p.id,previousPriority,previousDueAt,priority:input.priority,dueAt:input.dueAt}});
+   return {callId:p.id,taskId:p.taskId,priority:taskPriority(saved.priority),dueAt:taskDue(saved.due_at),updatedAt:iso(saved.updated_at)};
   });
  }catch(e){return fail(reply,e);}});
  app.post(base+'/:id/progress',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
