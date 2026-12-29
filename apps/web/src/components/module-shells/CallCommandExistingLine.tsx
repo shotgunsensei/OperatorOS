@@ -54,6 +54,7 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
         {!flows.some(f=>f.status==='active'&&Number.isSafeInteger(f.activeVersion)&&f.activeVersion>0)&&<a href={hrefFor('/workflows')}>Create and publish a workflow first</a>}
       </div>}
       {stage==='receptionist'&&canAdmin&&profile&&current&&<ReceptionistBehavior key={tenant+':'+line.id+':'+line.version+':'+profile.id} tenant={tenant} line={line} profileId={String(profile.id)} disabled={disabled} onRefresh={onRefresh}/>}
+      {stage==='receptionist'&&canAdmin&&profile&&current&&<PublicFaqEditor key={tenant+':'+line.id+':'+line.version+':'+profile.id+':faq'} tenant={tenant} line={line} profileId={String(profile.id)} disabled={disabled} onRefresh={onRefresh}/>}
       {stage==='answering'&&canAdmin&&profile&&flow&&current&&<LineAnsweringPolicy key={tenant+':'+line.id+':'+line.version+':'+profile.id+':'+flow.activeVersion}
         tenant={tenant} line={line} profileId={String(profile.id)} flowId={String(flow.id)} flowVersion={flow.activeVersion}
         disabled={disabled} onRefresh={onRefresh} onHumanHelp={()=>setStage('receptionist')}/>}
@@ -100,6 +101,43 @@ function ReceptionistBehavior({tenant,line,profileId,disabled,onRefresh}:{tenant
  <label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed the settings and all {view.affectedLines.length} affected saved business lines.</label><button type="button" style={button} disabled={busy||disabled||!confirmed||!edit.greeting.trim()||JSON.stringify(edit)===JSON.stringify(draft(view))} onClick={()=>void action(true)}>Save current receptionist behavior</button></>}{note&&<p role="status">{note}</p>}</section>;
 }
 
+
+type PublicFaq={id:string;version:number;question:string;answer:string;enabled:boolean;priority:number};
+type PublicFaqView={lineId:string;lineVersion:number;profileId:string;profileVersion:number;profileName:string;affectedLines:{id:string;name:string;version:number}[];faqs:PublicFaq[];knowledgeCount:number;enabledKnowledgeCount:number;digest:string};
+function PublicFaqEditor({tenant,line,profileId,disabled,onRefresh}:{tenant:string;line:Row;profileId:string;disabled:boolean;onRefresh?:()=>Promise<unknown>}){
+ const [view,setView]=useState<PublicFaqView|null>(null),[question,setQuestion]=useState(''),[answer,setAnswer]=useState(''),[retire,setRetire]=useState<PublicFaq|null>(null),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ const request=useRef<AbortController|null>(null);useEffect(()=>()=>request.current?.abort(),[]);
+ const path='/api/modules/callcommand-ai/product/ticket-routing/lines/'+encodeURIComponent(String(line.id))+'/public-faq';
+ const valid=(v:PublicFaqView)=>v&&v.lineId===line.id&&v.lineVersion===line.version&&v.profileId===profileId&&Number.isSafeInteger(v.profileVersion)&&/^[a-f0-9]{64}$/.test(v.digest)&&Array.isArray(v.affectedLines)&&v.affectedLines.some(r=>r.id===line.id&&r.version===line.version)&&Array.isArray(v.faqs)&&v.faqs.length<=100&&v.faqs.every(r=>typeof r.id==='string'&&Number.isSafeInteger(r.version)&&typeof r.question==='string'&&typeof r.answer==='string'&&typeof r.enabled==='boolean');
+ async function act(mode:'load'|'create'|'disable'){
+  if(request.current||disabled||getActiveTenantId()!==tenant||mode!=='load'&&(!view||!confirmed||mode==='disable'&&!retire))return;
+  const c=new AbortController();request.current=c;setBusy(true);setNote('');const prior=view;
+  try{
+   const body=mode==='load'?undefined:mode==='create'?{digest:prior!.digest,action:mode,question:question.trim(),answer:answer.trim(),confirmed:true}:{digest:prior!.digest,action:mode,faqId:retire!.id,faqVersion:retire!.version,confirmed:true};
+   const r=await fetch(path,{method:body?'POST':'GET',credentials:'same-origin',redirect:'error',cache:'no-store',signal:c.signal,headers:{'X-Tenant-Id':tenant,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+   const result=await r.json();if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store'))throw Error(result.error??'Exact receptionist FAQ unavailable.');
+   const v:PublicFaqView=body?result.view:result;
+   if(!valid(v)||body&&(v.profileVersion!==prior!.profileVersion+1||!v.faqs.some(f=>f.id===result.faqId&&(mode==='create'?f.enabled&&f.question===question.trim()&&f.answer===answer.trim():!f.enabled&&f.id===retire!.id&&f.version===retire!.version+1))))throw Error('Exact saved FAQ could not be confirmed. Reload before acting.');
+   setView(v);setRetire(null);setConfirmed(false);setQuestion('');setAnswer('');
+   if(body){setNote(mode==='create'?'Saved public FAQ reference. Live AI answer is not verified.':'FAQ disabled; original record retained.');await onRefresh?.();}
+  }catch(e){if(!c.signal.aborted){setView(null);setConfirmed(false);setRetire(null);setNote(e instanceof Error?e.message:'FAQ change unconfirmed. Reload before trying again.');}}
+  finally{if(request.current===c)request.current=null;if(!c.signal.aborted)setBusy(false);}
+ }
+ return <details><summary>Public business questions and answers</summary><section aria-label="Assigned receptionist public FAQs" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
+  <p>Give the selected receptionist short, public facts such as services, parking or booking policy. Never enter customer, patient, credential or private account information. The saved reference may be used by future AI calls; an answer is not guaranteed.</p>
+  <button type="button" style={button} disabled={busy||disabled} onClick={()=>void act('load')}>Load shared receptionist FAQs</button>
+  {view&&<><strong>{view.profileName} - revision {view.profileVersion}</strong><p>Affects all listed numbers.</p><ul style={{margin:0,paddingInlineStart:20}}>{view.affectedLines.map(r=><li key={r.id}>{r.name}{r.id===line.id?' (selected number)':''}</li>)}</ul>
+  {view.faqs.map(f=><article key={f.id} style={{borderTop:'1px solid currentColor',paddingBlock:8}}><strong>{f.question}</strong><p>{f.answer}</p><small>{f.enabled?'Enabled reference':'Disabled, retained'}</small>{f.enabled&&<button type="button" style={button} disabled={busy||disabled} onClick={()=>{setRetire(f);setConfirmed(false);}}>Review disabling FAQ: {f.question}</button>}</article>)}
+  {retire?<div><strong>Disable: {retire.question}</strong><p>The original record is retained. Future live AI sessions no longer receive this enabled FAQ.</p><button type="button" style={button} onClick={()=>{setRetire(null);setConfirmed(false);}}>Keep FAQ enabled</button></div>:<>
+  <label>Public question<input style={field} maxLength={160} value={question} disabled={busy||disabled} onChange={e=>{setQuestion(e.target.value);setConfirmed(false);}}/></label>
+  <label>Public answer<input style={field} maxLength={500} value={answer} disabled={busy||disabled} onChange={e=>{setAnswer(e.target.value);setConfirmed(false);}}/></label>
+  {(view.enabledKnowledgeCount>=50||view.knowledgeCount>=100)&&<p>Enabled reference limit reached. Review existing records before adding.</p>}</>}
+  <label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact shared receptionist and {retire?'the FAQ retirement':'public business information for all affected numbers'}.</label>
+  <button type="button" style={button} disabled={busy||disabled||!confirmed||!retire&&((view.enabledKnowledgeCount>=50||view.knowledgeCount>=100)||question.trim().length<3||answer.trim().length<3)} onClick={()=>void act(retire?'disable':'create')}>{retire?'Disable reviewed FAQ':'Save reviewed public FAQ'}</button></>}
+  {note&&<p role="status">{note}</p>}
+ </section></details>;
+}
 
 const scheduleDays=[["mon","Monday"],["tue","Tuesday"],["wed","Wednesday"],["thu","Thursday"],["fri","Friday"],["sat","Saturday"],["sun","Sunday"]] as const;
 type WeeklySchedule={always:boolean;timezone:string;weekly:Record<string,{open:string;close:string}[]>};
