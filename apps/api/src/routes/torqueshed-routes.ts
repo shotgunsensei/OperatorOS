@@ -489,6 +489,17 @@ export async function registerTorqueShedRoutes(app: FastifyInstance) {
     },
   );
 
+  app.get('/v1/modules/torqueshed/vehicles/:id/service-records/:serviceId/parts',{preHandler:readGuards},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    try{const vehicleId=torqueId((request.params as any).id,'id',true)!,serviceId=torqueId((request.params as any).serviceId,'serviceId',true)!;
+      const result=await db.execute(sql`SELECT p.id,p.service_record_id,p.vendor_id,p.name,p.manufacturer,p.part_number,p.quantity,p.unit_cost_minor,p.currency,p.notes
+        FROM torqueshed_service_records s JOIN torqueshed_vehicles v ON v.tenant_id=s.tenant_id AND v.id=s.vehicle_id AND v.archived_at IS NULL
+        LEFT JOIN torqueshed_service_parts p ON p.tenant_id=s.tenant_id AND p.service_record_id=s.id AND p.archived_at IS NULL
+        WHERE s.tenant_id=${tenant(request)} AND s.vehicle_id=${vehicleId} AND s.id=${serviceId} AND s.archived_at IS NULL
+        AND (${canManage(request)} OR v.owner_user_id=${user(request)}) ORDER BY p.created_at,p.id`);
+      if(!result.rows.length)return notFound(reply,'service record');return {vehicleId,serviceId,parts:rows(result).filter(p=>p.id!==null)};
+    }catch(error){if(!handleError(reply,error))throw error;}
+  });
   app.post(
     '/v1/modules/torqueshed/vehicles/:id/service-records',
     { preHandler: writeGuards },
