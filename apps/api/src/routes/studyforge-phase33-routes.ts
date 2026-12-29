@@ -749,6 +749,20 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
     } catch (error) { return failure(reply, error); }
   });
 
+  app.get(`${base}/flashcard-sessions/:id`, { preHandler: readGuards }, async (request, reply) => {
+    try {
+      const tenantId=tenant(request),userId=actor(request),id=identifier(request);
+      const result=await db.transaction(async tx=>{
+        const owned=await tx.execute(sql`SELECT session.* FROM studyforge_learning_sessions session JOIN studyforge_study_sets set ON set.tenant_id=session.tenant_id AND set.id=session.study_set_id
+          WHERE session.tenant_id=${tenantId} AND session.user_id=${userId} AND session.id=${id} AND session.session_type='flashcards' AND set.user_id=${userId} AND set.deleted_at IS NULL FOR SHARE OF session,set`);
+        if(!owned.rows[0])throw new InputError('Flashcard session not found','STUDYFORGE_SESSION_NOT_FOUND',404);
+        const reviews=await tx.execute(sql`SELECT id,session_id,card_id,learning_state,client_mutation_id,created_at FROM studyforge_session_card_reviews WHERE tenant_id=${tenantId} AND user_id=${userId} AND session_id=${id} ORDER BY created_at,id LIMIT 1001`);
+        if(reviews.rows.length>1000)throw new InputError('Session review history exceeds the current review limit','STUDYFORGE_SESSION_HISTORY_LIMIT',409);
+        return {session:camel(owned.rows[0]),reviews:reviews.rows.map(camel)};
+      });
+      return reply.header('Cache-Control','no-store').send(result);
+    }catch(error){return failure(reply,error);}
+  });
   app.post(`${base}/flashcard-sessions/:sessionId/cards/:cardId`, { preHandler: writeGuards }, async (request, reply) => {
     try {
       const tenantId = tenant(request), userId = actor(request), sessionId = identifier(request, 'sessionId'), cardId = identifier(request, 'cardId');
