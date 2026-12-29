@@ -3511,6 +3511,7 @@ export type FoodPaidWasteReview={state:'unavailable';receiptId:string;usageStatu
 export type FoodPurchaseCostEvidence={commandId:string;unit:FoodStockUnit;purchaseDate:string;sourceRef:string;netCents:number;netQuantity:number};
 export type FoodReceiptCostBatchInput={reviewedSource:true;entries:(Omit<FoodPurchaseCostEvidence,'commandId'>&{ingredientId:string;consumedQuantity:number})[]};
 export type FoodReceiptCostBatchReceipt={commandId:string;stationId:string;drawerId:string;receiptId:string;actorId:string;input:FoodReceiptCostBatchInput;components:{ingredientId:string;evidence:FoodPurchaseCostEvidence&{recordedAt:string;recordedBy:string}}[]};
+export type FoodReceiptConfigurationCost={stationId:string;drawerId:string;receiptId:string;status:'unavailable'|'missing_evidence'|'complete';estimatedCents:string|null;configurations:{itemId:string;variantId:string;name:string;variantName:string;modifierIds:string[];quantity:number;estimatedCents:string|null;averagePortionCents:string|null}[]};
 export type FoodPurchaseCostEstimate={status:'untracked'|'missing_evidence'|'complete';estimatedCents:string|null;reason?:string;
   components:{ingredientId:string;name:string;unit:FoodStockUnit;quantity:number;estimatedCents:string|null;
     evidence:(FoodPurchaseCostEvidence & {recordedAt:string;recordedBy:string|null})|null}[]};
@@ -3797,6 +3798,7 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodPaidWasteReview>(tenant,'/stations/'+encodeURIComponent(station)+'/stock/drawers/'+encodeURIComponent(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/extra-waste'),
   recordPaidWaste:(tenant:string,station:string,drawer:string,receipt:string,commandId:string,input:FoodPaidWasteInput)=>
     foodRegisterFetch<FoodPaidWasteSaved>(tenant,'/stations/'+encodeURIComponent(station)+'/stock/drawers/'+encodeURIComponent(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/extra-waste/'+encodeURIComponent(commandId),'PUT',input),
+  receiptConfigurationCost:(tenant:string,station:string,drawer:string,receipt:string)=>foodRegisterFetch<FoodReceiptConfigurationCost>(tenant,stockCost(station,drawer,receipt)+'/configurations'),
   receiptCostEstimate:(tenant:string,station:string,drawer:string,receipt:string)=>
     foodRegisterFetch<FoodPurchaseCostEstimate>(tenant,stockCost(station,drawer,receipt)),
   recordReceiptCostBatch:(tenant:string,station:string,drawer:string,receipt:string,id:string,input:FoodReceiptCostBatchInput)=>
