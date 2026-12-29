@@ -348,8 +348,8 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
   }
 
   return <section aria-label="Rooms and equipment" style={grid}>
-    {canWrite&&<ChurchResourceWorkday key={tenantId} tenantId={tenantId} records={records} canManage={canManage} disabled={disabled} reload={reload}/>}
-    {canWrite&&canManage&&<ChurchRoomReconciliation key={tenantId} tenantId={tenantId} records={records} disabled={disabled} reload={reload}/>}
+    {canWrite&&<ChurchResourceWorkday key={'resource-workday:'+tenantId} tenantId={tenantId} records={records} canManage={canManage} disabled={disabled} reload={reload}/>}
+    {canWrite&&canManage&&<ChurchRoomReconciliation key={'room-reconciliation:'+tenantId} tenantId={tenantId} records={records} disabled={disabled} reload={reload}/>}
     <section aria-label="Resource schedule" style={pane}>
       <h3>Room and equipment reservations</h3>
       {canWrite&&canManage&&latestReschedule&&<div role="status"><ChurchRescheduleSummary receipt={latestReschedule}/></div>}
