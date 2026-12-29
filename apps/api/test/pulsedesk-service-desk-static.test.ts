@@ -61,7 +61,8 @@ test('PulseDesk UI exposes real persisted workflows, privacy guidance, responsiv
   assert.match(workspace, /addTicketReply/);
   assert.match(workspace, /addTicketInternalNote/);
   assert.match(workspace, /addTicketTime/);
-  assert.match(workspace, /assignServiceTicket/);
+  assert.match(workspace, /PulseDeskAssignmentDesk/);
+  assert.match(read('apps/web/src/components/module-shells/PulseDeskAssignmentDesk.tsx'), /assignServiceTicket/);
   assert.match(workspace, /transitionServiceTicket/);
   assert.match(workspace, /uploadTicketAttachment/);
   assert.match(auth, /\/modules\/pulsedesk\/tickets/);
