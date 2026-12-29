@@ -787,18 +787,19 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
  app.get(root+'/calls/:id/receipt',{preHandler:admin},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req);if(!uuid(params.id))return reply.code(400).send({error:'Choose the original live call.'});const rows=await db.select().from(items).where(and(...scope(tenant,receiptKind),sql`${items.data}->>'callId'=${params.id}`)).limit(2);const r=rows.length===1?historic(rows[0],actor,params.id):null;return r??reply.code(404).send({error:'Original request receipt is not available.'});});
  // Reconcile the original reviewed request against its persisted transport row.
  // Never infer a remote ticket, rerun a send, or reveal the original body/address.
- app.get(root+'/calls/:id/delivery-state',{preHandler:admin},async(req,reply)=>{
-  reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req);
-  if(!uuid(params.id))return reply.code(400).send({error:'Choose the original live call.'});
-  const rows=await db.select().from(items).where(and(...scope(tenant,receiptKind),sql`${items.data}->>'callId'=${params.id}`)).limit(2);
-  const original=rows.length===1?historic(rows[0],actor,params.id):null;
-  if(!original)return reply.code(404).send({error:'Original request receipt is not available.'});
-  const key='callcommand-human-ticket:'+params.id;
+ const remoteReviewKind='ticket_external_operator_confirmation_v1';
+ const externalReference=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z][A-Za-z0-9_-]{2,39}$/.test(v);
+ async function deliveryState(ex:Executor,tenant:string,actor:string,callId:string,write=false){
+  if(!await call(ex,tenant,callId,write))return null;
+  const rows=await ex.select().from(items).where(and(...scope(tenant,receiptKind),sql`${items.data}->>'callId'=${callId}`)).limit(2);
+  const original=rows.length===1?historic(rows[0],actor,callId):null;
+  if(!original)return null;
+  const key='callcommand-human-ticket:'+callId;
   const delivery=original.destination==='email'?
-    await db.execute(sql`SELECT o.status,o.attempt_count,o.max_attempts,o.updated_at,o.delivered_at FROM shared_outbox_messages o JOIN modules m ON m.id=o.module_id AND m.slug=${slug}
-      WHERE o.tenant_id=${tenant} AND o.id=${original.deliveryId} AND o.idempotency_key=${key} AND o.requested_by_user_id=${actor} AND o.channel='email' LIMIT 2`):
-    await db.execute(sql`SELECT d.status,d.attempt_count,d.max_attempts,d.updated_at,d.delivered_at FROM shared_webhook_deliveries d JOIN modules m ON m.id=d.module_id AND m.slug=${slug}
-      WHERE d.tenant_id=${tenant} AND d.id=${original.deliveryId} AND d.idempotency_key=${key} AND d.event_type=${eventType} LIMIT 2`);
+    await ex.execute(sql`SELECT o.status,o.attempt_count,o.max_attempts,o.updated_at,o.delivered_at FROM shared_outbox_messages o JOIN modules m ON m.id=o.module_id AND m.slug=${slug}
+      WHERE o.tenant_id=${tenant} AND o.id=${original.deliveryId} AND o.idempotency_key=${key} AND o.requested_by_user_id=${actor} AND o.channel='email' LIMIT 2 ${write?sql`FOR UPDATE OF o`:sql``}`):
+    await ex.execute(sql`SELECT d.status,d.attempt_count,d.max_attempts,d.updated_at,d.delivered_at FROM shared_webhook_deliveries d JOIN modules m ON m.id=d.module_id AND m.slug=${slug}
+      WHERE d.tenant_id=${tenant} AND d.id=${original.deliveryId} AND d.idempotency_key=${key} AND d.event_type=${eventType} LIMIT 2 ${write?sql`FOR UPDATE OF d`:sql``}`);
   const found=delivery.rows.length===1?delivery.rows[0]:null;
   const time=(v:unknown)=>{if(!v)return null;const date=new Date(String(v));return Number.isFinite(date.getTime())?date.toISOString():null;};
   const statuses=['pending','processing','retry','delivered','recorded','disabled','dead_letter','cancelled'];
@@ -807,9 +808,51 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
   const consistent=!!found&&Number.isInteger(found.attempt_count)&&Number(found.attempt_count)>=0&&Number.isInteger(found.max_attempts)&&Number(found.max_attempts)>0&&
      (!found.delivered_at||accepted)&&(status!=='delivered'||accepted)&&!!time(found.updated_at)&&
      (original.outcome!=='suppressed'||status==='cancelled');
-  return {callId:params.id,receiptId:original.receiptId,deliveryId:original.deliveryId,destination:original.destination,originalOutcome:original.outcome,
+  const facts={callId,receiptId:original.receiptId,deliveryId:original.deliveryId,destination:original.destination,originalOutcome:original.outcome,
     transportStatus:consistent?status:'unverified',attempts:consistent?Number(found!.attempt_count):null,maxAttempts:consistent?Number(found!.max_attempts):null,
     updatedAt:consistent?time(found!.updated_at):null,transportAcceptedAt:consistent&&accepted?time(found!.delivered_at):null,remoteTicketConfirmed:false};
+  const reviews=await ex.select().from(items).where(and(...scope(tenant,remoteReviewKind),sql`${items.data}->>'callId'=${callId}`)).limit(2);
+  if(reviews.length>1)return null;
+  const row=reviews[0];
+  if(row&&(row.status!=='recorded'||row.createdByUserId!==actor||row.data.originalReceiptId!==original.receiptId||row.data.deliveryId!==original.deliveryId||
+    !externalReference(row.data.remoteReference)||typeof row.data.reviewDigest!=='string'))return null;
+  const operatorReportedTicket=row?{receiptId:row.id,reference:String(row.data.remoteReference),reportedAt:row.createdAt.toISOString(),assurance:'operator-reported-only'}:null;
+  // A transport test record is not an external delivery; never make it eligible.
+  const reviewDigest=!row&&original.outcome==='queued'&&consistent&&['delivered','dead_letter'].includes(status)?digest([tenant,actor,facts]):null;
+  return {...facts,operatorReportedTicket,reviewDigest};
+ }
+ app.get(root+'/calls/:id/delivery-state',{preHandler:admin},async(req,reply)=>{
+   reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req);
+   if(!uuid(params.id))return reply.code(400).send({error:'Choose the original live call.'});
+   const result=await deliveryState(db,tenant,actor,params.id);
+   return result??reply.code(404).send({error:'Original request receipt is not available.'});
+ });
+ app.post(root+'/calls/:id/delivery-state/operator-confirmation',{preHandler:admin,bodyLimit:1600},async(req,reply)=>{
+   reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
+   if(!uuid(params.id)||!exact(raw,['reviewDigest','remoteReference','confirmed'])||raw.confirmed!==true||typeof raw.reviewDigest!=='string'||!/^[a-f0-9]{64}$/.test(raw.reviewDigest)||
+     !externalReference(raw.remoteReference))return reply.code(400).send({error:'Enter only the external ticket reference after separately checking the receiving system.'});
+   try{
+     const result=await db.transaction(async tx=>{
+       await lock(tx,tenant);
+       const current=await deliveryState(tx,tenant,actor,params.id,true);
+       if(!current)return null;
+       if(current.operatorReportedTicket){
+         const [prior]=await tx.select().from(items).where(and(...scope(tenant,remoteReviewKind),eq(items.id,current.operatorReportedTicket.receiptId))).limit(1);
+         return prior?.data.reviewDigest===raw.reviewDigest&&prior.data.remoteReference===raw.remoteReference?current:null;
+       }
+       if(!current.reviewDigest||current.reviewDigest!==raw.reviewDigest)return null;
+       const [record]=await tx.insert(items).values({tenantId:tenant,createdByUserId:actor,moduleSlug:lane,itemType:remoteReviewKind,status:'recorded',
+         title:'Operator reported external ticket confirmation',data:{callId:params.id,originalReceiptId:current.receiptId,deliveryId:current.deliveryId,reviewDigest:current.reviewDigest,
+           remoteReference:raw.remoteReference,transportStatus:current.transportStatus,transportUpdatedAt:current.updatedAt}}).returning();
+       if(!record)throw Error('Missing exact confirmation receipt');
+       await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.ticket_route.operator_confirmed',entityType:remoteReviewKind,entityId:record.id,
+         metadata:{callId:params.id,originalReceiptId:current.receiptId,transportStatus:current.transportStatus,assurance:'operator-reported-only'}});
+       const readback=await deliveryState(tx,tenant,actor,params.id);
+       if(readback?.operatorReportedTicket?.receiptId!==record.id)throw Error('Exact confirmation readback unavailable');
+       return readback;
+     });
+     return result??reply.code(409).send({error:'Original delivery or review changed. Reload its saved state; do not send again.'});
+   }catch{return reply.code(409).send({error:'Operator confirmation unconfirmed. Reload the original delivery; no new request was sent.'});}
  });
  app.post(root+'/calls/:id/queue',{preHandler:admin,bodyLimit:3000},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),input=parsePreview(req.body,true);if(!uuid(params.id)||!input)return reply.code(400).send({error:'Confirm the exact reviewed external ticket request.'});
   const result=await db.transaction(async tx=>{await lock(tx,tenant);const rows=await tx.select().from(items).where(and(...scope(tenant,receiptKind),sql`${items.data}->>'callId'=${params.id}`)).limit(2);if(rows.length){const r=rows.length===1?historic(rows[0],actor,params.id):null;return r&&r.previewDigest===input.previewDigest&&rows[0].data.inputDigest===digest(input)?{status:200,r}:null;}

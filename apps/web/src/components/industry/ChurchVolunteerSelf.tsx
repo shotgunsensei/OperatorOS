@@ -438,6 +438,31 @@ export default function ChurchVolunteerSelf() {
       throw e;
     }
   }
+  async function downloadRoleGuide(row:Assignment,original:ExactBrief){
+    // Only canonical, account-scoped operational material: no roster, service
+    // location, names, credentials, assignment/receipt IDs or contact details.
+    if(!original.acknowledgment||!navigator.onLine||document.visibilityState!=='visible'||getActiveTenantId()!==scope)return;
+    try{
+      const query=new URLSearchParams({coverageVersion:String(row.coverageVersion),serviceVersion:String(row.serviceVersion)});
+      const fresh=await request<ExactBrief>(scope,'/brief/'+encodeURIComponent(row.coverageId)+'?'+query);
+      if(!navigator.onLine||document.visibilityState!=='visible'||getActiveTenantId()!==scope||fresh?.coverageId!==row.coverageId||
+        fresh.coverageVersion!==row.coverageVersion||fresh.serviceVersion!==row.serviceVersion||fresh.briefId!==original.briefId||
+        !fresh.acknowledgment||fresh.acknowledgment.id!==original.acknowledgment.id||fresh.acknowledgment.recordedAt!==original.acknowledgment.recordedAt||
+        !Array.isArray(fresh.steps)||!fresh.steps.length||fresh.steps.length>4||new Set(fresh.steps).size!==fresh.steps.length||
+        !fresh.steps.every(step=>Object.hasOwn(stepLabels,step))||JSON.stringify(fresh.steps)!==JSON.stringify(original.steps)||
+        (fresh.materialPack!==undefined&&!exactChurchRoleMaterial(fresh.materialPack))||JSON.stringify(fresh.materialPack??null)!==JSON.stringify(original.materialPack??null)){
+        setBrief(null);setBriefChecked(false);throw Error('The exact acknowledged role guide changed. Open the current brief before downloading.');
+      }
+      const htmlEntities:Record<string,string>={'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'};
+      const escape=(value:string)=>value.replace(/[&<>"']/g,c=>htmlEntities[c]);
+      const pack=fresh.materialPack;
+      const sections=pack?pack.sections.map(section=>'<section><h2>'+escape(section.title)+'</h2><ul>'+section.items.map(item=>'<li>'+escape(item)+'</li>').join('')+'</ul></section>').join(''):'';
+      const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Printable operational role guide</title><style>body{font:16px/1.55 system-ui,sans-serif;margin:0 auto;max-width:760px;padding:24px;color:#183345;background:white}header{background:#173b4a;color:white;border-radius:12px;padding:24px}h1{font-size:28px;margin:4px 0}h2{font-size:20px;border-bottom:2px solid #b5dbd5}section{break-inside:avoid}li{padding:6px 0}aside{border:2px solid #b5dbd5;padding:16px;margin-top:20px}small{display:block}@media print{body{padding:0}header{background:white;color:#173b4a;border:2px solid #173b4a}section{break-inside:avoid}}</style><header><small>OPERATOROS / CHURCH OPS</small><h1>'+escape(pack?.title??'Service operational checklist')+'</h1><p>Offline reference · '+escape(pack?.id??'fixed-checklist')+'</p></header><section><h2>Reviewed checklist</h2><ul>'+fresh.steps.map(step=>'<li>☐ '+escape(stepLabels[step])+'</li>').join('')+'</ul></section>'+sections+'<aside><strong>Reference only</strong><p>This is a local copy, not current approval, qualification, admission or attendance proof. It cannot be remotely withdrawn or updated. Reopen your signed-in assignment for current directions before acting.</p></aside></html>';
+      if(getActiveTenantId()!==scope||document.visibilityState!=='visible')throw Error('Organization or visible assignment changed. Reopen the guide.');
+      const url=URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'}));try{const link=document.createElement('a');link.href=url;link.download='church-operational-role-guide.html';document.body.appendChild(link);link.click();link.remove();}finally{window.setTimeout(()=>URL.revokeObjectURL(url),30_000);}
+      setResult('Printable generic role guide downloaded. Open the local HTML file and print if needed; it is not current authorization.');
+    }catch(e){if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setBrief(null);setBriefChecked(false);}throw e;}
+  }
   async function acknowledgeBrief(current:ExactBrief){
     if(!briefChecked||getActiveTenantId()!==scope)return;
     try{
@@ -618,6 +643,7 @@ export default function ChurchVolunteerSelf() {
           <label><input type="checkbox" checked={briefChecked} disabled={working} onChange={e=>setBriefChecked(e.target.checked)}/> I reviewed these exact operational steps{brief.materialPack?' and the assigned role guide':''}.</label>
           <button type="button" disabled={working||!briefChecked||responseLocked} onClick={()=>void run(()=>acknowledgeBrief(brief))}>Acknowledge current role brief</button>
         </>}
+        {brief.acknowledgment&&<button type="button" disabled={working||responseLocked} style={{minHeight:44}} onClick={()=>void run(()=>downloadRoleGuide(row,brief))}>Download printable operational role guide</button>}
         {brief.acknowledgment&&<RolePreparationDesk key={scope+':'+brief.briefId} tenantId={scope} coverageId={row.coverageId} coverageVersion={row.coverageVersion} serviceVersion={row.serviceVersion} briefId={brief.briefId} managerView={false} disabled={working||responseLocked}/>}
         <button type="button" disabled={working} onClick={()=>{setBrief(null);setBriefChecked(false);}}>Close role brief</button>
       </section>}

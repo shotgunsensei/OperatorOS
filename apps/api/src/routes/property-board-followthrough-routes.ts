@@ -170,6 +170,9 @@ export function registerPropertyBoardFollowthroughRoutes(app:FastifyInstance,ser
   app.put(base+'/:followId/progress',write,async(request,reply)=>{
     try{empty.parse(request.query);const {followId}=trackPath.parse(request.params);const input=z.object({requestId:uuid,sourceDigest:digest,previousDigest:digest.nullable(),stage:z.enum(['working','blocked','awaiting_input']),note:z.string().trim().min(5).max(600),forecastOn:dateOnly().nullable(),progressConfirmed:z.literal(true)}).strict().parse(request.body);const result=await service.recordProgress(actor(request),followId,input);return reply.code(result.created?201:200).send(result.event);}catch(error){return sendError(reply,request,error);}
   });
+  app.put(base+'/:followId/progress/direction',write,async(request,reply)=>{
+    try{empty.parse(request.query);const {followId}=trackPath.parse(request.params);const {confirmed,...input}=z.object({requestId:uuid,sourceDigest:digest,checkpointDigest:digest,nextAction:z.string().trim().min(5).max(600),confirmed:z.literal(true)}).strict().parse(request.body);const result=await service.recordDirection(actor(request),followId,input);return reply.code(result.created?201:200).send(result.event);}catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:followId/acknowledge',write,async(request,reply)=>{
     try{
       empty.parse(request.query);const {followId}=trackPath.parse(request.params),a=acknowledgment.parse(request.body);
