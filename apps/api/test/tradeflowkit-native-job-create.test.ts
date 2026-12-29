@@ -203,6 +203,24 @@ test('native reviewed closeout records exact completed work checklist and actor-
  assert.equal((await prepare({...officeCommand,requestId:'00000000-0000-4000-8000-000000000273'})).statusCode,409);
  const nativeInvoice=await db.execute(sql`select status,paid_cents,total_cents,sent_at,source_quote_id from tradeflowkit_invoices where tenant_id=${tenant} and id=${invoice.invoiceId}`);assert.deepEqual(nativeInvoice.rows,[{status:'draft',paid_cents:0,total_cents:10400,sent_at:null,source_quote_id:quoteId}]);
  const currentJob=await get(ownerA,tenant,base+'/'+id);assert.equal(currentJob.json().job.status,'done');assert.equal(currentJob.json().job.version,saved.newVersion);
+ const invoicePath='/v1/modules/tradeflowkit/invoices/'+invoice.invoiceId,withdrawPath=invoicePath+'/field-draft-review';
+ const changedCustomer=await createCustomer(ownerA,tenant,'Different recipient');
+ const forbiddenEdit=await app.inject({method:'PATCH',url:invoicePath,headers:headers(ownerB,tenant),payload:{expectedVersion:1,customerId:changedCustomer.id,lineItems:[{description:'Different service',quantity:1,unitPriceCents:1}],taxRateBps:0,discountCents:0}});assert.equal(forbiddenEdit.statusCode,409,forbiddenEdit.body);assert.equal(forbiddenEdit.json().code,'FIELD_DRAFT_REVIEW_REQUIRED');
+ assert.equal((await app.inject({method:'DELETE',url:invoicePath,headers:headers(ownerB,tenant),payload:{expectedVersion:1}})).statusCode,409);
+ assert.equal((await app.inject({method:'POST',url:invoicePath+'/transition',headers:headers(ownerB,tenant),payload:{expectedVersion:1,status:'void'}})).statusCode,409);
+ assert.equal((await app.inject({method:'POST',url:invoicePath+'/public-link',headers:headers(ownerB,tenant),payload:{}})).statusCode,409);
+ const reviewed=await get(ownerB,tenant,withdrawPath+'?version=1');assert.equal(reviewed.statusCode,200,reviewed.body);const removal={requestId:'00000000-0000-4000-8000-000000000274',digest:reviewed.json().digest,version:1,reviewed:true,reason:'Office confirmed draft must be withdrawn before new review.'};
+ const withdraw=(payload:object,actor=ownerB,scope=tenant)=>app.inject({method:'POST',url:withdrawPath,headers:headers(actor,scope),payload});
+ assert.equal((await withdraw(removal,viewer)).statusCode,403);assert.equal((await withdraw(removal,ownerB,ownerB.currentTenantId)).statusCode,409);
+ const withdrawn=await withdraw(removal);assert.equal(withdrawn.statusCode,201,withdrawn.body);assert.equal(withdrawn.json().status,'void');assert.deepEqual((await withdraw(removal)).json(),withdrawn.json());assert.deepEqual((await get(ownerB,tenant,withdrawPath+'?requestId='+removal.requestId)).json(),withdrawn.json());
+ assert.equal((await app.inject({method:'POST',url:'/v1/modules/tradeflowkit/trash/invoices/'+invoice.invoiceId+'/restore',headers:headers(ownerB,tenant),payload:{expectedVersion:2}})).statusCode,409);
+ const newDraft=await prepare({...officeCommand,requestId:'00000000-0000-4000-8000-000000000275'});assert.equal(newDraft.statusCode,201,newDraft.body);assert.notEqual(newDraft.json().invoiceId,invoice.invoiceId);
+ const newPath='/v1/modules/tradeflowkit/invoices/'+newDraft.json().invoiceId;
+ await db.execute(sql`update tradeflowkit_jobs set internal_notes='Tampered field handoff' where tenant_id=${tenant} and id=${id}`);
+ assert.equal((await app.inject({method:'POST',url:newPath+'/transition',headers:headers(ownerB,tenant),payload:{expectedVersion:1,status:'sent'}})).statusCode,409);
+ await db.execute(sql`update tradeflowkit_jobs set internal_notes=${native.json().job.internalNotes} where tenant_id=${tenant} and id=${id}`);
+ const stillDraft=await db.execute(sql`select status,paid_cents,sent_at from tradeflowkit_invoices where id=${newDraft.json().invoiceId}`);assert.deepEqual(stillDraft.rows,[{status:'draft',paid_cents:0,sent_at:null}]);
+
  const count=await db.execute(sql`select count(*)::int as count from activity_feed where tenant_id=${tenant} and entity_id=${id} and action='reviewed_closeout'`);assert.equal(count.rows[0].count,1);
 });
 

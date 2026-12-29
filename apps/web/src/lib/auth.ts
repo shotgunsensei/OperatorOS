@@ -1448,6 +1448,7 @@ export interface TradeFlowKitQuote {
   notes: string | null; expiresAt: string | null; version: number;
 }
 export interface TradeFlowKitInvoice extends TradeFlowKitQuote {
+  sourceId?: string|null;
   sourceQuoteId: string | null; dueDate: string | null; paidAt: string | null;
   paidCents: number; balanceCents: number; paymentMethod: string | null; paymentReference: string | null;
 }
@@ -1482,7 +1483,7 @@ export interface TradeFlowKitSearchResponse {
 export interface TradeFlowKitTrashResponse {
   customers: Array<Pick<TradeFlowKitCustomer, 'id' | 'name' | 'email' | 'phone' | 'version'> & { deletedAt: string }>;
   jobs: Array<Pick<TradeFlowKitJob, 'id' | 'customerId' | 'number' | 'title' | 'status' | 'version'> & { deletedAt: string }>;
-  invoices: Array<Pick<TradeFlowKitInvoice, 'id' | 'customerId' | 'jobId' | 'number' | 'status' | 'totalCents' | 'balanceCents' | 'version'> & { deletedAt: string }>;
+  invoices: Array<Pick<TradeFlowKitInvoice, 'id' | 'customerId' | 'jobId' | 'number' | 'status' | 'totalCents' | 'balanceCents' | 'version'> & { deletedAt: string;fieldReviewed?:boolean }>;
   hasMore: { customers: boolean; jobs: boolean; invoices: boolean };
 }
 export interface TradeFlowKitBulkRecord { id: string; expectedVersion: number }
