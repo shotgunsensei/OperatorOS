@@ -2,7 +2,7 @@ import type {FastifyInstance} from 'fastify';
 import {and,asc,desc,eq,inArray,isNull,sql} from 'drizzle-orm';
 import {createHash} from 'node:crypto';
 import {db} from '../db.js';
-import {activityFeed,tradeflowkitCustomers,tradeflowkitJobs,tradeflowkitQuotes,tradeflowkitQuoteItems,tradeflowkitInvoices,tradeflowkitTasks} from '../schema.js';
+import {activityFeed,tradeflowkitCustomers,tradeflowkitJobs,tradeflowkitQuotes,tradeflowkitQuoteItems,tradeflowkitInvoices,tradeflowkitInvoiceItems,tradeflowkitTasks} from '../schema.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
 import {parseQuoteCreate} from '../lib/tradeflowkit-revenue.js';
 import {allocateTradeFlowKitNumber} from './tradeflowkit-routes.js';
@@ -37,6 +37,27 @@ async function verifiedFieldCompletion(tx:Tx,s:Scope,current:NonNullable<Awaited
  if(createHash('sha256').update(JSON.stringify(basis)).digest('hex')!==m.digest)return null;
  return {receiptId:rows[0].id,jobId:s.job,customerId:current.customerId,jobVersion:current.version,completedAt,summary,taskCount:tasks.length};
 }
+const invoiceAction='field_closeout_invoice_draft_reviewed';
+async function invoiceReceipt(tx:Tx,s:Scope,requestId:string):Promise<(Record<string,unknown>&{receiptId:string})|null>{
+ const rows=await tx.select().from(activityFeed).where(and(eq(activityFeed.tenantId,s.tenant),eq(activityFeed.entityType,'tradeflowkit_job'),eq(activityFeed.entityId,s.job),eq(activityFeed.action,invoiceAction),sql`${activityFeed.metadata}->>'requestId'=${requestId}`)).limit(2);
+ return rows.length===1&&rows[0].userId===s.user?{receiptId:rows[0].id,...rows[0].metadata}:null;
+}
+async function acceptedReview(tx:Tx,s:Scope,quoteId:string,lock=false){
+ const current=await job(tx,s,lock);if(!current||current.status!=='done')return null;
+ if(lock)await tx.select({id:tradeflowkitTasks.id}).from(tradeflowkitTasks).where(and(eq(tradeflowkitTasks.tenantId,s.tenant),eq(tradeflowkitTasks.jobId,s.job),isNull(tradeflowkitTasks.deletedAt))).orderBy(asc(tradeflowkitTasks.id)).limit(101).for('update');
+ const completion=await verifiedFieldCompletion(tx,s,current);if(!completion)return null;
+ const q=tx.select().from(tradeflowkitQuotes).where(and(eq(tradeflowkitQuotes.tenantId,s.tenant),eq(tradeflowkitQuotes.id,quoteId),eq(tradeflowkitQuotes.jobId,s.job),eq(tradeflowkitQuotes.customerId,current.customerId),isNull(tradeflowkitQuotes.deletedAt))).limit(1);
+ const [quote]=lock?await q.for('update'):await q;if(!quote||quote.status!=='accepted'||!quote.acceptedAt)return null;
+ const existing=await tx.select({id:tradeflowkitInvoices.id}).from(tradeflowkitInvoices).where(and(eq(tradeflowkitInvoices.tenantId,s.tenant),isNull(tradeflowkitInvoices.deletedAt),sql`(${tradeflowkitInvoices.jobId}=${s.job} OR ${tradeflowkitInvoices.sourceQuoteId}=${quoteId})`)).limit(1);if(existing.length)return null;
+ const itemQuery=tx.select({lineNumber:tradeflowkitQuoteItems.lineNumber,description:tradeflowkitQuoteItems.description,quantityMilli:tradeflowkitQuoteItems.quantityMilli,unitPriceCents:tradeflowkitQuoteItems.unitPriceCents,lineTotalCents:tradeflowkitQuoteItems.lineTotalCents}).from(tradeflowkitQuoteItems).where(and(eq(tradeflowkitQuoteItems.tenantId,s.tenant),eq(tradeflowkitQuoteItems.quoteId,quote.id))).orderBy(asc(tradeflowkitQuoteItems.lineNumber)).limit(101);
+ const rows=lock?await itemQuery.for('update'):await itemQuery;
+ try{
+  const parsed=parseQuoteCreate({customerId:current.customerId,jobId:s.job,lineItems:quote.lineItems,taxRateBps:quote.taxRateBps,discountCents:quote.discountCents,notes:quote.notes});
+  if(parsed.subtotalCents!==quote.subtotalCents||parsed.taxCents!==quote.taxCents||parsed.totalCents!==quote.totalCents||rows.length!==parsed.lineItems.length||!rows.every((r,i)=>r.lineNumber===i+1&&r.description===parsed.lineItems[i].description&&r.quantityMilli===parsed.lineItems[i].quantity*1000&&r.unitPriceCents===parsed.lineItems[i].unitPriceCents&&r.lineTotalCents===parsed.lineItems[i].quantity*parsed.lineItems[i].unitPriceCents))return null;
+  const basis={jobId:s.job,jobVersion:current.version,customerId:current.customerId,customerName:current.customerName,completionReceiptId:completion.receiptId,quoteId,quoteVersion:quote.version,quoteNumber:quote.number,acceptedAt:quote.acceptedAt.toISOString(),lineItems:parsed.lineItems,subtotalCents:quote.subtotalCents,taxRateBps:quote.taxRateBps,taxCents:quote.taxCents,discountCents:quote.discountCents,totalCents:quote.totalCents,notes:parsed.notes};
+  return {basis,digest:createHash('sha256').update(JSON.stringify(basis)).digest('hex'),rows,quote};
+ }catch{return null;}
+}
 export function registerTradeFlowKitJobRevenueDesk(app:FastifyInstance){
  app.get(path,{preHandler:read},async(r,reply)=>{reply.header('Cache-Control','private, no-store');const s=scope(r);if(!uuid(s.job)||Object.keys(r.query as object).length)return reply.code(400).send({error:'Choose an exact job.'});
  const result=await db.transaction(async tx=>{const current=await job(tx,s);if(!current)return null;
@@ -45,6 +66,33 @@ export function registerTradeFlowKitJobRevenueDesk(app:FastifyInstance){
  const workItems=await tx.select({id:tradeflowkitTasks.id,version:tradeflowkitTasks.version,title:tradeflowkitTasks.title,status:tradeflowkitTasks.status}).from(tradeflowkitTasks).where(and(eq(tradeflowkitTasks.tenantId,s.tenant),eq(tradeflowkitTasks.jobId,s.job),isNull(tradeflowkitTasks.deletedAt),inArray(tradeflowkitTasks.status,['todo','in_progress','blocked','completed']),sql`coalesce(left(${tradeflowkitTasks.sourceId},length('tfk_quote_followup_v1:'))<>'tfk_quote_followup_v1:',true)`)).orderBy(asc(tradeflowkitTasks.sortOrder),asc(tradeflowkitTasks.id)).limit(51);
  return {job:current,quotes:quotes.slice(0,50),invoices:invoices.slice(0,50),truncated:quotes.length>50||invoices.length>50,workItems:workItems.slice(0,50),workItemsTruncated:workItems.length>50,fieldCompletion:await verifiedFieldCompletion(tx,s,current)};},{isolationLevel:'repeatable read',accessMode:'read only'});
  return result??reply.code(404).send({error:'Current job and customer not found.'});});
+ // Office conversion is an explicit, source-pinned unsent draft. It does
+ // not infer billable scope from field observations or post a customer invoice.
+ app.get(path+'/accepted-quote-review',{preHandler:write},async(r,reply)=>{
+  reply.header('Cache-Control','private, no-store');const s=scope(r),q=r.query as Record<string,unknown>;
+  if(!uuid(s.job)||!q||Object.keys(q).length!==1)return reply.code(400).send({error:'Choose an exact accepted quote or original request.'});
+  if(uuid(q.requestId)){const requestId=q.requestId;const receipt=await db.transaction(tx=>invoiceReceipt(tx,s,requestId));return receipt??reply.code(404).send({error:'Original office draft not confirmed.'});}
+  if(!uuid(q.quoteId))return reply.code(400).send({error:'Choose an exact accepted quote.'});const quoteId=q.quoteId;
+  const reviewed=await db.transaction(tx=>acceptedReview(tx,s,quoteId),{isolationLevel:'repeatable read',accessMode:'read only'});
+  return reviewed?{...reviewed.basis,digest:reviewed.digest}:reply.code(409).send({error:'Current field completion, original accepted quote or existing invoice evidence prevents draft preparation.'});
+ });
+ app.post(path+'/accepted-quote-review',{preHandler:write,bodyLimit:2000},async(r,reply)=>{
+  reply.header('Cache-Control','private, no-store');const s=scope(r),c=r.body as Record<string,unknown>;
+  if(!uuid(s.job)||!c||Object.keys(c).sort().join(',')!=='digest,quoteId,requestId,reviewed'||!uuid(c.requestId)||!uuid(c.quoteId)||typeof c.digest!=='string'||!/^[a-f0-9]{64}$/.test(c.digest)||c.reviewed!==true)return reply.code(400).send({error:'Review exact accepted quote and field completion.'});
+  const requestId=c.requestId,quoteId=c.quoteId,digest=c.digest,sourceId='tfk_field_closeout_invoice_v1:'+requestId;
+  try{const result=await db.transaction(async tx=>{
+   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${s.tenant}),hashtext(${sourceId}))`);
+   const prior=await invoiceReceipt(tx,s,requestId);if(prior)return prior.quoteId===quoteId&&prior.digest===digest?{status:200,body:prior}:{status:409,body:{error:'Original office review differs.'}};
+   const [used]=await tx.select({id:tradeflowkitInvoices.id}).from(tradeflowkitInvoices).where(and(eq(tradeflowkitInvoices.tenantId,s.tenant),eq(tradeflowkitInvoices.sourceId,sourceId))).limit(1);if(used)return {status:409,body:{error:'Original office draft already used.'}};
+   const review=await acceptedReview(tx,s,quoteId,true);if(!review||review.digest!==digest)return {status:409,body:{error:'Field completion, accepted quote or existing invoices changed. Refresh office review.',code:'FIELD_INVOICE_REVIEW_CHANGED'}};
+   const b=review.basis,number=await allocateTradeFlowKitNumber(tx,s.tenant,'invoice');
+   const [created]=await tx.insert(tradeflowkitInvoices).values({tenantId:s.tenant,createdByUserId:s.user,customerId:b.customerId,jobId:s.job,sourceQuoteId:quoteId,sourceId,number,status:'draft',lineItems:b.lineItems,subtotalCents:b.subtotalCents,taxRateBps:b.taxRateBps,taxCents:b.taxCents,discountCents:b.discountCents,totalCents:b.totalCents,paidCents:0,balanceCents:b.totalCents,notes:b.notes}).returning();
+   await tx.insert(tradeflowkitInvoiceItems).values(review.rows.map(item=>({...item,tenantId:s.tenant,invoiceId:created.id})));
+   const [event]=await tx.insert(activityFeed).values({tenantId:s.tenant,userId:s.user,action:'created_from_quote',entityType:'tradeflowkit_invoice',entityId:created.id,metadata:{quoteId,totalCents:b.totalCents,number,completionReceiptId:b.completionReceiptId}}).returning();
+   const metadata={requestId,digest,jobId:s.job,jobVersion:b.jobVersion,customerId:b.customerId,completionReceiptId:b.completionReceiptId,quoteId,quoteVersion:b.quoteVersion,invoiceId:created.id,invoiceVersion:created.version,number,totalCents:b.totalCents,status:'draft',invoiceActivityId:event.id};
+   const [receipt]=await tx.insert(activityFeed).values({tenantId:s.tenant,userId:s.user,action:invoiceAction,entityType:'tradeflowkit_job',entityId:s.job,metadata}).returning();return {status:201,body:{receiptId:receipt.id,...metadata}};
+  });return reply.code(result.status).send(result.body);}catch{r.log.error('Reviewed field invoice draft could not be confirmed');return reply.code(503).send({error:'Original office draft could not be confirmed. Recover that exact request before retrying.'});}
+ });
  app.get(path+'/receipt',{preHandler:write},async(r,reply)=>{reply.header('Cache-Control','private, no-store');const s=scope(r),q=r.query as {requestId?:unknown};if(!uuid(s.job)||!q||Object.keys(q).length!==1||!uuid(q.requestId))return reply.code(400).send({error:'Choose original quote request.'});const saved=await db.transaction(tx=>original(tx,s,q.requestId as string));return saved??reply.code(404).send({error:'Original draft not confirmed.'});});
  app.post(path,{preHandler:write,bodyLimit:16000},async(r,reply)=>{reply.header('Cache-Control','private, no-store');const s=scope(r),c=r.body as Record<string,unknown>;if(!uuid(s.job)||!c||Object.keys(c).sort().join(',')!=='customerId,jobVersion,lineItems,notes,requestId,reviewed,taxRateBps'||!uuid(c.requestId)||!uuid(c.customerId)||!Number.isSafeInteger(c.jobVersion)||c.reviewed!==true||!Array.isArray(c.lineItems)||c.lineItems.length<1||c.lineItems.length>12||!Number.isSafeInteger(c.taxRateBps))return reply.code(400).send({error:'Review exact job, items and explicit tax rate.'});
  let input:ReturnType<typeof parseQuoteCreate>;try{input=parseQuoteCreate({customerId:c.customerId,jobId:s.job,lineItems:c.lineItems,taxRateBps:c.taxRateBps,notes:c.notes});}catch{return reply.code(400).send({error:'Invalid quote draft items, tax or notes.'});}
