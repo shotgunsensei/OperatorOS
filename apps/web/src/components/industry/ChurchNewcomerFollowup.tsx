@@ -100,20 +100,23 @@ function NewcomerOptOutAction({tenantId,id,version,contact,manager,disabled,onDo
   {result&&<p>Receipt {result.receipt.id} · {result.receipt.actorRole==='assigned-owner'?'Assigned staff member':'Coordinator'} · {result.receipt.recordedAt}</p>}
  </div>;
 }
-type WorkloadTask={id:string;reference:string;version:number;status:'assigned'|'acknowledged';due:string;contact:string;ownerId:string;ownerAvailable:boolean;ownerName:string;handoffEligible:boolean;blocker?:Blocker};
+type WorkloadTask={id:string;reference:string;version:number;status:'assigned'|'acknowledged';due:string;contact:string;ownerId:string;ownerAvailable:boolean;ownerName:string;handoffEligible:boolean;rescheduleEligible?:boolean;blocker?:Blocker};
 type Workload={tasks:WorkloadTask[];asOf:string;truncated:boolean};
 type HandoffCommand={expectedVersion:number;expectedOwnerUserId:string;nextOwnerUserId:string;requestId:string;reason:string;confirmed:true};
+type DueCommand={expectedVersion:number;expectedOwnerUserId:string;expectedDue:string;due:string;requestId:string;reason:string;confirmed:true};
+type DueReceipt={id:string;intakeId:string;requestId:string;fromVersion:number;resultVersion:number;ownerId:string;previousDue:string;due:string;reason:string;recordedAt:string};
 type HandoffReceipt={id:string;intakeId:string;requestId:string;fromVersion:number;resultVersion:number;previousOwner:string;nextOwner:string;
  previousAcknowledgedAt:string;due:string;contact:string;reason:string;recordedAt:string};
-export function ChurchNewcomerWorkload({tenantId,disabled,onReassigned}:{tenantId:string;disabled:boolean;onReassigned:(id:string)=>void}){
+export function ChurchNewcomerWorkload({tenantId,disabled,onReassigned,onDueChanged}:{tenantId:string;disabled:boolean;onReassigned:(id:string)=>void;onDueChanged?:()=>void}){
  const {user,captureIdentity}=useAuth(),gate=useRef(false);
  const [workload,setWorkload]=useState<Workload|null>(null),[selected,setSelected]=useState<WorkloadTask|null>(null);
  const [email,setEmail]=useState(''),[owner,setOwner]=useState<{id:string;name:string}|null>(null);
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[command,setCommand]=useState<HandoffCommand|null>(null);
+ const [dueReview,setDueReview]=useState<WorkloadTask|null>(null),[dueCommand,setDueCommand]=useState<DueCommand|null>(null),[dueReceipt,setDueReceipt]=useState<DueReceipt|null>(null);
  const [blockReview,setBlockReview]=useState<{row:WorkloadTask;requestId:string}|null>(null),[blockNotice,setBlockNotice]=useState('');
  const [receipt,setReceipt]=useState<HandoffReceipt|null>(null),[confirmed,setConfirmed]=useState(false),[reason,setReason]=useState('');
  useEffect(()=>{
-   const clear=()=>{setBlockReview(null);setBlockNotice('');setWorkload(null);setSelected(null);setEmail('');setOwner(null);setCommand(null);setReceipt(null);setConfirmed(false);setReason('');setError('');};
+   const clear=()=>{setDueReview(null);setDueCommand(null);setDueReceipt(null);setBlockReview(null);setBlockNotice('');setWorkload(null);setSelected(null);setEmail('');setOwner(null);setCommand(null);setReceipt(null);setConfirmed(false);setReason('');setError('');};
    clear();const hidden=()=>{if(document.visibilityState!=='visible')clear();};
    window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hidden);
    return()=>{window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hidden);};
@@ -127,7 +130,7 @@ export function ChurchNewcomerWorkload({tenantId,disabled,onReassigned}:{tenantI
  }
  async function load(current:()=>boolean){
    const result=await api<Workload>(tenantId,'/coordinator/workload');
-   if(current()){setWorkload(result);setSelected(null);setOwner(null);setEmail('');setConfirmed(false);setReason('');}
+   if(current()){setWorkload(result);setSelected(null);setOwner(null);setEmail('');setConfirmed(false);setReason('');setDueReview(null);setDueCommand(null);}
  }
  async function recover(row:WorkloadTask,attempt:HandoffCommand,current:()=>boolean){
    const result=await api<{receipt:HandoffReceipt}>(tenantId,'/coordinator/'+row.id+'/acknowledged-handoff?requestId='+encodeURIComponent(attempt.requestId));
@@ -137,6 +140,24 @@ export function ChurchNewcomerWorkload({tenantId,disabled,onReassigned}:{tenantI
      saved.previousOwner!==attempt.expectedOwnerUserId||saved.nextOwner!==attempt.nextOwnerUserId||saved.due!==row.due||
      saved.contact!==row.contact||saved.reason!==attempt.reason||!Number.isFinite(Date.parse(saved.previousAcknowledgedAt)))throw Error('Exact saved handoff receipt was not verified.');
    if(current()){setReceipt(saved);setCommand(null);setSelected(null);setOwner(null);onReassigned(saved.id);await load(current);}
+ }
+ async function recoverDue(row:WorkloadTask,attempt:DueCommand,current:()=>boolean){
+   const {receipt:saved}=await api<{receipt:DueReceipt}>(tenantId,'/coordinator/'+row.id+'/due-date?requestId='+encodeURIComponent(attempt.requestId));
+   if(!saved||!isId(saved.id)||saved.intakeId!==row.id||saved.requestId!==attempt.requestId||saved.fromVersion!==row.version||
+     saved.resultVersion!==row.version+1||saved.ownerId!==row.ownerId||saved.previousDue!==row.due||saved.due!==attempt.due||
+     saved.reason!==attempt.reason||!Number.isFinite(Date.parse(saved.recordedAt)))throw Error('Exact revised due date receipt could not be verified.');
+   if(current()){setDueReceipt(saved);setDueCommand(null);setDueReview(null);await load(current);onDueChanged?.();}
+ }
+ function changeDue(event:FormEvent<HTMLFormElement>){
+   event.preventDefault();const row=dueReview;if(!row||dueCommand||disabled||busy||!workload)return;
+   const fields=new FormData(event.currentTarget),due=String(fields.get('due')),reason=String(fields.get('reason'));
+   if(!exactDate(due)||due===row.due||due<workload.asOf||!['staffing-capacity','internal-dependency','planning-correction'].includes(reason)||fields.get('reviewed')!=='on')return;
+   const attempt:DueCommand={expectedVersion:row.version,expectedOwnerUserId:row.ownerId,expectedDue:row.due,due,requestId:crypto.randomUUID(),reason,confirmed:true};
+   void run(async current=>{
+     setDueCommand(attempt);
+     try{await api(tenantId,'/coordinator/'+row.id+'/due-date',attempt);}catch{/* one write; recover the original receipt by GET */}
+     if(current())await recoverDue(row,attempt,current);
+   });
  }
  function clearDependency(event:FormEvent<HTMLFormElement>,row:WorkloadTask){
    event.preventDefault();if(!blockReview||blockReview.row.id!==row.id||blockReview.row.version!==row.version||!row.blocker||
@@ -158,7 +179,7 @@ export function ChurchNewcomerWorkload({tenantId,disabled,onReassigned}:{tenantI
  return <section aria-label="Coordinator newcomer workload" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
   <h4>Internal follow-up workload</h4>
   <p>Review contact-free due dates and internal ownership. A previously acknowledged anonymous task can be handed off, but the next owner must independently acknowledge it.</p>
-  <button type="button" disabled={disabled||busy||!!command||!!blockReview} onClick={()=>void run(load)}>Load current newcomer workload</button>
+  <button type="button" disabled={disabled||busy||!!command||!!blockReview||!!dueReview} onClick={()=>void run(load)}>Load current newcomer workload</button>
   {blockNotice&&<p role="status">{blockNotice}</p>}
   {workload&&<><p>{workload.tasks.length} open shown; {overdue} overdue; {unavailable} with an unavailable owner. As of {workload.asOf} (UTC).</p>
     {workload.truncated&&<p>Showing the first 200 due-date-sorted tasks; not the entire workload.</p>}
@@ -166,7 +187,7 @@ export function ChurchNewcomerWorkload({tenantId,disabled,onReassigned}:{tenantI
       <h5>{row.reference}</h5><p>{row.status} | Due {row.due} | {row.ownerName} | {row.contact==='opted-out'?'Do not contact':'No contact permission'}</p>
       {row.blocker&&<p>{row.blocker.state==='open'?'Blocked: '+blockerLabels[row.blocker.reason]:'Dependency resolved: '+(row.blocker.resolutionReason?resolutionLabels[row.blocker.resolutionReason]:'Reviewed')}</p>}
       {row.blocker?.state==='open'&&user.id!==row.ownerId&&blockReview?.row.id!==row.id&&
-        <button type="button" style={{minHeight:44}} disabled={disabled||busy||!!command||!!blockReview||!!selected}
+        <button type="button" style={{minHeight:44}} disabled={disabled||busy||!!command||!!blockReview||!!selected||!!dueReview}
           onClick={()=>setBlockReview({row,requestId:crypto.randomUUID()})}>Review internal blocker resolution</button>}
       {row.blocker?.state==='open'&&blockReview?.row.id===row.id&&blockReview.row.version===row.version&&
         <form aria-label="Verify internal dependency resolution" onSubmit={e=>clearDependency(e,row)}>
@@ -175,8 +196,25 @@ export function ChurchNewcomerWorkload({tenantId,disabled,onReassigned}:{tenantI
           <button type="submit" disabled={disabled||busy}>Clear internal blocker</button>
           <button type="button" disabled={busy} onClick={()=>setBlockReview(null)}>Leave blocked</button>
         </form>}
-      {row.handoffEligible&&<button type="button" disabled={disabled||busy||!!command||!!blockReview} onClick={()=>{setSelected(row);setEmail('');setOwner(null);setConfirmed(false);setReason('');setReceipt(null);}}>Review acknowledged handoff</button>}
+      {row.rescheduleEligible&&<button type="button" disabled={disabled||busy||!!selected||!!command||!!blockReview||!!dueReview}
+        onClick={()=>{setDueReview(row);setDueReceipt(null);}}>Review internal due date change</button>}
+      {row.handoffEligible&&<button type="button" disabled={disabled||busy||!!command||!!blockReview||!!dueReview} onClick={()=>{setSelected(row);setEmail('');setOwner(null);setConfirmed(false);setReason('');setReceipt(null);}}>Review acknowledged handoff</button>}
     </article>)}</>}
+  {dueReview&&<section aria-label="Review exact newcomer due date" style={{display:'grid',gap:8}}>
+    <h5>{dueReview.reference}: revise internal deadline</h5><p>Current owner: {dueReview.ownerName}. Current due {dueReview.due}. The same task, owner, acknowledgement, contact preference and blocker remain unchanged. No contact is authorized.</p>
+    {!dueCommand?<form onSubmit={changeDue} style={{display:'grid',gap:8}}>
+      <label>New internal due date <input type="date" name="due" required min={workload?.asOf} max={workload?new Date(Date.parse(workload.asOf+'T00:00:00Z')+90*86400000).toISOString().slice(0,10):undefined} disabled={disabled||busy}/></label>
+      <label>Due date change reason<select name="reason" required defaultValue="" disabled={disabled||busy}><option value="">Choose a reason</option><option value="staffing-capacity">Staffing capacity</option><option value="internal-dependency">Internal dependency</option><option value="planning-correction">Planning correction</option></select></label>
+      <label><input type="checkbox" name="reviewed" required/> I reviewed this internal deadline; no contact or completion is implied.</label>
+      <button type="submit" disabled={disabled||busy}>Save reviewed internal due date</button>
+      <button type="button" disabled={busy} onClick={()=>setDueReview(null)}>Cancel due date review</button>
+    </form>:<>
+      <p>Original due date change is unconfirmed. Recover the exact saved receipt before considering another change.</p>
+      <button type="button" disabled={disabled||busy} onClick={()=>void run(current=>recoverDue(dueReview,dueCommand,current))}>Check original due date receipt</button>
+      <button type="button" disabled={busy} onClick={()=>{setDueReview(null);setDueCommand(null);setWorkload(null);}}>Close uncertain due date review and refresh workload</button>
+    </>}
+  </section>}
+  {dueReceipt&&<p role="status">Exact due date changed from {dueReceipt.previousDue} to {dueReceipt.due}. Original owner and status remain. Receipt {dueReceipt.id}.</p>}
   {selected&&<section aria-label="Review acknowledged follow-up transfer">
     <h5>{selected.reference}: Transfer internal responsibility</h5><p>Current owner: {selected.ownerName}. Due {selected.due}. Original acknowledgement is retained in history; the next owner must acknowledge again. No contact or message authorized.</p>
     {!command&&<><form onSubmit={e=>{e.preventDefault();void run(async current=>{
@@ -245,7 +283,7 @@ export function ChurchNewcomerCoordinator({tenantId,records,disabled,create,run,
     {receiptId&&<p role="status">Internal owner reassigned. Receipt {receiptId}. Nothing was sent.</p>}
     <p>Adult internal review only. Use a random VC- reference rather than a name, birth date, address, phone number, family details or contact information. No outreach permission or messages are created.</p>
     <Link href="/church-newcomer-followups">My newcomer follow-ups</Link>
-    <ChurchNewcomerWorkload tenantId={tenantId} disabled={disabled} onReassigned={onReassigned}/>
+    <ChurchNewcomerWorkload tenantId={tenantId} disabled={disabled} onReassigned={onReassigned} onDueChanged={()=>onOptOut('')}/>
     <form aria-label="Verify internal follow-up owner" onSubmit={event=>void checkOwner(event)} style={{display:'grid',gap:8}}>
       <label>Known staff account email <input type="email" value={email} autoComplete="off" required maxLength={254}
         disabled={disabled||checking||!!transfer} onChange={event=>{setEmail(event.target.value);setOwner(null);setOwnerError('');}}/></label>

@@ -146,7 +146,25 @@ test('Newcomer consent and exact reference intake isolate an internal owner and 
     check(await api(assignee,'/'+anonymous.id+'/action',{action:'acknowledge',expectedVersion:reopened.version}),200);
     assert.deepEqual(check(await api(owner,handoff+'?requestId='+savedHandoff.requestId),200).receipt,savedHandoff);
     assert.equal(check(await list(),200).records.some((r:{id:string})=>r.id===savedHandoff.id),false);
+    const priorDue=check(await api(assignee),200).tasks.find((r:any)=>r.id===anonymous.id);
+    const duePath='/coordinator/'+anonymous.id+'/due-date',due=new Date(Date.now()+30*86400000).toISOString().slice(0,10);
+    const revise={expectedVersion:priorDue.version,expectedOwnerUserId:assignee.id,expectedDue:priorDue.due,due,
+      requestId:randomUUID(),reason:'staffing-capacity',confirmed:true};
+    check(await api(assignee,duePath,revise),403);
+    check(await api(outsider,duePath,revise),403);
+    check(await api(owner,duePath,{...revise,expectedVersion:priorDue.version-1}),409);
+    check(await api(owner,duePath,{...revise,due:'2000-01-01'}),409);
+    const dueReceipt=check(await api(owner,duePath,revise),201).receipt;
+    assert.equal(dueReceipt.previousDue,priorDue.due);assert.equal(dueReceipt.due,due);
+    assert.deepEqual(check(await api(owner,duePath+'?requestId='+revise.requestId),200).receipt,dueReceipt);
+    assert.deepEqual(check(await api(owner,duePath,revise),200).receipt,dueReceipt);
+    check(await api(owner,duePath,{...revise,reason:'planning-correction'}),409);
+    check(await api(assignee,duePath+'?requestId='+revise.requestId),403);
+    assert.equal(check(await list(),200).records.some((r:{id:string})=>r.id===dueReceipt.id),false);
     const assigned=check(await api(assignee),200).tasks.find((r:any)=>r.id===anonymous.id);
+    assert.equal(assigned.due,due);assert.equal(assigned.version,priorDue.version+1);
+    assert.equal(assigned.acknowledgedAt,priorDue.acknowledgedAt);assert.equal(assigned.contact,priorDue.contact);
+    assert.equal(assigned.reference,priorDue.reference);assert.equal(assigned.status,priorDue.status);
     const blockPath='/'+anonymous.id+'/blocker',resolvePath='/coordinator/'+anonymous.id+'/resolve-blocker';
     const block={expectedVersion:assigned.version,requestId:randomUUID(),reason:'internal-material-unavailable',confirmed:true};
     check(await api(other,blockPath,block),404);
