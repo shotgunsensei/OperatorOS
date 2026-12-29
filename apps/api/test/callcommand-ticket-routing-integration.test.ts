@@ -599,6 +599,7 @@ test('signed preferred published workflow route and reviewed external ticket que
   const starterReview=await call('GET',starter,200);assert.equal(starterReview.profile.id,replacement);assert.equal(starterReview.workflow,null);
   const starterRequest={digest:starterReview.digest,requestId:randomUUID(),businessName:'',greeting:'',confirmed:true};
   await call('POST',starter,409,{...starterRequest,businessName:'Do not overwrite'});
+  await call('POST',starter,409,{...starterRequest,fallbackBehavior:'end_call'});
   const starterSaved=await call('POST',starter,200,starterRequest);assert.deepEqual(starterSaved.profile,starterReview.profile);assert.equal(starterSaved.workflow.version,1);
   assert.equal(starterSaved.lineVersion,starterReview.lineVersion+1);assert.equal(starterSaved.lifecycleState,starterReview.lifecycleState);
   assert.deepEqual(await call('POST',starter,200,starterRequest),starterSaved);
@@ -606,13 +607,16 @@ test('signed preferred published workflow route and reviewed external ticket que
   const firstRun=(await call('POST','/channels',201,{name:'First setup fixture',phone:'+15550007733',timezone:'UTC',productMode:'general',recordingEnabled:false,businessHours:{always:true}})).channel;
   const firstPath=route+'/lines/'+firstRun.id+'/starter',firstReview=await call('GET',firstPath,200);
   assert.equal(firstReview.profile,null);assert.equal(firstReview.workflow,null);
-  const firstRequest={digest:firstReview.digest,requestId:randomUUID(),businessName:'Synthetic first company',greeting:'Welcome to our company',confirmed:true};
+  const firstRequest={digest:firstReview.digest,requestId:randomUUID(),businessName:'Synthetic first company',greeting:'Welcome to our company',fallbackBehavior:'callback',confirmed:true};
+  await call('POST',firstPath,400,{...firstRequest,fallbackBehavior:'voicemail'});
   const createdFirst=await call('POST',firstPath,200,firstRequest);
+  assert.equal(createdFirst.profileFallback,'callback');
   assert.ok(createdFirst.profile.id&&createdFirst.workflow.id);assert.equal(createdFirst.workflow.version,1);
   assert.equal(createdFirst.lineVersion,firstReview.lineVersion+1);assert.equal(createdFirst.status,firstReview.status);assert.equal(createdFirst.lifecycleState,firstReview.lifecycleState);assert.equal(createdFirst.recordingEnabled,false);
   assert.deepEqual(await call('POST',firstPath,200,firstRequest),createdFirst);
+  await call('POST',firstPath,409,{...firstRequest,fallbackBehavior:'end_call'});
   const actualProfile=(await db.execute(sql`SELECT business_name,greeting,is_default,fallback_behavior FROM callcommand_profiles WHERE tenant_id=${tenant} AND id=${createdFirst.profile.id}`)).rows[0];
-  assert.deepEqual(actualProfile,{business_name:firstRequest.businessName,greeting:firstRequest.greeting,is_default:false,fallback_behavior:'voicemail'});
+  assert.deepEqual(actualProfile,{business_name:firstRequest.businessName,greeting:firstRequest.greeting,is_default:false,fallback_behavior:'callback'});
   assert.equal((await call('GET',route+'/flows/'+createdFirst.workflow.id+'/1',200)).configuration.destination,'none');
   const actualFlow=(await db.execute(sql`SELECT graph_json FROM callcommand_flow_versions WHERE tenant_id=${tenant} AND flow_id=${createdFirst.workflow.id} AND version=1`)).rows[0];
   assert.equal((actualFlow.graph_json as any).nodes[0].config.actionType,'task');
