@@ -394,10 +394,10 @@ function PickupDisplay({tenant,station}:{tenant:string;station:string}) {
         disabled={busy||!!pending||offline||storageBlocked||batchBlocked} autoComplete="off"/></label>
       <button style={button} disabled={busy||!!pending||offline||storageBlocked||batchBlocked}>Add paid pickup</button>
     </form>
-    <FoodTruckPickupAdmissionRecovery key={tenant+':'+station} tenant={tenant} station={station} disabled={busy||!!pending||offline||storageBlocked||batchBlocked} onAdmitted={()=>setQueueRevision(n=>n+1)}/>
+    <FoodTruckPickupAdmissionRecovery key={'admission:'+tenant+':'+station} tenant={tenant} station={station} disabled={busy||!!pending||offline||storageBlocked||batchBlocked} onAdmitted={()=>setQueueRevision(n=>n+1)}/>
     <FoodTruckPickupStaffQueue tenant={tenant} station={station} revision={queueRevision} canUse={!pending&&!busy&&!offline&&!storageBlocked} onBatchBlocked={setBatchBlocked} onBatchRecorded={()=>setQueueRevision(n=>n+1)}
       onChoose={(code,action)=>{if(lock.current||pending||batchBlocked||storageBlocked||!current())return;setHandoffCode(code);setDisposition(action);handoffField.current?.focus();}}/>
-    <PickupStatusLookup key={tenant+':'+station} tenant={tenant} station={station} canUseReadyCode={!pending&&!busy&&!offline&&!storageBlocked&&!batchBlocked}
+    <PickupStatusLookup key={'lookup:'+tenant+':'+station} tenant={tenant} station={station} canUseReadyCode={!pending&&!busy&&!offline&&!storageBlocked&&!batchBlocked}
       onUseReadyCode={code=>{if(lock.current||pending||batchBlocked||storageBlocked||!current()||document.hidden)return;setHandoffCode(code);setDisposition('collected');handoffField.current?.focus();}}/>
     <form aria-label="Remove pickup code" onSubmit={end} style={{display:'grid',gap:6}}>
       {pending?<><p>Saved action: {pending.code} · {pending.command.action}. Do not repeat physical handoff. Check the original record first.</p>

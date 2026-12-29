@@ -181,7 +181,7 @@ test('Exact-host volunteer signs in via PKCE and only sees or accepts their link
     await page.getByRole('button',{name:'Load pending requests',exact:true}).click();
     await page.getByRole('button',{name:'Review approval',exact:true}).click();
     await page.getByRole('button',{name:'Confirm approve',exact:true}).click();
-    await expect(page.getByRole('status')).toContainText('Request approved.');
+    await expect(page.getByRole('status').filter({hasText:/^Request approved\.$/})).toHaveText('Request approved.');
     await volunteer.getByRole('button',{name:'Load groups accepting requests',exact:true}).click();
     await expect(entry.getByText('Synthetic open adult group · Request history: approved',{exact:true})).toBeVisible();
     await expect(entry.getByRole('button',{name:'Withdraw my request',exact:true})).toHaveCount(0);

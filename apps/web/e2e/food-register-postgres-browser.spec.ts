@@ -119,7 +119,7 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await page.getByRole('textbox',{name:'Opening cash',exact:true}).fill('50.00');
   await page.getByRole('button',{name:'Open drawer'}).click();
   await page.getByRole('button',{name:/Taco combo/}).click();
-  await page.getByLabel(/Beans/).check();
+  await page.getByRole('checkbox',{name:/^Beans(?:\s|$)/}).check();
   await page.getByRole('button',{name:'Add to ticket'}).click();
   await page.getByRole('button',{name:'Hold ticket'}).click();
   await expect(page.getByRole('button',{name:/Resume.*5.67/})).toBeVisible();
@@ -216,7 +216,7 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await keyboardDraft.getByRole('button',{name:'Remove Sweet tea 1'}).click();
   await quickSearch.fill('t');
   await quickSearch.press('Enter');
-  await expect(page.getByLabel(/Beans/)).toBeVisible();
+  await expect(page.getByRole('checkbox',{name:/^Beans(?:\s|$)/})).toBeVisible();
   await expect(keyboardDraft).toHaveCount(0);
   await expect(page.getByRole('heading',{name:'Taco combo',exact:true})).toBeFocused();
   await page.getByRole('button',{name:'Cancel',exact:true}).click();

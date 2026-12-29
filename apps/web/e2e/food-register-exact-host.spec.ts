@@ -923,7 +923,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await planningStop.getByLabel('Service date',{exact:true}).fill('2090-10-19');
   await planningStop.getByLabel('Local start time').fill('17:00');
   await planningStop.getByLabel('Venue or service location').fill('Disposable field');
-  await planningStop.getByLabel('Crew lead').fill('Fixture manager');
+  await planningStop.getByRole('textbox',{name:'Crew lead',exact:true}).fill('Fixture manager');
   await planningStop.getByRole('button',{name:'Save planned stop'}).click();
   const capacitySection=page.getByRole('region',{name:'Selected stop run sheet'});
   await expect(capacitySection.getByRole('heading',{name:'Exact phone pickup stop'})).toBeVisible();
@@ -942,9 +942,9 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(planningStop.getByLabel('Venue or service location')).toHaveValue('Disposable field');
   await expect(planningStop.getByLabel('Local start time')).toHaveValue('17:00');
   await expect(planningStop.getByLabel('Service date',{exact:true})).toHaveValue('');
-  await expect(planningStop.getByLabel('Crew lead')).toHaveValue('');
+  await expect(planningStop.getByRole('textbox',{name:'Crew lead',exact:true})).toHaveValue('');
   await planningStop.getByLabel('Event name').fill('Exact return pickup stop');
-  await planningStop.getByLabel('Crew lead').fill('Return fixture lead');
+  await planningStop.getByRole('textbox',{name:'Crew lead',exact:true}).fill('Return fixture lead');
   await planningStop.getByLabel('Service date',{exact:true}).fill('2090-10-19');
   await planningStop.getByLabel('I reviewed the new service date, location, time and crew lead.').check();
   await planningStop.getByRole('button',{name:'Save planned stop'}).click();

@@ -187,7 +187,7 @@ test('manager publishes complete exact option recipe on phone; held cash sale de
     expect((await write(baseRecipePath+'/'+crypto.randomUUID(),{baseRecipeId:null,itemId:'taco',variantId:'regular',batchYield:2,ingredients:[{ingredientId:beans,quantity:40}]})).status).toBe(201);
     const recipeDesk=stock.getByRole('region',{name:'Menu recipes'});
     await recipeDesk.getByRole('button',{name:'Reload published menu'}).click();
-    await recipeDesk.getByLabel('Menu item and variant',{exact:true}).selectOption('taco:large');
+    await recipeDesk.getByRole('combobox',{name:/^Menu item and variant/}).selectOption('taco:large');
     await recipeDesk.getByRole('button',{name:'Load recipe history'}).click();
     const sibling=recipeDesk.getByRole('region',{name:'Review sibling size recipe'});
     await sibling.getByLabel('Sibling size').selectOption('regular');
