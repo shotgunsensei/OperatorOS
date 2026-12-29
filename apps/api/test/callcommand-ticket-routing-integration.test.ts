@@ -152,10 +152,21 @@ test('signed preferred published workflow route and reviewed external ticket que
   await call('POST',failure+'/progress',409,start,staff);
   const complete={action:'complete',taskId:taskResult.task.id,expectedUpdatedAt:started.task.updatedAt,outcome:'provider-review-needed',confirmed:true};
   await call('POST',failure+'/progress',400,{...complete,outcome:'fixed'},staff);
-  const reviewedTask=await call('POST',failure+'/progress',200,complete,staff);
+  const takeover={taskId:taskResult.task.id,expectedUpdatedAt:started.task.updatedAt,expectedSourceVersion:started.sourceVersion,expectedStatus:'in_progress',reason:'manager-escalation',confirmed:true};
+  await call('POST',failure+'/take-over',403,takeover,staff);
+  await call('POST',failure+'/take-over',404,takeover,foreign,foreign.currentTenantId);
+  await call('POST',failure+'/take-over',409,{...takeover,expectedSourceVersion:'2000-01-01T00:00:00.000Z'});
+  const taken=await call('POST',failure+'/take-over',200,takeover);
+  assert.equal(taken.task.id,taskResult.task.id);assert.equal(taken.task.assignedToMe,true);assert.equal(taken.task.status,'in_progress');
+  await call('POST',failure+'/take-over',409,takeover);
+  assert.equal((await call('GET',failure,200,undefined,staff)).task.assignedToMe,false);
+  await call('POST',failure+'/progress',404,complete,staff);
+  const reviewedTask=await call('POST',failure+'/progress',200,{...complete,expectedUpdatedAt:taken.task.updatedAt});
+
   assert.equal(reviewedTask.task.status,'completed');assert.equal(reviewedTask.task.outcome,'provider-review-needed');
-  assert.deepEqual(await call('GET',failure,200,undefined,staff),reviewedTask);
-  await call('POST',failure+'/progress',409,complete,staff);
+  assert.deepEqual(await call('GET',failure,200),reviewedTask);
+  await call('POST',failure+'/progress',409,complete);
+  await call('POST',failure+'/take-over',409,{...takeover,expectedUpdatedAt:reviewedTask.task.updatedAt});
   await call('PATCH','/tasks/'+taskResult.task.id,409,{status:'open'},owner);
 
   assert.equal(await count(),before+1);

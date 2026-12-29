@@ -3,7 +3,7 @@ import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
 import {z} from 'zod';
 import {db} from '../db.js';
 import {activityFeed,tenantUsers,users} from '../schema.js';
-import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,requireTenantAdmin} from '../lib/tenant-auth.js';
 
 const slug='callcommand-ai',base='/v1/modules/'+slug+'/product/failure-followup';
 const id=z.string().uuid(),sourceVersion=z.string().max(40).refine(s=>Number.isFinite(Date.parse(s))&&new Date(s).toISOString()===s);
@@ -63,6 +63,27 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
  app.get(base+'/:id',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
   const a=actor(req),{id:callId}=z.object({id}).strict().parse(req.params);
   return await transaction(a,callId,async tx=>({...await recorded(tx,a,callId),task:await priorTask(tx,a,callId)}));
+ }catch(e){return fail(reply,e);}});
+ // Admin may explicitly take over an existing unfinished investigation; never
+ // create a second task, restart a completed task, or imply a provider repair.
+ const takeover=z.object({taskId:id,expectedUpdatedAt:sourceVersion,expectedSourceVersion:sourceVersion,expectedStatus:z.enum(['open','in_progress']),reason:z.enum(['operator-unavailable','manager-escalation','responsibility-changed']),confirmed:z.literal(true)}).strict();
+ app.post(base+'/:id/take-over',{...opts,preHandler:[...opts.preHandler,requireTenantAdmin]},async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
+  const a=actor(req),{id:callId}=z.object({id}).strict().parse(req.params),input=takeover.parse(req.body);
+  return await transaction(a,callId,async tx=>{
+   const current=await recorded(tx,a,callId);if(current.sourceVersion!==input.expectedSourceVersion)throw stale();
+   const rows=await tx.execute(sql`SELECT task.id,task.status,task.assigned_user_id,task.updated_at FROM callcommand_action_runs run
+     JOIN callcommand_tasks task ON task.tenant_id=run.tenant_id AND task.call_id=run.call_id AND task.action_run_id=run.id
+     WHERE run.tenant_id=${a.tenantId} AND run.call_id=${callId} AND run.idempotency_key=${key(callId)}
+     AND run.action_type='task' AND run.provider='operatoros' AND run.reservation_status='completed' AND run.status='completed'
+     AND task.id=${input.taskId} FOR UPDATE OF task,run`);
+   const row=rows.rows[0];if(rows.rows.length!==1||row.assigned_user_id===a.userId||row.status!==input.expectedStatus||iso(row.updated_at)!==input.expectedUpdatedAt)throw stale();
+   const updated=await tx.execute(sql`UPDATE callcommand_tasks SET assigned_user_id=${a.userId},updated_at=NOW()
+     WHERE tenant_id=${a.tenantId} AND id=${input.taskId} AND status=${input.expectedStatus} RETURNING id`);
+   if(updated.rows.length!==1)throw stale();
+   await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'callcommand.failure_followup.taken_over',
+     entityType:'task',entityId:input.taskId,metadata:{moduleSlug:slug,reason:input.reason,previousAssignee:row.assigned_user_id??null,status:input.expectedStatus}});
+   return {...current,task:await priorTask(tx,a,callId)};
+  });
  }catch(e){return fail(reply,e);}});
  app.post(base+'/:id/progress',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
   const a=actor(req),{id:callId}=z.object({id}).strict().parse(req.params),input=progress.parse(req.body);
