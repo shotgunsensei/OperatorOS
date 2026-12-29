@@ -9,7 +9,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../src/db.js';
 import {
   directoryOrganizations,
-  pulsedeskRequests,pulsedeskRequestEvents,pulsedeskSlaEvents,
+  pulsedeskRequests,pulsedeskRequestEvents,pulsedeskSlaEvents,pulsedeskVendorEngagements,
   modules,
   tenantModules,
   tenantUserModuleAccess,
@@ -443,4 +443,30 @@ test('PulseDesk assigned operator starts exact assigned work then escalates actu
  check(await inject('POST',clearancePath,ownerA,{...clear,commandId:randomUUID()}),409);
  const resumed=check(await inject('POST',path,member,{...start,expectedVersion:native.version,commandId:randomUUID()}),200);assert.equal(resumed.currentStatus,'in_progress');
  const historical=check(await inject('GET',clearancePath,ownerA),200);assert.equal(historical.clearance.id,cleared.clearance.id);assert.equal(historical.clearance.reviewedVersion,native.version);
+});
+
+test('PulseDesk agent advances exact retained vendor engagement with atomic verified readback',async()=>{
+ const t=ownerA.currentTenantId,check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const [ticket]=await db.insert(pulsedeskRequests).values({tenantId:t,number:900004,createdByUserId:viewer.id,assignedToUserId:member.id,summary:'Synthetic vendor follow-through',description:'Operational context',status:'waiting_vendor',category:'it_infrastructure',priority:'normal'}).returning();
+ const [vendor]=await db.insert(directoryOrganizations).values({tenantId:t,name:'Synthetic vendor follow-through',normalizedName:'synthetic vendor follow-through',type:'vendor',createdByUserId:ownerA.id,updatedByUserId:ownerA.id}).returning();
+ const base='/v1/modules/pulsedesk/tickets/'+ticket.id+'/vendor-engagements';
+ const row=check(await inject('POST',base,member,{vendorOrganizationId:vendor.id,status:'requested',referenceCode:'SYNTHETIC-1'}),201);
+ const path=base+'/'+row.id;
+ assert.equal(check(await inject('GET',path,member),200).engagement.version,row.version);
+ check(await inject('GET',path,viewer),403);check(await inject('GET',path,ownerB),404);
+ const command={expectedVersion:row.version,expectedTicketVersion:ticket.version,commandId:randomUUID(),status:'scheduled',referenceCode:'SYNTHETIC-2',expectedAt:'2027-01-15T15:00:00.000Z'};
+ check(await inject('PATCH',path,member,{...command,expectedTicketVersion:ticket.version+1}),409);
+ check(await inject('PATCH',path,member,{...command,expectedVersion:row.version+1}),409);
+ const attempts=await Promise.all([inject('PATCH',path,member,command),inject('PATCH',path,member,command)]);
+ const saved=check(attempts[0],200);assert.deepEqual(check(attempts[1],200),saved);assert.equal(saved.status,'scheduled');assert.equal(saved.version,row.version+1);assert.equal(saved.expectedAt,command.expectedAt);
+ const recovered=check(await inject('GET',path,member),200);assert.equal(recovered.commandId,command.commandId);assert.deepEqual(recovered.engagement,saved);
+ assert.equal(check(await inject('GET',path,ownerA),200).commandId,null);
+ check(await inject('PATCH',path,member,{...command,status:'completed'}),409);
+ check(await inject('PATCH',path,ownerB,command),404);check(await inject('PATCH',path,viewer,command),403);
+ const [actual]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,ticket.id));assert.equal(actual.status,ticket.status);assert.equal(actual.version,ticket.version);assert.equal(actual.assignedToUserId,ticket.assignedToUserId);
+ const rows=await db.select().from(pulsedeskVendorEngagements).where(eq(pulsedeskVendorEngagements.ticketId,ticket.id));assert.equal(rows.length,1);
+ const events=await db.select().from(pulsedeskRequestEvents).where(eq(pulsedeskRequestEvents.requestId,ticket.id));
+ assert.equal(events.filter(e=>e.metadata?.action==='exact_vendor_followthrough').length,1);
+ assert.equal(events.filter(e=>e.visibility==='requester'&&e.eventType==='vendor_updated').length,2);
+ assert.ok(events.filter(e=>e.visibility==='requester').every(e=>!Object.hasOwn(e.metadata??{},'commandId')&&!Object.hasOwn(e.metadata??{},'referenceCode')));
 });
