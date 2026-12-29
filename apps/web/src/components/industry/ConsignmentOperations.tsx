@@ -917,7 +917,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           <strong>{record.title}</strong><span>Consignor: {consignors.find(c=>c.id===record.data.consignorId)?.title??'Not in current view'}</span>
           <span>Sale {money(amounts.sale)} · Consignor {money(amounts.seller)} · Shop {money(amounts.store)}</span>
           <small>Sale date: {String(record.data.saleDate)}</small>
-          {canWrite && <details><summary>Record an already completed settlement</summary><form style={field} onSubmit={e=>void run(e,form=>ops.update(record,{status:'settled',data:{...record.data,settledDate:text(form,'date'),settlementReference:text(form,'reference')}}))}>
+          {canWrite && ops.canManage && <details><summary>Record an already completed settlement</summary><form style={field} onSubmit={e=>void run(e,form=>ops.update(record,{status:'settled',data:{settledDate:text(form,'date'),settlementReference:text(form,'reference')}}))}>
             <label style={field}>Settlement date<input type="date" name="date" min={String(record.data.saleDate)} required/></label>
             <label style={field}>External receipt or batch reference<input name="reference" maxLength={90} required/></label>
             <button style={buttonStyles.primary} disabled={!canEdit}>Record settlement</button>

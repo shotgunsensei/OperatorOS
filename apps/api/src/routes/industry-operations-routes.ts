@@ -888,6 +888,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&
             ['returnConsignorCents','returnShopCents'].some(key=>Object.hasOwn(input.data!,key)))
             throw invalid('The workspace calculates the accounting reversal.');
+          if(slug==='consignment'&&kind==='stock_item'&&status==='settled'&&!hasManagerAccess(request))
+            throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can record an already completed settlement.');
           if(slug==='consignment'&&kind==='stock_item'&&status==='sale_returned'&&!hasManagerAccess(request))
             throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can record sale returns.');
           if(slug==='consignment'&&kind==='stock_item'&&(isConsignmentCustodyStage(status)||isConsignmentCustodyStage(current.status))
