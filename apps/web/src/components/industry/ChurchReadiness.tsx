@@ -59,7 +59,7 @@ export default function ChurchReadiness({service,records,disabled,canWrite,canMa
         {canManage&&<button type="submit" value="exception" disabled={disabled}>Sign manager exception</button>}
       </form>}
     </article>)}
-    {canWrite&&canManage&&service.status==='planned'&&<><button type="button" disabled={disabled} onClick={()=>setShowBatch(v=>!v)}>{showBatch?'Close readiness quick entry':'Open readiness quick entry'}</button>{showBatch&&<ChurchReadinessCreateBatch key={service.id} service={service} disabled={disabled} onSaved={()=>reload?.()}/>}</>}
+    {canWrite&&canManage&&service.status==='planned'&&<><button type="button" disabled={disabled} onClick={()=>setShowBatch(v=>!v)}>{showBatch?'Close readiness quick entry':'Open readiness quick entry'}</button>{showBatch&&<ChurchReadinessCreateBatch key={service.id} service={service} records={records} disabled={disabled} onSaved={()=>reload?.()}/>}</>}
     {canWrite&&service.status==='planned'&&<form aria-label="Add readiness blocker" onSubmit={e=>onAdd(e,'service_blocker')}>
       <label>Blocker <input name="title" required maxLength={160}/></label>
       <label>Responsible team or owner <input name="owner" required maxLength={90}/></label>
