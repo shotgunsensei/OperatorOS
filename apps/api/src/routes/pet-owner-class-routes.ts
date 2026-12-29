@@ -62,19 +62,29 @@ async function checkEligibility(tx:Tx,tenant:string,actorId:string,input:Source)
  await enforcePetGroupClass({tx,tenantId:tenant,kind:'class_waitlist',next:{status:'queued',data:{classId:input.classId,petId:input.petId}},
   actorId,badState,notFound:missing});
 }
+// Preserve the original series digest for existing releases. A canonical
+// standalone occurrence has its own distinct digest domain, never a guessed
+// time zone or a fallback for a missing/retired series.
+async function classSourceEvidence(tx:Tx,tenant:string,session:Item){
+ if(session.data.seriesId===undefined)return ['canonical-standalone',null] as const;
+ if(typeof session.data.seriesId!=='string')throw changed();
+ const [series]=await tx.select().from(items).where(and(scope(tenant,'industry_v1:class_series'),eq(items.id,session.data.seriesId),eq(items.status,'published'))).limit(1).for('share');
+ if(!series)throw changed();
+ return [series.id,series.version] as const;
+}
 async function readSource(tx:Tx,tenant:string,input:Source){
  const fetch=async(kind:string,rowId:string,v:number,status:string)=>
   (await tx.select().from(items).where(and(scope(tenant,'industry_v1:'+kind),eq(items.id,rowId),eq(items.version,v),eq(items.status,status))).limit(1).for('share'))[0];
  const household=await fetch('household',input.householdId,input.householdVersion,'active'),pet=await fetch('pet_profile',input.petId,input.petVersion,'active'),
   session=await fetch('group_class',input.classId,input.classVersion,'open');
- if(!household||!pet||!session||pet.data.householdId!==household.id||typeof session.data.seriesId!=='string')throw missing();
- const [series]=await tx.select().from(items).where(and(scope(tenant,'industry_v1:class_series'),eq(items.id,session.data.seriesId),eq(items.status,'published'))).limit(1).for('share');
+ if(!household||!pet||!session||pet.data.householdId!==household.id)throw missing();
+ const evidence=await classSourceEvidence(tx,tenant,session);
  const window=petClassAttendanceWindow(session.data);
- if(!series||!window||window==='legacy'||window.start<=await now(tx))throw changed();
+ if(!window||window==='legacy'||window.start<=await now(tx))throw changed();
  const preview=previewSchema.safeParse({petName:pet.title,className:session.data.classLabel,date:session.data.date,time:session.data.startTime,
   timeZone:session.data.timeZone,duration:session.data.duration,startsAtUtc:session.data.startsAtUtc});
  if(!preview.success)throw changed();
- return {preview:preview.data,sourceDigest:hash([input.householdId,input.householdVersion,input.petId,input.petVersion,input.classId,input.classVersion,series.id,series.version,preview.data]),startsAt:window.start};
+ return {preview:preview.data,sourceDigest:hash([input.householdId,input.householdVersion,input.petId,input.petVersion,input.classId,input.classVersion,...evidence,preview.data]),startsAt:window.start};
 }
 function exactGrant(row:Item):Grant{
  const d=grantSchema.safeParse(row.data);
@@ -107,17 +117,17 @@ async function attendanceSource(tx:Tx,tenant:string,p:AttendancePair){
  const house=await fetch('household',p.householdId,p.householdVersion,'active'),pet=await fetch('pet_profile',p.petId,p.petVersion,'active'),
   session=await fetch('group_class',p.classId,p.classVersion,'completed'),enrollment=await fetch('class_enrollment',p.enrollmentId,p.enrollmentVersion);
  if(!house||!pet||!session||!enrollment||pet.data.householdId!==house.id||enrollment.data.petId!==pet.id||enrollment.data.classId!==session.id||
-  typeof session.data.seriesId!=='string'||!['attended','no_show'].includes(enrollment.status))throw missing();
- const [series]=await tx.select().from(items).where(and(scope(tenant,'industry_v1:class_series'),eq(items.id,session.data.seriesId),eq(items.status,'published'))).limit(1).for('share');
+  !['attended','no_show'].includes(enrollment.status))throw missing();
+ const evidence=await classSourceEvidence(tx,tenant,session);
  const window=petClassAttendanceWindow(session.data);
- if(!series||!window||window==='legacy'||window.end>await now(tx))throw changed();
+ if(!window||window==='legacy'||window.end>await now(tx))throw changed();
  const exact=await tx.select({id:items.id}).from(items).where(and(scope(tenant,'industry_v1:class_enrollment'),
   sql`${items.data}->>'petId'=${pet.id} and ${items.data}->>'classId'=${session.id} and ${items.status}<>'cancelled'`)).limit(2);
  if(exact.length!==1||exact[0].id!==enrollment.id)throw changed();
  const preview=attendancePreview.safeParse({petName:pet.title,className:session.data.classLabel,date:session.data.date,time:session.data.startTime,
   timeZone:session.data.timeZone,duration:session.data.duration,startsAtUtc:session.data.startsAtUtc,outcome:enrollment.status});
  if(!preview.success)throw changed();
- return {preview:preview.data,sourceDigest:hash([...attendanceKeys.map(k=>p[k]),series.id,series.version,preview.data])};
+ return {preview:preview.data,sourceDigest:hash([...attendanceKeys.map(k=>p[k]),...evidence,preview.data])};
 }
 function exactAttendance(row:Item){
  const parsed=attendanceRelease.safeParse(row.data);

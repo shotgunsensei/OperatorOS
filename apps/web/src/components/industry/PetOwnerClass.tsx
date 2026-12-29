@@ -109,7 +109,7 @@ export function PetOwnerClassDesk({tenantId,session,records,ready,reload}:{tenan
  const [available,setAvailable]=useState(false),[petId,setPetId]=useState(''),[recipientId,setRecipientId]=useState(''),[checked,setChecked]=useState(false);
  const pets=records.filter(r=>r.tenantId===tenantId&&r.kind==='pet_profile'&&r.status==='active'&&records.some(h=>h.tenantId===tenantId&&h.id===r.data.householdId&&h.kind==='household'&&h.status==='active'));
  const pet=pets.find(r=>r.id===petId),household=records.find(h=>h.tenantId===tenantId&&h.id===pet?.data.householdId&&h.kind==='household'&&h.status==='active');
- const pair:Pair|null=pet&&household&&uuid(recipientId)&&session.tenantId===tenantId&&session.status==='open'&&!!session.data.seriesId?
+ const pair:Pair|null=pet&&household&&uuid(recipientId)&&session.tenantId===tenantId&&session.status==='open'&&(!!session.data.seriesId||!!session.data.timeZone&&!!session.data.startsAtUtc)?
   {householdId:household.id,householdVersion:household.version,petId:pet.id,petVersion:pet.version,classId:session.id,classVersion:session.version,recipientId}:null;
  const selection=JSON.stringify(pair),proof=useScopedProof<ManagerView|null>(tenantId,selection+':'+String(ready));
  const view=proof.shown&&ready?proof.shown:null;
@@ -210,7 +210,7 @@ export function PetAttendanceReleaseDesk({tenantId,session,records,ready}:{tenan
   return pet&&house?[{enrollment,pet,house}]:[];
  });
  const selected=candidates.find(x=>x.enrollment.id===enrollmentId);
- const p:AttendancePair|null=selected&&uuid(recipientId)&&session.tenantId===tenantId&&session.status==='completed'&&!!session.data.seriesId?
+ const p:AttendancePair|null=selected&&uuid(recipientId)&&session.tenantId===tenantId&&session.status==='completed'&&(!!session.data.seriesId||!!session.data.timeZone&&!!session.data.startsAtUtc)?
   {householdId:selected.house.id,householdVersion:selected.house.version,petId:selected.pet.id,petVersion:selected.pet.version,
    classId:session.id,classVersion:session.version,enrollmentId:selected.enrollment.id,enrollmentVersion:selected.enrollment.version,recipientId}:null;
  const selection=JSON.stringify(p),proof=useScopedProof<AttendanceView|null>(tenantId,selection+':'+String(ready)),view=proof.shown&&ready?proof.shown:null;
@@ -240,7 +240,7 @@ export function PetAttendanceReleaseDesk({tenantId,session,records,ready}:{tenan
    return {value:result,message:action==='grant'?(result.state==='granted'&&result.sourceDigest===view?.sourceDigest?'Exact attendance report release is present. Nothing sent.':'Release not confirmed. Check current access.'):undefined};
   });
  }
- if(!available||session.status!=='completed'||!session.data.seriesId)return null;
+ if(!available||session.status!=='completed'||(!session.data.seriesId&&(!session.data.timeZone||!session.data.startsAtUtc)))return null;
  return <section aria-label="Completed class attendance release" style={panel}>
   <h4>Release completed class attendance</h4><p>Authorize a verified household viewer to see one pet's completed class attendance for seven days. Earlier enrollment request access does not authorize this report.</p>
   <label style={label}>Exact completed reservation<select style={field} value={enrollmentId} disabled={!ready||proof.busy} onChange={e=>{setEnrollmentId(e.target.value);setChecked(false);}}>
