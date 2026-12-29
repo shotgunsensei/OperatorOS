@@ -143,6 +143,20 @@ test('signed exact worker business odometer attestations and independent reviews
   check(await call('POST',mileage,secondManager,{...lastResolve,outcome:'retain'}),409);
   const after=await ordinary();assert.equal(after.length,before.length);for(const row of before){const current=after.find(r=>r.id===row.id);if(row.id!==third.id)assert.deepEqual(current,row);}
   assert.equal(after.some(r=>r.kind.startsWith('private_worker_period')||r.kind.startsWith('private_visit_mileage')),false);
+  const ownFirst=await patch(await make('12:00'),'completed'),ownSecond=await patch(await make('13:00'),'completed'),ownPath=endpoint+'/my-mileage-day';
+  const own=check(await call('GET',ownPath+'?date='+today,worker),200).entries.filter((e:any)=>e.canClaim);
+  assert.equal(own.length,2);assert.doesNotMatch(JSON.stringify(own),/PRIVATE|address|petId|workerId/);
+  const byId=(id:string)=>own.find((e:any)=>e.visitId===id),pin=(e:any)=>({visitId:e.visitId,visitVersion:e.visitVersion,sourceDigest:e.sourceDigest});
+  const ownGroup={date:today,commandId:randomUUID(),selection:[{...pin(byId(ownFirst.id)),mode:'no_travel',meterRef:null,startTenths:null,endTenths:null},{...pin(byId(ownSecond.id)),mode:'odometer',meterRef:'van-a',startTenths:10080,endTenths:10090}],confirmed:true};
+  check(await call('POST',ownPath,manager,ownGroup),409);
+  check(await call('POST',ownPath,worker,{...ownGroup,selection:[ownGroup.selection[0],{...ownGroup.selection[1],sourceDigest:'0'.repeat(64)}]}),409);
+  assert.equal(check(await call('GET',q(ownFirst),worker),200).state,'none');
+  const ownReceipt=check(await call('POST',ownPath,worker,ownGroup),200).receipt;
+  assert.deepEqual(ownReceipt.entries.map((e:any)=>e.milesTenths),[0,10]);assert.deepEqual(check(await call('POST',ownPath,worker,ownGroup),200).receipt,ownReceipt);
+  assert.deepEqual(check(await call('GET',ownPath+'/receipt?commandId='+ownGroup.commandId,worker),200).receipt,ownReceipt);
+  assert.equal(check(await call('GET',q(ownFirst),worker),200).state,'pending');assert.equal(check(await call('GET',q(ownSecond),worker),200).state,'pending');
+  assert.deepEqual(check(await call('GET',url),200).receipt,receipt);
+
  }finally{
   await app.close();const ids=people.map(p=>p.currentTenantId);
   if(ids.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));

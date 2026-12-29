@@ -16,6 +16,10 @@ const visitPin=z.object({visitId:id,visitVersion:version}).strict(),visitQuery=v
 const mileageShape={mode:z.enum(['no_travel','odometer']),meterRef:z.string().regex(/^[a-z0-9][a-z0-9-]{1,23}$/).nullable(),startTenths:z.number().int().min(0).max(9999999).nullable(),endTenths:z.number().int().min(0).max(9999999).nullable()};
 const claimInput=visitPin.extend({action:z.literal('claim'),sourceDigest:digest,...mileageShape,confirmed:z.literal(true)}).strict();
 const decisionInput=visitPin.extend({action:z.literal('decide'),claimId:id,claimDigest:digest,outcome:z.enum(['approved','declined']),confirmed:z.literal(true)}).strict();
+const ownMileageSelection=visitPin.extend({sourceDigest:digest,...mileageShape}).strict();
+const ownMileageBatch=z.object({date,commandId:id,selection:z.array(ownMileageSelection).min(2).max(12),confirmed:z.literal(true)}).strict().refine(p=>new Set(p.selection.map(x=>x.visitId)).size===p.selection.length);
+const ownMileageReceiptEntry=ownMileageSelection.extend({claimId:id,claimDigest:digest,milesTenths:z.number().int().min(0).max(5000)}).strict();
+const ownMileageReceipt=z.object({date,commandId:id,entriesJson:z.string().max(6000),recordedAt:stamp}).strict(),ownMileageKind=prefix+'private_worker_day_mileage_claims';
 const correctionReason=z.enum(['odometer_entry_error','wrong_internal_meter','travel_method_correction']);
 const correctInput=visitPin.extend({action:z.literal('correct'),sourceDigest:digest,claimId:id,claimDigest:digest,reason:correctionReason,...mileageShape,confirmed:z.literal(true)}).strict();
 const challengeReason=z.enum(['odometer_entry_error','wrong_internal_meter','travel_method_correction','duplicate_trip']);
@@ -235,6 +239,36 @@ export function registerPetWorkerPeriod(app:FastifyInstance,path:string,guards:p
   await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'pet_visit_mileage_reviewed',entityType:decisionKind,entityId:d.id,metadata:{moduleSlug:slug,visitId:s.visit.id,outcome:p.outcome}});
   return {status:201,body:await view()};
  }
+ // Own actual day claims, never inferred mileage or approved travel. The exact
+ // native first-claim path is reused atomically for each explicitly selected visit.
+ async function ownMileageReceiptRead(tx:Tx,a:Actor,commandId:string,expected?:z.infer<typeof ownMileageBatch>){
+  const rows=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,ownMileageKind),sql`${items.data}->>'commandId'=${commandId}`)).limit(2).for('share');
+  if(!rows.length)return null;const r=rows[0],p=ownMileageReceipt.safeParse(r.data);
+  if(rows.length!==1||r.deletedAt||r.version!==1||r.status!=='recorded'||r.createdByUserId!==a.userId||!p.success)throw missing();
+  const entries=z.array(ownMileageReceiptEntry).min(2).max(12).parse(JSON.parse(p.data.entriesJson));
+  if(new Set(entries.map(e=>e.visitId)).size!==entries.length||new Set(entries.map(e=>e.claimId)).size!==entries.length||expected&&(expected.date!==p.data.date||expected.selection.length!==entries.length||expected.selection.some((e,i)=>JSON.stringify(e)!==JSON.stringify(ownMileageSelection.parse(Object.fromEntries(Object.entries(entries[i]).filter(([k])=>!['claimId','claimDigest','milesTenths'].includes(k))))))))throw changed();
+  for(const e of entries){const src=await source(tx,a.tenantId,e),worker=await activeWorker(tx,a.tenantId,src),h=await history(tx,a.tenantId,src),claim=h.claims.find(c=>c.row.id===e.claimId);
+   if(!worker||src.worker!==a.userId||src.visit.data.date!==p.data.date||!claim||!matchesWorker(claim,worker)||claim.data.revision!==1||claim.data.claimDigest!==e.claimDigest||claim.data.sourceDigest!==e.sourceDigest||claim.data.mode!==e.mode||claim.data.meterRef!==e.meterRef||claim.data.startTenths!==e.startTenths||claim.data.endTenths!==e.endTenths||claim.data.milesTenths!==e.milesTenths)throw changed();}
+  return {id:r.id,date:p.data.date,commandId:p.data.commandId,recordedAt:p.data.recordedAt,entries};
+ }
+ app.get(path+'/my-mileage-day',options,async(req,reply)=>{try{const a=actor(req),p=z.object({date}).strict().parse(req.query);return await db.transaction(async tx=>{
+  await lock(tx,a.tenantId);const rows=await tx.select().from(items).where(and(scope(a.tenantId,prefix+'service_booking'),eq(items.status,'completed'),sql`${items.data}->>'date'=${p.date} and ${items.data}->>'actualCompletionWorkerId'=${a.userId}`)).limit(51).for('share');
+  if(rows.length>50)throw changed('Choose individual visit claims; this day is too large for a bounded review.');
+  const entries:{visitId:string;visitVersion:number;sourceDigest:string;time:string;canClaim:boolean}[]=[];
+  for(const r of rows){const src=await source(tx,a.tenantId,{visitId:r.id,visitVersion:r.version}),worker=await activeWorker(tx,a.tenantId,src);if(!worker||src.worker!==a.userId)continue;const h=await history(tx,a.tenantId,src);
+   const time=String(r.data.startTime);if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(time))continue;entries.push({visitId:r.id,visitVersion:r.version,sourceDigest:src.sourceDigest,time,canClaim:!h.current});}
+  return {tenantId:a.tenantId,date:p.date,entries};
+ });}catch(e){return fail(reply,e);}});
+ app.get(path+'/my-mileage-day/receipt',options,async(req,reply)=>{try{const a=actor(req),p=z.object({commandId:id}).strict().parse(req.query);return await db.transaction(async tx=>{await lock(tx,a.tenantId);return {tenantId:a.tenantId,receipt:await ownMileageReceiptRead(tx,a,p.commandId)};});}catch(e){return fail(reply,e);}});
+ app.post(path+'/my-mileage-day',options,async(req,reply)=>{try{const a=actor(req),p=ownMileageBatch.parse(req.body);return await db.transaction(async tx=>{
+  await lock(tx,a.tenantId);const prior=await ownMileageReceiptRead(tx,a,p.commandId,p);if(prior)return {tenantId:a.tenantId,receipt:prior};
+  const entries:z.infer<typeof ownMileageReceiptEntry>[]=[];
+  if(p.selection.some((e,i)=>e.mode==='odometer'&&p.selection.slice(0,i).some(x=>x.mode==='odometer'&&x.meterRef===e.meterRef&&x.startTenths!==null&&x.endTenths!==null&&e.startTenths!==null&&e.endTenths!==null&&x.startTenths<e.endTenths&&e.startTenths<x.endTenths)))throw changed('Selected odometer intervals overlap. Review the actual allocated travel.');
+  for(const e of p.selection){const src=await source(tx,a.tenantId,e),worker=await activeWorker(tx,a.tenantId,src),h=await history(tx,a.tenantId,src);if(!worker||src.worker!==a.userId||src.visit.data.date!==p.date||e.sourceDigest!==src.sourceDigest||h.current)throw changed();
+   const native=await mileage(tx,a,{...e,action:'claim',confirmed:true}),after=await history(tx,a.tenantId,src),c=after.current;if(native.status!==201||!c||after.decision||c.data.revision!==1||c.data.milesTenths!==units(e))throw changed();entries.push({...e,claimId:c.row.id,claimDigest:c.data.claimDigest,milesTenths:c.data.milesTenths});}
+  await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:ownMileageKind,status:'recorded',title:'Private exact worker-day mileage claims',createdByUserId:a.userId,data:ownMileageReceipt.parse({date:p.date,commandId:p.commandId,entriesJson:JSON.stringify(entries),recordedAt:await now(tx)})});
+  return {tenantId:a.tenantId,receipt:await ownMileageReceiptRead(tx,a,p.commandId,p)};
+ });}catch(e){return fail(reply,e);}});
  app.get(path+'/mileage',options,async(req,reply)=>{try{const a=actor(req),p=visitQuery.parse(req.query),r=await db.transaction(tx=>mileage(tx,a,p));return reply.code(r.status).send(r.body);}catch(e){return fail(reply,e);}});
  app.post(path+'/mileage',options,async(req,reply)=>{try{const a=actor(req),p=input.parse(req.body),r=await db.transaction(tx=>mileage(tx,a,p));return reply.code(r.status).send(r.body);}catch(e){return fail(reply,e);}});
  app.post(path+'/preview',options,async(req,reply)=>{try{const a=actor(req),p=periodPin.parse(req.body);if(!a.manager)throw missing();return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);return period(tx,a,p);});}catch(e){return fail(reply,e);}});
