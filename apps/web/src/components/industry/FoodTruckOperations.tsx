@@ -147,6 +147,29 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
   }
 
   const [edit, setEdit] = useState('');
+  const [reassign,setReassign]=useState<{taskId:string;version:number;stopId:string;owner:string}|null>(null);
+  const [reassignOwner,setReassignOwner]=useState('');
+  const [reassignmentNotice,setReassignmentNotice]=useState('');
+  const handoffOwners=[...new Set([selected?str(selected,'lead'):'',...prep.map(row=>str(row,'assignedTo'))].map(owner=>owner.trim()).filter(Boolean))];
+  async function reassignPrep(event:FormEvent<HTMLFormElement>,row:Row){
+    event.preventDefault();
+    const owner=reassignOwner.trim(),original=reassign;
+    if(!original||!selected||!allowPrep||!ready||!canWrite||!store.canManage||store.refreshRequired||
+      original.taskId!==row.id||original.version!==row.version||original.stopId!==selected.id||
+      row.data.eventId!==selected.id||!['pending','blocked'].includes(row.status)||
+      str(row,'assignedTo')!==original.owner||!owner||owner.length>100||owner===original.owner)return;
+    const exact=records.find(current=>current.id===row.id&&current.version===original.version&&current.status===row.status);
+    if(!exact)return;
+    const next={...exact.data,assignedTo:owner};
+    setReassignmentNotice('');
+    try{
+      await store.update(exact,{data:next},saved=>saved.id===exact.id&&saved.kind==='prep_item'&&
+        saved.version===exact.version+1&&saved.title===exact.title&&saved.status===exact.status&&
+        Object.entries(next).every(([key,value])=>saved.data[key]===value));
+      setReassign(null);setReassignOwner('');
+      setReassignmentNotice(exact.title+' reassigned to '+owner+'. Prep outcome and existing handoff remain unchanged.');
+    }catch{/* Keep the exact proposed owner until the signed record is confirmed or refreshed. */}
+  }
   async function addPrepItem(event: FormEvent<HTMLFormElement>) {
     const f = stop(event);
     if(!selected||!allowPrep||!ready||!canWrite||store.refreshRequired)return;
@@ -334,11 +357,25 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
           <div><button style={buttonStyles.primary} disabled={!ready||store.refreshRequired}>Save prep item</button></div>
         </form>}
         {canWrite&&store.canManage&&<FoodTruckStopPrepBatch key={tenantId+':prep-batch:'+selected.id} stop={selected} disabled={!ready||store.refreshRequired} onSaved={reload}/>}
+        {reassignmentNotice&&<p role="status">{reassignmentNotice}</p>}
         {prep.length === 0 && <p style={css.small}>No prep lines yet. Add at least one before opening service.</p>}
         {prep.map(row => <article key={row.id} style={css.row}>
           <strong>{row.title} · {str(row, 'quantity')} {str(row, 'unit')}</strong>
           <p style={css.small}>{str(row, 'assignedTo')} · {prepName[row.status]}</p>
           {row.data.handoff && <p style={css.small}>{str(row, 'handoff')}</p>}
+          {canWrite&&store.canManage&&allowPrep&&['pending','blocked'].includes(row.status)&&edit!==row.id&&(
+            reassign?.taskId===row.id&&reassign.stopId===selected.id?<form aria-label={'Reassign prep owner for '+row.title} onSubmit={event=>void reassignPrep(event,row)} style={css.row}>
+              <strong>Current owner: {reassign.owner}</strong>
+              <p style={css.small}>Transfer this outstanding prep task to the crew member taking responsibility. The quantity, existing handoff and {prepName[row.status].toLowerCase()} outcome will not change. This is an internal task assignment, not an account invitation.</p>
+              <div style={css.pills}>{handoffOwners.filter(owner=>owner!==reassign.owner).map(owner=><button key={owner} type="button" style={deskButton} aria-pressed={reassignOwner===owner}
+                onClick={()=>setReassignOwner(owner)} disabled={!ready||store.refreshRequired||reassign.version!==row.version}>{owner}</button>)}</div>
+              <Field label="New prep owner"><input value={reassignOwner} onChange={event=>setReassignOwner(event.target.value)} maxLength={100} required style={css.input}/></Field>
+              {reassign.version!==row.version&&<p role="alert">This task changed while reviewing the handoff. Cancel and reopen the current task.</p>}
+              <div style={css.pills}><button type="submit" style={{...buttonStyles.primary,minHeight:46}} disabled={!ready||store.refreshRequired||reassign.version!==row.version||!reassignOwner.trim()||reassignOwner.trim()===reassign.owner}>Confirm prep owner handoff</button>
+                <button type="button" style={deskButton} onClick={()=>{setReassign(null);setReassignOwner('');}}>Cancel handoff</button></div>
+            </form>:<button type="button" style={deskButton} disabled={!ready||store.refreshRequired}
+              onClick={()=>{setEdit('');setReassignmentNotice('');setReassign({taskId:row.id,version:row.version,stopId:selected.id,owner:str(row,'assignedTo')});setReassignOwner('');}}>Hand off {row.title} to another crew member</button>
+          )}
           {canWrite && allowPrep && (edit === row.id ? <form key={row.version} aria-label={'Update ' + row.title} onSubmit={e => void savePrep(e, row)} style={css.row}>
             <Field label="Prep outcome"><select name="state" defaultValue={row.status} style={css.input}>{Object.entries(prepName).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></Field>
             <div style={css.fields}>
@@ -353,7 +390,7 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
               aria-label={'Mark '+row.title+' physically packed and ready'} onClick={()=>void quickPrepOutcome(row,'ready')}>Physically packed and ready</button>}
             {row.status==='ready'&&<button type="button" style={{...buttonStyles.secondary,minHeight:46}} disabled={!ready||store.refreshRequired}
               aria-label={'Return '+row.title+' to prep'} onClick={()=>void quickPrepOutcome(row,'pending')}>Return to prep</button>}
-            <button type="button" style={{...buttonStyles.secondary,minHeight:46}} disabled={!ready} onClick={() => setEdit(row.id)}>Update {row.title}</button>
+            <button type="button" style={{...buttonStyles.secondary,minHeight:46}} disabled={!ready} onClick={() => {setReassign(null);setEdit(row.id);}}>Update {row.title}</button>
           </div>)}
         </article>)}
         {canWrite && <div style={css.pills}>
