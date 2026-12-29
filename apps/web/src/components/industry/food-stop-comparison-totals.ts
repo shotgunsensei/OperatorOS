@@ -1,0 +1,6 @@
+import type {FoodStopComparison} from '@/lib/auth';
+export function exactReviewedComparisonTotals(value:FoodStopComparison['totals']):value is NonNullable<FoodStopComparison['totals']>{
+ if(!value)return false;const keys=['grossCents','refundCents','netAfterRefundsCents','beforeTaxAndTipsCents','taxCents','tipCents','reviewedContributionCents','originalItemSalesCents','originalTaxCents','originalTipCents','refundItemCents','refundTaxCents','refundTipCents','foodCents','laborCents','feesCents'] as const;
+ if(keys.some(k=>typeof value[k]!=='string'||! /^(?:-?\d{1,30})$/.test(value[k])||(k!=='reviewedContributionCents'&&BigInt(value[k])<0n)))return false;
+ const n=(k:typeof keys[number])=>BigInt(value[k]);return n('originalItemSalesCents')+n('originalTaxCents')+n('originalTipCents')===n('grossCents')&&n('refundItemCents')+n('refundTaxCents')+n('refundTipCents')===n('refundCents')&&n('grossCents')-n('refundCents')===n('netAfterRefundsCents')&&n('originalItemSalesCents')-n('refundItemCents')===n('beforeTaxAndTipsCents')&&n('originalTaxCents')-n('refundTaxCents')===n('taxCents')&&n('originalTipCents')-n('refundTipCents')===n('tipCents')&&n('beforeTaxAndTipsCents')+n('taxCents')+n('tipCents')===n('netAfterRefundsCents')&&n('beforeTaxAndTipsCents')-n('foodCents')-n('laborCents')-n('feesCents')===n('reviewedContributionCents');
+}

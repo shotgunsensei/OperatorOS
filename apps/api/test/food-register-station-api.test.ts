@@ -2424,7 +2424,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(compared.state,'reviewed');
     assert.deepEqual(compared.window,{from:'2026-12-12',through:'2026-12-13'});
     assert.deepEqual(compared.totals,{grossCents:'4620',refundCents:'0',netAfterRefundsCents:'4620',
-      beforeTaxAndTipsCents:'4000',taxCents:'320',tipCents:'300',reviewedContributionCents:'3440'});
+      beforeTaxAndTipsCents:'4000',taxCents:'320',tipCents:'300',reviewedContributionCents:'3440',originalItemSalesCents:'4000',originalTaxCents:'320',originalTipCents:'300',refundItemCents:'0',refundTaxCents:'0',refundTipCents:'0',foodCents:'300',laborCents:'200',feesCents:'60'});
     await db.execute(sql`UPDATE food_register_drawers SET opened_at=(SELECT opened_at FROM food_register_drawers
       WHERE tenant_id=${t} AND id=${cleanDrawer}) WHERE tenant_id=${t} AND id=${comparisonDrawer}`);
     const overlapResult=check(await call('GET',comparePath,manager),200);
