@@ -115,7 +115,7 @@ test('SnapProof capture records one canonical custody event; retry does not dupl
   const again = await fixture.upload('tenant-a', payload); assert.equal(again.status, 200); assert.equal(again.body.file.id, first.body.file.id);
   assert.deepEqual(fixture.effects(), { attachments: 1, evidence: 1 }); assert.equal(fixture.custody.length, 1); assert.equal(fixture.custody[0].event_type, 'evidence_captured');
   assert.match(fixture.custody[0].event_hash, /^[a-f0-9]{64}$/); assert.equal(fixture.custody[0].previous_hash, null);
-  const lockIndex = fixture.statements.findIndex(sql => /SELECT status FROM snapproof_cases/.test(sql)); const mutationIndex = fixture.statements.findIndex(sql => /pg_advisory_xact_lock/.test(sql)); assert.ok(lockIndex >= 0 && lockIndex < mutationIndex);
+  const lockIndex = fixture.statements.findIndex(sql => /SELECT status,template_id,source_context FROM snapproof_cases[\s\S]*FOR UPDATE/.test(sql)); const mutationIndex = fixture.statements.findIndex(sql => /pg_advisory_xact_lock/.test(sql)); assert.ok(lockIndex >= 0 && lockIndex < mutationIndex);
 });
 for (const changed of ['case','bytes','title','filename','caption','capturedAt','context']) test(`SnapProof replay rejects changed ${changed} without new capture effects`, async () => {
   const fixture = await proofFixture('draft'); const payload = { clientMutationId: 'capture-intent-fixture', capturedAt: '2026-10-20T12:00:00Z' };
