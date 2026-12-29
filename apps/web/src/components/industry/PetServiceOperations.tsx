@@ -41,6 +41,7 @@ import {confirmsPetCompletion} from './pet-completion-exact';
 import {exactBookedVisit,confirmsPetVisitTransition} from './pet-visit-transition-exact';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import {PetEligibilityDesk,petRequestEligibilityTarget,type PetEligibilityTarget} from './PetEligibilityDesk';
+import {PetStaffNewVisit} from './PetStaffNewVisit';
 import {PetStaffRequestIntake,type PetStaffRequestIntakeHandle} from './PetStaffRequestIntake';
 import {PetOwnerTimingDesk} from './PetOwnerTiming';
 import {PetNewVisitDesk,saveReviewedNewVisit,type NewVisitDraft} from './PetNewVisitRequest';
@@ -1236,6 +1237,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       {store.canManage&&canWrite&&<PetNewVisitDesk key={'new-visit-request:'+tenantId} tenantId={tenantId} records={store.records} ready={exportReady}
         canPrefill={bookingShortcutsReady&&adding===null&&!guide&&!editingProfile&&!requestCheckBusy} onPrefill={openNewVisitDraft}/>}
       {store.canManage&&canWrite&&<PetOwnerTimingDesk key={'owner-timing:'+tenantId} tenantId={tenantId} records={store.records} ready={Boolean(user&&ready&&!store.refreshRequired&&!store.error)} reload={store.reload}/>}
+      {store.canManage&&canWrite&&<PetStaffNewVisit key={'staff-new-visit:'+tenantId} tenantId={tenantId} records={store.records} ready={ready&&!store.refreshRequired&&!store.error} reload={store.reload}/>}
       <PetStaffRequestIntake ref={staffRequestDesk} key={'staff-request-intake:' + tenantId} tenantId={tenantId} store={store} canWrite={canWrite} onCheckEligibility={inspectEligibility}/>
       <PetWorkerCoverage key={'worker-coverage:' + tenantId} tenantId={tenantId} defaultDay={day} store={store} canWrite={canWrite}
         onReviewIncident={target=>dispatchDesk.current?.reviewCoverageIncident(target)??false}/>

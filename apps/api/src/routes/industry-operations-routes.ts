@@ -46,6 +46,7 @@ import {consignmentOwnedIntakeEnabled,recordConsignmentOwnedIntake} from '../lib
 import {registerPetOwnerReports,Refusal as PetPrivateRefusal} from './pet-owner-report-routes.js';
 import {registerPetOwnerWaiver} from './pet-owner-waiver-routes.js';
 import {registerPetOwnerTiming} from './pet-owner-timing-routes.js';
+import {registerPetStaffNewVisit} from './pet-staff-new-visit-routes.js';
 import {registerPetNewVisitRequest} from './pet-new-visit-request-routes.js';
 import {registerPetClassCloseout} from './pet-class-closeout-routes.js';
 import {registerPetSeriesCancellation} from './pet-series-cancellation-routes.js';
@@ -691,6 +692,9 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             throw error;
           }
         });
+      registerPetStaffNewVisit(app,path+'/staff-new-visit',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next)=>{try{await enforce(tx,tenantId,slug,'service_booking',kinds.service_booking,next,actorId,undefined,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});
       registerPetNewVisitRequest(app,path+'/owner-new-visit',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,title,input)=>{
           try{

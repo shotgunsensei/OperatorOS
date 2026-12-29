@@ -100,6 +100,29 @@ test('signed staff intake pins an exact Pet booking while authorizing no booking
     assert.deepEqual(check(await req('GET',endpoint+'/receipt?commandId='+cmd.commandId),200),recordedBatch);
     check(await req('POST',endpoint,manager,{...cmd,reviewDigest:'0'.repeat(64)}),409);
     const terminalRecord=check(await req('GET',ops),200).records.find((r:any)=>r.id===terminal.id);assert.deepEqual(terminalRecord,terminal);
+    // PET-05 internal new-service intake does not require an existing visit or household grant.
+    const newPath=ops+'/staff-new-visit',today=new Date().toISOString().slice(0,10),when=new Date(Date.now()+3*86400000).toISOString().slice(0,10),through=new Date(Date.now()+30*86400000).toISOString().slice(0,10);
+    const qualification=await post('worker_qualification',manager.name,{workerId:manager.id,effectiveFrom:today,validThrough:through});
+    const newRequest={action:'record',commandId:randomUUID(),confirmed:true,householdId:household.id,householdVersion:household.version,petId:pet.id,petVersion:pet.version,serviceType:'walking',preferredDate:when,preferredTime:'10:00',source:'phone'};
+    assert.ok([403,404].includes((await req('POST',newPath,viewer,newRequest)).statusCode));
+    check(await req('POST',newPath,manager,{...newRequest,householdId:unrelated.id}),409);
+    const intake=check(await req('POST',newPath,manager,newRequest),200).request;assert.equal(intake.status,'pending');assert.equal(intake.booking,null);
+    assert.deepEqual(check(await req('POST',newPath,manager,newRequest),200).request,intake);
+    check(await req('POST',newPath,manager,{...newRequest,commandId:randomUUID()}),409);
+    assert.equal(check(await req('GET',newPath+'?commandId='+newRequest.commandId),200).requests[0].id,intake.id);
+    const conflict=await post('service_booking','Synthetic conflicting visit',{petId:pet.id,serviceType:'walking',date:when,startTime:'10:00',duration:30,staff:manager.name,workerQualificationId:qualification.id,location:'Synthetic location',instruction:'',followUp:''});
+    const book={action:'book',requestId:intake.id,requestVersion:intake.version,commandId:randomUUID(),confirmed:true,title:'Synthetic requested visit',duration:30,qualificationId:qualification.id,qualificationVersion:qualification.version,roomId:null,roomVersion:null,location:'Synthetic location',instruction:'Private staff note'};
+    check(await req('POST',newPath,manager,book),409);
+    assert.equal(check(await req('GET',newPath+'?requestId='+intake.id),200).requests[0].status,'pending');
+    await patch(conflict,{status:'cancelled'});
+    const booked=check(await req('POST',newPath,manager,book),200).request;assert.equal(booked.status,'booked');assert.equal(booked.booking.date,when);assert.equal(booked.booking.startTime,'10:00');assert.deepEqual(check(await req('POST',newPath,manager,book),200).request,booked);
+    check(await req('POST',newPath,manager,{...book,duration:45}),409);
+    const [nativeBooked]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,booked.booking.id));assert.equal(nativeBooked.data.packageId,null);assert.equal(nativeBooked.data.workerQualificationId,qualification.id);assert.equal(nativeBooked.data.petId,pet.id);
+    const rejected=check(await req('POST',newPath,manager,{...newRequest,commandId:randomUUID(),preferredTime:'11:00'}),200).request;
+    const decline={action:'decline',requestId:rejected.id,requestVersion:rejected.version,commandId:randomUUID(),confirmed:true,reason:'schedule_unavailable'};
+    const refused=check(await req('POST',newPath,manager,decline),200).request;assert.equal(refused.status,'declined');assert.equal(refused.booking,null);
+    const publicRows=check(await req('GET',ops),200).records;assert.equal(publicRows.some((r:any)=>r.kind==='private_staff_new_visit_intake'),false);assert.equal(publicRows.filter((r:any)=>r.kind==='service_booking'&&r.title==='Synthetic requested visit').length,1);
+
 
   }finally{
     await app.close();

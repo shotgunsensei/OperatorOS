@@ -10,7 +10,7 @@ import {currentPetEligibilityReview,petServiceHoldEvidence} from '../lib/industr
 import {petIntakeClearanceEvidence} from '../lib/industry/pet-intake.js';
 import {petContract} from '../lib/industry/pet.js';
 import type {TenantContext} from '../lib/tenant-auth.js';
-const slug='pet-service-manager',prefix='industry_v1:',receiptKind=prefix+'private_class_waitlist_requeue';
+const slug='pet-service-manager',prefix='industry_v1:',receiptKind=prefix+'private_class_waitlist_requeue',evidenceLimit=500;
 const id=z.string().uuid(),ver=z.number().int().positive().max(2147483646),position=z.number().int().positive().safe(),digest=z.string().regex(/^[a-f0-9]{64}$/);
 const pin=z.object({entryId:id,entryVersion:ver,classId:id,classVersion:ver}).strict(),command=pin.extend({commandId:id,reviewDigest:digest,confirmed:z.literal(true)}).strict();
 const saved=pin.extend({commandId:id,reviewDigest:digest,petId:id,oldPosition:position,newPosition:position,newEntryId:id,recordedAt:z.string().datetime()}).strict();
@@ -31,8 +31,8 @@ async function plan(tx:Tx,a:Actor,p:Pin,guard:Guard){
  const [linked]=await tx.select({id:items.id}).from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),sql`${items.id}<>${entry.id} and position(${entry.id} in ${items.data}::text)>0`)).limit(1);
  if(linked)throw changed('A previously linked, owner-authorized or requeued entry requires its original workflow.');
  const pet=await native(tx,a.tenantId,'pet_profile',String(entry.data.petId)),house=await native(tx,a.tenantId,'household',String(pet.data.householdId));if(pet.status!=='active'||house.status!=='active')throw changed();
- const relevant=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt),sql`(${items.data}->>'classId'=${session.id} or ${items.data}->>'petId'=${pet.id})`)).limit(501).for('share');
- if(relevant.length>500)throw changed('Current queue and clearance evidence exceeds this bounded desk.');
+ const relevant=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt),sql`(${items.data}->>'classId'=${session.id} or ${items.data}->>'petId'=${pet.id})`)).limit(evidenceLimit+1).for('share');
+ if(relevant.length>evidenceLimit)throw changed('Current queue and clearance evidence exceeds this bounded desk.');
  const queue=relevant.filter(r=>r.itemType===prefix+'class_waitlist'&&r.data.classId===session.id);
  if(queue.some(r=>!position.safeParse(r.data.queuePosition).success)||new Set(queue.map(r=>r.data.queuePosition)).size!==queue.length||queue.some(r=>r.data.petId===pet.id&&Number(r.data.queuePosition)>Number(entry.data.queuePosition)))throw changed('The original pet already has a later queue entry or queue positions are unverified.');
  const eligibility=await currentPetEligibilityReview(tx,a.tenantId,pet.id,String(session.data.date)),intake=await petIntakeClearanceEvidence(tx,a.tenantId,pet.id),hold=await petServiceHoldEvidence(tx,a.tenantId,pet.id,String(session.data.date),'training');
