@@ -65,6 +65,8 @@ export async function enforcePetGroupClass({tx,tenantId,kind,next,current,actorI
   const seats=async(classId:string)=>await tx.select({data:items.data,status:items.status}).from(items)
     .where(and(scope('class_enrollment'),sql`${items.data}->>'classId'=${classId}`));
   if(kind==='group_class'&&current&&current.status==='open'&&next.status!==current.status){
+    if(next.status==='cancelled'&&!Object.hasOwn(current.data,'seriesId')&&current.data.timeZone&&current.data.startsAtUtc)
+      throw badState('Use exact standalone class cancellation to verify all linked class evidence.');
     if(next.status==='completed')await checkAttendanceClock(current.data,next.status);
     const roster=await seats(current.id);
     if(roster.some(row=>row.status==='reserved'))throw badState('Resolve all reservations before closing this class.');

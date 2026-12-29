@@ -384,8 +384,8 @@ export const PetGroupClasses=forwardRef<PetGroupClassesHandle,{store:Store;pets:
           </section>}
           {store.canManage&&canWrite&&session.status==='open'&&<div style={css.row}>
             <button type="button" disabled={!ready||unresolved.length>0} style={buttonStyles.secondary} onClick={()=>change(session,'completed')}>Complete class</button>
-            <button type="button" disabled={!ready||used!==0} style={buttonStyles.secondary}
-              onClick={()=>{if(window.confirm('Cancel this class?'))change(session,'cancelled');}}>Cancel class</button>
+            {(!session.data.timeZone||!session.data.startsAtUtc||!!session.data.seriesId)&&<button type="button" disabled={!ready||used!==0} style={buttonStyles.secondary}
+              onClick={()=>{if(window.confirm('Cancel this class?'))change(session,'cancelled');}}>Cancel class</button>}
           </div>}
         </>}
       </article>;
