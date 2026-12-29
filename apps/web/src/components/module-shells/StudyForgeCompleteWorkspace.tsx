@@ -56,7 +56,11 @@ const primary: React.CSSProperties = {
 const quiet: React.CSSProperties = {
   ...primary, background: 'rgba(15,23,42,.72)', border: '1px solid rgba(148,163,184,.24)', color: semantic.text,
 };
-const grid: React.CSSProperties = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 12 };
+const grid: React.CSSProperties = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,220px),1fr))', gap: 12, minWidth: 0 };
+const actionGrid: React.CSSProperties = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,154px),1fr))', gap: 8, minWidth: 0 };
+const studyHero: React.CSSProperties = { ...shellCard, display: 'grid', gap: 14, minWidth: 0, padding: 'clamp(14px,3vw,28px)', background: 'linear-gradient(100deg,#0b1024f7 12%,#19152bd9 64%,#201c46b8),url(/app-brand/studyforge-ai-hero.webp) center/cover #14122b', borderColor: '#8070ce', overflowWrap: 'anywhere' };
+const topLabel: React.CSSProperties = { color: '#c4b5fd', fontSize: 11, letterSpacing: '.14em', fontWeight: 850, textTransform: 'uppercase' };
+const actionButton: React.CSSProperties = { ...quiet, display: 'grid', justifyItems: 'start', textAlign: 'left', alignContent: 'start', minHeight: 96, minWidth: 0, width: '100%', padding: 12, gap: 7, overflowWrap: 'anywhere' };
 const READ_ONLY_MESSAGE = 'Your StudyForge AI access is read-only. Ask an organization owner or administrator for edit access.';
 
 function mutationKey(prefix: string) {
@@ -173,11 +177,11 @@ function StudyForgeCompleteWorkspaceContent({ routePath = '', view = 'overview',
     {!workspace ? error ? <ErrorState title="Study workspace unavailable" description={error} action={<button type="button" style={quiet} disabled={loading} onClick={() => void load()}>Try again</button>} /> : <LoadingState label="Loading complete StudyForge learning records." /> : <>
       {view === 'settings' && !workspace.preferences.onboardingComplete && <Onboarding busy={busy || opening} act={act} canWrite={canWrite} />}
       {view === 'overview' && <CompleteDashboard workspace={workspace} hrefFor={hrefFor} canWrite={canWrite} />}
+      {view === 'sets' && selected && <SetWorkspace key={selected.id} set={selected} plan={workspace.plan} busy={busy || opening} act={act} close={closeSelected} canWrite={canWrite} />}
       {view === 'sets' && studyTenant && <StudyForgeFolderWorkbench key={studyTenant} tenantId={studyTenant} sets={workspace.sets as any} folders={workspace.folders as any} canWrite={canWrite} disabled={busy||opening||loading}
         onRefresh={()=>void load()} onFolderChanged={folder=>setWorkspace(current=>current?{...current,folders:current.folders.map(old=>old.id===folder.id&&old.version===folder.version-1?{...old,...folder}:old)}:current)} onChanged={rows=>{const apply=(s:Item)=>{const r=rows.find(item=>item.setId===s.id);return r&&s.version===r.version-1?{...s,folderId:r.folderId,version:r.version}:s;};setWorkspace(current=>current?{...current,sets:current.sets.map(apply)}:current);setSelected(current=>{if(!current)return current;const r=rows.find(item=>item.setId===current.id);return r&&current.version!==r.version-1?null:apply(current);});}}/>}
       {view === 'sets' && <Organizer workspace={workspace} busy={busy || opening} act={act} open={open} canWrite={canWrite} />}
       {view === 'sets' && <SetCreator workspace={workspace} busy={busy || opening} act={act} canWrite={canWrite} />}
-      {view === 'sets' && selected && <SetWorkspace key={selected.id} set={selected} plan={workspace.plan} busy={busy || opening} act={act} close={closeSelected} canWrite={canWrite} />}
       {view === 'sessions' && <Countdowns workspace={workspace} busy={busy || opening} act={act} canWrite={canWrite} hrefFor={hrefFor} onChanged={row=>setWorkspace(current=>current?{...current,countdowns:current.countdowns.map(c=>c.id===row.id?row:c)}:current)} />}
       {view === 'settings' && <Account workspace={workspace} />}
     </>}
@@ -211,6 +215,11 @@ function CompleteDashboard({ workspace, hrefFor, canWrite }: { workspace: Comple
     ['Longest streak', `${workspace.metrics.longestStreak} days`, Sparkles],
   ] as const;
   return <Panel id="studyforge-dashboard" eyebrow="Your learning progress" title="Your study command center" description="See your saved study sets, completed sessions, quiz results, exam countdowns, and learning streak at a glance.">
+    <header style={{...studyHero,marginBottom:16}} aria-label="StudyForge learning workspace">
+      <div style={{display:'flex',alignItems:'center',gap:12,minWidth:0}}><img src="/app-brand/studyforge-ai-mark.svg" alt="" width={45} height={45} style={{flexShrink:0}}/><div><div style={topLabel}>StudyForge AI / Learning workspace</div><h3 style={{fontSize:'clamp(22px,4vw,36px)',margin:'4px 0'}}>Learn with a repeatable routine.</h3></div></div>
+      <p style={{maxWidth:680,lineHeight:1.6,margin:0,color:'#ede9fe'}}>Open your saved learning material, practice what you know, test your recall, and plan your next session. Your personal learning history connects the work.</p>
+      <div style={{display:'flex',flexWrap:'wrap',gap:8}}><a href={hrefFor('/sets')} style={{...primary,textDecoration:'none',minHeight:44}}><BookMarked size={17}/> Open study library</a><a href={hrefFor('/sessions')} style={{...quiet,textDecoration:'none',minHeight:44}}><CalendarClock size={17}/> Plan study sessions</a></div>
+    </header>
     <div style={{ marginBottom: 16 }}>
       <CoreSuiteWorkdayBrief moduleId="studyforge-ai" eyebrow="Next best learning actions" brief={brief} hrefFor={hrefFor} />
     </div>
@@ -231,13 +240,13 @@ function Organizer({ workspace, busy, act, open, canWrite }: { workspace: Comple
   };
   return <Panel id="studyforge-sets" eyebrow="Library" title="Folders and study sets" description="Organize complete sets, reopen archived work, and continue exactly where you stopped.">
     <form onSubmit={createFolder} style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
-      <input aria-label="New folder name" value={folderName} onChange={(event) => setFolderName(event.target.value)} maxLength={160} placeholder="New folder" style={{ ...input, width: 260 }} />
+      <input aria-label="New folder name" value={folderName} onChange={(event) => setFolderName(event.target.value)} maxLength={160} placeholder="New folder" style={{ ...input, width: 'min(100%,260px)' }} />
       <button disabled={busy || !canWrite || !folderName.trim()} style={quiet}><FolderPlus size={15} /> Add folder</button>
     </form>
     <div style={{ display: 'flex', gap: 7, overflowX: 'auto', marginBottom: 14 }}>
       {workspace.folders.length ? workspace.folders.map((folder) => <span key={folder.id} style={{ ...quiet, cursor: 'default', whiteSpace: 'nowrap' }}>{folder.name}</span>) : <span style={{ color: semantic.textMuted }}>No folders yet.</span>}
     </div>
-    <div style={grid}>{workspace.sets.length ? workspace.sets.map((set) => <button key={set.id} onClick={() => void open(set.id)} disabled={busy} style={{ ...shellCard, textAlign: 'left', color: semantic.text, cursor: 'pointer' }}>
+    <div style={grid}>{workspace.sets.length ? workspace.sets.map((set) => <button key={set.id} onClick={() => void open(set.id)} disabled={busy} style={{ ...shellCard, textAlign: 'left', color: semantic.text, cursor:'pointer',minWidth:0,overflowWrap:'anywhere' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}><strong>{set.title}</strong><span style={{ color: set.status === 'active' ? '#86efac' : '#fbbf24', fontSize: 12 }}>{set.status}</span></div>
       <p style={{ color: semantic.textMuted, minHeight: 38 }}>{set.summary}</p>
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', overflowWrap: 'anywhere', color: '#c4b5fd', fontSize: 12 }}><span>{workspace.folders.find(folder=>folder.id===set.folderId)?.name??'Unfiled'}</span><span>{set.course || 'General'}</span><span>{set.difficulty}</span><span>Quality {set.qualityScore}</span></div>
@@ -287,25 +296,40 @@ function SetWorkspace({ set, plan, busy, act, close, canWrite }: { set: Item; pl
     if (window.confirm(`Delete “${set.title}” and its generated learning records?`)) void act(() => moduleShellApi.studyforge.deleteCompleteSet(set.id), { clearSelected: true });
   };
   return <Panel id="studyforge-set-workspace" eyebrow="Active set" title={set.title} description={`${set.course || 'General'} · ${set.difficulty} · ${set.generationProvenance?.effectiveMode === 'ai' ? 'AI-refined' : 'built-in creation'} · Quality check: ${set.qualityScore}/100`}>
-    <div style={{ ...shellCard, marginBottom: 12 }}>
-      <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', marginBottom: 14 }}>
-        <button style={quiet} onClick={close}><ChevronLeft size={15} /> Library</button>
-        {(['overview', 'flashcards', 'quiz', 'review', 'plan'] as const).map((value) => <button key={value} aria-pressed={tab === value} style={tab === value ? primary : quiet} onClick={() => setTab(value)}>{value}</button>)}
-        <a href={`/api/modules/studyforge-ai/study-sets/${set.id}/export?format=json`} style={{ ...quiet, textDecoration: 'none' }}><Download size={15} /> JSON</a>
-        {plan.limits.advancedExport && <a href={`/api/modules/studyforge-ai/study-sets/${set.id}/export?format=csv`} style={{ ...quiet, textDecoration: 'none' }}><Download size={15} /> CSV</a>}
+    <header style={{...studyHero,marginBottom:12}} aria-label="Current learning material">
+      <div style={{display:'flex',alignItems:'flex-start',flexWrap:'wrap',justifyContent:'space-between',gap:12,minWidth:0}}>
+        <div style={{display:'flex',alignItems:'center',gap:12,minWidth:0}}><img src="/app-brand/studyforge-ai-mark.svg" alt="" width={40} height={40}/><div><div style={topLabel}>Current learning material</div><strong style={{display:'block',fontSize:'clamp(16px,2.5vw,22px)',lineHeight:1.3}}>{set.title}</strong></div></div>
+        <button type="button" style={{...quiet,minHeight:44}} onClick={close}><ChevronLeft size={15}/> Library</button>
       </div>
+      <p style={{margin:0,lineHeight:1.5,color:'#ddd6fe'}}>{set.status==='archived'?'Archived material is retained in your library.':'Pick your next study action; each opens the saved material or your native practice tools.'}</p>
+      <nav aria-label="Study actions" style={actionGrid}>{([
+        ['overview','Overview','Learn from the summary and key terms',FileText],
+        ['flashcards','Flashcards',`Practice ${set.cards.length} saved flashcards`,BookMarked],
+        ['quiz','Quiz',`Test ${set.questions.length} questions · ${set.attempts.length} saved attempts`,Brain],
+        ['review','Review',`Recall ${set.shortAnswers.length} short answers and review sheet`,GraduationCap],
+        ['plan','Plan',`Organize ${set.studyPlan.length} planned sessions`,CalendarClock],
+      ] as const).map(([value,label,detail,Icon])=><button type="button" key={value} aria-label={value} aria-pressed={tab===value} aria-controls="studyforge-current-learning-action" style={{...actionButton,background:tab===value?'linear-gradient(140deg,#4b38af,#253b83)':'#10172de8',borderColor:tab===value?'#c4b5fd':'#605a83'}} onClick={()=>setTab(value)}><Icon size={21} aria-hidden="true" color="#ddd6fe"/><strong style={{fontSize:16}}>{label}</strong><span style={{fontSize:12,lineHeight:1.4,color:'#e0e7ff'}}>{detail}</span></button>)}</nav>
+    </header>
+    <div id="studyforge-current-learning-action" style={{ ...shellCard, marginBottom: 12, minWidth:0, overflowWrap:'anywhere' }}>
       {tab === 'overview' && <Overview set={set} />}
       {tab === 'flashcards' && studyTenant && user?.id && <StudyForgeFlashcardFocus key={set.id+':'+studyTenant+':'+user.id} setId={set.id} title={set.title} cards={set.cards} progress={set.progress??[]} tenantId={studyTenant} userId={user.id} canWrite={canWrite} disabled={busy} onCompleted={()=>void act(async()=>{},refresh)}/>}
       {tab === 'quiz' && studyTenant && user?.id && <Quiz set={set} busy={busy} act={act} canWrite={canWrite} tenantId={studyTenant} userId={user.id}/>}
       {tab === 'review' && studyTenant && user?.id && <StudyForgeRecallDesk key={set.id+':'+studyTenant+':'+user.id+':'+set.version} setId={set.id} version={set.version} tenantId={studyTenant} title={set.title} reviewSheet={set.reviewSheet} questions={set.shortAnswers} advancedExport={!!plan.limits.advancedExport}/>}
       {tab === 'plan' && studyTenant && user?.id && <StudyForgePlanWorkday key={set.id+':'+studyTenant+':'+user.id} setId={set.id} planId={set.planId} title={set.title} sessions={set.studyPlan} tenantId={studyTenant} userId={user.id} canWrite={canWrite} disabled={busy} onSaved={()=>void act(async()=>{},refresh)}/>}
     </div>
-    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+    <section aria-label="Study set tools" style={{...shellCard,display:'grid',gap:14,minWidth:0}}>
+      <div><div style={topLabel}>Saved material</div><h3 style={{margin:'4px 0 8px'}}>Download a copy</h3><div style={{display:'flex',flexWrap:'wrap',gap:8}}>
+        <a href={`/api/modules/studyforge-ai/study-sets/${set.id}/export?format=json`} style={{...quiet,textDecoration:'none',minHeight:44}}><Download size={15}/> JSON</a>
+        {plan.limits.advancedExport&&<a href={`/api/modules/studyforge-ai/study-sets/${set.id}/export?format=csv`} style={{...quiet,textDecoration:'none',minHeight:44}}><Download size={15}/> CSV</a>}
+      </div></div>
+      <div style={{paddingTop:10,borderTop:'1px solid rgba(148,163,184,.25)'}}><div style={topLabel}>Library management</div><h3 style={{margin:'4px 0 8px'}}>Manage this study set</h3><p style={{color:semantic.textMuted,margin:'0 0 10px'}}>These actions manage the saved set, not your current quiz or practice session.</p>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
       <button disabled={busy || !canWrite} style={quiet} onClick={() => copy('duplicate')}><Copy size={15} /> Duplicate</button>
       <button disabled={busy || !canWrite} style={quiet} onClick={() => copy('regenerate')}><RefreshCw size={15} /> Regenerate revision</button>
       <button disabled={busy || !canWrite} style={quiet} onClick={() => void act(() => moduleShellApi.studyforge.updateCompleteSet(set.id, { status: set.status === 'active' ? 'archived' : 'active', expectedVersion: set.version }), refresh)}>{set.status === 'active' ? <Archive size={15} /> : <RotateCcw size={15} />}{set.status === 'active' ? ' Archive' : ' Restore'}</button>
       <button disabled={busy || !canWrite} style={{ ...quiet, color: '#fecaca', borderColor: 'rgba(248,113,113,.4)' }} onClick={remove}><Trash2 size={15} /> Delete</button>
-    </div>
+      </div></div>
+    </section>
   </Panel>;
 }
 
