@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
-import {reviseFoodCateringInquiry,cateringInquiryRevisionInput,closeFoodCateringInquiry,cateringInquiryClosureInput,approveFoodCatering,FoodCateringError,listFoodCatering,readFoodCatering,recordFoodCateringInquiry} from '../lib/industry/food-catering.js';
+import {withdrawFoodCateringQuote,cateringQuoteWithdrawalInput,reviseFoodCateringInquiry,cateringInquiryRevisionInput,closeFoodCateringInquiry,cateringInquiryClosureInput,approveFoodCatering,FoodCateringError,listFoodCatering,readFoodCatering,recordFoodCateringInquiry} from '../lib/industry/food-catering.js';
 import {CateringDepositPlanError,cateringDepositPlanInput,readCateringDepositPlan,recordCateringDepositPlan,verifyFoodCateringDepositPlan} from '../lib/industry/food-catering-deposit-plan.js';
 import {CateringCostError,cateringCostInput,readCateringCostPlan,recordCateringCostPlan,verifyFoodCateringCostPlan} from '../lib/industry/food-catering-cost-plan.js';
 import {cateringReadiness,cateringPrepBatch} from '../lib/industry/food-catering-readiness-shape.js';
@@ -28,6 +28,7 @@ const failures={
   CATERING_UNAVAILABLE:[404,'This private catering inquiry is not available.'],
   CATERING_CONFLICT:[409,'This reference is in use, the inquiry was closed, or the quote was already approved. Closed inquiries and approved quotes cannot be changed.'],
   CATERING_TIMING:[409,'Use a future service time and a future prep deadline strictly before service.'],
+  CATERING_WITHDRAWAL_BLOCKED:[409,'This quote already has downstream preparation, acceptance or estimate evidence. Do not withdraw it here; review that existing work.'],
   CATERING_TOTAL:[400,'The quote subtotal must be from 1 cent through $1,000,000.00.'],
 } as const satisfies Record<FoodCateringError['code'],readonly [number,string]>;
 const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'CATERING_INVALID',error:'Check the inquiry reference, UTC times, quantities and integer-cent prices.'});
@@ -113,9 +114,9 @@ export async function registerFoodCateringRoutes(app:FastifyInstance){
     if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
     try{
       const record=await readFoodCatering(s,path.data.id);
-      return {...record,...(costPlanEnabled&&record.quote?{costPlanAvailable:true}:{}),
-        ...(depositPlanEnabled&&record.quote?{depositPlanAvailable:true}:{}),
-        ...(witnessedAcceptanceEnabled&&record.quote?{witnessedAcceptanceAvailable:true}:{})};
+      return {...record,...(costPlanEnabled&&record.quote&&!record.withdrawal?{costPlanAvailable:true}:{}),
+        ...(depositPlanEnabled&&record.quote&&!record.withdrawal?{depositPlanAvailable:true}:{}),
+        ...(witnessedAcceptanceEnabled&&record.quote&&!record.withdrawal?{witnessedAcceptanceAvailable:true}:{})};
     }catch(e){return fail(request,reply,e);}
   });
   app.put(root+'/:id',guard,async(request,reply)=>{
@@ -137,6 +138,13 @@ export async function registerFoodCateringRoutes(app:FastifyInstance){
     const p=inquiry.extend({commandId:cateringId}).safeParse(request.params),b=cateringInquiryRevisionInput.safeParse(request.body);
     if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
     try{const v=await reviseFoodCateringInquiry(s,p.data.id,p.data.commandId,b.data);
+      return reply.code(v.created?201:200).send(v.value);}catch(e){return fail(request,reply,e);}
+  });
+  app.put(root+'/:id/quotes/:quoteId/withdraw/:commandId',guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const p=readiness.extend({commandId:cateringId}).safeParse(request.params),b=cateringQuoteWithdrawalInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{const v=await withdrawFoodCateringQuote(s,p.data.id,p.data.quoteId,p.data.commandId,b.data);
       return reply.code(v.created?201:200).send(v.value);}catch(e){return fail(request,reply,e);}
   });
   if(handoffEnabled)app.get(handoffPath,guard,async(request,reply)=>{

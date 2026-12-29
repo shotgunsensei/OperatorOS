@@ -3632,7 +3632,9 @@ export type FoodCateringWitnessState={quoteId:string;quoteSubtotalCents:number;q
 export type FoodCateringClosureInput={reference:string;serviceAt:string;headcount:number;reason:'customer_withdrew'|'capacity_unavailable'|'outside_service_area'|'duplicate_inquiry'|'not_proceeding';confirmed:true};
 export type FoodCateringClosure=Omit<FoodCateringClosureInput,'reason'>&{reason:FoodCateringClosureInput['reason']|'inquiry_revised';id:string;inquiryId:string;actorId:string;recordedAt:string;replacementId?:string};
 export type FoodCateringRevisionInput={original:Pick<FoodCateringInquiry,'reference'|'serviceAt'|'headcount'>;replacement:Pick<FoodCateringInquiry,'reference'|'serviceAt'|'headcount'>;replacementId:string;confirmed:true};
-export type FoodCateringCase={closure?:FoodCateringClosure;costPlanAvailable?:true;depositPlanAvailable?:true;witnessedAcceptanceAvailable?:true;inquiry:FoodCateringInquiry;quote:(FoodCateringApproval & {approvedAt:string;subtotalCents:number})|null;
+export type FoodCateringWithdrawalInput={expectedSubtotalCents:number;expectedApprovedAt:string;reason:'customer_withdrew'|'service_changed'|'capacity_unavailable'|'quote_not_proceeding';confirmedNoCommitment:true};
+export type FoodCateringWithdrawal=FoodCateringWithdrawalInput&{inquiryId:string;quoteId:string;actorId:string;commandId:string;recordedAt:string};
+export type FoodCateringCase={closure?:FoodCateringClosure;withdrawal?:FoodCateringWithdrawal;costPlanAvailable?:true;depositPlanAvailable?:true;witnessedAcceptanceAvailable?:true;inquiry:FoodCateringInquiry;quote:(FoodCateringApproval & {approvedAt:string;subtotalCents:number})|null;
   prepBrief:{reference:string;headcount:number;serviceAt:string;dueAt:string;lines:Omit<FoodCateringLine,'unitCents'>[]}|null};
 export type FoodCateringPrepState='ready'|'needs_review'|'shortage';
 export type FoodCateringDispatchInput={stationId:string;reference:string;physicallyChecked:true;lines:{lineNo:number;basis:string;dispatchedUnits:number;reason:string}[]};
@@ -3799,11 +3801,12 @@ export const foodRegisterApi = {
     cateringReadinessPath(id,quote).replace(/prep-readiness$/,'deposit-plan')),
   reviewCateringDepositPlan:(tenant:string,id:string,quote:string,command:string,input:FoodCateringDepositInput)=>
     foodRegisterFetch<FoodCateringDepositRevision>(tenant,cateringReadinessPath(id,quote).replace(/prep-readiness$/,'deposit-plan')+'/'+encodeURIComponent(command),'PUT',input),
-  cateringInquiries:(tenant:string,after?:string)=>foodRegisterFetch<{entries:(FoodCateringInquiry&{approved:boolean;closed?:true})[];nextCursor:string|null}>(tenant,'/catering'+registerParams(after)),
+  cateringInquiries:(tenant:string,after?:string)=>foodRegisterFetch<{entries:(FoodCateringInquiry&{approved:boolean;closed?:true;withdrawn?:true})[];nextCursor:string|null}>(tenant,'/catering'+registerParams(after)),
   cateringInquiry:(tenant:string,id:string,signal?:AbortSignal)=>foodRegisterFetch<FoodCateringCase>(tenant,cateringPath(id),'GET',undefined,signal),
   createCateringInquiry:(tenant:string,id:string,input:FoodCateringInquiryInput)=>foodRegisterFetch<FoodCateringInquiry>(tenant,cateringPath(id),'PUT',input),
   reviseCateringInquiry:(tenant:string,id:string,command:string,input:FoodCateringRevisionInput)=>foodRegisterFetch<{closure:FoodCateringClosure;replacement:FoodCateringInquiry}>(tenant,cateringPath(id)+'/revision/'+encodeURIComponent(command),'PUT',input),
   closeCateringInquiry:(tenant:string,id:string,command:string,input:FoodCateringClosureInput)=>foodRegisterFetch<FoodCateringClosure>(tenant,cateringPath(id)+'/disposition/'+encodeURIComponent(command),'PUT',input),
+  withdrawCateringQuote:(tenant:string,inquiry:string,quote:string,command:string,input:FoodCateringWithdrawalInput)=>foodRegisterFetch<FoodCateringWithdrawal>(tenant,cateringPath(inquiry)+'/quotes/'+encodeURIComponent(quote)+'/withdraw/'+encodeURIComponent(command),'PUT',input),
   approveCateringQuote:(tenant:string,id:string,input:FoodCateringApproval)=>foodRegisterFetch<NonNullable<FoodCateringCase['quote']>>(tenant,cateringPath(id)+'/approval','PUT',input),
   pickupAllocations:(tenant:string,stop:string,station:string)=>
     foodRegisterFetch<FoodPickupAllocationDesk>(tenant,pickupCapacityPath(stop,station)+'/allocations'),
