@@ -147,7 +147,24 @@ test('signed preferred published workflow route and reviewed external ticket que
   const savedLine=(await db.execute(sql`SELECT business_hours,timezone FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${channel}`)).rows[0];
   assert.deepEqual(savedLine.business_hours,hours);assert.equal(savedLine.timezone,'UTC');
   await call('PATCH',schedulePath,409,scheduleBody);assert.deepEqual((await call('GET',policy,200)).schedule,hours);
-  await db.execute(sql`DELETE FROM callcommand_transfer_targets WHERE tenant_id=${tenant} AND id=${target}`);
+  const retirement=route+'/transfer-targets/'+target+'/retirement';
+  await call('GET',retirement,403,undefined,staff);await call('GET',retirement,404,undefined,foreign,foreign.currentTenantId);
+  const blockedTarget=await call('GET',retirement,200);assert.equal(blockedTarget.eligible,false);assert.ok(blockedTarget.reasons.some((r:string)=>r.includes('last verified')));
+  assert.doesNotMatch(JSON.stringify(blockedTarget),/15550007789/);
+  await call('POST',retirement,409,{digest:blockedTarget.digest,confirmed:true});
+  const altTarget=String((await db.execute(sql`INSERT INTO callcommand_transfer_targets(tenant_id,created_by_user_id,label,kind,phone_e164,verified_at,status)
+    VALUES (${tenant},${owner.id},'Second verified help','external','+15550007788',NOW(),'active') RETURNING id`)).rows[0].id);
+  const reviewTarget=await call('GET',retirement,200);assert.equal(reviewTarget.eligible,true);
+  await db.execute(sql`UPDATE callcommand_calls SET status='in_progress' WHERE tenant_id=${tenant} AND id=${live}`);
+  await call('POST',retirement,409,{digest:reviewTarget.digest,confirmed:true});
+  await db.execute(sql`UPDATE callcommand_calls SET status='completed' WHERE tenant_id=${tenant} AND id=${live}`);
+  await call('POST',retirement,403,{digest:reviewTarget.digest,confirmed:true},staff);
+  const savedTarget=await call('POST',retirement,200,{digest:reviewTarget.digest,confirmed:true});
+  assert.equal(savedTarget.status,'archived');assert.equal(savedTarget.verified,true);
+  assert.deepEqual((await call('GET',policy,200)).verifiedTargets.map((r:any)=>r.id),[altTarget]);
+  await call('POST',retirement,409,{digest:reviewTarget.digest,confirmed:true});
+  await db.execute(sql`DELETE FROM callcommand_transfer_targets WHERE tenant_id=${tenant} AND id=${altTarget}`);
+
   const failure='/failure-followup/'+unchangedWebhookCall;
   await call('GET','/failure-followup/'+sim,404);
   await call('GET',failure,404,undefined,foreign,foreign.currentTenantId);
