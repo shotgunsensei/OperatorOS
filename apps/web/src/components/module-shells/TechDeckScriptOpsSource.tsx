@@ -1,5 +1,6 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
+import {ScriptOpsLocalFileCheck} from './ScriptOpsLocalFileCheck';
 import {useAuth} from '@/components/AuthProvider';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
@@ -38,6 +39,7 @@ export default function TechDeckScriptOpsSource({runbookId}:{runbookId:string}){
   {source&&<><strong>Approved source version {source.version}</strong><small>SHA-256: {source.sha}</small>
    <a style={{...buttonStyles.primary,minHeight:44,whiteSpace:'normal'}} href={source.scriptPath}>Open exact Script Ops script</a>
    <a style={{...buttonStyles.secondary,minHeight:44,whiteSpace:'normal'}} href={source.evidencePath}>Open original checksum evidence</a>
+   <ScriptOpsLocalFileCheck key={source.scriptId+':'+source.version+':'+source.sha} edition={{id:source.scriptId,expectedVersion:source.version,expectedSha256:source.sha}}/>
    <small>The destination runbook remains documentation. Current runbook edits and approval are separate.</small></>}
  </section>;
 }
