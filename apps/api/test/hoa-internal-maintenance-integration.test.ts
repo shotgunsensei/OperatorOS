@@ -94,6 +94,14 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
   assert.deepEqual(check(await call(manager,'GET',internal+'/unit-directory-intake-receipts/'+unitImportCommand.requestId),200).receipt,unitImportProof);
   check(await call(manager,'POST',internal+'/unit-directory-intake',{...unitImportCommand,requestId:randomUUID()}),409);
   for(const u of unitImportProof.units){const [row]=await db.select().from(items).where(eq(items.id,u.unitId));assert.equal(row.itemType,'industry_v1:unit');assert.equal(row.status,'active');assert.deepEqual(row.data,{propertyName:unitImportInput.propertyName,unitCode:u.unitCode});}
+  const multiPropertyIntake={locations:[{propertyName:'Synthetic north property',unitCode:'COMMON-01'},{propertyName:'Synthetic south property',unitCode:'COMMON-01'}]};
+  check(await call(manager,'POST',internal+'/unit-directory-intake-review',{locations:[multiPropertyIntake.locations[0],{...multiPropertyIntake.locations[0],propertyName:'SYNTHETIC NORTH PROPERTY'}]}),409);
+  const multiPropertyReview=check(await call(manager,'POST',internal+'/unit-directory-intake-review',multiPropertyIntake),200);
+  const multiPropertyCommand={...multiPropertyIntake,requestId:randomUUID(),expectedDigest:multiPropertyReview.digest,verifiedLocationCodes:true};
+  const multiPropertyProof=check(await call(manager,'POST',internal+'/unit-directory-intake',multiPropertyCommand),201).receipt;
+  assert.equal(multiPropertyProof.units.length,2);assert.notEqual(multiPropertyProof.units[0].unitId,multiPropertyProof.units[1].unitId);
+  assert.deepEqual(check(await call(manager,'GET',internal+'/unit-directory-intake-receipts/'+multiPropertyCommand.requestId),200).receipt,multiPropertyProof);
+  check(await call(manager,'POST',internal+'/unit-directory-intake-review',{locations:[multiPropertyIntake.locations[0],{propertyName:'Synthetic new property',unitCode:'NEW-02'}]}),409);
   const planId=randomUUID();
   check(await call(manager,'PUT',root+'/preventive-maintenance/'+planId,{unitId:unit.id,assetLabel:'Synthetic latch',checkScope:'Observe and test fictional latch',firstDue:due,intervalDays:14}),201);
   const occurrence=root+'/preventive-work-orders/'+planId+'/occurrences/'+due;

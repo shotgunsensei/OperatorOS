@@ -617,15 +617,22 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
   }).then(result=>reply.code(result.created?201:200).send(result.body));}catch(e){return fail(reply,e);}
  });
  const unitIntakeKind='private_hoa_unit_directory_intake_v1';
- const unitIntake=z.object({propertyName:z.string().trim().min(2).max(110),unitCodes:z.array(z.string().trim().min(1).max(45)).min(2).max(50)}).strict();
- const unitApply=unitIntake.extend({requestId:id,expectedDigest:z.string().regex(/^[a-f0-9]{64}$/),verifiedLocationCodes:z.literal(true)}).strict();
+ const singleUnitIntake=z.object({propertyName:z.string().trim().min(2).max(110),unitCodes:z.array(z.string().trim().min(1).max(45)).min(2).max(50)}).strict();
+ const multiUnitIntake=z.object({locations:z.array(z.object({propertyName:z.string().trim().min(2).max(110),unitCode:z.string().trim().min(1).max(45)}).strict()).min(2).max(50)}).strict();
+ const unitIntake=z.union([singleUnitIntake,multiUnitIntake]);
+ const unitApplyFields={requestId:id,expectedDigest:z.string().regex(/^[a-f0-9]{64}$/),verifiedLocationCodes:z.literal(true)};
+ const unitApply=z.union([singleUnitIntake.extend(unitApplyFields).strict(),multiUnitIntake.extend(unitApplyFields).strict()]);
  async function unitIntakeBasis(tx:Tx,a:Actor&{membershipId:string},p:z.infer<typeof unitIntake>){
-  const codes=p.unitCodes;
-  if(new Set(codes.map(c=>c.toLowerCase())).size!==codes.length)throw stale();
-  const [existing]=await tx.select({id:items.id}).from(items).where(and(...scope(a.tenantId,'industry_v1:unit'),sql`lower(btrim(${items.data}->>'propertyName'))=lower(${p.propertyName})`,
-   inArray(sql<string>`lower(btrim(${items.data}->>'unitCode'))`,codes.map(c=>c.toLowerCase())))).limit(1);
-  if(existing)throw stale();
-  const rows=codes.map(unitCode=>({propertyName:p.propertyName,unitCode,title:p.propertyName+' / '+unitCode}));
+  const locations='locations' in p?p.locations:p.unitCodes.map(unitCode=>({propertyName:p.propertyName,unitCode}));
+  if(new Set(locations.map(r=>JSON.stringify([r.propertyName.toLowerCase(),r.unitCode.toLowerCase()]))).size!==locations.length)throw stale();
+  const grouped=new Map<string,string[]>();
+  for(const r of locations){const key=r.propertyName.toLowerCase(),codes=grouped.get(key)??[];codes.push(r.unitCode.toLowerCase());grouped.set(key,codes);}
+  for(const [property,codes] of grouped){
+   const [existing]=await tx.select({id:items.id}).from(items).where(and(...scope(a.tenantId,'industry_v1:unit'),sql`lower(btrim(${items.data}->>'propertyName'))=${property}`,
+    inArray(sql<string>`lower(btrim(${items.data}->>'unitCode'))`,codes))).limit(1);
+   if(existing)throw stale();
+  }
+  const rows=locations.map(r=>({...r,title:r.propertyName+' / '+r.unitCode}));
   return {tenantId:a.tenantId,rows,digest:batchHash(rows)};
  }
  function unitIntakeReceipt(row:Row,a:Actor&{membershipId:string}){
@@ -646,7 +653,7 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
    const commandDigest=batchHash(p);
    const [prior]=await tx.select().from(items).where(and(...scope(a.tenantId,unitIntakeKind),eq(items.createdByUserId,a.userId),sql`${items.data}->>'requestId'=${p.requestId}`)).limit(1);
    if(prior){if(prior.data.commandDigest!==commandDigest)throw stale();return {created:false,receipt:unitIntakeReceipt(prior,a)};}
-   const basis=await unitIntakeBasis(tx,a,{propertyName:p.propertyName,unitCodes:p.unitCodes});if(basis.digest!==p.expectedDigest)throw stale();
+   const basis=await unitIntakeBasis(tx,a,'locations' in p?{locations:p.locations}:{propertyName:p.propertyName,unitCodes:p.unitCodes});if(basis.digest!==p.expectedDigest)throw stale();
    const units=[];
    for(const row of basis.rows){
     const data=propertyContract.unit.parse({propertyName:row.propertyName,unitCode:row.unitCode});
