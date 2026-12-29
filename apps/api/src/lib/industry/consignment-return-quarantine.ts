@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
-import {and,eq,isNull,or,sql} from 'drizzle-orm';
+import {and,eq,inArray,isNull,or,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../tenant-auth.js';
@@ -11,6 +11,7 @@ type Row=typeof items.$inferSelect;
 const module='consignment',lane='consignment-quarantine-custody-private',kind='return_quarantine_handoff_v1',storageKind='return_quarantine_storage_v1';
 const storageEnabled=()=>process.env.OPERATOROS_CONSIGNMENT_QUARANTINE_STORAGE==='1';
 const bin=(v:unknown):v is string=>typeof v==='string'&&/^[A-Z0-9][A-Z0-9_-]{0,11}(?:\/[A-Z0-9][A-Z0-9_-]{0,11}){0,3}$/.test(v);
+const safeRef=(v:unknown):v is string=>typeof v==='string'&&v.trim()===v&&v.length>0&&v.length<=90&&!/[\x00-\x1f\x7f]/.test(v);
 const conditions=['inspection_pending','damaged','ready_for_consignor'] as const;
 const path='/v1/modules/consignment/industry-operations/return-quarantine/:returnId';
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
@@ -54,6 +55,7 @@ async function load(tx:Tx,tenantId:string,returnId:string){
    receipt.data.returnVersion!==source.version||receipt.data.stockVersion!==stock.version||receipt.data.stockId!==stock.id||
    receipt.data.checkoutId!==source.data.checkoutId||receipt.data.originalConsignorId!==stock.data.consignorId||
    receipt.data.originalReturnedOn!==source.data.returnDate||!id(receipt.data.reference)||
+   ((receipt.data.physicalTag!==undefined||receipt.data.consignorReference!==undefined)&&(receipt.data.physicalTag!==stock.data.sku||!safeRef(receipt.data.consignorReference)))||
    !day(receipt.data.handoffOn)||receipt.data.handoffOn<String(source.data.returnDate)||
    receipt.data.handoffOn>new Date().toISOString().slice(0,10)))return null;
  const history=await tx.select().from(items).where(and(...scope(tenantId,lane),eq(items.itemType,storageKind),
@@ -70,31 +72,35 @@ async function load(tx:Tx,tenantId:string,returnId:string){
      d.movedOn>new Date().toISOString().slice(0,10))return null;
  }
  if(receipt&&history.length&&(receipt.data.storageId!==history.at(-1)?.id||String(receipt.data.handoffOn)<String(history.at(-1)?.data.movedOn)))return null;
- return {source,stock,prior:prior[0],history};
+ const [party]=await tx.select({id:items.id,data:items.data}).from(items).where(and(...native,eq(items.itemType,'industry_v1:consignor'),eq(items.id,String(stock.data.consignorId)))).limit(1);
+ return {source,stock,prior:prior[0],history,party};
 }
 function view(s:NonNullable<Awaited<ReturnType<typeof load>>>,actorId:string,prior:Row|undefined=s.prior){
  return {returnId:s.source.id,returnVersion:s.source.version,stockVersion:s.stock.version,returnedOn:s.source.data.returnDate,
    canRecord:!prior&&s.source.createdByUserId!==actorId,
+   ...(s.party&&safeRef(s.party.data.reference)&&safeRef(s.stock.data.sku)?{physicalBasis:{sku:s.stock.data.sku,consignorReference:s.party.data.reference}}:{}),
    ...(storageEnabled()||s.history.length?{storage:{canRecord:storageEnabled()&&!prior&&s.source.createdByUserId!==actorId&&s.history.length<20,history:s.history.map(r=>({id:r.id,sequence:r.data.sequence,destination:r.data.destination,previousBin:r.data.previousBin,condition:r.data.condition,movedOn:r.data.movedOn,reference:r.data.reference,recordedByCurrentManager:r.createdByUserId===actorId}))}}:{}),
    handoff:prior?{id:prior.id,handoffOn:prior.data.handoffOn,reference:prior.data.reference,
-     recordedByCurrentManager:prior.createdByUserId===actorId}:null};
+     recordedByCurrentManager:prior.createdByUserId===actorId,...(safeRef(prior.data.physicalTag)&&safeRef(prior.data.consignorReference)?{physicalTag:prior.data.physicalTag,consignorReference:prior.data.consignorReference}:{})}:null};
 }
 function actor(request:unknown){
  const r=request as {tenantContext:{tenantId:string};user:{id:string};params:{returnId:string}};
  return {tenantId:r.tenantContext.tenantId,actorId:r.user.id,returnId:r.params.returnId};
 }
 type Loaded=NonNullable<Awaited<ReturnType<typeof load>>>;
-type Handoff={returnId:string;returnVersion:number;stockVersion:number;handoffOn:string;reference:string;storageId?:string};
+type Handoff={returnId:string;returnVersion:number;stockVersion:number;handoffOn:string;reference:string;storageId?:string;physicalTag?:string;consignorReference?:string};
 async function recordHandoff(tx:Tx,tenantId:string,actorId:string,s:Loaded,input:Handoff,cohortDigest?:string){
- const {returnId,returnVersion,stockVersion,handoffOn,reference,storageId}=input;
+ const {returnId,returnVersion,stockVersion,handoffOn,reference,storageId,physicalTag,consignorReference}=input;
      if(s.source.version!==returnVersion||s.stock.version!==stockVersion||
        !maySealQuarantineHandoff(s.source.createdByUserId,actorId,s.source.data.returnDate,handoffOn,new Date().toISOString().slice(0,10))||
        [s.source.data.originalReference,s.source.data.refundReference].some(value=>String(value).trim().toLowerCase()===reference))
        return {status:409 as const};
+     if(physicalTag!==undefined){if(!s.party||s.stock.data.sku!==physicalTag||s.party.data.reference!==consignorReference)return {status:409 as const};
+      const tags=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,module),inArray(items.itemType,['industry_v1:stock_item','industry_v1:owned_stock_item']),sql`upper(btrim(${items.data}->>'sku'))=${physicalTag.toUpperCase()}`)).limit(2);if(tags.length!==1||tags[0].id!==s.stock.id)return {status:409 as const};}
      const currentStorage=s.history.at(-1);
      if(cohortDigest&&(!currentStorage||currentStorage.data.condition!=='ready_for_consignor'))return {status:409 as const};
      if(currentStorage&&(storageId!==currentStorage.id||handoffOn<String(currentStorage.data.movedOn))||!currentStorage&&storageId!==undefined)return {status:409 as const};
-     const data={returnId,returnVersion,stockVersion,handoffOn,reference,...(currentStorage?{storageId:currentStorage.id}:{}),...(cohortDigest?{cohortDigest}:{})};
+     const data={returnId,returnVersion,stockVersion,handoffOn,reference,...(currentStorage?{storageId:currentStorage.id}:{}),...(cohortDigest?{cohortDigest}:{}),...(physicalTag!==undefined?{physicalTag,consignorReference}:{})};
      const prior=s.prior;
      if(prior)return prior.createdByUserId===actorId&&Object.entries(data).every(([key,value])=>prior.data[key]===value)?
        {status:200 as const,payload:view(s,actorId)}:{status:409 as const};
@@ -137,17 +143,17 @@ export function registerConsignmentReturnQuarantine(app:FastifyInstance,isManage
    reply.header('Cache-Control','private, no-store');
    if(!isManager(request))return reply.code(403).send({error:'Quarantine handoff requires a manager.'});
    const {tenantId,actorId,returnId}=actor(request),raw=request.body;
-   if(!id(returnId)||!raw||typeof raw!=='object'||Array.isArray(raw)||![5,6].includes(Object.keys(raw).length))
+   if(!id(returnId)||!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).some(k=>!['returnVersion','stockVersion','handoffOn','reference','reviewed','storageId','physicalTag','consignorReference'].includes(k)))
      return reply.code(400).send({error:'Confirm an exact original quarantined item, verified handoff date and evidence UUID.'});
-   const {returnVersion,stockVersion,handoffOn,reference,reviewed,storageId}=raw as Record<string,unknown>;
-   if(Object.keys(raw).length===6&&!id(storageId))return reply.code(400).send({error:'Match the current recorded quarantine location.'});
-   if(!integer(returnVersion,1,2147483647)||!integer(stockVersion,1,2147483647)||!day(handoffOn)||!id(reference)||reviewed!==true)
+   const {returnVersion,stockVersion,handoffOn,reference,reviewed,storageId,physicalTag,consignorReference}=raw as Record<string,unknown>;
+   if(storageId!==undefined&&!id(storageId))return reply.code(400).send({error:'Match the current recorded quarantine location.'});
+   if(!integer(returnVersion,1,2147483647)||!integer(stockVersion,1,2147483647)||!day(handoffOn)||!id(reference)||reviewed!==true||((physicalTag!==undefined||consignorReference!==undefined)&&(!safeRef(physicalTag)||physicalTag.length>48||!safeRef(consignorReference))))
      return reply.code(400).send({error:'Confirm an exact original quarantined item, verified handoff date and evidence UUID.'});
    const result=await db.transaction(async tx=>{
      await lock(tx,tenantId);
      const s=await load(tx,tenantId,returnId);
      if(!s)return {status:404 as const};
-     return recordHandoff(tx,tenantId,actorId,s,{returnId,returnVersion,stockVersion,handoffOn,reference,...(typeof storageId==='string'?{storageId}:{})});
+     return recordHandoff(tx,tenantId,actorId,s,{returnId,returnVersion,stockVersion,handoffOn,reference,...(typeof storageId==='string'?{storageId}:{}),...(typeof physicalTag==='string'&&typeof consignorReference==='string'?{physicalTag,consignorReference}:{})});
    });
    if(!('payload' in result))return reply.code(result.status).send({error:result.status===404?'Exact original quarantined return not found.':
      'The evidence was used, original return changed, or a different manager must verify the completed physical handoff.'});
