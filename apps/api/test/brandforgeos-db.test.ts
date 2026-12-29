@@ -680,6 +680,29 @@ test('Phase 31 restores campaign production, marketplace, connector, report, and
   assert.ok(templates.json().templates.length >= 6);
   assert.ok(templates.json().templates.some((item: any) => item.is_premium && !item.usable));
 
+  const templatesRoot='/v1/modules/brandforgeos/templates';
+  const lockedTemplate=templates.json().templates.find((r:any)=>r.is_premium&&!r.usable);
+  assert.deepEqual(lockedTemplate.content,{});
+  assert.equal((await app.inject({method:'GET',url:templatesRoot+'/'+lockedTemplate.id,headers:own})).statusCode,403);
+  const builtIn=templates.json().templates.find((r:any)=>r.is_global&&r.usable);
+  const builtInRead=await app.inject({method:'GET',url:templatesRoot+'/'+builtIn.id,headers:own});
+  assert.equal(builtInRead.statusCode,200,builtInRead.body);
+  const customTemplate=await app.inject({method:'POST',url:templatesRoot,headers:own,payload:{name:'Reusable internal launch brief',category:'campaign',templateType:'campaign',description:'Original notes',content:{brief:'Original campaign contents',sections:['Audience','Channels'],internalRetained:{a:1}},tags:['launch']}});
+  assert.equal(customTemplate.statusCode,201,customTemplate.body);
+  const templatePath=templatesRoot+'/'+customTemplate.json().id;
+  const templateEdit={expectedVersion:customTemplate.json().version,name:'Reviewed launch brief',category:'launch',description:'Updated reusable scope',brief:'Use verified campaign claims and actual channel plan.'};
+  const revisedTemplate=await app.inject({method:'PATCH',url:templatePath+'/brief',headers:own,payload:templateEdit});
+  assert.equal(revisedTemplate.statusCode,200,revisedTemplate.body);
+  assert.deepEqual(revisedTemplate.json().content,{brief:templateEdit.brief,sections:['Audience','Channels'],internalRetained:{a:1}});
+  assert.deepEqual(revisedTemplate.json().tags,['launch']);
+  const templateRead=await app.inject({method:'GET',url:templatePath,headers:own});
+  assert.equal(templateRead.statusCode,200,templateRead.body);
+  assert.match(String(templateRead.headers['cache-control']),/no-store/);
+  assert.deepEqual(templateRead.json(),revisedTemplate.json());
+  assert.equal((await app.inject({method:'PATCH',url:templatePath+'/brief',headers:own,payload:templateEdit})).statusCode,409);
+  assert.equal((await app.inject({method:'GET',url:templatePath,headers:headers(ownerB,ownerB.currentTenantId)})).statusCode,404);
+  assert.equal((await app.inject({method:'PATCH',url:templatePath+'/brief',headers:headers(viewer,ownerA.currentTenantId),payload:templateEdit})).statusCode,403);
+  assert.equal((await app.inject({method:'PATCH',url:templatesRoot+'/'+builtIn.id+'/brief',headers:own,payload:{...templateEdit,expectedVersion:builtIn.version}})).statusCode,409);
   const deniedIntegration = await app.inject({
     method: 'POST',
     url: '/v1/modules/brandforgeos/integrations/salesforce/connect',

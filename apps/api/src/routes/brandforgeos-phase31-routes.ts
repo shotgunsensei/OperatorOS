@@ -55,6 +55,7 @@ import {
   taskInput,
   campaignTaskEdit,
   templateInput,
+  templateBriefEdit,
   workflowInput,
 } from '../lib/brandforgeos-phase31.js';
 
@@ -691,6 +692,7 @@ export async function registerBrandForgeOsPhase31Routes(app: FastifyInstance) {
       templates: (result.rows as Row[]).map((template) => ({
         ...template,
         usable: applicationStack || template.usable === true,
+        content: applicationStack || template.usable === true ? template.content : {},
       })),
     };
   });
@@ -705,6 +707,21 @@ export async function registerBrandForgeOsPhase31Routes(app: FastifyInstance) {
       sql`INSERT INTO brandforge_templates (tenant_id,created_by_user_id,name,description,category,template_type,content,tags,is_global,is_premium) VALUES (${tenant(request)},${actor(request)},${input.name},${input.description ?? null},${input.category},${input.templateType},${input.content},${JSON.stringify(input.tags)}::jsonb,FALSE,FALSE) RETURNING *`,
     );
     return reply.code(201).send(result.rows[0]);
+  });
+  app.get(`${base}/templates/:id`,{preHandler:readGuards},async(request,reply)=>{
+    const [selected,stack]=await Promise.all([db.execute(sql`SELECT template.*,CASE WHEN template.is_premium THEN EXISTS(SELECT 1 FROM tenant_entitlements entitlement WHERE entitlement.tenant_id=${tenant(request)} AND entitlement.active=TRUE AND entitlement.entitlement_key=template.required_entitlement) ELSE TRUE END AS usable FROM brandforge_templates template WHERE template.id=${param(request,'id')} AND (template.tenant_id=${tenant(request)} OR template.is_global=TRUE) AND template.deleted_at IS NULL LIMIT 1`),tenantHasActiveApplicationStackCompanion(tenant(request),'brandforgeos')]);
+    const template=selected.rows[0] as Row|undefined;
+    if(!template)return reply.code(404).send({error:'Template not found',code:'BRANDFORGE_TEMPLATE_NOT_FOUND'});
+    if(!stack&&!template.usable)return reply.code(403).send({error:'Template requires an OperatorOS entitlement',code:'BRANDFORGE_TEMPLATE_ENTITLEMENT_REQUIRED'});
+    return reply.header('Cache-Control','private, no-store').send({...template,usable:true});
+  });
+  app.patch(`${base}/templates/:id/brief`,{preHandler:writeGuards,bodyLimit:65536},async(request,reply)=>{
+    let input;
+    try{input=parsePhase31(templateBriefEdit,body(request));}catch(error){return failure(reply,error);}
+    const updated=await db.execute(sql`UPDATE brandforge_templates SET name=${input.name},description=${input.description||null},category=${input.category},content=jsonb_set(content,'{brief}',to_jsonb(${input.brief}::text),true),version=version+1,updated_at=NOW()
+      WHERE id=${param(request,'id')} AND tenant_id=${tenant(request)} AND is_global=FALSE AND is_premium=FALSE AND deleted_at IS NULL AND version=${input.expectedVersion} RETURNING *`);
+    if(!updated.rows[0])return reply.code(409).send({error:'Custom template changed or is unavailable',code:'BRANDFORGE_VERSION_CONFLICT'});
+    return reply.header('Cache-Control','private, no-store').send({...updated.rows[0],usable:true});
   });
   app.post(`${base}/templates/:id/use`, { preHandler: writeGuards }, async (request, reply) => {
     const [selected, applicationStack] = await Promise.all([
