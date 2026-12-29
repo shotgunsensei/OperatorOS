@@ -1,0 +1,37 @@
+'use client';
+import {useEffect,useRef,useState} from 'react';
+import {useAuth} from '@/components/AuthProvider';
+import {getActiveTenantId} from '@/lib/auth';
+import {cardStyle,buttonStyles} from '@/lib/design-tokens';
+const endpoint='/api/modules/pet-service-manager/industry-operations/active-care-timeline';
+const milestones={activity_started:'Planned activity started',activity_paused:'Planned activity paused',activity_resumed:'Planned activity resumed',activity_finished:'Planned activity finished',water_offered:'Water offered',rest_break_provided:'Rest break provided'} as const;
+type Milestone=keyof typeof milestones;
+const states={not_started:'No activity start recorded',in_progress:'Activity started',paused:'Activity paused',finished:'Activity finished'} as const;
+type View={tenantId:string;visitId:string;visitVersion:number;visitStatus:string;activityState:keyof typeof states;events:{id:string;commandId:string;milestone:Milestone;recordedAt:string}[];available:Milestone[]};
+const panel={...cardStyle,display:'grid',gap:8,padding:12,minWidth:0,overflowWrap:'anywhere'} as const,button={...buttonStyles.secondary,minHeight:44,whiteSpace:'normal'} as const;
+const uuid=(v:unknown)=>typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(v);
+export function PetActiveCareTimeline({tenantId,visitId,version,status,ready}:{tenantId:string;visitId:string;version:number;status:string;ready:boolean}){
+ const {user,captureIdentity}=useAuth(),[view,setView]=useState<View|null>(null),[choice,setChoice]=useState<Milestone|''>(''),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const scope=JSON.stringify([tenantId,user?.id,visitId,version,status,ready]),latest=useRef(scope);latest.current=scope;const pending=useRef<AbortController|null>(null);
+ useEffect(()=>{const clear=()=>{pending.current?.abort();pending.current=null;setView(null);setChoice('');setConfirmed(false);setBusy(false);setMessage('');};clear();const hide=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('offline',clear);window.addEventListener('storage',clear);document.addEventListener('visibilitychange',hide);return()=>{pending.current?.abort();window.removeEventListener('offline',clear);window.removeEventListener('storage',clear);document.removeEventListener('visibilitychange',hide);};},[scope]);
+ async function run(write=false){
+  if(!user||!ready||pending.current||getActiveTenantId()!==tenantId||!navigator.onLine||write&&(!confirmed||!choice||!view?.available.includes(choice)))return;
+  const key={visitId,visitVersion:version},body=write?{...key,commandId:crypto.randomUUID(),previousId:view!.events.at(-1)?.id??null,milestone:choice,confirmed:true}:undefined;
+  const ctl=new AbortController(),identity=captureIdentity(user),live=()=>!ctl.signal.aborted&&latest.current===scope&&identity()&&getActiveTenantId()===tenantId&&document.visibilityState==='visible';
+  pending.current=ctl;setBusy(true);setView(null);setChoice('');setConfirmed(false);setMessage('');
+  async function call(command?:object){if(!live())throw Error();const r=await fetch(endpoint+(command?'':'?'+new URLSearchParams({visitId,visitVersion:String(version)})),{method:command?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:ctl.signal,headers:{'X-Tenant-Id':tenantId,...(command?{'Content-Type':'application/json'}:{})},...(command?{body:JSON.stringify(command)}:{})});if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||!live())throw Error();return r.json() as Promise<View>;}
+  try{if(body)try{await call(body);}catch{/* Read exact command, never automatically repeat. */}
+   const v=await call();if(v.tenantId!==tenantId||v.visitId!==visitId||v.visitVersion!==version||v.visitStatus!==status||!Object.hasOwn(states,v.activityState)||!Array.isArray(v.events)||v.events.length>32||!Array.isArray(v.available)||new Set(v.available).size!==v.available.length||v.available.some(x=>!Object.hasOwn(milestones,x))||status==='completed'&&v.available.length||
+    new Set(v.events.map(x=>x.commandId)).size!==v.events.length||new Set(v.events.map(x=>x.id)).size!==v.events.length||v.events.some((x,i)=>!uuid(x.id)||!uuid(x.commandId)||!Object.hasOwn(milestones,x.milestone)||!Number.isFinite(Date.parse(x.recordedAt))||i>0&&x.recordedAt<v.events[i-1].recordedAt))throw Error();
+   if(live()){setView(v);if(body)setMessage(v.events.some(x=>x.commandId===body.commandId&&x.milestone===body.milestone)?'Exact care milestone recorded. Visit completion remains separate.':'Milestone not confirmed; reopen this visit before recording another.');}
+  }catch{if(live())setMessage('Current exact care timeline unavailable. Refresh the visit before retrying.');}finally{if(pending.current===ctl){pending.current=null;setBusy(false);}}
+ }
+ if(!user||getActiveTenantId()!==tenantId)return null;
+ return <details aria-label="In-service care timeline" style={panel}><summary>In-service care timeline</summary><p>Record things actually observed during this checked-in visit. The server records the time and exact assigned account. The timeline is internal and is not a measured training, clinical or visit completion result.</p>
+  <button type="button" style={button} disabled={!ready||busy} onClick={()=>void run()}>Review current care timeline</button>
+  {view&&<><p>{states[view.activityState]} · {view.events.length} recorded milestones</p>
+    {view.events.map(e=><div key={e.id} style={panel}><strong>{milestones[e.milestone]}</strong><small>{new Date(e.recordedAt).toLocaleTimeString()} ({new Date(e.recordedAt).toLocaleDateString()})</small></div>)}
+    {view.available.length>0&&<><label>Actual care milestone<select style={{width:'100%',minHeight:44}} value={choice} onChange={e=>{setChoice(e.target.value as Milestone|'');setConfirmed(false);}}><option value="">Choose observed milestone</option>{view.available.map(x=><option key={x} value={x}>{milestones[x]}</option>)}</select></label>
+    <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I personally performed or observed this milestone on the exact visit.</label><button type="button" style={button} disabled={!ready||busy||!choice||!confirmed} onClick={()=>void run(true)}>Record observed care milestone</button></>}
+  </>}{message&&<p role="status">{message}</p>}</details>;
+}

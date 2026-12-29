@@ -6,6 +6,7 @@ import {PetWorkerCoverage} from './PetWorkerCoverage';
 import {PetCareCorrection} from './PetCareCorrection';
 import {PetStaffSummaryRevision} from './PetSummaryRevision';
 import {PetRescheduleRoomCheck} from './PetRescheduleRoomCheck';
+import {PetActiveCareTimeline} from './PetActiveCareTimeline';
 import {PetArrivalException} from './PetArrivalException';
 import {PetBookedHandoff} from './PetBookedHandoff';
 import {PetDailyHandoff} from './PetDailyHandoff';
@@ -432,7 +433,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     const row=agenda.find(v=>v.id===workdayTarget.id&&v.version===workdayTarget.version&&v.tenantId===tenantId);
     if(!row){setWorkdayTarget(null);return;}
     const article=document.getElementById('pet-agenda-booking-'+row.id);
-    const target=workdayTarget.action==='arrival'?article?.querySelector<HTMLDetailsElement>('details[aria-label="Pre-service access or assignment exception"]'):
+    const target=workdayTarget.action==='timeline'?article?.querySelector<HTMLDetailsElement>('details[aria-label="In-service care timeline"]'):
+      workdayTarget.action==='arrival'?article?.querySelector<HTMLDetailsElement>('details[aria-label="Pre-service access or assignment exception"]'):
       workdayTarget.action==='training'?article?.querySelector<HTMLDetailsElement>('details[aria-label="Training follow-up plan"]'):
       workdayTarget.action==='training-outcome'?article?.querySelector<HTMLDetailsElement>('details[aria-label="Completed training plan outcome"]'):null;
     if(target){target.open=true;target.querySelector('summary')?.focus();}
@@ -870,6 +872,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                       onClick={()=>void confirmCancellation(row)}>Confirm cancellation</button>
                   </div>
                 </section>}
+              {canWrite&&['arrived','completed'].includes(row.status)&&row.data.workerQualificationId&&row.data.actualArrivedAt&&<PetActiveCareTimeline key={tenantId+':care-timeline:'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version} status={row.status} ready={ready&&!store.refreshRequired&&!store.error}/>}
               {canWrite&&row.status==='arrived'&&row.data.workerQualificationId&&row.data.actualArrivedAt&&
                 <PetVisitContactReveal key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version}
                   ready={ready&&!store.refreshRequired}/>}

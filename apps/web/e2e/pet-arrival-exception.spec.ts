@@ -26,3 +26,21 @@ test('mobile worker report, independent manager direction, assigned worker acces
  await expect(page.getByRole('status')).toContainText('Exact pre-service exception action recorded');await expect(page.getByText(/Current exception cycle 2/)).toBeVisible();
  await expect(page.getByText(/Assigned worker confirmed access/)).toHaveCount(0);expect(writes).toBe(4);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+test('390px assigned worker records actual care milestone and reads exact receipt without completing visit',async({page})=>{
+ const [tenant,worker,visitId,eventId]=Array.from({length:4},(_,i)=>'00000000-0000-4000-8000-'+String(i+1).padStart(12,'0'));
+ const origin='http://127.0.0.1:42714',endpoint='/api/modules/pet-service-manager/industry-operations/active-care-timeline';
+ const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:"import {createRoot} from 'react-dom/client';import {PetActiveCareTimeline} from './src/components/industry/PetActiveCareTimeline';localStorage.setItem('activeTenantId',"+JSON.stringify(tenant)+");createRoot(document.getElementById('root')!).render(<PetActiveCareTimeline tenantId="+JSON.stringify(tenant)+" visitId="+JSON.stringify(visitId)+" version={2} status='arrived' ready/>);"},
+ bundle:true,write:false,outfile:'pet-active-care-fixture.js',format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))},
+ plugins:[{name:'synthetic-auth',setup(b){b.onResolve({filter:/components\/AuthProvider$/},()=>({path:'auth',namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},()=>({loader:'js',contents:"const auth={user:{id:"+JSON.stringify(worker)+"},captureIdentity:()=>()=>true};export function useAuth(){return auth};"}));}}]});
+ let events:any[]=[],writes=0;
+ await page.route('**/*',route=>{const req=route.request(),url=new URL(req.url());if(url.origin!==origin)return route.abort();if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+ if(url.pathname!==endpoint)return route.abort();if(req.method()==='POST'){writes++;const p=req.postDataJSON();expect(p).toMatchObject({visitId,visitVersion:2,previousId:null,milestone:'activity_started',confirmed:true});events=[{id:eventId,commandId:p.commandId,milestone:p.milestone,recordedAt:'2027-01-04T12:00:00Z'}];return route.abort('failed');}
+ return route.fulfill({json:{tenantId:tenant,visitId,visitVersion:2,visitStatus:'arrived',activityState:events.length?'in_progress':'not_started',events,available:events.length?['activity_paused','activity_finished','water_offered','rest_break_provided']:['activity_started','water_offered','rest_break_provided']},headers:{'Cache-Control':'private, no-store'}});});
+ await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
+ await page.getByText('In-service care timeline',{exact:true}).click();await page.getByRole('button',{name:'Review current care timeline'}).click();
+ await page.getByLabel('Actual care milestone').selectOption('activity_started');await expect(page.getByRole('button',{name:'Record observed care milestone'})).toBeDisabled();
+ await page.getByLabel(/I personally performed or observed/).check();await page.getByRole('button',{name:'Record observed care milestone'}).click();
+ await expect(page.getByRole('status')).toContainText('Exact care milestone recorded. Visit completion remains separate.');await expect(page.getByText('Planned activity started',{exact:true})).toBeVisible();
+ expect(writes).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
