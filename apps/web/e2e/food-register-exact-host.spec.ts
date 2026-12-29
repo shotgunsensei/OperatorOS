@@ -1492,8 +1492,11 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(blind.getByRole('alert')).toHaveText('This count exceeds the maximum for this drawer.');
   await expect(blind.getByRole('button',{name:'Use physically counted total'})).toBeDisabled();
   await blind.getByRole('button',{name:'Clear bill and coin counts'}).click();
-  await blind.getByLabel('$10 bills',{exact:true}).fill('1');
+  await blind.getByRole('button',{name:'Add 1 $10 bills',exact:true}).click();
+  await blind.getByRole('group',{name:/Physically counted 25.* coins/}).getByRole('button',{name:/Add 5/}).click();
+  await blind.getByRole('group',{name:/Physically counted 25.* coins/}).getByRole('button',{name:/Remove 1/}).click();
   const quarters=blind.getByLabel('25¢ coins',{exact:true});
+  await expect(quarters).toHaveValue('4');
   await quarters.fill('2');
   await quarters.press('Enter');
   expect(submittedCounts).toEqual([]);
