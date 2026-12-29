@@ -99,7 +99,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
   const a=actor(req);
   return await transaction(a,'caller-workday',async tx=>{
    const limit=100;
-   const r=await tx.execute(sql`SELECT task.id,task.call_id,task.status,task.assigned_user_id,task.created_at,task.updated_at,task.priority,task.due_at AT TIME ZONE 'UTC' AS due_at,
+   const r=await tx.execute(sql`SELECT task.id,task.call_id,task.status,task.assigned_user_id,task.created_at,task.updated_at,task.priority,task.due_at AT TIME ZONE 'UTC' AS due_at,run.safe_result->>'callerRequestSource' AS caller_source,
      ch.name AS line_name,ch.deleted_at IS NOT NULL OR ch.status='archived' OR ch.lifecycle_state='RELEASED' AS line_retired
      FROM callcommand_tasks task JOIN callcommand_action_runs run ON run.tenant_id=task.tenant_id AND run.id=task.action_run_id AND run.call_id=task.call_id
      JOIN callcommand_calls c ON c.tenant_id=task.tenant_id AND c.id=task.call_id
@@ -140,7 +140,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
       lineName:String(row.line_name??'Business number'),lineRetired:row.line_retired===true,receipt});
    }
    return {truncated:r.rows.length>limit,work:r.rows.slice(0,limit).map(row=>({taskId:String(row.id),callId:String(row.call_id),status:String(row.status),
-     assignedToMe:row.assigned_user_id===a.userId,unassigned:row.assigned_user_id===null,updatedAt:iso(row.updated_at),createdAt:iso(row.created_at),priority:taskPriority(row.priority),dueAt:taskDue(row.due_at),
+     assignedToMe:row.assigned_user_id===a.userId,unassigned:row.assigned_user_id===null,updatedAt:iso(row.updated_at),createdAt:iso(row.created_at),priority:taskPriority(row.priority),dueAt:taskDue(row.due_at),requestSource:row.caller_source==='capacity-busy'?'capacity-busy':'transfer-failure',
      lineName:String(row.line_name??'Business number'),lineRetired:row.line_retired===true})),handoffs,handoffsTruncated:routed.rows.length>limit};
   });
  }catch(e){return fail(reply,e);}});
@@ -171,7 +171,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
       AND EXISTS(SELECT 1 FROM callcommand_tasks task JOIN callcommand_action_runs run ON run.tenant_id=task.tenant_id AND run.call_id=task.call_id AND run.id=task.action_run_id
         WHERE task.tenant_id=c.tenant_id AND task.call_id=c.id AND task.status='in_progress' AND task.assigned_user_id=${a.userId}
           AND run.provider='operatoros' AND run.action_type='task' AND run.status='completed' AND run.reservation_status='completed'
-          AND run.safe_result->>'callerRequestedFollowup'='true' AND run.idempotency_key LIKE task.call_id::text||':%:caller-requested-transfer-fallback:v1')
+          AND run.safe_result->>'callerRequestedFollowup'='true' AND COALESCE(run.safe_result->>'callerRequestSource','transfer-failure')<>'capacity-busy' AND run.idempotency_key LIKE task.call_id::text||':%:caller-requested-transfer-fallback:v1')
     LIMIT 2 ${write?sql`FOR SHARE OF s,d`:sql``}`);
   if(matches.rows.length!==1)return null;
   const identity=await securityIdentityForCall(tx,a.tenantId,callId);
@@ -224,7 +224,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
   z.object({action:z.literal('review-native'),taskId:id,expectedUpdatedAt:sourceVersion,reviewDigest:z.string().regex(/^[a-f0-9]{64}$/),confirmed:z.literal(true)}).strict()
  ]);
  async function callerTasks(tx:Tx,a:Actor,callId:string){
-  const rows=(await tx.execute(sql`SELECT task.id,task.status,task.assigned_user_id,task.updated_at,task.priority,task.due_at AT TIME ZONE 'UTC' AS due_at,run.id AS run_id,run.safe_result->>'callerReviewOutcome' AS outcome,run.safe_result->>'callerNativeDestination' AS native_destination,run.safe_result->>'callerNativeRecordId' AS native_record,run.safe_result->'callerNativeReviewReceipts' AS native_reviews
+  const rows=(await tx.execute(sql`SELECT task.id,task.status,task.assigned_user_id,task.updated_at,task.priority,task.due_at AT TIME ZONE 'UTC' AS due_at,run.id AS run_id,run.safe_result->>'callerRequestSource' AS caller_source,run.safe_result->>'callerReviewOutcome' AS outcome,run.safe_result->>'callerNativeDestination' AS native_destination,run.safe_result->>'callerNativeRecordId' AS native_record,run.safe_result->'callerNativeReviewReceipts' AS native_reviews
     FROM callcommand_tasks task JOIN callcommand_action_runs run ON run.tenant_id=task.tenant_id AND run.call_id=task.call_id AND run.id=task.action_run_id
     WHERE task.tenant_id=${a.tenantId} AND task.call_id=${callId} AND run.provider='operatoros' AND run.action_type='task'
     AND run.status='completed' AND run.reservation_status='completed' AND run.safe_result->>'callerRequestedFollowup'='true'
@@ -233,7 +233,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
   if(rows.length>10)throw stale();
   return rows;
  }
- const callerTaskView=async(tx:Tx,a:Actor,row:Record<string,unknown>)=>({id:String(row.id),status:String(row.status),assignedToMe:row.assigned_user_id===a.userId,unassigned:!row.assigned_user_id,updatedAt:iso(row.updated_at),priority:taskPriority(row.priority),dueAt:taskDue(row.due_at),outcome:callerOutcome.safeParse(row.outcome).success?String(row.outcome):null,nativeReceipt:await nativeReceipt(tx,a,row)});
+ const callerTaskView=async(tx:Tx,a:Actor,row:Record<string,unknown>)=>({id:String(row.id),status:String(row.status),assignedToMe:row.assigned_user_id===a.userId,unassigned:!row.assigned_user_id,updatedAt:iso(row.updated_at),priority:taskPriority(row.priority),dueAt:taskDue(row.due_at),requestSource:row.caller_source==='capacity-busy'?'capacity-busy':'transfer-failure',outcome:callerOutcome.safeParse(row.outcome).success?String(row.outcome):null,nativeReceipt:await nativeReceipt(tx,a,row)});
  app.get(base+'/:id/caller-requests',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
   const a=actor(req),{id:callId}=z.object({id}).strict().parse(req.params);
   return await transaction(a,callId,async tx=>{const current=await recorded(tx,a,callId);return {callId,sourceVersion:current.sourceVersion,nativeRoute:await nativeRoute(tx,a,callId),tasks:await Promise.all((await callerTasks(tx,a,callId)).map(row=>callerTaskView(tx,a,row)))};});
@@ -344,9 +344,9 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
     if(prior.rows.length)throw new Refusal(409,'An original native call handoff already exists. Open it instead of creating duplicate work.');
     const title='Caller requested human follow-up';
     const matched=input.matchedIdentityDigest?await matchedRoutingIdentity(tx,a,callId,route.digest,true):null;
-    if(input.matchedIdentityDigest&&matched?.digest!==input.matchedIdentityDigest)throw new Refusal(409,'The current matched caller association changed. Reload and review before including identity.');
+    if(input.matchedIdentityDigest&&(row.caller_source==='capacity-busy'||matched?.digest!==input.matchedIdentityDigest))throw new Refusal(409,'The current matched caller association changed. Reload and review before including identity.');
     const identityNote=matched?securityIdentityText({outcome:'code_matched',name:matched.name,company:matched.company,email:matched.email}):'No caller identity is asserted.';
-    const description='Recorded caller requested human follow-up after an unsuccessful transfer. No requested issue, AI summary, or completed contact is asserted. Original CallCommand call: '+callId+'\n\n'+identityNote;
+    const description='Recorded caller requested human follow-up after '+(row.caller_source==='capacity-busy'?'assistant admission was refused':'an unsuccessful transfer')+'. No requested issue, AI summary, or completed contact is asserted. Original CallCommand call: '+callId+'\n\n'+identityNote;
     const destination=input.destination,priority=taskPriority(row.priority);
     let recordId:string;
     if(destination==='tradeflowkit'){

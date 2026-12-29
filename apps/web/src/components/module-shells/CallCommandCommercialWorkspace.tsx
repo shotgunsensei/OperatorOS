@@ -1344,7 +1344,7 @@ function OrganizationBusyPolicy({canAdmin,disabled,onRefresh}:{canAdmin:boolean;
   finally{if(ref.current===c){ref.current=null;setBusy(false);}}
  }
  if(!canAdmin)return null;
- const label={refuse:'Ask caller to try again later',forward:'Forward directly to a verified human destination',queue:'Existing overflow queue',voicemail:'Existing voicemail'};
+ const label={refuse:'Ask caller to try again later or explicitly request follow-up (if receptionist fallback is callback)',forward:'Forward directly to a verified human destination',queue:'Existing overflow queue',voicemail:'Existing voicemail'};
  return <section style={{...panel,minWidth:0,overflowWrap:'anywhere'}} aria-label="Organization busy call fallback">
   <Heading icon={<Users/>} title="When all assistants are busy" subtitle="Configure what happens before an AI lane can be admitted. The same fallback applies across this organization, not only the selected number."/>
   <button type="button" style={quiet} disabled={disabled||busy} onClick={()=>void act()}>{busy?'Reviewing current policy...':'Review organization busy fallback'}</button>
@@ -1352,7 +1352,7 @@ function OrganizationBusyPolicy({canAdmin,disabled,onRefresh}:{canAdmin:boolean;
    <strong>Current policy: {label[review.policy]}{review.policy==='forward'?' — '+(review.verifiedTargets.find(t=>t.id===review.targetId)?.label??'Current forward target unavailable'):''}</strong>
    <details><summary>{review.affectedLines.length} affected saved phone {review.affectedLines.length===1?'line':'lines'}</summary><ul>{review.affectedLines.map(l=><li key={l.id}>{l.name}</li>)}</ul></details>
    {review.reasons.map(r=><p key={r} role="status" style={{margin:0,color:'#fde68a'}}>{r}</p>)}
-   {review.eligible&&<><Field label="Busy caller fallback"><select style={field} value={policy} disabled={busy||disabled} onChange={e=>{setPolicy(e.target.value==='forward'?'forward':'refuse');setConfirmed(false);}}><option value="refuse">Ask caller to try later (no transfer)</option><option value="forward" disabled={!review.verifiedTargets.length}>Forward to a verified human destination</option></select></Field>
+   {review.eligible&&<><Field label="Busy caller fallback"><select style={field} value={policy} disabled={busy||disabled} onChange={e=>{setPolicy(e.target.value==='forward'?'forward':'refuse');setConfirmed(false);}}><option value="refuse">Ask caller to try later (no transfer). Callback-enabled receptionists offer an internal follow-up choice.</option><option value="forward" disabled={!review.verifiedTargets.length}>Forward to a verified human destination</option></select></Field>
    {policy==='forward'&&<><Field label="Verified busy fallback destination"><select style={field} value={target} disabled={disabled||busy} onChange={e=>{setTarget(e.target.value);setConfirmed(false);}}><option value="">Select verified destination</option>{review.verifiedTargets.map(t=><option key={t.id} value={t.id}>{t.label}</option>)}</select></Field>
     <p style={{margin:0,color:'#fde68a'}}>Direct forwarding is not an AI conversation or caller identity check, does not create a ticket automatically, and does not use the AI transfer-hours schedule. Future calls may incur normal carrier usage charges. Choose only a destination staffed to receive these calls.</p></>}
    {['queue','voicemail'].includes(review.policy)&&<p style={{margin:0}}>The historical queue or voicemail policy is retained until you explicitly replace it. This editor cannot enable recording or an overflow queue.</p>}

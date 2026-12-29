@@ -1330,6 +1330,83 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
       return continueGeneralInbound(reply,channel,call,sid,!result.firstTerminal);
     }catch(error){return (error as Row)?.statusCode===403?reply.code(403).send({error:'Invalid signature',code:'CALLCOMMAND_SIGNATURE_INVALID'}):sendTwiml(reply,unavailable);}
   });
+  // A busy caller can explicitly request internal human follow-up, but only
+  // when this exact saved general receptionist already uses callback fallback
+  // and the organization has the no-forward/no-recording refusal policy.
+  const busyCallbackCodes=['CAPACITY_CAPACITY_EXHAUSTED','CAPACITY_CALLCOMMAND_RECONCILIATION_REQUIRED','CAPACITY_NO_ACTIVE_CAPACITY'];
+  async function busyCallbackPolicy(tx:Parameters<Parameters<typeof db.transaction>[0]>[0],call:Row){
+    const r=(await tx.execute(sql`SELECT p.id AS profile_id,p.version AS profile_version,ch.id AS line_id,ch.version AS line_version
+      FROM callcommand_calls c JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
+      JOIN callcommand_profiles p ON p.tenant_id=ch.tenant_id AND p.id=ch.profile_id AND p.id=c.profile_id
+      JOIN modules m ON m.slug='callcommand-ai' AND m.status='live'
+      JOIN tenant_modules access ON access.tenant_id=c.tenant_id AND access.module_id=m.id AND access.status='enabled'
+      WHERE c.tenant_id=${call.tenant_id} AND c.id=${call.id} AND c.provider='twilio' AND c.direction='inbound' AND c.provider_call_sid=${call.provider_call_sid}
+      AND c.status='blocked' AND c.error_code IN (${sql.join(busyCallbackCodes.map(code=>sql`${code}`),sql`,`)})
+      AND ch.status='active' AND ch.deleted_at IS NULL AND ch.product_mode='general' AND ch.routing_mode<>'msp' AND ch.lifecycle_state<>'RELEASED'
+      AND p.status='active' AND p.deleted_at IS NULL AND p.product_mode='general' AND p.fallback_behavior='callback'
+      AND NOT EXISTS(SELECT 1 FROM callcommand_lane_leases l WHERE l.tenant_id=c.tenant_id AND l.call_id=c.id AND l.status='active')
+      AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts x WHERE x.tenant_id=c.tenant_id AND x.call_id=c.id)
+      LIMIT 1 FOR SHARE OF p,ch,access`)).rows[0];
+    if(!r)return null;
+    const settings=(await tx.execute(sql`SELECT overflow_policy FROM callcommand_tenant_runtime_settings WHERE tenant_id=${call.tenant_id} FOR SHARE`)).rows[0];
+    if(String(settings?.overflow_policy??'refuse')!=='refuse')return null;
+    return {profileId:String(r.profile_id),profileVersion:Number(r.profile_version),lineId:String(r.line_id),lineVersion:Number(r.line_version)};
+  }
+  async function busyCallbackOffer(call:Row,create:boolean){
+    return db.transaction(async tx=>{
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-activation:'+call.tenant_id},0))`);
+      const locked=await tx.execute(sql`SELECT id FROM callcommand_calls WHERE tenant_id=${call.tenant_id} AND id=${call.id} FOR UPDATE`);
+      if(!locked.rows.length)return null;
+      const policy=await busyCallbackPolicy(tx,call);if(!policy)return null;
+      const offers=(await tx.execute(sql`SELECT safe_payload,created_at FROM callcommand_events WHERE tenant_id=${call.tenant_id} AND call_id=${call.id}
+        AND event_type='provider.twilio.capacity_callback_offered' LIMIT 2`)).rows;
+      if(offers.length>1)return null;
+      if(offers.length===1){
+        const prior=offers[0],basis=prior.safe_payload as Row;
+        if(Object.keys(policy).some(k=>basis[k]!==policy[k as keyof typeof policy])||Date.now()-new Date(String(prior.created_at)).getTime()>5*60_000)return null;
+      }else{
+        if(!create)return null;
+        await tx.execute(sql`INSERT INTO callcommand_events(tenant_id,call_id,event_type,safe_payload)
+          VALUES (${call.tenant_id},${call.id},'provider.twilio.capacity_callback_offered',${JSON.stringify(policy)}::jsonb)`);
+      }
+      const path='/v1/modules/callcommand-ai/twilio/voice/transfer-callback-choice?call_id='+encodeURIComponent(String(call.id))+'&kind=capacity';
+      return `<?xml version="1.0" encoding="UTF-8"?><Response><Gather input="dtmf" numDigits="1" timeout="8" action="${xml(path)}" method="POST"><Say>All live assistants are busy. Press 1 to record a request for human follow-up, or press 2 to end this call. No response time is promised.</Say></Gather><Hangup/></Response>`;
+    });
+  }
+  async function recordBusyCallerChoice(call:Row,value:Record<string,string>){
+    return db.transaction(async tx=>{
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-activation:'+call.tenant_id},0))`);
+      const locked=await tx.execute(sql`SELECT id FROM callcommand_calls WHERE tenant_id=${call.tenant_id} AND id=${call.id} FOR UPDATE`);
+      if(!locked.rows.length)return false;
+      const choice=String(value.Digits??'');if(!['1','2'].includes(choice))return false;
+      const offers=(await tx.execute(sql`SELECT safe_payload,created_at FROM callcommand_events WHERE tenant_id=${call.tenant_id} AND call_id=${call.id}
+        AND event_type='provider.twilio.capacity_callback_offered' LIMIT 2`)).rows;
+      if(offers.length!==1)return false;
+      const eventKey=String(call.provider_call_sid)+':capacity-callback-choice',key=String(call.id)+':capacity:caller-requested-transfer-fallback:v1';
+      const prior=(await tx.execute(sql`SELECT run.id FROM callcommand_action_runs run JOIN callcommand_tasks task ON task.tenant_id=run.tenant_id AND task.call_id=run.call_id AND task.action_run_id=run.id
+        WHERE run.tenant_id=${call.tenant_id} AND run.call_id=${call.id} AND run.idempotency_key=${key} AND run.provider='operatoros'
+        AND run.status='completed' AND run.reservation_status='completed' AND run.safe_result->>'callerRequestSource'='capacity-busy' LIMIT 2`)).rows;
+      if(prior.length>1)throw new CallCommandPhase35Error('Caller request is ambiguous','CALLCOMMAND_INGESTION_PAYLOAD_CONFLICT',409);
+      if(prior.length===1&&choice==='1'){
+        const signed=await recordIngestion({tenantId:String(call.tenant_id),source:'twilio_capacity_callback_choice',eventId:eventKey,payloadHash:providerPayloadHash(value),callId:String(call.id)},tx);
+        if(signed.duplicate)return true;throw new CallCommandPhase35Error('Prior caller request receipt missing','CALLCOMMAND_INGESTION_PAYLOAD_CONFLICT',409);
+      }
+      const at=new Date(String(offers[0].created_at)).getTime();if(!Number.isFinite(at)||Date.now()-at>5*60_000||at>Date.now()+5_000)return false;
+      const policy=await busyCallbackPolicy(tx,call),basis=offers[0].safe_payload as Row;
+      if(!policy||Object.keys(policy).some(k=>basis[k]!==policy[k as keyof typeof policy]))return false;
+      const signed=await recordIngestion({tenantId:String(call.tenant_id),source:'twilio_capacity_callback_choice',eventId:eventKey,payloadHash:providerPayloadHash(value),callId:String(call.id)},tx);
+      if(choice!=='1'||signed.duplicate)return false;
+      const fact={objectType:'task',callerRequestedFollowup:true,callerRequestSource:'capacity-busy',externalDelivery:false};
+      const run=(await tx.execute(sql`INSERT INTO callcommand_action_runs(tenant_id,call_id,action_type,status,idempotency_key,provider,safe_result,reservation_status,completed_at)
+        VALUES (${call.tenant_id},${call.id},'task','completed',${key},'operatoros',${JSON.stringify(fact)}::jsonb,'completed',NOW()) RETURNING id`)).rows[0];
+      const task=(await insertGeneratedObject(tx,'task',{tenantId:String(call.tenant_id),call,actionRunId:String(run.id),title:'Caller requested human follow-up',
+        description:'Review this explicit caller request after assistant admission was refused. No AI conversation, verified identity, outbound contact or response time is confirmed.',priority:'high'})).rows[0];
+      if(!task)throw Error('Native busy caller follow-up unavailable.');
+      await tx.execute(sql`UPDATE callcommand_action_runs SET provider_reference=${task.id},safe_result=${JSON.stringify({...fact,objectId:String(task.id)})}::jsonb
+        WHERE tenant_id=${call.tenant_id} AND id=${run.id}`);
+      return true;
+    });
+  }
   app.post('/v1/modules/callcommand-ai/twilio/voice/incoming', async (request, reply) => {
     try {
       const value = await signedTwilio(request); const sid = parseTwilioCallSid(value.CallSid); const to = normalizeE164(value.To,'To'); const from = normalizeE164(value.From,'From');
@@ -1386,7 +1463,8 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
       if (created.duplicate && call.status === 'blocked' && String(call.error_code ?? '').startsWith('CAPACITY_')) {
         const settings = await db.execute(sql`SELECT overflow_policy FROM callcommand_tenant_runtime_settings WHERE tenant_id=${channel.tenant_id}`);
         const overflow = await buildCapacityOverflowTwiml(String(channel.tenant_id), String((settings.rows[0] as Row | undefined)?.overflow_policy ?? 'refuse'));
-        return sendTwiml(reply, overflow.twiml);
+        const offer=overflow.policy==='refuse'?await busyCallbackOffer(call,false).catch(()=>null):null;
+        return sendTwiml(reply, offer??overflow.twiml);
       }
       const laneInput={tenantId:String(channel.tenant_id),callId:String(call.id),idempotencyKey:`lane:${sid}`,providerCallSid:sid};
       let admission=await acquireCallCommandLane(laneInput);
@@ -1405,7 +1483,8 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
           UPDATE callcommand_live_sessions SET state=${sessionState},updated_at=NOW(),ended_at=${overflow.policy === 'refuse' ? new Date() : null}
           WHERE tenant_id=${channel.tenant_id} AND call_id=${call.id} AND ended_at IS NULL
         `);
-        return sendTwiml(reply, overflow.twiml);
+        const offer=overflow.policy==='refuse'?await busyCallbackOffer(call,!created.duplicate).catch(()=>null):null;
+        return sendTwiml(reply, offer??overflow.twiml);
       }
       const security = await beginSecurityConfirmation(securityCall(call));
       if(security&&'requiresConfigurationReview' in security)
@@ -1789,6 +1868,14 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
   app.post('/v1/modules/callcommand-ai/twilio/voice/transfer-callback-choice',async(request,reply)=>{
     try{
       const value=await signedTwilio(request),query=(request.query??{}) as Row,callId=String(query.call_id??''),transferId=String(query.transfer_id??'');
+      if(query.kind==='capacity'){
+        if(Object.keys(query).length!==2||!/^[a-f0-9-]{36}$/i.test(callId)||transferId)throw new CallCommandPhase35Error('Exact busy call reference required','CALLCOMMAND_CALL_NOT_FOUND',404);
+        const call=await loadProviderCall(parseTwilioCallSid(value.CallSid),callId);
+        if(!call||call.direction!=='inbound')throw new CallCommandPhase35Error('Call was not found','CALLCOMMAND_CALL_NOT_FOUND',404);
+        const recorded=await recordBusyCallerChoice(call,value);
+        return sendTwiml(reply,`<?xml version="1.0" encoding="UTF-8"?><Response><Say>${recorded?'Your request for human follow-up has been recorded. No response time is promised.':'No follow-up request was recorded.'} Goodbye.</Say><Hangup/></Response>`);
+      }
+
       if(!/^[a-f0-9-]{36}$/i.test(callId)||!/^[a-f0-9-]{36}$/i.test(transferId))
         throw new CallCommandPhase35Error('Exact transfer reference required','CALLCOMMAND_TRANSFER_NOT_FOUND',404);
       const call=await loadProviderCall(parseTwilioCallSid(value.CallSid),callId);
