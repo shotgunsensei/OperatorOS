@@ -750,7 +750,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const [stopContext,setStopContext]=useState<FoodRegisterReviewedStop|null>(null);
   const [stopInvalid,setStopInvalid]=useState(false);
   const stopMenuMismatch=!!stopContext&&(stopInvalid||menu?.id!==stopContext.menuId);
-  const [choice,setChoice]=useState<{item:FoodRegisterItem;menuId:string;keyboard?:boolean;pad?:HTMLButtonElement;edit?:FoodDraftEntry;oneOnly?:boolean}|null>(null);
+  const [choice,setChoice]=useState<{item:FoodRegisterItem;menuId:string;keyboard?:boolean;pad?:HTMLButtonElement;edit?:FoodDraftEntry;oneOnly?:boolean;quickQuantity?:number}|null>(null);
   const [search,setSearch]=useState('');
   const searchBox=useRef<HTMLInputElement>(null);
   const draftHeading=useRef<HTMLHeadingElement>(null);
@@ -760,6 +760,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const [quickPickMenu,setQuickPickMenu]=useState<string|null>(null);
   const [availableMenu,setAvailableMenu]=useState<string|null>(null);
   const [quickPickStatus,setQuickPickStatus]=useState('');
+  const [quickQuantity,setQuickQuantity]=useState<{menuId:string;value:number}|null>(null);
   const [channel,setChannel]=useState<FoodRegisterOrderInput['channel']>('walk-up');
   const [note,setNote]=useState('');
   const [cashTip,setCashTip]=useState('');
@@ -1431,6 +1432,10 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const favorites=menu?.definition.favoriteItemIds??[];
   const sorted=[...favorites.flatMap(id=>matching.filter(item=>item.id===id)),...matching.filter(item=>!favorites.includes(item.id))];
   const composing=draftReady&&!savedDraft&&!draftBlocked&&!scheduledUnreadable&&!closing&&closePending===null&&!ticket&&!recovery.command&&!recovery.unreadable&&!voidBlocked;
+  // The quantity applies to one exact tap/key only, never a subsequent order.
+  // Any other cart edit, menu change, recovery, checkout or close cancels it.
+  useEffect(()=>setQuickQuantity(null),[cart,menu?.id,composing]);
+  const nextQuickQuantity=quickQuantity?.menuId===menu?.id?quickQuantity?.value??1:1;
   const lastDraftLine=cart.at(-1);
   const draftUnits=cart.reduce((sum,{line})=>sum+line.quantity,0);
   function removeLastDraftLine(){
@@ -1466,13 +1471,20 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const quickActionLocked=busy||!!choice||!!saveAttempt||outdatedDraft||stopMenuMismatch||cart.length>=50;
   function startItem(item:FoodRegisterItem,source:'tile'|'keyboard'|'repeat'|'pad',pad?:HTMLButtonElement){
     if(!menu||!composing||busy||operation.current||choice||saveAttempt||outdatedDraft||stopMenuMismatch||soldOut.has(item.id)||cart.length>=50)return;
-    const keyboard=source==='keyboard';
+    const keyboard=source==='keyboard',quick=keyboard||source==='pad';
+    const quantity=quick?nextQuickQuantity:1;
+    setQuickQuantity(null);
     if(item.variants.length===1&&item.modifierGroups.length===0&&!item.allergyNotes){
-      if(!add(item,{itemId:item.id,variantId:item.variants[0].id,quantity:1,modifierIds:[]}))return;
+      const selection={itemId:item.id,variantId:item.variants[0].id,quantity,modifierIds:[]};
+      if(quantity>1){
+        try{quoteRegisterMenuSelection(menu.definition,{tipCents:0,lines:[...cart.map(e=>e.line),selection]});}
+        catch{setQuickPickStatus('That quantity exceeds the allowed current ticket amount. Nothing was added.');return;}
+      }
+      if(!add(item,selection))return;
       if(source==='tile'||keyboard)setSearch('');
-      if(keyboard||source==='pad')setQuickPickStatus(item.name+' added to the ticket draft.');
+      if(quick)setQuickPickStatus(quantity===1?item.name+' added to the ticket draft.':quantity+' × '+item.name+' added to the ticket draft.');
     }else{
-      setChoice({item,menuId:menu.id,keyboard,pad});
+      setChoice({item,menuId:menu.id,keyboard,pad,quickQuantity:quantity});
       if(keyboard)setSearch('');
     }
   }
@@ -1485,7 +1497,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     event.preventDefault();
     if(hits.length!==1){setQuickPickStatus('This quick pick is not unique. Choose a menu tile.');return;}
     if(choice){setQuickPickStatus('Finish or cancel the open item choices first.');return;}
-    if(soldOut.has(hits[0].id)){setQuickPickStatus(hits[0].name+' is sold out. Nothing was added.');return;}
+    if(soldOut.has(hits[0].id)){setQuickQuantity(null);setQuickPickStatus(hits[0].name+' is sold out. Nothing was added.');return;}
     startItem(hits[0],'keyboard');
   }
   const recoveryNeeded=!!recovery.command||recovery.unreadable||voidBlocked||movementBlocked||!!saveAttempt||!!savedDraft||draftBlocked||scheduledUnreadable||closePending!==null;
@@ -1629,6 +1641,12 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       </div>
       {touchPicks.length>0&&<details id={deskId('quick')} tabIndex={-1} key={menu.id} style={{...counterPanel,padding:10,borderLeft:'4px solid #ffbf6b',scrollMarginTop:16}}>
         <summary style={{cursor:'pointer',minHeight:44,paddingBlock:10,fontWeight:900,color:'#ffbf6b'}}>Quick-pick pad · {visibleTouchPicks.length}</summary>
+        <section aria-label="One-time quick-pick quantity" style={{display:'grid',gap:6}}>
+          <strong>Next quick pick: {nextQuickQuantity} {nextQuickQuantity===1?'item':'items'}</strong>
+          <div role="group" aria-label="Quantity for next quick pick" style={counterGrid}>
+            {[1,2,3,5,10].map(n=><button key={n} type="button" style={nextQuickQuantity===n?counterPrimary:counterKey} aria-label={'Next quick pick quantity '+n} aria-pressed={nextQuickQuantity===n} disabled={quickActionLocked} onClick={()=>setQuickQuantity(n===1?null:{menuId:menu.id,value:n})}>{n}×</button>)}
+          </div><small>Applies once to the next touch or keyboard quick pick. Required choices and allergy notes still open for review. Then returns to one.</small>
+        </section>
         <div role="group" aria-label="Touch quick picks" style={{display:'grid',gap:6,
           gridTemplateColumns:'repeat(auto-fit,minmax(min(100%, 106px),1fr))'}}>
           {!visibleTouchPicks.length&&<p style={{margin:0,gridColumn:'1 / -1'}}>No quick picks are currently available.</p>}
@@ -1637,7 +1655,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
             const preview=quickPickPreview(item),detailId=touchPickDetails+'-'+index;
             const detail=preview.baseCents===null?'Price unavailable':
               (preview.review?(preview.from?'Base from ':'Base '):'')+usd(preview.baseCents);
-            const description=unavailable?'Sold out':detail+' · '+(preview.review?'Review item choices':'Adds one');
+            const description=unavailable?'Sold out':detail+' · '+(preview.review?(nextQuickQuantity===1?'Review item choices':'Review '+nextQuickQuantity+' item choices'):(nextQuickQuantity===1?'Adds one':'Adds '+nextQuickQuantity+' · '+(preview.baseCents===null?'Price unavailable':usd(preview.baseCents*nextQuickQuantity))+' before tax'));
             return <button type="button" key={item.id} style={{...counterKey,minHeight:86,minWidth:0,padding:10,overflowWrap:'anywhere',opacity:unavailable?0.55:1,textAlign:'left'}}
               aria-label={['Add quick pick '+quickPickName(badge),item.name,unavailable?'Sold out':null].filter(Boolean).join(' · ')}
               aria-describedby={detailId}
@@ -1653,6 +1671,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         aria-describedby={keypadEnabled?quickPickHint:undefined} onKeyDown={pickFromKeyboard}
         onChange={e=>{setSearch(e.target.value);setQuickPickStatus('');}}/></label>
       {keypadEnabled&&<p id={quickPickHint} style={{margin:0}}>With a keyboard, type a quick pick number or letter here and press Enter.</p>}
+      {nextQuickQuantity>1&&<div role="status" style={row}><strong>Next touch or keyboard quick pick: {nextQuickQuantity} items.</strong><button type="button" style={button} onClick={()=>setQuickQuantity(null)}>Reset quick-pick quantity to one</button></div>}
       {lastDraftLine&&<div style={row}>
         <button type="button" style={{...button,minHeight:44}} aria-controls={ticketDraftId}
           disabled={!!choice} onClick={()=>draftHeading.current?.focus()}>
@@ -1682,7 +1701,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       </button>)}</div>
       {activeChoice&&<ItemChoice item={activeChoice.item} key={activeChoice.item.id} cancel={cancelChoice}
         focusHeading={activeChoice.keyboard||!!activeChoice.pad||!!activeChoice.edit} blocked={busy||!!saveAttempt||stopMenuMismatch}
-        initial={activeChoice.edit?{...activeChoice.edit.line,quantity:activeChoice.oneOnly?1:activeChoice.edit.line.quantity}:undefined} oneOnly={activeChoice.oneOnly}
+        initial={activeChoice.edit?{...activeChoice.edit.line,quantity:activeChoice.oneOnly?1:activeChoice.edit.line.quantity}:undefined} initialQuantity={activeChoice.quickQuantity} oneOnly={activeChoice.oneOnly}
         add={line=>{
           if(busy||operation.current||saveAttempt)return;
           if(activeChoice.edit){
@@ -1852,12 +1871,12 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   </div>;
 }
 
-function ItemChoice({item,cancel,add,focusHeading,blocked,initial,oneOnly}:{item:FoodRegisterItem;cancel:()=>void;add:(line:FoodRegisterSelection)=>void;focusHeading?:boolean;blocked:boolean;initial?:FoodRegisterSelection;oneOnly?:boolean}) {
+function ItemChoice({item,cancel,add,focusHeading,blocked,initial,initialQuantity,oneOnly}:{item:FoodRegisterItem;cancel:()=>void;add:(line:FoodRegisterSelection)=>void;focusHeading?:boolean;blocked:boolean;initial?:FoodRegisterSelection;initialQuantity?:number;oneOnly?:boolean}) {
   const heading=useRef<HTMLHeadingElement>(null);
   useEffect(()=>{if(focusHeading)heading.current?.focus();},[focusHeading]);
   const [variant,setVariant]=useState(initial?.variantId??item.variants[0].id);
   const [selected,setSelected]=useState<string[]>(initial?.modifierIds??[]);
-  const [quantityText,setQuantityText]=useState(String(initial?.quantity??1));
+  const [quantityText,setQuantityText]=useState(String(initial?.quantity??initialQuantity??1));
   const quantity=Number(quantityText);
   const validQuantity=/^[0-9]{1,3}$/.test(quantityText)&&quantity>=1&&quantity<=100;
   const hintId=useId();
