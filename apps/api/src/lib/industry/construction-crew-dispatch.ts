@@ -1151,6 +1151,44 @@ export async function writeCrewVisitObservation(s:Scope,id:string,c:ObservationC
  return observationView(await visitObservationContext(tx,s,id),s);
 });}
 
+const laborObservationType='construction_crew_labor_observation_v1';
+const laborBase=z.object({requestId:observationId,previousId:observationId.nullable(),sourceSha256:z.string().regex(/^[a-f0-9]{64}$/),expectedAppointmentVersion:z.number().int().positive(),expectedMilestoneVersion:z.number().int().positive()});
+export const crewLaborCommand=z.discriminatedUnion('action',[
+ laborBase.extend({action:z.literal('submit'),nonWorkMinutes:z.number().int().min(0).max(1440),note:z.string().trim().min(4).max(500),confirmedActualWork:z.literal(true)}).strict(),
+ laborBase.extend({action:z.literal('review'),decision:z.enum(['accept','return']),note:z.string().trim().min(4).max(500),confirmedInternalOnly:z.literal(true)}).strict()
+]);
+type LaborCommand=z.infer<typeof crewLaborCommand>;
+const laborFacts=z.object({projectId:observationId,appointmentId:observationId,milestoneId:observationId,workerId:observationId,actorId:observationId,command:crewLaborCommand,arrivalId:observationId,departureId:observationId,elapsedMinutes:z.number().int().min(0).max(1440),workedMinutes:z.number().int().min(0).max(1440).nullable()}).strict();
+async function laborContext(tx:Tx,s:Scope,id:string){
+ const b=await visitObservationContext(tx,s,id),arrival=b.entries[0],departure=b.entries[1],observed=arrival&&departure&&arrival.p.command.action==='arrive'&&departure.p.command.action==='depart';
+ const elapsedMinutes=observed?Math.floor((Date.parse(departure.p.recordedAt)-Date.parse(arrival.p.recordedAt))/60000):null;
+ const sourceSha256=observed?proofDigest({projectId:s.projectId,appointmentId:id,milestoneId:b.m.id,workerId:b.workerId,arrival,departure}):null;
+ const rows=await tx.select().from(items).where(and(matchTenant(s),eq(items.itemType,laborObservationType),sql`${items.data}->>'appointmentId'=${id}`)).limit(31);
+ if(rows.length>30)throw blocked('The internal field labor record limit was reached.');
+ const all=rows.map(r=>{const raw=r.data.payload;if(typeof raw!=='string')throw blocked('Stored internal labor history is invalid.');let parsed;try{parsed=laborFacts.safeParse(JSON.parse(raw));}catch{throw blocked('Stored internal labor history is invalid.');}
+  if(!parsed.success||proofDigest(parsed.data)!==r.data.sha256||parsed.data.actorId!==r.createdByUserId||parsed.data.projectId!==s.projectId||parsed.data.appointmentId!==id||parsed.data.milestoneId!==b.m.id||parsed.data.workerId!==b.workerId||parsed.data.arrivalId!==arrival?.id||parsed.data.departureId!==departure?.id||parsed.data.command.sourceSha256!==sourceSha256||parsed.data.elapsedMinutes!==elapsedMinutes||r.version!==1||r.status!==parsed.data.command.action)throw blocked('Stored internal labor history is invalid.');return {id:r.id,f:parsed.data,at:r.createdAt.toISOString()};});
+ const chain:typeof all=[];while(chain.length<all.length){const next=all.filter(r=>r.f.command.previousId===(chain.at(-1)?.id??null));if(next.length!==1||chain.includes(next[0]))throw blocked('Stored internal labor sequence is invalid.');chain.push(next[0]);}
+ if(new Set(chain.map(e=>e.f.command.requestId)).size!==chain.length)throw blocked('Stored internal labor sequence is invalid.');
+ for(const [i,e] of chain.entries()){const c=e.f.command,prior=chain[i-1]?.f.command;if(c.action==='submit'){
+  if(e.f.actorId!==b.workerId||prior&&!(prior.action==='review'&&prior.decision==='return')||c.nonWorkMinutes>e.f.elapsedMinutes||e.f.workedMinutes!==e.f.elapsedMinutes-c.nonWorkMinutes)throw blocked('Stored internal labor calculation is inconsistent.');
+ }else if(e.f.actorId===b.workerId||prior?.action!=='submit'||e.f.workedMinutes!==null)throw blocked('Stored internal labor review is inconsistent.');}
+ const tail=chain.at(-1),c=tail?.f.command,current=!!sourceSha256&&elapsedMinutes!==null&&elapsedMinutes>=0&&elapsedMinutes<=1440&&['acknowledged','field_blocked'].includes(b.row.status)&&b.m.status!=='complete';
+ return {b,arrival,departure,elapsedMinutes,sourceSha256,chain,tail,canSubmit:current&&b.workerId===s.actorId&&(!c||c.action==='review'&&c.decision==='return'),canReview:current&&s.manager&&b.workerId!==s.actorId&&c?.action==='submit'};
+}
+function laborView(s:Scope,v:Awaited<ReturnType<typeof laborContext>>){return {projectId:s.projectId,appointmentId:v.b.row.id,milestoneId:v.b.m.id,appointmentVersion:v.b.row.version,milestoneVersion:v.b.m.version,sourceSha256:v.sourceSha256,arrivalAt:v.arrival?.p.recordedAt??null,departureAt:v.departure?.p.recordedAt??null,elapsedMinutes:v.elapsedMinutes,canSubmit:v.canSubmit,canReview:v.canReview,history:v.chain.map(e=>({id:e.id,at:e.at,own:e.f.actorId===s.actorId,workedMinutes:e.f.workedMinutes,command:{...e.f.command,requestId:e.f.actorId===s.actorId?e.f.command.requestId:null}}))};}
+export function readCrewLabor(s:Scope,id:string){return db.transaction(async tx=>{await lock(tx,s);return laborView(s,await laborContext(tx,s,id));});}
+export function writeCrewLabor(s:Scope,id:string,c:LaborCommand){return db.transaction(async tx=>{
+ await lock(tx,s);const v=await laborContext(tx,s,id),prior=v.chain.find(e=>e.f.command.requestId===c.requestId);
+ if(prior){if(prior.f.actorId!==s.actorId||proofDigest(prior.f.command)!==proofDigest(c))throw blocked('Original internal labor action differs.');return laborView(s,v);}
+ if(!v.arrival||!v.departure||v.elapsedMinutes===null||c.sourceSha256!==v.sourceSha256||c.expectedAppointmentVersion!==v.b.row.version||c.expectedMilestoneVersion!==v.b.m.version||c.previousId!==(v.tail?.id??null)||v.chain.length>=30||!(c.action==='submit'?v.canSubmit:v.canReview))throw blocked('Current visit or internal labor stage changed.');
+ if(c.action==='submit'&&c.nonWorkMinutes>v.elapsedMinutes)throw blocked('Non-work minutes cannot exceed the actual recorded elapsed visit.');
+ if(c.action==='review'){await eligibleParticipant(tx,s,v.b.workerId,false);}
+ const f:z.infer<typeof laborFacts>={projectId:s.projectId,appointmentId:id,milestoneId:v.b.m.id,workerId:v.b.workerId,actorId:s.actorId,command:c,arrivalId:v.arrival.id,departureId:v.departure.id,elapsedMinutes:v.elapsedMinutes,workedMinutes:c.action==='submit'?v.elapsedMinutes-c.nonWorkMinutes:null};
+ const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:laborObservationType,status:c.action,title:'Internal actual field labor reconciliation',createdByUserId:s.actorId,data:{projectId:s.projectId,appointmentId:id,payload:JSON.stringify(f),sha256:proofDigest(f)}}).returning({id:items.id});
+ await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:laborObservationType,entityId:saved.id,action:'permit_crew_internal_labor_'+c.action,metadata:{projectId:s.projectId,appointmentId:id}});
+ return laborView(s,await laborContext(tx,s,id));
+});}
+
 // A verified same-slot administrative blocker may be cleared without creating
 // a duplicate appointment. Safety blockers and departed visits require the
 // separate manager follow-up path; this never certifies a safe worksite.
