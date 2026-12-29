@@ -29,3 +29,16 @@ export function changeFoodDraftQuantity(entries:FoodDraftEntry[],entry:FoodDraft
  if(!validQuantity(quantity)||!entries.includes(entry)||entry.line.quantity===quantity)return entries;
  return entries.map(value=>value===entry?{...value,line:{...value.line,quantity}}:value);
 }
+
+
+/** Change unsent selections in place, or split one unit into its own reviewed choices. */
+export function reviseFoodDraftEntry(entries:FoodDraftEntry[],original:FoodDraftEntry,item:MenuItem,line:FoodRegisterSelection,oneOnly:boolean):FoodDraftEntry[]{
+ if(!entries.includes(original)||original.line.itemId!==item.id)return entries;
+ const replacement=foodDraftEntry(item,line);
+ if(!replacement)return entries;
+ if(!oneOnly)return entries.map(entry=>entry===original?replacement:entry);
+ if(original.line.quantity<=1||line.quantity!==1||entries.length>=50)return entries;
+ const remaining=foodDraftEntry(item,{...original.line,quantity:original.line.quantity-1});
+ if(!remaining)return entries;
+ return entries.flatMap(entry=>entry===original?[remaining,replacement]:[entry]);
+}
