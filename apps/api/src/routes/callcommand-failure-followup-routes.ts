@@ -60,6 +60,26 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
   if(e instanceof z.ZodError)return reply.code(400).send({error:'Select the exact recorded call and confirm the internal task.'});
   throw e;
  }
+ // Dedicated current investigation workday; not the generic capped task
+ // snapshot. Return only the signed native investigation and original call refs.
+ app.get(base+'/workday',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
+  const a=actor(req);
+  return await transaction(a,'workday',async tx=>{
+   const limit=100;
+   const r=await tx.execute(sql`SELECT task.id,task.call_id,task.status,task.assigned_user_id,task.updated_at,task.created_at,
+     run.safe_result->>'failureKind' AS failure_kind,ch.name AS line_name
+     FROM callcommand_tasks task JOIN callcommand_action_runs run ON run.tenant_id=task.tenant_id AND run.id=task.action_run_id AND run.call_id=task.call_id
+     JOIN callcommand_calls c ON c.tenant_id=task.tenant_id AND c.id=task.call_id
+     JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
+     WHERE task.tenant_id=${a.tenantId} AND task.status IN ('open','in_progress') AND run.idempotency_key=task.call_id::text||':manual-native-failure-followup:v1'
+     AND run.action_type='task' AND run.provider='operatoros' AND run.reservation_status='completed' AND run.status='completed'
+     AND c.provider='twilio' AND c.direction='inbound' AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL
+     AND ch.product_mode='general' AND ch.routing_mode<>'msp' AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts m WHERE m.tenant_id=c.tenant_id AND m.call_id=c.id)
+     ORDER BY (task.assigned_user_id=${a.userId}) DESC NULLS LAST,task.created_at,task.id LIMIT ${limit+1}`);
+   return {truncated:r.rows.length>limit,work:r.rows.slice(0,limit).map(row=>({taskId:String(row.id),callId:String(row.call_id),status:String(row.status),assignedToMe:row.assigned_user_id===a.userId,
+      updatedAt:iso(row.updated_at),createdAt:iso(row.created_at),lineName:String(row.line_name??'Business number'),failureKind:command.shape.failureKind.safeParse(row.failure_kind).success?String(row.failure_kind):null}))};
+  });
+ }catch(e){return fail(reply,e);}});
  app.get(base+'/:id',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
   const a=actor(req),{id:callId}=z.object({id}).strict().parse(req.params);
   return await transaction(a,callId,async tx=>({...await recorded(tx,a,callId),task:await priorTask(tx,a,callId)}));
