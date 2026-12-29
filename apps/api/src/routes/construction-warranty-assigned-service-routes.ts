@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {assignWarrantyService,listDailyWarrantyResolution,listMyWarrantyService,reviewDailyWarrantyResolution,applyDailyWarrantyResolution,handbackReasons,listWarrantyService,resolveWarrantyFromVisit,reviewWarrantyHandbackHold,updateWarrantyService,WarrantyServiceError} from '../lib/industry/construction-warranty-assigned-service.js';
+import {assignWarrantyService,listDailyWarrantyResolution,listDailyWarrantyReview,listMyWarrantyService,reviewDailyWarrantyResolution,applyDailyWarrantyResolution,handbackReasons,listWarrantyService,resolveWarrantyFromVisit,reviewWarrantyHandbackHold,updateWarrantyService,WarrantyServiceError} from '../lib/industry/construction-warranty-assigned-service.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/warranty/:claimId/service-dispatch';
@@ -55,6 +55,11 @@ export function registerConstructionWarrantyAssignedServiceRoutes(app:FastifyIns
    const a=dailyScope(r);if(a.tenantContext.viaPlatformRole)return reply.code(404).send({error:'Current assigned service unavailable.'});
    if(!query.safeParse(r.query).success)return invalid(reply);
    try{return await listMyWarrantyService(a.tenantContext.tenantId,a.user.id);}catch(e){return failure(reply,e);}
+  });
+  app.get('/v1/modules/'+slug+'/warranty-review-work',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+   const a=dailyScope(r);if(!manager(r)||a.tenantContext.viaPlatformRole)return reply.code(404).send({error:'Independent warranty review unavailable.'});
+   if(!query.safeParse(r.query).success)return invalid(reply);
+   try{return await listDailyWarrantyReview(a.tenantContext.tenantId,a.user.id,true);}catch(e){return failure(reply,e);}
   });
   app.get(daily,{onRequest:noStore,preHandler:read},async(r,reply)=>{
    const a=dailyScope(r);if(!manager(r)||a.tenantContext.viaPlatformRole)return reply.code(404).send({error:'Callback resolution work unavailable.'});

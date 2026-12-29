@@ -382,6 +382,35 @@ export async function listDailyWarrantyResolution(tenantId:string,actorId:string
   return {work,truncated:candidate.rows.length>100,unverified};
  });
 }
+// Actual manager work before callback resolution: exact latest submitted proof or handback.
+export async function listDailyWarrantyReview(tenantId:string,actorId:string,manager:boolean){
+ const s={tenantId,actorId,manager,projectId:'',claimId:''},level=await verifyDailyResolutionManager(s);
+ return db.transaction(async tx=>{
+  await lock(tx,s);await checkDailyManager(tx,s,level);
+  const candidate=await tx.execute<{projectId:string;projectTitle:string;claimId:string;visitId:string}>(sql`
+   SELECT p.id AS "projectId",p.title AS "projectTitle",c.id AS "claimId",v.id AS "visitId" FROM module_workflow_items c
+   JOIN module_workflow_items p ON p.id::text=c.data->>'projectId' AND p.tenant_id=c.tenant_id AND p.module_slug=c.module_slug AND p.item_type='industry_v1:project' AND p.deleted_at IS NULL
+   JOIN LATERAL(SELECT x.id,x.status,x.data FROM module_workflow_items x WHERE x.tenant_id=c.tenant_id AND x.module_slug=c.module_slug
+    AND x.item_type=${type} AND x.deleted_at IS NULL AND x.data->>'projectId'=p.id::text AND x.data->>'claimId'=c.id::text ORDER BY x.created_at DESC,x.id DESC LIMIT 1)v ON v.status IN ('proof_submitted','handed_back')
+   WHERE c.tenant_id=${tenantId} AND c.module_slug=${slug} AND c.item_type='industry_v1:warranty' AND c.deleted_at IS NULL AND c.status IN ('reported','scheduled')
+    AND v.data->>'assigneeId'<>${actorId}
+   ORDER BY c.data->>'due',c.id LIMIT 101`);
+  const work=[];let unverified=0;
+  for(const x of candidate.rows.slice(0,100)){
+   try{
+    const scope={...s,projectId:x.projectId,claimId:x.claimId},source=await claim(tx,scope),v=await visit(tx,scope,x.visitId);
+    const proof=v.status==='proof_submitted',when=proof?v.data.proofSubmittedAt:v.data.handbackAt;
+    const actor=proof?v.data.proofSubmittedBy:v.data.handbackBy;
+    if(!['reported','scheduled'].includes(source.status)||(!proof&&v.status!=='handed_back')||v.data.assigneeId===actorId||actor!==v.data.assigneeId||!Number.isFinite(utcInstant(when))||
+      (proof?(typeof v.data.proofReference!=='string'||!v.data.proofReference||typeof v.data.repairSummary!=='string'||!v.data.repairSummary):
+      (typeof v.data.handbackDetail!=='string'||!v.data.handbackDetail))){unverified++;continue;}
+    work.push({projectId:x.projectId,projectTitle:x.projectTitle,claimId:x.claimId,claimTitle:source.title,claimVersion:source.version,claimStatus:source.status,
+      visitId:v.id,visitVersion:v.version,status:v.status,recordedAt:when,due:source.data.due});
+   }catch(e){if(!(e instanceof WarrantyServiceError))throw e;unverified++;}
+  }
+  return {work,truncated:candidate.rows.length>100,unverified};
+ });
+}
 async function dailyResolutionReview(tx:Tx,s:Scope,input:DailyResolution){
  if(input.items.length<2||input.items.length>20||new Set(input.items.map(r=>r.claimId)).size!==input.items.length||new Set(input.items.map(r=>r.requestId)).size!==input.items.length)
   throw blocked('Select two to twenty distinct open callbacks and original request identities.');
