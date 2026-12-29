@@ -1,3 +1,4 @@
+import {registerConsignmentOwnedMissing} from '../lib/industry/consignment-owned-missing.js';
 import {registerConsignmentOwnedBinCount} from '../lib/industry/consignment-owned-bin-count.js';
 import {registerConsignmentManualFloorRelease} from '../lib/industry/consignment-manual-floor-release.js';
 import {registerConsignmentPrivateIntakePhoto} from '../lib/industry/consignment-private-intake-photo.js';
@@ -394,6 +395,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentOverrideReview(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerOwnedMovementBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentOwnedBinCount(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
+  registerConsignmentOwnedMissing(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentTagReprint(app,hasManagerAccess);
   registerConsignmentReceivedCatalogCorrection(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentTagPrintBatch(app,hasManagerAccess);

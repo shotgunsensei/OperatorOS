@@ -20,10 +20,7 @@ type Command={requestId:string;bin:string;stage:'received'|'quarantined';digest:
 function parse(v:unknown):Command|null{const c=exact(v,['requestId','bin','stage','digest','observations','reason','correctMisplaced','reviewed']),b=bin(c?.bin);if(!c||!uuid(c.requestId)||!b||!['received','quarantined'].includes(String(c.stage))||typeof c.digest!=='string'||!/^[a-f0-9]{64}$/.test(c.digest)||!Array.isArray(c.observations)||c.observations.length<1||c.observations.length>12||typeof c.reason!=='string'||c.reason.trim()!==c.reason||c.reason.length<8||c.reason.length>120||/[\x00-\x1f\x7f]/.test(c.reason)||typeof c.correctMisplaced!=='boolean'||c.reviewed!==true)return null;
  const observations:Observation[]=[];for(const raw of c.observations){const l=exact(raw,['id','version','sku','outcome','observedBin']);if(!l||!uuid(l.id)||typeof l.version!=='number'||!Number.isSafeInteger(l.version)||l.version<1||typeof l.sku!=='string'||!l.sku||l.sku.length>48||!['seen','missing','misplaced'].includes(String(l.outcome)))return null;const observed=l.observedBin===null?null:bin(l.observedBin);if(l.outcome==='seen'&&observed!==b||l.outcome==='missing'&&l.observedBin!==null||l.outcome==='misplaced'&&(!observed||observed===b))return null;observations.push({id:l.id,version:l.version,sku:l.sku,outcome:l.outcome as Observation['outcome'],observedBin:observed});}
  if(new Set(observations.map(o=>o.id)).size!==observations.length)return null;return {requestId:c.requestId,bin:b,stage:c.stage as Command['stage'],digest:c.digest,observations:observations.sort((a,b)=>a.id.localeCompare(b.id)),reason:c.reason,correctMisplaced:c.correctMisplaced,reviewed:true};}
-async function cohort(tx:Tx,tenant:string,b:string,stage:string){
- const matches=await tx.select().from(items).where(and(...scope(tenant),eq(items.itemType,owned),eq(items.status,stage),sql`${items.data}->>'binCode'=${b}`)).orderBy(items.id).limit(13);
- if(!matches.length||matches.length>12)return null;
- const lines:Line[]=[];for(const item of matches){
+export async function ownedCountLine(tx:Tx,tenant:string,item:typeof items.$inferSelect):Promise<Line|null>{
   const sku=String(item.data.sku??''),intakeId=String(item.data.ownedIntakeId??'');if(!uuid(intakeId)||!sku||sku.length>48)return null;
   const same=await tx.select({id:items.id}).from(items).where(and(...scope(tenant),inArray(items.itemType,[owned,'industry_v1:stock_item']),sql`upper(btrim(${items.data}->>'sku'))=${sku.trim().toUpperCase()}`)).limit(2);if(same.length!==1||same[0].id!==item.id)return null;
   const [receipt]=await tx.select().from(items).where(and(...scope(tenant),eq(items.id,intakeId),eq(items.itemType,'industry_v1:owned_intake'),eq(items.status,'recorded'))).limit(1);
@@ -31,7 +28,14 @@ async function cohort(tx:Tx,tenant:string,b:string,stage:string){
   try{const rows=JSON.parse(String(receipt.data.receiptRows)),requested=JSON.parse(String(receipt.data.requestedRows));if(!Array.isArray(rows)||!Array.isArray(requested)||rows.length!==requested.length||rows.length!==receipt.data.itemCount||new Set(rows.map(r=>r.id)).size!==rows.length||!rows.every((r,i)=>Object.entries(requested[i]).every(([key,value])=>r[key]===value)))return null;
    const original=rows.find(r=>r.id===item.id) as OwnedIntakeLine|undefined;if(!original||!ownedIntakeBasisMatches(item,intakeId,receipt.data,original))return null;
   }catch{return null;}
-  lines.push({id:item.id,version:item.version,sku,condition:String(item.data.condition),intakeId,title:item.title});
+  return {id:item.id,version:item.version,sku,condition:String(item.data.condition),intakeId,title:item.title};
+}
+async function cohort(tx:Tx,tenant:string,b:string,stage:string){
+ const matches=await tx.select().from(items).where(and(...scope(tenant),eq(items.itemType,owned),eq(items.status,stage),sql`${items.data}->>'binCode'=${b}`)).orderBy(items.id).limit(13);
+ if(!matches.length||matches.length>12)return null;
+ const lines:Line[]=[];for(const item of matches){
+  const line=await ownedCountLine(tx,tenant,item);if(!line)return null;
+  lines.push(line);
  }return {bin:b,stage,lines,digest:hash([tenant,b,stage,lines])};
 }
 const actor=(r:unknown)=>{const a=r as {tenantContext:{tenantId:string};user:{id:string}};return {tenant:a.tenantContext.tenantId,user:a.user.id};};
