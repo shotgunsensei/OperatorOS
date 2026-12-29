@@ -216,7 +216,16 @@ test('phone register holds a real-shaped ticket and recovers a lost final cash r
  await tender.getByRole('button',{name:'$10.00',exact:true}).click();
  await expect(payment.getByLabel('Cash received')).toHaveValue('10.00');
  await expect(payment.getByText('Estimated change $4.33. Cash is not recorded yet.')).toBeVisible();
+ await payment.getByText('Prepare and count exact change',{exact:true}).click();const prepared=payment.getByRole('region',{name:'Prepare physical cash change'});
+ const preparedNotes=prepared.getByRole('group',{name:'Count prepared change denominations'});
+ const countPrepared=(name:string)=>preparedNotes.getByRole('button',{name:'Count one '+name+' toward change'});
+ for(let i=0;i<4;i++)await countPrepared('$1 bill').click();
+ await countPrepared('quarter').click();await countPrepared('dime').click();await expect(prepared.getByRole('status')).toContainText('$0.02 too much counted');
+ await prepared.getByRole('button',{name:'Undo last prepared denomination'}).click();await countPrepared('nickel').click();
+ for(let i=0;i<3;i++)await countPrepared('penny').click();
+ await expect(prepared.getByRole('status')).toContainText('Physically counted: $4.33. Exact amount counted');expect(commands.size).toBe(0);
  await payment.getByLabel('Cash received').fill('2.00');
+ await expect(prepared).toHaveCount(0);
  await expect(payment.getByText('Estimated remaining balance $3.67. Cash is not recorded yet.')).toBeVisible();
  expect(commands.size).toBe(0);
  expect(resumeReads).toBe(2);
