@@ -1252,7 +1252,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       setClosePending(count);onCloseChange();
       try{showExactDrawerClose(await api.close(tenant,drawer.id,count,basis.reviewBasis),count);}
       catch(error){
-        if(['REGISTER_DRAWER_CLOSE_REVIEW_CHANGED','REGISTER_DRAWER_PICKUPS_PENDING'].includes(code(error))){
+        if(code(error)==='REGISTER_DRAWER_CLOSE_REVIEW_CHANGED'||code(error)==='REGISTER_DRAWER_PICKUPS_PENDING'){
           sessionStorage.removeItem(drawerCloseMarkerKey(tenant,stationId));setClosePending(null);setBlindReview(null);setBlindRequested(true);setCountedCash('');setBlindCountEpoch(n=>n+1);onCloseChange();throw error;
         }
         if(code(error)==='REGISTER_DRAWER_ORDERS_PENDING'){

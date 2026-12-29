@@ -102,7 +102,7 @@ if start_cluster 55454 operatoros_industry_components_test &&
    "$node_bin" --input-type=module -e '
      import {readFileSync} from "node:fs";
      const {stats}=JSON.parse(readFileSync(process.argv[1],"utf8"));
-     if(!stats || stats.expected!==3 || stats.unexpected!==0 || stats.flaky!==0 || stats.skipped!==0) process.exit(1);
+     if(!stats || stats.expected!==5 || stats.unexpected!==0 || stats.flaky!==0 || stats.skipped!==0) process.exit(1);
    ' "$artifact/component-results.json" && stop_cluster 55454; then
   printf 'CH17-HOA19-PW08-components\tPASS\t55454\toperatoros_industry_components_test\n' >> "$status_file"
 else
