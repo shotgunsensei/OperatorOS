@@ -193,6 +193,34 @@ test('signed manager registers and retires a verified shared-area asset after ac
     const currentAsset=afterCloseout.find((r:any)=>r.id===imported[1].id);
     assert.equal(currentAsset.version,3);assert.equal(currentAsset.data.condition,'attention');assert.equal(currentAsset.data.conditionNote,pinned.observation);
     assert.deepEqual(afterCloseout.find((r:any)=>r.id===filterWork.id).data,filterWork.data);
+    const relocationPath='/asset-intake/relocation',moveAsset={requestId:randomUUID(),assetId:currentAsset.id,assetVersion:currentAsset.version,fromUnitId:area.id,fromUnitVersion:area.version,toUnitId:unit.id,toUnitVersion:unit.version,locationKind:'unit',locationDetail:'Verified equipment closet',condition:'attention',observation:'Same tagged equipment observed at the new location.',reason:'Physical equipment moved to the verified second unit.',actualMoveConfirmed:true};
+    assert.equal((await call('POST',relocationPath,staff,moveAsset)).statusCode,403);
+    assert.equal((await call('POST',relocationPath+'/recover',manager,moveAsset)).statusCode,409);
+    assert.equal((await call('POST',relocationPath,manager,{...moveAsset,toUnitId:foreign.id,toUnitVersion:foreign.version})).statusCode,409);
+    assert.equal((await call('POST',relocationPath,manager,{...moveAsset,assetVersion:currentAsset.version-1})).statusCode,409);
+    assert.equal((await call('PATCH','/'+currentAsset.id,manager,{expectedVersion:currentAsset.version,data:{unitId:unit.id}})).statusCode,409);
+    assert.equal((await call('POST',relocationPath,manager,{...moveAsset,assetId:replacementRow.id,assetVersion:replacementRow.version})).statusCode,409);
+    const moveRace=await Promise.all([call('POST',relocationPath,manager,moveAsset),call('POST',relocationPath,manager,moveAsset)]);
+    assert.deepEqual(moveRace.map(r=>r.statusCode).sort(),[200,201],moveRace.map(r=>r.body).join('\n'));assert.deepEqual(moveRace[0].json(),moveRace[1].json());
+    const moveProof=moveRace[0].json().receipt;assert.equal(moveProof.fromUnitId,area.id);assert.equal(moveProof.toUnitId,unit.id);assert.equal(moveProof.fromObservation,pinned.observation);assert.equal(moveProof.afterVersion,currentAsset.version+1);
+    const movedAssets=(await call('GET','',manager)).json().records;
+    const relocated=movedAssets.find((r:any)=>r.id===currentAsset.id);
+    assert.equal(relocated.data.unitId,unit.id);assert.equal(relocated.data.assetTag,currentAsset.data.assetTag);assert.equal(relocated.data.serialNumber,currentAsset.data.serialNumber);assert.equal(relocated.data.locationDetail,moveAsset.locationDetail);
+    assert.deepEqual(movedAssets.find((r:any)=>r.id===filterWork.id).data,filterWork.data);
+    assert.deepEqual((await call('POST',closeout+'/recover',manager,pinned)).json(),observedWork[0].json());
+    assert.deepEqual((await call('POST',relocationPath+'/recover',manager,moveAsset)).json(),moveRace[0].json());
+    assert.equal((await call('POST',relocationPath+'/history',staff,{assetId:currentAsset.id})).statusCode,403);
+    assert.deepEqual((await call('POST',relocationPath+'/history',manager,{assetId:currentAsset.id})).json().movements,[moveProof]);
+    const backMove={...moveAsset,requestId:randomUUID(),assetVersion:relocated.version,fromUnitId:unit.id,fromUnitVersion:unit.version,toUnitId:area.id,toUnitVersion:area.version,locationKind:'common_area',locationDetail:'Original equipment room',reason:'Verified return of the same equipment to the original location.'};
+    const returnedMove=await call('POST',relocationPath,manager,backMove);assert.equal(returnedMove.statusCode,201,returnedMove.body);
+    assert.deepEqual((await call('POST',relocationPath+'/history',manager,{assetId:currentAsset.id})).json().movements,[moveProof,returnedMove.json().receipt]);
+    assert.deepEqual((await call('POST',relocationPath+'/recover',manager,moveAsset)).json(),moveRace[0].json());
+    const postMoveWork={...workPayload,title:'Inspect relocated equipment',data:{...workPayload.data,assetId:currentAsset.id,assetVersion:returnedMove.json().receipt.afterVersion,unitId:area.id,category:currentAsset.data.category,description:'Inspect the equipment after the verified return.'}};
+    assert.equal((await call('POST','',manager,{...postMoveWork,data:{...postMoveWork.data,unitId:unit.id}})).statusCode,409);
+    const newMoveWork=await call('POST','',manager,postMoveWork);assert.equal(newMoveWork.statusCode,201,newMoveWork.body);
+    assert.equal((await call('POST',relocationPath,manager,{...moveAsset,requestId:randomUUID(),assetVersion:returnedMove.json().receipt.afterVersion})).statusCode,409);
+
+
   }finally{
     await app?.close();
     if(tenants.length){

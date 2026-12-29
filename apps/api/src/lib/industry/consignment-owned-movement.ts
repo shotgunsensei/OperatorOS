@@ -117,24 +117,46 @@ function registerOwnedInspection(app:FastifyInstance,manager:(r:unknown)=>boolea
   }catch(e){return reply.code(e instanceof Error&&['INSPECTION_INVALID','CONSIGNMENT_OWNED_MOVEMENT_INVALID'].includes(e.message)?400:409).send({error:'One or more exact owned tags, conditions or original physical records changed. No new inspections were recorded.'});}
  });
 }
-export function registerOwnedMovementBatch(app:FastifyInstance,manager:(r:unknown)=>boolean,lock:(tx:Tx,tenant:string)=>Promise<void>){
- registerOwnedInspection(app,manager,lock);
- app.post('/v1/modules/consignment/industry-operations/owned-movement-batch',{preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:8000},async(request,reply)=>{
-  reply.header('Cache-Control','private, no-store');if(!manager(request))return reply.code(403).send({error:'Manager access required.'});
-  const context=request as unknown as {tenantContext:{tenantId:string};user:{id:string}};const tenantId=context.tenantContext.tenantId,actorId=context.user.id;
+function ownedMovementCommand(raw:unknown,tenantId:string,actorId:string){
   const exact=(raw:unknown,keys:string[])=>{if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).length!==keys.length||keys.some(k=>!Object.hasOwn(raw,k)))return bad();return raw as Record<string,unknown>;};
-  try{
-   const body=exact(request.body,['reference','action','destination','reason','selection','verified']);
+   const body=exact(raw,['reference','action','destination','reason','selection','verified']);
    const reference=typeof body.reference==='string'?body.reference.trim().toUpperCase():'';
-   if(!/^[A-Z0-9][A-Z0-9_.:/-]{2,64}$/.test(reference)||!['move','quarantine','release'].includes(String(body.action))||body.verified!==true||typeof body.reason!=='string'||body.reason.trim().length>100||!Array.isArray(body.selection)||body.selection.length<2||body.selection.length>8)return reply.code(400).send({error:'Review two to eight exact physical owned tags.'});
+   if(!/^[A-Z0-9][A-Z0-9_.:/-]{2,64}$/.test(reference)||!['move','quarantine','release'].includes(String(body.action))||body.verified!==true||typeof body.reason!=='string'||body.reason.trim().length>100||!Array.isArray(body.selection)||body.selection.length<2||body.selection.length>8)return bad();
    const release=body.action==='release';
    const selected=body.selection.map(raw=>exact(raw,['stockId','intakeId','expectedVersion','expectedStatus','expectedBin','expectedCondition',...(release?['sku','condition','finding']:[])]));
-   if(new Set(selected.map(r=>r.stockId)).size!==selected.length)return reply.code(400).send({error:'Choose distinct owned tags.'});
-   if(release&&(new Set(selected.map(r=>r.sku)).size!==selected.length||selected.some(r=>typeof r.sku!=='string'||!/^[A-Z0-9][A-Z0-9_. /-]{0,47}$/.test(r.sku)||typeof r.finding!=='string'||r.finding.trim().length<8||r.finding.trim().length>70||/[\x00-\x1f\x7f]/.test(r.finding))))return reply.code(400).send({error:'Every released tag needs its own exact SKU, observed condition and factual inspection finding.'});
+   if(new Set(selected.map(r=>r.stockId)).size!==selected.length)return bad();
+   if(release&&(new Set(selected.map(r=>r.sku)).size!==selected.length||selected.some(r=>typeof r.sku!=='string'||!/^[A-Z0-9][A-Z0-9_. /-]{0,47}$/.test(r.sku)||typeof r.finding!=='string'||r.finding.trim().length<8||r.finding.trim().length>70||/[\x00-\x1f\x7f]/.test(r.finding))))return bad();
    const commands=selected.map((r,i)=>parseOwnedMovement({stockId:r.stockId,intakeId:r.intakeId,expectedVersion:r.expectedVersion,expectedStatus:r.expectedStatus,expectedBin:r.expectedBin,expectedCondition:r.expectedCondition,action:body.action,destination:body.destination,condition:release?r.condition:body.action==='quarantine'?'needs_review':r.expectedCondition,reference:reference+'/TAG-'+(i+1),reason:release?String(body.reason).trim()+'; '+String(r.finding).trim():body.reason,verified:true}));
    // Pin the complete ordered cohort in each existing immutable child receipt; a subset cannot replay the batch.
    const digest=createHash('sha256').update(JSON.stringify({tenantId,actorId,reference,commands,...(release?{skus:selected.map(r=>r.sku)}:{})})).digest('hex');
    const pinned:Data[]=commands.map(command=>({...command,reason:String(command.reason)+' [batch:'+digest+']'}));
+ return {reference,release,selected,pinned};
+}
+const movementProjection=(r:RowForMovement)=>({id:r.id,stockId:r.data.stockId,reference:r.data.reference,expectedVersion:r.data.expectedVersion,newVersion:r.data.newVersion,newStatus:r.data.newStatus,destination:r.data.destination,condition:r.data.condition});
+type RowForMovement={id:string;data:Data};
+export function registerOwnedMovementBatch(app:FastifyInstance,manager:(r:unknown)=>boolean,lock:(tx:Tx,tenant:string)=>Promise<void>){
+ registerOwnedInspection(app,manager,lock);
+ // Readback is a separate read-only operation, never another movement submission.
+ app.post('/v1/modules/consignment/industry-operations/owned-movement-batch/receipt',{preHandler:[requireTenantMember,requireTenantModuleAccess(slug)],bodyLimit:8000},async(request,reply)=>{
+  reply.header('Cache-Control','private, no-store');if(!manager(request))return reply.code(403).send({error:'Manager access required.'});
+  const context=request as unknown as {tenantContext:{tenantId:string};user:{id:string}},tenantId=context.tenantContext.tenantId,actorId=context.user.id;
+  try{
+   const {reference,pinned}=ownedMovementCommand(request.body,tenantId,actorId);
+   const result=await db.transaction(async tx=>{
+    const rows=await tx.select().from(items).where(and(...lane(tenantId),eq(items.itemType,event),inArray(sql<string>`${items.data}->>'reference'`,pinned.map(c=>String(c.reference))))).limit(pinned.length+1);
+    if(rows.length!==pinned.length)return null;
+    const ordered=pinned.map(c=>rows.find(r=>r.data.reference===c.reference&&r.createdByUserId===actorId&&r.status==='recorded'&&r.version===1&&Object.entries(c).every(([k,v])=>r.data[k]===v)&&r.data.newVersion===Number(c.expectedVersion)+1&&r.data.newStatus===(c.action==='quarantine'?'quarantined':c.action==='release'?'received':c.expectedStatus)));
+    if(ordered.some(r=>!r)||new Set(ordered.map(r=>r?.id)).size!==pinned.length)return null;
+    return {reference,replay:true,records:ordered.map(r=>movementProjection(r!))};
+   },{isolationLevel:'repeatable read',accessMode:'read only'});
+   return result??reply.code(404).send({error:'Exact original movement batch not confirmed. No movement was attempted.'});
+  }catch{return reply.code(400).send({error:'Original movement receipt request could not be verified.'});}
+ });
+ app.post('/v1/modules/consignment/industry-operations/owned-movement-batch',{preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:8000},async(request,reply)=>{
+  reply.header('Cache-Control','private, no-store');if(!manager(request))return reply.code(403).send({error:'Manager access required.'});
+  const context=request as unknown as {tenantContext:{tenantId:string};user:{id:string}};const tenantId=context.tenantContext.tenantId,actorId=context.user.id;
+  try{
+   const {reference,release,selected,pinned}=ownedMovementCommand(request.body,tenantId,actorId);
    const result=await db.transaction(async tx=>{
     await lock(tx,tenantId);const records=[];
     for(let i=0;i<pinned.length;i++){
@@ -146,7 +168,7 @@ export function registerOwnedMovementBatch(app:FastifyInstance,manager:(r:unknow
      records.push(await recordOwnedMovement(tx,{tenantId,actorId},command,()=>Error('OWNED_BATCH_CONFLICT'),()=>Error('OWNED_BATCH_CONFLICT')));
     }
     if(records.some(r=>r.replay)!==records.every(r=>r.replay))throw Error('OWNED_BATCH_CONFLICT');
-    return {reference,replay:records.every(r=>r.replay),records:records.map(r=>({id:r.record.id,stockId:r.record.data.stockId,reference:r.record.data.reference,expectedVersion:r.record.data.expectedVersion,newVersion:r.record.data.newVersion,newStatus:r.record.data.newStatus,destination:r.record.data.destination,condition:r.record.data.condition}))};
+    return {reference,replay:records.every(r=>r.replay),records:records.map(r=>movementProjection(r.record))};
    });return reply.code(result.replay?200:201).send(result);
   }catch(e){return reply.code(e instanceof Error&&e.message==='CONSIGNMENT_OWNED_MOVEMENT_INVALID'?400:409).send({error:'One or more original custody records, observed tags or physical action references did not match. No new batch movements were recorded.'});}
  });

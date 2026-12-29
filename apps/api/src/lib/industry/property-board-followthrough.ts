@@ -23,6 +23,11 @@ const directionKind='private_hoa_board_checkpoint_direction_v1';
 const directionData=z.object({followId:z.string().uuid(),sourceDigest:z.string().regex(/^[a-f0-9]{64}$/),checkpointDigest:z.string().regex(/^[a-f0-9]{64}$/),requestId:z.string().uuid(),nextAction:z.string().min(5).max(600),recordedAt:z.string().datetime(),digest:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
 type Direction=z.infer<typeof directionData>;
 type DirectionInput=Pick<Direction,'sourceDigest'|'checkpointDigest'|'requestId'|'nextAction'>;
+const trackingKind='private_hoa_board_tracking_target_v1';
+const trackingData=z.object({followId:z.string().uuid(),sourceDigest:z.string().regex(/^[a-f0-9]{64}$/),acknowledgmentDigest:z.string().regex(/^[a-f0-9]{64}$/),checkpointDigest:z.string().regex(/^[a-f0-9]{64}$/),directionDigest:z.string().regex(/^[a-f0-9]{64}$/),requestId:z.string().uuid(),sequence:z.number().int().min(1).max(20),previousDigest:z.string().regex(/^[a-f0-9]{64}$/).nullable(),priorDueOn:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),targetDueOn:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),reason:z.string().min(5).max(600),recordedAt:z.string().datetime(),digest:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+type Tracking=z.infer<typeof trackingData>;
+type TrackingInput=Pick<Tracking,'sourceDigest'|'checkpointDigest'|'directionDigest'|'requestId'|'previousDigest'|'priorDueOn'|'targetDueOn'|'reason'>;
+const trackingDigest=(tenant:string,manager:string|null,d:Omit<Tracking,'digest'>)=>hash(['hoa-board-tracking-target-v1',tenant,manager,d.followId,d.sourceDigest,d.acknowledgmentDigest,d.checkpointDigest,d.directionDigest,d.requestId,d.sequence,d.previousDigest,d.priorDueOn,d.targetDueOn,d.reason,d.recordedAt]);
 const progressKind='private_hoa_board_action_progress_v1';
 const progressData=z.object({followId:z.string().uuid(),sourceDigest:z.string().regex(/^[a-f0-9]{64}$/),acknowledgmentDigest:z.string().regex(/^[a-f0-9]{64}$/),requestId:z.string().uuid(),sequence:z.number().int().min(1).max(20),previousDigest:z.string().regex(/^[a-f0-9]{64}$/).nullable(),stage:z.enum(['working','blocked','awaiting_input']),note:z.string().min(5).max(600),forecastOn:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),recordedAt:z.string().datetime(),digest:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
 type Progress=z.infer<typeof progressData>;
@@ -220,6 +225,16 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
     for(const row of rows.rows){const parsed=directionData.safeParse(row.data);if(!parsed.success)throw conflict();const d=parsed.data;if(row.status!=='recorded'||row.created_by_user_id!==follow.assigned_by||follow.assigned_by===follow.officer_id||d.followId!==follow.follow_id||d.sourceDigest!==follow.source_digest||!history.some(p=>p.digest===d.checkpointDigest&&p.stage!=='working')||result.some(r=>r.checkpointDigest===d.checkpointDigest||r.requestId===d.requestId)||d.digest!==directionDigest(actor,follow,d))throw conflict();result.push(d);}
     if(result.length>20)throw conflict();return result;
   }
+  async function trackingHistory(db:Query,actor:PropertyActor,follow:Row){
+    const rows=(await db.query<{data:unknown;created_by_user_id:string;status:string}>(`SELECT data,created_by_user_id,status FROM module_workflow_items WHERE tenant_id=$1 AND module_slug='hoa-property-management' AND item_type=$2 AND data->>'followId'=$3 AND deleted_at IS NULL ORDER BY (data->>'sequence')::integer LIMIT 21`,[actor.tenantId,trackingKind,follow.follow_id])).rows;
+    if(rows.length>20)throw conflict();const result:Tracking[]=[];if(!rows.length)return result;
+    const ack=boardAcknowledgmentDigest(follow),progress=await progressHistory(db,actor,follow),managerDirections=await directions(db,actor,follow,progress);
+    for(const row of rows){const parsed=trackingData.safeParse(row.data);if(!parsed.success)throw conflict();const d=parsed.data,prior=result.at(-1);
+      if(row.status!=='recorded'||row.created_by_user_id!==follow.assigned_by||!ack||d.acknowledgmentDigest!==ack||d.followId!==follow.follow_id||d.sourceDigest!==follow.source_digest||d.sequence!==result.length+1||d.previousDigest!==(prior?.digest??null)||d.priorDueOn!==(prior?.targetDueOn??follow.due_on)||d.targetDueOn===d.priorDueOn||d.digest!==trackingDigest(actor.tenantId,follow.assigned_by,d)||result.some(r=>r.checkpointDigest===d.checkpointDigest||r.requestId===d.requestId)||!managerDirections.some(direction=>direction.digest===d.directionDigest&&direction.checkpointDigest===d.checkpointDigest))throw conflict();
+      result.push(d);
+    }
+    return result;
+  }
   async function directionScope(db:Query,actor:PropertyActor,followId:string){
     const scope=await progressScope(db,actor,followId,true),records=await directions(db,actor,scope.follow,scope.history),latest=scope.history.at(-1);
     const canDirect=Boolean(scope.open&&latest&&latest.stage!=='working'&&scope.follow.assigned_by===actor.userId&&scope.follow.officer_id!==actor.userId&&await officer(db,actor.tenantId,actor.userId)&&!records.some(d=>d.checkpointDigest===latest.digest));
@@ -301,7 +316,21 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
     return {created:true,receipts};
   }
   return{
-    readProgress(actor:PropertyActor,followId:string){return managed(actor,async db=>{const {follow,history,canRecord,records,canDirect}=await directionScope(db,actor,followId);return {followId,sourceDigest:follow.source_digest,canRecord,history,directions:records,canDirect};});},
+    readProgress(actor:PropertyActor,followId:string){return managed(actor,async db=>{const {follow,history,canRecord,records,canDirect,open,latest}=await directionScope(db,actor,followId);const tracking=await trackingHistory(db,actor,follow),direction=records.find(d=>d.checkpointDigest===latest?.digest);
+      const canReviseTarget=!!(open&&latest&&latest.stage!=='working'&&direction&&follow.assigned_by===actor.userId&&follow.officer_id!==actor.userId&&await officer(db,actor.tenantId,actor.userId)&&tracking.length<20&&!tracking.some(t=>t.checkpointDigest===latest.digest));
+      return {followId,sourceDigest:follow.source_digest,canRecord,history,directions:records,canDirect,tracking,originalTrackingDueOn:follow.due_on,canReviseTarget};});},
+    recordTrackingTarget(actor:PropertyActor,followId:string,input:TrackingInput,recover=false){return managed(actor,async db=>{
+      const {follow,latest,open,records}=await directionScope(db,actor,followId);
+      if(follow.assigned_by!==actor.userId||follow.officer_id===actor.userId||!await officer(db,actor.tenantId,actor.userId)||input.sourceDigest!==follow.source_digest)throw missing();
+      const history=await trackingHistory(db,actor,follow),prior=history.find(d=>d.requestId===input.requestId);
+      if(prior){if(prior.checkpointDigest!==input.checkpointDigest||prior.directionDigest!==input.directionDigest||prior.previousDigest!==input.previousDigest||prior.priorDueOn!==input.priorDueOn||prior.targetDueOn!==input.targetDueOn||prior.reason!==input.reason)throw conflict();return {created:false,event:prior};}
+      const current=history.at(-1),clock=await db.query<{today:string}>(`SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS today`);
+      if(recover||!open||history.length>=20||!latest||latest.stage==='working'||latest.digest!==input.checkpointDigest||!records.some(d=>d.digest===input.directionDigest&&d.checkpointDigest===latest.digest)||history.some(d=>d.checkpointDigest===latest.digest)||input.previousDigest!==(current?.digest??null)||input.priorDueOn!==(current?.targetDueOn??follow.due_on)||input.targetDueOn<=clock.rows[0].today||input.targetDueOn===input.priorDueOn)throw conflict();
+      const data={followId,...input,sequence:history.length+1,acknowledgmentDigest:boardAcknowledgmentDigest(follow)!,recordedAt:new Date().toISOString()};
+      const event=trackingData.parse({...data,digest:trackingDigest(actor.tenantId,follow.assigned_by,data)});
+      await db.query(`INSERT INTO module_workflow_items(tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,'hoa-property-management',$3,'Private board operational tracking target','recorded',$4::jsonb)`,[actor.tenantId,actor.userId,trackingKind,JSON.stringify(event)]);
+      return {created:true,event};
+    });},
     recordProgress(actor:PropertyActor,followId:string,input:ProgressInput){return managed(actor,async db=>{
       const {follow,history,canRecord}=await progressScope(db,actor,followId,true);
       if(follow.officer_id!==actor.userId||follow.source_digest!==input.sourceDigest)throw missing();
@@ -344,14 +373,19 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
           SELECT ${fields} FROM hoa_board_followthrough f WHERE f.tenant_id=$1
             AND (f.meeting_id,f.source_revision) IN (SELECT * FROM unnest($2::uuid[],$3::integer[]))
         `,[actor.tenantId,meetings,revisions]);
+        const trackingTargets=new Map<string,string>();
+        const targeted=await db.query<{follow_id:string}>(`SELECT DISTINCT data->>'followId' AS follow_id FROM module_workflow_items WHERE tenant_id=$1 AND module_slug='hoa-property-management' AND item_type=$2 AND deleted_at IS NULL AND data->>'followId'=ANY($3::text[])`,[actor.tenantId,trackingKind,unique.rows.map(follow=>follow.follow_id)]);
+        const targetedIds=new Set(targeted.rows.map(r=>r.follow_id));
+        for(const follow of unique.rows){if(!targetedIds.has(follow.follow_id))continue;const history=await trackingHistory(db,actor,follow);const target=history.at(-1);if(target)trackingTargets.set(follow.follow_id,target.targetDueOn);}
         const current=latestSigned.rows.flatMap(s=>s.items.flatMap(i=>{
           const source=origin(s,i);if(!source)return [];
           const row=unique.rows.find(r=>r.meeting_id===s.meeting_id&&r.source_revision===s.revision&&r.item_id===i.id);
-          const due=row?.due_on??source.sourceDueOn;
+          const trackingDueOn=row?trackingTargets.get(row.follow_id):undefined;
+          const due=trackingDueOn??row?.due_on??source.sourceDueOn;
           const dueTiming=due<today?'overdue':due===today?'due':'upcoming';
           return [{...source,followthrough:row?view(row):null,canAcknowledge:Boolean(row&&row.officer_id===actor.userId&&!row.ack_at),
-            dueTiming,timing:row?.ack_at?'acknowledged':dueTiming}];
-        })).sort((a,b)=>((a.followthrough?.dueOn??a.sourceDueOn).localeCompare(b.followthrough?.dueOn??b.sourceDueOn)));
+            dueTiming,...(trackingDueOn?{trackingDueOn}:{}),timing:row?.ack_at?'acknowledged':dueTiming}];
+        })).sort((a,b)=>((a.trackingDueOn??a.followthrough?.dueOn??a.sourceDueOn).localeCompare(b.trackingDueOn??b.followthrough?.dueOn??b.sourceDueOn)));
         const history=await db.query<Row>(`
           SELECT ${fields} FROM hoa_board_followthrough f WHERE f.tenant_id=$1 AND f.meeting_id=ANY($2::uuid[])
             AND (f.meeting_id,f.source_revision) NOT IN (SELECT * FROM unnest($2::uuid[],$3::integer[]))
@@ -427,22 +461,23 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
           WHERE p.tenant_id=$1 AND p.module_slug='hoa-property-management' AND p.item_type=$2 AND p.status='submitted'
             AND p.deleted_at IS NULL AND p.data->>'reviewerId'=$3 AND f.officer_id<>$3 AND f.ack_at IS NOT NULL
             AND NOT EXISTS(SELECT 1 FROM hoa_case_portal_principals s WHERE s.tenant_id=f.tenant_id AND s.user_id=f.officer_id)
-          ORDER BY f.due_on,p.created_at,f.follow_id,p.id LIMIT $4
+          ORDER BY COALESCE((SELECT t.data->>'targetDueOn' FROM module_workflow_items t WHERE t.tenant_id=f.tenant_id AND t.module_slug='hoa-property-management' AND t.item_type='private_hoa_board_tracking_target_v1' AND t.status='recorded' AND t.deleted_at IS NULL AND t.data->>'followId'=f.follow_id::text AND t.data->>'sourceDigest'=f.source_digest ORDER BY (t.data->>'sequence')::integer DESC LIMIT 1),f.due_on::text),p.created_at,f.follow_id,p.id LIMIT $4
         `,[actor.tenantId,boardCompletionKind,actor.userId,limit+1]);
-        const current=assigned.rows.slice(0,limit).flatMap(row=>{
+        const current=(await Promise.all(assigned.rows.slice(0,limit).map(async row=>{
           const item=row.items.find(candidate=>candidate.id===row.item_id);
           const source=item?origin(row,item):null;
           if(!source||source.sourceDigest!==row.source_digest)return [];
           const stored=new Map([[row.proof_id,{id:row.proof_id,data:row.proof_data,status:'submitted',created_at:row.proof_recorded_at}]]);
           const {proof}=boardCompletionState(actor.tenantId,row,stored);
           if(!proof||proof.status!=='submitted'||proof.reviewerId!==actor.userId)return [];
-          const dueTiming=row.due_on<row.today?'overdue':row.due_on===row.today?'due':'upcoming';
-          return [{...source,followthrough:view(row),canAcknowledge:false,timing:'acknowledged',dueTiming,
+          const trackingDueOn=(await trackingHistory(db,actor,row)).at(-1)?.targetDueOn,due=trackingDueOn??row.due_on;
+          const dueTiming=due<row.today?'overdue':due===row.today?'due':'upcoming';
+          return [{...source,followthrough:view(row),canAcknowledge:false,timing:'acknowledged',dueTiming,...(trackingDueOn?{trackingDueOn}:{}),
             completion:{status:'submitted',canSubmit:false,canVerify:true,evidenceReference:proof.evidenceReference,
               completionSummary:proof.completionSummary,evidenceDigest:proof.evidenceDigest,
               ...(proof.previousReturns?.length?{correctionCount:proof.previousReturns.length}:{}),
               ...(proof.previousReturns?.length===maxBoardCompletionReturns?{returnLimitReached:true}:{})}}];
-        });
+        }))).flat();
         return {current,more:assigned.rows.length>limit};
       });
     },

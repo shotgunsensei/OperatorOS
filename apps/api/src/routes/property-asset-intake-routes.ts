@@ -141,6 +141,60 @@ export function registerPropertyAssetIntake(app:FastifyInstance,base:string,guar
  app.post(base+'/accepted-work-observation/recover',{preHandler:guards,bodyLimit:8192},(request,reply)=>recordCloseout(request,reply,true));
 
  const replacementKind='private_hoa_asset_replacement_v1';
+ const relocationKind='private_hoa_physical_asset_relocation_v1';
+ const moveInput=z.object({requestId:id,assetId:id,assetVersion:z.number().int().positive(),fromUnitId:id,fromUnitVersion:z.number().int().positive(),toUnitId:id,toUnitVersion:z.number().int().positive(),locationKind:z.enum(['unit','common_area']),locationDetail:text(160),condition:z.enum(['good','attention','out_of_service','unknown']),observation:text(1000),reason:z.string().trim().min(8).max(500),actualMoveConfirmed:z.literal(true)}).strict();
+ const moveReceipt=z.object({requestId:id,assetId:id,assetTag:text(64),beforeVersion:z.number().int().positive(),afterVersion:z.number().int().positive(),fromUnitId:id,toUnitId:id,fromLocationKind:z.string(),fromLocationDetail:z.string(),fromCondition:z.string(),fromObservation:z.string().nullable(),toLocationKind:z.string(),toLocationDetail:z.string(),condition:z.string(),observation:z.string(),reason:z.string()}).strict();
+ async function relocateAsset(request:unknown,reply:any,mode:'move'|'recover'|'history'){
+  reply.header('Cache-Control','no-store');
+  try{
+   const r=request as {tenantContext?:{tenantId:string;viaPlatformRole:boolean;status:string};user?:{id:string};hoaPortalOnly?:boolean;body?:unknown};
+   if(!r.tenantContext||!r.user||r.tenantContext.viaPlatformRole||r.tenantContext.status!=='active'||r.hoaPortalOnly||!canManage(request))throw new Rejected(403,'Current manager access is required.');
+   const tenant=r.tenantContext.tenantId,actor=r.user.id,command=mode==='history'?null:moveInput.parse(r.body),assetId=command?.assetId??z.object({assetId:id}).strict().parse(r.body).assetId;
+   const result=await db.transaction(async tx=>{
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+tenant+':'+slug},0))`);
+    const [membership]=await tx.select({id:tenantUsers.id,role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(eq(tenantUsers.tenantId,tenant),eq(users.id,actor),inArray(tenantUsers.role,['owner','admin','member']),eq(users.status,'active'),isNull(users.deletedAt))).limit(1).for('share');
+    const limited=await tx.execute(sql`select 1 from hoa_case_portal_principals where tenant_id=${tenant} and user_id=${actor} limit 1`),access=await resolveTenantModuleAccess(actor,tenant,slug,{requireTenantGrants:true});
+    if(!membership||limited.rows.length||!access.hasAccess||access.viaPlatformRole||!(access.accessLevel==='manager'||access.accessLevel==='user'&&['owner','admin'].includes(membership.role)))throw new Rejected(403,'Current manager access is required.');
+    const [asset]=await tx.select().from(items).where(and(...scope(tenant,assetKind),eq(items.id,assetId))).limit(1);
+    if(!asset)throw new Rejected(404,'Asset unavailable.');
+    const validate=(row:typeof items.$inferSelect)=>{const parsed=moveReceipt.safeParse(typeof row.data.receipt==='string'?JSON.parse(row.data.receipt):null);
+      if(row.status!=='recorded'||row.version!==1||!parsed.success||hash(parsed.data)!==row.data.receiptDigest||parsed.data.assetId!==asset.id||parsed.data.assetTag!==asset.data.assetTag||parsed.data.afterVersion!==parsed.data.beforeVersion+1||parsed.data.afterVersion>asset.version)throw new Rejected(409,'Retained movement evidence is unavailable.');return parsed.data;};
+    if(mode==='history'){
+      const rows=await tx.select().from(items).where(and(...scope(tenant,relocationKind),sql`${items.data}->>'assetId'=${asset.id}`)).limit(101);
+      if(rows.length>100)throw new Rejected(409,'Historical movement limit exceeded.');
+      const movements=rows.map(validate).sort((a,b)=>a.beforeVersion-b.beforeVersion);
+      if(movements.some((row,i)=>i>0&&(row.beforeVersion<movements[i-1].afterVersion||row.fromUnitId!==movements[i-1].toUnitId))||movements.length&&movements.at(-1)?.toUnitId!==asset.data.unitId)throw new Rejected(409,'Movement history is inconsistent.');
+      return {created:false,movements};
+    }
+    const p=command!,commandDigest=hash(p),h=hash([relocationKind,tenant,actor,membership.id,p.requestId]),receiptId=h.slice(0,8)+'-'+h.slice(8,12)+'-5'+h.slice(13,16)+'-a'+h.slice(17,20)+'-'+h.slice(20,32);
+    const [prior]=await tx.select().from(items).where(and(...scope(tenant,relocationKind),eq(items.id,receiptId))).limit(1);
+    if(prior){if(prior.createdByUserId!==actor||prior.data.commandDigest!==commandDigest)throw new Rejected(409,'Movement reference does not match.');return {created:false,receipt:validate(prior)};}
+    if(mode==='recover'||asset.status!=='active'||asset.version!==p.assetVersion||asset.data.unitId!==p.fromUnitId||p.fromUnitId===p.toUnitId)throw new Rejected(409,'The reviewed physical asset or locations changed.');
+    for(const [unitId,unitVersion] of [[p.fromUnitId,p.fromUnitVersion],[p.toUnitId,p.toUnitVersion]] as const){
+      const [unit]=await tx.select().from(items).where(and(...scope(tenant,'industry_v1:unit'),eq(items.id,unitId),eq(items.version,unitVersion),eq(items.status,'active'))).limit(1);
+      if(!unit)throw new Rejected(409,'Both reviewed property locations must be current.');
+    }
+    const [open]=await tx.select({id:items.id}).from(items).where(and(...scope(tenant,'industry_v1:maintenance'),sql`${items.status}<>'accepted'`,sql`${items.data}->>'assetId'=${asset.id}`)).limit(1);
+    const [bound]=await tx.select({id:items.id}).from(items).where(and(...scope(tenant,'private_hoa_preventive_asset_binding_v1'),sql`${items.data}->>'assetId'=${asset.id}`)).limit(1);
+    const [replacement]=await tx.select({id:items.id}).from(items).where(and(...scope(tenant,replacementKind),sql`(${items.data}->>'oldAssetId'=${asset.id} OR ${items.data}->>'newAssetId'=${asset.id})`)).limit(1);
+    const history=await tx.select({id:items.id}).from(items).where(and(...scope(tenant,relocationKind),sql`${items.data}->>'assetId'=${asset.id}`)).limit(100);
+    if(open||bound||replacement||history.length>=100)throw new Rejected(409,'Resolve open work first; a bound preventive plan or replacement lineage requires separate review.');
+    const data=propertyContract.property_asset.parse({...asset.data,unitId:p.toUnitId,locationKind:p.locationKind,locationDetail:p.locationDetail,condition:p.condition,conditionNote:p.observation});
+    propertyContract.property_asset.validateState({status:'active',data});
+    const [moved]=await tx.update(items).set({data,version:asset.version+1,updatedAt:new Date()}).where(and(...scope(tenant,assetKind),eq(items.id,asset.id),eq(items.version,asset.version),eq(items.status,'active'))).returning();
+    if(!moved)throw new Rejected(409,'The asset changed during movement.');
+    const receipt=moveReceipt.parse({requestId:p.requestId,assetId:asset.id,assetTag:asset.data.assetTag,beforeVersion:asset.version,afterVersion:moved.version,fromUnitId:p.fromUnitId,toUnitId:p.toUnitId,fromLocationKind:asset.data.locationKind,fromLocationDetail:asset.data.locationDetail,fromCondition:asset.data.condition,fromObservation:asset.data.conditionNote,toLocationKind:p.locationKind,toLocationDetail:p.locationDetail,condition:p.condition,observation:p.observation,reason:p.reason});
+    await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:slug+'_industry_updated',entityType:assetKind,entityId:asset.id,metadata:{moduleSlug:slug,from:'active',status:'active',version:moved.version}});
+    await tx.insert(items).values({id:receiptId,tenantId:tenant,createdByUserId:actor,moduleSlug:slug,itemType:relocationKind,title:'Verified physical asset movement',status:'recorded',data:{assetId:asset.id,commandDigest,receiptDigest:hash(receipt),receipt:JSON.stringify(receipt)}});
+    return {created:true,receipt};
+   });
+   return reply.code(result.created?201:200).send(mode==='history'?{assetId,movements:result.movements}:{receipt:result.receipt});
+  }catch(error){if(error instanceof Rejected)return reply.code(error.status).send({error:error.message});if(error instanceof z.ZodError)return reply.code(400).send({error:'Check the verified movement fields.'});return reply.code(503).send({error:'Exact equipment movement could not be confirmed.'});}
+ }
+ app.post(base+'/relocation',{preHandler:guards,bodyLimit:8192},(request,reply)=>relocateAsset(request,reply,'move'));
+ app.post(base+'/relocation/recover',{preHandler:guards,bodyLimit:8192},(request,reply)=>relocateAsset(request,reply,'recover'));
+ app.post(base+'/relocation/history',{preHandler:guards,bodyLimit:1024},(request,reply)=>relocateAsset(request,reply,'history'));
+
  const replaceInput=z.object({requestId:id,unitId:id,unitVersion:z.number().int().positive(),oldAssetId:id,oldVersion:z.number().int().positive(),reason:z.string().trim().min(8).max(500),replacementConfirmed:z.literal(true),
    replacement:z.object({title:text(160),assetTag:text(64),manufacturer:optional(100),model:optional(100),serialNumber:optional(120),installedOn:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),condition:z.enum(['good','attention','out_of_service','unknown']),conditionNote:optional(1000)}).strict()}).strict();
  const replacementReceipt=z.object({oldAssetId:id,oldTag:text(64),oldVersion:z.number().int().positive(),retiredVersion:z.number().int().positive(),newAssetId:id,newTag:text(64),newVersion:z.literal(1),unitId:id}).strict();

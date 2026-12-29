@@ -2,6 +2,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {cardStyle,semantic} from '@/lib/design-tokens';
+import {parseCallerRoster} from './callcommand-caller-roster';
 
 const root='/api/modules/callcommand-ai/product/security-confirmation';
 const field={width:'100%',boxSizing:'border-box' as const,minHeight:44,padding:9,borderRadius:7,border:'1px solid '+semantic.border,background:semantic.bg,color:semantic.text};
@@ -71,24 +72,38 @@ function Editor({tenant,lineScope}:{tenant:string;lineScope?:LineScope}){
 }
 
 
-type EnrollmentDraft={id:string;name:string;email:string;code:string};
+type EnrollmentDraft={id:string;name:string;email:string;company:string;code:string};
 type EnrollmentReceipt={requestId:string;associations:Association[]};
 function CallerEnrollmentBatch({tenant,disabled,onSaved,existing}:{tenant:string;disabled:boolean;onSaved:()=>void;existing:Association[]}){
-  const [open,setOpen]=useState(false),[company,setCompany]=useState(''),[rows,setRows]=useState<EnrollmentDraft[]>([]);
+  const [open,setOpen]=useState(false),[company,setCompany]=useState(''),[rows,setRows]=useState<EnrollmentDraft[]>([]),[roster,setRoster]=useState('');
   const [visible,setVisible]=useState<string|null>(null),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
   const [pending,setPending]=useState<{id:string;identities:{name:string;email:string;company:string}[]}|null>(null);
   const inflight=useRef<AbortController|null>(null);
   function clearCodes(){setVisible(null);setConfirmed(false);setRows(v=>v.map(r=>({...r,code:''})));}
   useEffect(()=>{
-    const hide=()=>{if(document.visibilityState!=='visible')clearCodes();};
+    const hide=()=>{if(document.visibilityState!=='visible'){clearCodes();setRoster('');}};
     window.addEventListener('blur',clearCodes);document.addEventListener('visibilitychange',hide);
     return()=>{inflight.current?.abort();window.removeEventListener('blur',clearCodes);document.removeEventListener('visibilitychange',hide);};
   },[]);
   const blocked=disabled||busy||!!pending;
-  function add(){if(rows.length>=12)return;setRows(v=>[...v,{id:crypto.randomUUID(),name:'',email:'',code:''}]);setConfirmed(false);}
+  function add(){if(rows.length>=12)return;setRows(v=>[...v,{id:crypto.randomUUID(),name:'',email:'',company:'',code:''}]);setConfirmed(false);}
   function update(id:string,patch:Partial<EnrollmentDraft>){setRows(v=>v.map(r=>r.id===id?{...r,...patch}:r));setConfirmed(false);}
   const codes=rows.map(r=>r.code),emails=rows.map(r=>r.email.trim().toLowerCase());
-  const ready=company.trim()&&rows.length>=2&&rows.every(r=>r.name.trim()&&r.email.includes('@')&&/^\d{6}$/.test(r.code))&&new Set(codes).size===codes.length&&new Set(emails).size===emails.length&&!emails.some(email=>existing.some(a=>a.status==='active'&&a.email.toLowerCase()===email));
+  const resolvedCompany=(r:EnrollmentDraft)=>(r.company.trim()||company.trim());
+  const identityReady=rows.length>=2&&rows.every(r=>r.name.trim()&&r.email.includes('@')&&resolvedCompany(r))&&new Set(emails).size===emails.length&&!emails.some(email=>existing.some(a=>a.status==='active'&&a.email.toLowerCase()===email));
+  const ready=identityReady&&rows.every(r=>/^\d{6}$/.test(r.code))&&new Set(codes).size===codes.length&&new Set(emails).size===emails.length&&!emails.some(email=>existing.some(a=>a.status==='active'&&a.email.toLowerCase()===email));
+  function loadRoster(){
+    if(blocked||!roster.trim())return;
+    const parsed=parseCallerRoster(roster,[...emails,...existing.filter(a=>a.status==='active').map(a=>a.email)],12-rows.length);
+    if(!parsed.ok){setNote(parsed.message);return;}
+    clearCodes();setRows(v=>[...v.map(r=>({...r,code:''})),...parsed.contacts.map(identity=>({id:crypto.randomUUID(),...identity,code:''}))]);
+    setRoster('');setNote('Loaded '+parsed.contacts.length+' identities as editable private drafts. Generate and retain codes separately before enrollment.');
+  }
+  function generateAllCodes(){
+    if(blocked||!identityReady)return;
+    const used=new Set<string>();setRows(rows.map(r=>{let code=randomSupportCode();while(used.has(code))code=randomSupportCode();used.add(code);return {...r,code};}));
+    setVisible(null);setConfirmed(false);setNote('Generated a distinct code for each draft. Reveal one at a time and retain privately before saving.');
+  }
   async function request(method:'POST'|'GET',basis:NonNullable<typeof pending>,body?:object){
     if(inflight.current||disabled||getActiveTenantId()!==tenant)return;
     const controller=new AbortController();inflight.current=controller;setBusy(true);setNote('');clearCodes();
@@ -106,23 +121,29 @@ function CallerEnrollmentBatch({tenant,disabled,onSaved,existing}:{tenant:string
   }
   function submit(){
     if(blocked||!confirmed||!ready)return;
-    const associations=rows.map(r=>({name:r.name.trim(),email:r.email.trim().toLowerCase(),company:company.trim(),code:r.code,expectedRevision:0}));
+    const associations=rows.map(r=>({name:r.name.trim(),email:r.email.trim().toLowerCase(),company:resolvedCompany(r),code:r.code,expectedRevision:0}));
     const basis={id:crypto.randomUUID(),identities:associations.map(({name,email,company})=>({name,email,company}))};
     setPending(basis);void request('POST',basis,{requestId:basis.id,associations});
   }
-  return <section aria-label="Enroll a company caller directory" style={{...cardStyle,display:'grid',gap:8}}>
-    <button type="button" style={button} disabled={disabled||busy||!!pending} onClick={()=>{setOpen(v=>!v);clearCodes();}}>{open?'Close company enrollment':'Enroll several callers from one company'}</button>
-    {open&&<><p>Prepare 2 to 12 distinct callers for one company. Each has their own six-digit code. Save codes in your approved private credential channel before submitting. No message, account or permission is created.</p>
-    {!pending&&<><label>Company name<input style={field} value={company} maxLength={160} disabled={blocked} onChange={e=>{setCompany(e.target.value);setConfirmed(false);}}/></label>
+  return <section aria-label="Enroll caller directory" style={{...cardStyle,display:'grid',gap:8}}>
+    <button type="button" style={button} disabled={disabled||busy||!!pending} onClick={()=>{setOpen(v=>!v);clearCodes();}}>{open?'Close company enrollment':'Enroll several callers'}</button>
+    {open&&<><p>Prepare 2 to 12 distinct callers across one or more companies. Enter one common company or each caller’s own company. Each has their own six-digit code. Save codes in your approved private credential channel before submitting. No message, account or permission is created.</p>
+    {!pending&&<><label>Common company name (optional when entered per caller)<input style={field} value={company} maxLength={160} disabled={blocked} onChange={e=>{setCompany(e.target.value);setConfirmed(false);}}/></label>
+      <details><summary>Paste spreadsheet caller identities</summary><p>Copy only the name, email and company columns, 3 tab-separated columns. Do not include any existing codes. Up to twelve callers in the reviewed batch; data stays here until you save.</p>
+        <label>Caller roster (name, email, company)<textarea style={{...field,minHeight:96}} autoComplete="off" maxLength={6700} value={roster} disabled={blocked||rows.length>=12} onChange={e=>setRoster(e.target.value)}/></label>
+        <button type="button" style={button} disabled={blocked||rows.length>=12||!roster.trim()} onClick={loadRoster}>Load pasted identities as drafts</button>
+      </details>
       {rows.map((r,i)=><article key={r.id} style={{...cardStyle,display:'grid',gap:6}}>
         <strong>Caller {i+1}</strong><label>Caller name<input style={field} value={r.name} maxLength={120} disabled={blocked} onChange={e=>update(r.id,{name:e.target.value})}/></label>
         <label>Email address<input style={field} type="email" value={r.email} maxLength={254} disabled={blocked} onChange={e=>update(r.id,{email:e.target.value})}/></label>
+        <label>Caller company (optional common company fallback)<input style={field} value={r.company} maxLength={160} disabled={blocked} onChange={e=>update(r.id,{company:e.target.value})}/></label>
         <label>Six-digit code<input style={field} type={visible===r.id?'text':'password'} autoComplete="new-password" inputMode="numeric" maxLength={6} value={r.code} disabled={blocked} onChange={e=>update(r.id,{code:e.target.value.replace(/\D/g,'').slice(0,6)})}/></label>
         <div style={{display:'flex',gap:6,flexWrap:'wrap'}}><button style={button} type="button" disabled={blocked} onClick={()=>{setVisible(null);update(r.id,{code:randomSupportCode()});}}>Generate code</button>
           <button style={button} type="button" disabled={blocked||!r.code} onClick={()=>setVisible(v=>v===r.id?null:r.id)}>{visible===r.id?'Hide this code':'Reveal this code'}</button>
           <button style={button} type="button" disabled={blocked} onClick={()=>{setRows(v=>v.filter(x=>x.id!==r.id));setVisible(null);setConfirmed(false);}}>Remove draft caller</button></div>
       </article>)}
       <button type="button" style={button} disabled={blocked||rows.length>=12} onClick={add}>Add another caller</button>
+      <button type="button" style={button} disabled={blocked||!identityReady} onClick={generateAllCodes}>Generate unique codes for all drafted callers</button>
       {rows.length>=2&&!ready&&<small>Complete each row with a different email and code, not an existing active caller email.</small>}
       <label><input type="checkbox" checked={confirmed} disabled={blocked||!ready} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed every association and will share each code privately only after successful enrollment.</label>
       <button type="button" style={{...button,background:'#126a58'}} disabled={blocked||!ready||!confirmed} onClick={submit}>Save {rows.length} reviewed caller associations</button></>}

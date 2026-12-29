@@ -229,7 +229,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     setSavedUnpaid(null);setRecovery(null);setCheckoutReference('');
   }
   const [receiptLookup,setReceiptLookup]=useState('');
-  const [returnCounterLine,setReturnCounterLine]=useState<{tenantId:string;receiptId:string;stockId:string}|null>(null);
+  const [returnCounterLine,setReturnCounterLine]=useState<{tenantId:string;receiptId:string;stockId:string;returnPin?:{id:string;version:number;stockId:string;stockVersion:number}}|null>(null);
   useEffect(()=>{setReturnCounterLine(null);},[tenantId]);
   useEffect(()=>{ if(selected) document.getElementById('consignment-stock-review')?.focus(); },[selected]);
   useEffect(()=>{
@@ -957,7 +957,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         <div className="cs-section-heading"><span>Service desk</span><h2 ref={receiptsHeading} tabIndex={-1} style={{margin:0,scrollMarginBlock:100}}>Checkout receipts</h2><small>Find original sales, verify returns and retain custody evidence.</small></div>
         {ops.canManage&&<ConsignmentQuarantinePlacementBatch key={'ConsignmentQuarantinePlacementBatch:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit&&!ops.refreshRequired}/>}
         {ops.canManage&&<ConsignmentQuarantineHandoffBatch key={'ConsignmentQuarantineHandoffBatch:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit&&!ops.refreshRequired}/> }
-        <ConsignmentReturnCounter key={'ConsignmentReturnCounter:'+tenantId} tenantId={tenantId} records={ops.records} ready={!ops.loading&&!ops.error&&!ops.refreshRequired&&!checkoutBlocked&&!basketCancelling&&!batchHolding} manager={ops.canManage} onOpen={(receiptId,reference,stockId)=>{setReceiptLookup(reference);setSavedReceipt(receiptId);setReturnCounterLine({tenantId,receiptId,stockId});}}/>
+        <ConsignmentReturnCounter key={'ConsignmentReturnCounter:'+tenantId} tenantId={tenantId} records={ops.records} ready={!ops.loading&&!ops.error&&!ops.refreshRequired&&!checkoutBlocked&&!basketCancelling&&!batchHolding} manager={ops.canManage} onOpen={(receiptId,reference,stockId,returnPin)=>{setReceiptLookup(reference);setSavedReceipt(receiptId);setReturnCounterLine({tenantId,receiptId,stockId,returnPin});}}/>
         {canWrite&&<ConsignmentExactReceiptLookup key={'exact-receipt:'+tenantId} tenantId={tenantId} ready={!ops.loading&&!ops.error&&!ops.refreshRequired&&!checkoutBlocked&&!basketCancelling&&!batchHolding} loadedIds={ops.records.filter(r=>r.kind==='recorded_cart').map(r=>r.id)} onOpen={(id,reference)=>{setReceiptLookup(reference);setSavedReceipt(id);}}/>}
         <label style={field}>Find exact external reference<input value={receiptLookup} onChange={e=>setReceiptLookup(e.target.value)} maxLength={90}/></label>
         {!receipts.length&&<p>{receiptLookup.trim()?'No recorded receipt matches that reference.':'No checkout receipts are recorded.'}</p>}
@@ -970,7 +970,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
             <span>Item proceeds {money(Number(r.data.proceedsCents))} · Tax recorded {money(Number(r.data.externalTaxCents))}</span>
             <small>Internal record of an external tender, not a payment receipt issued by a provider.</small>
             <ConsignmentReceiptCopy key={tenantId+':'+r.id} receipt={r} tenantId={tenantId} ready={!ops.loading&&!ops.error&&!ops.refreshRequired&&!checkoutBlocked&&!basketCancelling&&!batchHolding}/>
-            {ops.canManage&&<ConsignmentCheckoutLineReturn receipt={r} ops={ops} canEdit={canEdit} today={shopDate} initialStockId={returnCounterLine?.tenantId===tenantId&&returnCounterLine.receiptId===r.id?returnCounterLine.stockId:undefined}
+            {ops.canManage&&<ConsignmentCheckoutLineReturn receipt={r} ops={ops} canEdit={canEdit} today={shopDate} initialStockId={returnCounterLine?.tenantId===tenantId&&returnCounterLine.receiptId===r.id?returnCounterLine.stockId:undefined} initialReturnPin={returnCounterLine?.tenantId===tenantId&&returnCounterLine.receiptId===r.id?returnCounterLine.returnPin:undefined}
               onReturned={()=>{setSavedReceipt(r.id);ops.reload();}}/>}
           </div>
         </details>)}

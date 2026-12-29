@@ -10,7 +10,7 @@ import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAc
 
 const slug='callcommand-ai',base='/v1/modules/'+slug+'/product/failure-followup';
 const id=z.string().uuid(),sourceVersion=z.string().max(40).refine(s=>Number.isFinite(Date.parse(s))&&new Date(s).toISOString()===s);
-const command=z.object({sourceVersion,failureKind:z.enum(['ai-failure','transfer-failure','carrier-failure']),confirmed:z.literal(true)}).strict();
+const command=z.object({sourceVersion,failureKind:z.enum(['ai-failure','transfer-failure','carrier-failure','local-admission-refused','local-configuration-blocked']),confirmed:z.literal(true)}).strict();
 const outcome=z.enum(['configuration-reviewed','provider-review-needed','operator-review-needed']);
 const unresolvedOutcome=z.enum(['provider-review-needed','operator-review-needed']);
 const investigationReopenHistory=z.array(z.object({priorOutcome:unresolvedOutcome,priorTaskVersion:sourceVersion,reopenedAt:sourceVersion,reason:z.enum(['additional-evidence','review-incomplete','provider-response-received'])}).strict()).max(12);
@@ -29,7 +29,9 @@ const stale=()=>new Refusal(409,'The source call changed. Load the current failu
 const key=(callId:string)=>callId+':manual-native-failure-followup:v1';
 const iso=(v:unknown)=>new Date(v instanceof Date?v:String(v)).toISOString();
 async function recorded(tx:Tx,a:Actor,callId:string){
- const r=await tx.execute(sql`SELECT c.id,c.updated_at,c.realtime_status,c.realtime_connected_at,c.provider_outcome,c.terminal_reconciled_at,
+ const r=await tx.execute(sql`SELECT c.id,c.updated_at,c.realtime_status,c.realtime_connected_at,c.provider_outcome,c.terminal_reconciled_at,c.status,c.error_code,
+   EXISTS(SELECT 1 FROM callcommand_ingestion_events e WHERE e.tenant_id=c.tenant_id AND e.call_id=c.id AND e.source='twilio' AND e.provider_event_id=c.provider_call_sid||':incoming' AND e.status='processed') AS signed_incoming,
+   EXISTS(SELECT 1 FROM callcommand_lane_leases l WHERE l.tenant_id=c.tenant_id AND l.call_id=c.id AND l.status='active') AS active_admission,
    EXISTS(SELECT 1 FROM callcommand_transfer_logs t WHERE t.tenant_id=c.tenant_id AND t.call_id=c.id AND t.status='failed' AND t.completed_at IS NOT NULL
     AND (t.provider='twilio' OR (t.provider='openai' AND EXISTS(
       SELECT 1 FROM callcommand_events e WHERE e.tenant_id=c.tenant_id AND e.call_id=c.id
@@ -43,7 +45,14 @@ async function recorded(tx:Tx,a:Actor,callId:string){
    AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts m WHERE m.tenant_id=c.tenant_id AND m.call_id=c.id)
    FOR UPDATE OF c`);
  const row=r.rows[0];if(!row)throw missing();
- const failureKind=row.realtime_status==='failed'?'ai-failure':row.transfer_failed===true?'transfer-failure':
+ // Local refusal is a persisted signed inbound fact, not necessarily a
+ // failed carrier or confirmed failed conversation. A carrier may complete
+ // normally after hearing the unavailable message. Never claim a provider
+ // outage or release an admission from this investigation path.
+ const locallyBlocked=row.status==='blocked'&&row.signed_incoming===true&&row.active_admission===false&&!row.realtime_connected_at;
+ const admissionRefused=locallyBlocked&&['CAPACITY_NO_ACTIVE_CAPACITY','CAPACITY_CAPACITY_EXHAUSTED','CAPACITY_CALLCOMMAND_RECONCILIATION_REQUIRED','CAPACITY_REFUSED'].includes(String(row.error_code));
+ const configurationBlocked=locallyBlocked&&['CALLCOMMAND_SECURITY_CONFIRMATION_REVIEW_REQUIRED','CALLCOMMAND_VOICEMAIL_RECORDING_NOT_ALLOWED'].includes(String(row.error_code));
+ const failureKind=admissionRefused?'local-admission-refused':configurationBlocked?'local-configuration-blocked':row.realtime_status==='failed'?'ai-failure':row.transfer_failed===true?'transfer-failure':
   row.terminal_reconciled_at&&['failed','busy','no_answer','canceled','refused'].includes(String(row.provider_outcome))?'carrier-failure':null;
  return {callId,sourceVersion:iso(row.updated_at),failureKind};
 }
@@ -538,7 +547,9 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
    if(prior)return {created:false,body:{...current,task:prior}};
    if(current.sourceVersion!==input.sourceVersion||current.failureKind!==input.failureKind)throw stale();
    const title='Review unsuccessful inbound call';
-   const description=current.failureKind==='ai-failure'?'Review recorded AI connection failure, saved phone line routing and connection health.':
+   const description=current.failureKind==='local-admission-refused'?'Review recorded local assistant admission refusal and current local capacity evidence. Carrier or provider failure is not asserted.':
+     current.failureKind==='local-configuration-blocked'?'Review recorded local routing policy refusal and current selected phone line configuration. Do not bypass caller verification, recording permission or consent.':
+     current.failureKind==='ai-failure'?'Review recorded AI connection failure, saved phone line routing and connection health.':
      current.failureKind==='transfer-failure'?'Review recorded human transfer failure and current saved transfer configuration.':
      'Review recorded carrier failure and current saved phone line configuration.';
    // A completed native action records only task creation; it does not certify

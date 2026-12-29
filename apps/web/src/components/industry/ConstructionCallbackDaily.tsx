@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import {ConstructionWarrantyContactQueue} from './ConstructionWarrantyContactWork';
 import {ConstructionCallbackTriage} from './ConstructionCallbackTriage';
 type Work={projectId:string;projectTitle:string;claimId:string;claimTitle:string;reported:string;due:string;claimVersion:number;state:string;previousId:string|null;canTake:boolean;canComplete:boolean;canReturn:boolean};
 type Choice={action:'take'|'complete'|'return';reason:string;priority:string;nextStep:string};
@@ -54,6 +55,7 @@ export function ConstructionCallbackDaily({tenantId,canWrite,openJob}:{tenantId:
  });}
  return <section aria-label="Callback triage across jobs" style={{...cardStyle,...stack,padding:space.md}}>
   <h3>Callback triage across jobs</h3><p>Review reported callbacks by due date. Take responsibility, record your own findings, or independently return another manager's review. Coverage, service assignment and customer contact stay separate.</p>
+  <ConstructionWarrantyContactQueue tenantId={tenantId} canWrite={canWrite} openJob={openJob}/>
   <button type="button" style={buttonStyles.secondary} disabled={busy||!!batch} onClick={refresh}>Refresh current reported callback work</button>
   <label>Callback work stage<select style={field} disabled={!!batch} value={filter} onChange={e=>{setFilter(e.target.value);setOpened(undefined);}}><option value="actionable">My available triage actions</option><option value="all">All reported callbacks</option><option value="untriaged">Awaiting triage</option><option value="in_review">In review</option><option value="triaged">Internal triage finished</option><option value="returned">Returned for fresh triage</option></select></label>
   {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}{truncated&&<p>First 200 reported callbacks checked; more may remain.</p>}{unverified>0&&<p>{unverified} callbacks withheld because their current triage history was not verified.</p>}

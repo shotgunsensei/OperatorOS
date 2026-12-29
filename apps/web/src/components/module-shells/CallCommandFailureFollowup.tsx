@@ -4,7 +4,7 @@ import {getActiveTenantId} from '@/lib/auth';
 import {cardStyle,semantic} from '@/lib/design-tokens';
 const root='/api/modules/callcommand-ai/product/failure-followup/';
 const button={minHeight:44,border:'1px solid #39716d',background:'#102630',color:semantic.text,padding:10,borderRadius:8,cursor:'pointer'};
-const labels={'ai-failure':'Recorded AI connection failure','transfer-failure':'Recorded human transfer failure','carrier-failure':'Recorded unsuccessful carrier outcome'} as const;
+const labels={'ai-failure':'Recorded AI connection failure','transfer-failure':'Recorded human transfer failure','carrier-failure':'Recorded unsuccessful carrier outcome','local-admission-refused':'Recorded local assistant capacity refusal','local-configuration-blocked':'Recorded local configuration or security policy refusal'} as const;
 type FailureKind=keyof typeof labels;
 const outcomes={'configuration-reviewed':'Saved configuration reviewed; no connection repair verified',
  'provider-review-needed':'Provider review still needed','operator-review-needed':'Further operator review still needed'} as const;
@@ -60,6 +60,8 @@ export default function CallCommandFailureFollowup({callId,disabled,hrefFor,onRe
    <p>Use a persisted unsuccessful inbound call to assign yourself a CallCommand follow-up task. A completed transcript or AI analysis is not required. No external ticket, callback or provider request is created.</p>
    <button type="button" style={button} disabled={disabled||busy} onClick={()=>void act('load')}>Check recorded failure and original task</button>
    {evidence&&<><p>{evidence.failureKind?labels[evidence.failureKind]:'No qualifying failure in the current saved call.'}</p>
+    {evidence.failureKind==='local-admission-refused'&&<p>CallCommand recorded a local assistant admission refusal. This does not imply a carrier failure, a provider outage, or an actual connected AI conversation. Review current capacity in the original number's setup.</p>}
+    {evidence.failureKind==='local-configuration-blocked'&&<p>CallCommand refused this inbound call because a saved local policy could not safely be applied. Review the original business number's settings rather than disabling caller verification or recording consent.</p>}
     {evidence.task?<div><strong>{evidence.task.title}</strong><p>Task status: {evidence.task.status.replaceAll('_',' ')} - {evidence.task.assignedToMe?'Assigned to you':'Assigned to another operator or unassigned'}</p>
       <a href={hrefFor('/actions')}>Open CallCommand follow-up tasks</a><p>Task creation or closure is not proof that the underlying connection was fixed.</p>
       {evidence.task.outcome&&Object.hasOwn(outcomes,evidence.task.outcome)&&<p>Recorded review outcome: {outcomes[evidence.task.outcome]}</p>}

@@ -479,12 +479,28 @@ test('signed preferred published workflow route and reviewed external ticket que
   const publishRecovered={reviewDigest:reviewedBasicDraft.reviewDigest,confirmed:true};
   await call('POST',reviewedDraftPath,403,publishRecovered,staff);
   await call('POST',reviewedDraftPath,409,{...publishRecovered,reviewDigest:'0'.repeat(64)});
-  const publishedRecovered=await call('POST',reviewedDraftPath,200,publishRecovered);
-  assert.deepEqual(publishedRecovered,{flowId:recovered.flow.id,name:restore.name,version:1,activeVersion:1,status:'active',assigned:false});
+  const editRecoveredPath=route+'/draft-workflows/'+recovered.flow.id+'/basic-details';
+  const editRecovered={...publishRecovered,name:'Reviewed recovered workflow',taskTitle:'Review inbound service request'};
+  await call('PATCH',editRecoveredPath,403,editRecovered,staff);
+  await call('PATCH',editRecoveredPath,409,editRecovered,foreign,foreign.currentTenantId);
+  await call('PATCH',editRecoveredPath,400,{...editRecovered,taskTitle:''});
+  await call('PATCH',editRecoveredPath,409,{...editRecovered,reviewDigest:'0'.repeat(64)});
+  const revisedRecovered=await call('PATCH',editRecoveredPath,200,editRecovered);
+  assert.deepEqual(revisedRecovered,{flowId:recovered.flow.id,name:editRecovered.name,taskTitle:editRecovered.taskTitle,version:2,status:'draft',assigned:false});
+  await call('PATCH',editRecoveredPath,409,editRecovered);
   await call('POST',reviewedDraftPath,409,publishRecovered);
+  const graphVersions=(await db.execute(sql`SELECT version,graph_json->'nodes'->0->'config'->>'title' AS title FROM callcommand_flow_versions
+    WHERE tenant_id=${tenant} AND flow_id=${recovered.flow.id} ORDER BY version`)).rows;
+  assert.deepEqual(graphVersions,[{version:1,title:'Follow up'},{version:2,title:editRecovered.taskTitle}]);
+  const revisedReview=await call('GET',reviewedDraftPath,200);
+  assert.equal(revisedReview.taskTitle,editRecovered.taskTitle);assert.equal(revisedReview.version,2);
+  const publishRevised={reviewDigest:revisedReview.reviewDigest,confirmed:true};
+  const publishedRecovered=await call('POST',reviewedDraftPath,200,publishRevised);
+  assert.deepEqual(publishedRecovered,{flowId:recovered.flow.id,name:editRecovered.name,version:2,activeVersion:2,status:'active',assigned:false});
+  await call('POST',reviewedDraftPath,409,publishRevised);
   assert.equal((await db.execute(sql`SELECT status FROM callcommand_flows WHERE tenant_id=${tenant} AND id=${cleanupFlow}`)).rows[0].status,'archived');
   assert.equal((await db.execute(sql`SELECT count(*)::int n FROM callcommand_channels WHERE tenant_id=${tenant} AND active_flow_id=${recovered.flow.id}`)).rows[0].n,0);
-  assert.equal((await call('GET',route+'/flows/'+recovered.flow.id+'/1',200)).configuration.destination,'none');
+  assert.equal((await call('GET',route+'/flows/'+recovered.flow.id+'/2',200)).configuration.destination,'none');
 
   const lastLine=(await call('GET','/workspace',200)).channels.find((x:any)=>x.id===channel);
   await call('PATCH','/channels/'+channel,409,{profileId:replacement,activeFlowId:another,expectedVersion:lastLine.version-1});

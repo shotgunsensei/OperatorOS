@@ -89,6 +89,7 @@ import {readPetClassReadiness} from '../lib/industry/pet-class-readiness.js';
 import { enforceChurchCampusSchedule } from '../lib/industry/church-campus-schedule.js';
 import { registerChurchCampusScheduleRoutes } from './church-campus-schedule-routes.js';
 import { enforceChurchProducerCueFence } from '../lib/industry/church-producer-integrity.js';
+import {registerFoodCrewPrepBriefRoutes} from './food-crew-prep-brief-routes.js';
 import {registerFoodPrepItemBatchRoutes} from './food-prep-item-batch-routes.js';
 import {registerChurchBlockerBatchRoutes} from './church-readiness-create-batch-routes.js';
 import {registerChurchCueBatchRoutes} from './church-cue-batch-routes.js';
@@ -486,6 +487,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   });
   registerChurchBlockerBatchRoutes(app,hasManagerAccess);
   registerFoodPrepItemBatchRoutes(app,hasManagerAccess);
+  registerFoodCrewPrepBriefRoutes(app,hasManagerAccess);
   for (const [slug, kinds] of Object.entries(contracts)) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
@@ -646,6 +648,9 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             if(current.status!=='booked'||next.status!=='booked'||(current.data.packageId??null)!==(next.data.packageId??null))throw badState('Only current booked appointments retaining the exact original package may move.');
             await enforce(tx,tenantId,slug,'service_booking',contract,next,actorId,current,true);
           }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
+        },async(tx,tenantId,actorId,next)=>{
+          try{await enforce(tx,tenantId,slug,'pet_room_closure',kinds.pet_room_closure,next,actorId,undefined,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetHouseholdCancellation(app,path+'/household-cancellation',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,current)=>{

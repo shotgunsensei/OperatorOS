@@ -4,9 +4,11 @@ import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
 import {assessConstructionCloseout,closeoutReadinessChecklist,reviewTurnoverSetup,applyTurnoverSetup,listTurnoverSetupWork,applyTurnoverSetupWork,applyTurnoverDueRevision,attestConstructionCloseout,ConstructionCloseoutError,listConstructionCloseout,readConstructionCloseout,reviewConstructionCloseout,reviewSelectedCloseoutHandoff,recordCloseoutHandoffReview,exportReviewedCloseoutPdf,exportVerifiedCloseoutZip,listCloseoutReviewWork,batchCloseoutHandoffReview,turnoverSignoffCommand,readTurnoverSignoffIntake,applyTurnoverSignoffIntake} from '../lib/industry/construction-closeout-store.js';
 
+import {registerConstructionTurnoverKit} from './construction-turnover-kit-routes.js';
 import {registerConstructionProjectSelections} from './construction-project-selections-routes.js';
 import {registerConstructionProjectHold} from './construction-project-hold-routes.js';
 import {registerConstructionInspectionScheduleMoves} from './construction-inspection-schedule-routes.js';
+import {registerConstructionWarrantyContactWork} from './construction-warranty-contact-work-routes.js';
 import {registerConstructionCallbackTriage} from './construction-callback-triage-routes.js';
 import {registerConstructionWarrantyDuplicateRoutes} from './construction-warranty-duplicate-routes.js';
 import {registerConstructionDeadlineCollisions} from './construction-deadline-collision-routes.js';
@@ -55,6 +57,7 @@ export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManage
   registerConstructionIntakeRoutes(app,hasManagerAccess);
   registerConstructionProjectHold(app,hasManagerAccess);
   registerConstructionProjectSelections(app,hasManagerAccess);
+  registerConstructionTurnoverKit(app,hasManagerAccess);
   registerConstructionPunchRoutes(app,hasManagerAccess);
   registerConstructionSubmissionRoutes(app,hasManagerAccess);
   registerConstructionCrewDispatchRoutes(app,hasManagerAccess);
@@ -70,6 +73,7 @@ export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManage
   registerConstructionDeadlineCollisions(app,hasManagerAccess);
   registerConstructionWarrantyDuplicateRoutes(app,hasManagerAccess);
   registerConstructionCallbackTriage(app,hasManagerAccess);
+  registerConstructionWarrantyContactWork(app,hasManagerAccess);
   registerConstructionInspectionScheduleMoves(app,hasManagerAccess);
   const read=[requireTenantMember,requireTenantModuleAccess('permit-warranty')];
   const setup='/v1/modules/permit-warranty/projects/:projectId/turnover-setup';

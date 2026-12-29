@@ -195,13 +195,14 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
   if(refs.history)reasons.push('An original call references this draft.');
   if(refs.prior_policy)reasons.push('A prior caller confirmation or ticket-routing policy references this draft.');
   const facts={flowId:id,name:String(row.name),version:Number(row.version),eligible:reasons.length===0,taskTitle:basic?String(node!.config.title):null,reasons};
-  return {...facts,reviewDigest:digest([tenant,facts,String(row.updated_at),row.active_version,graph])};
+  return {...facts,reviewDigest:digest([tenant,facts,String(row.updated_at),row.active_version,graph]),graph:basic?graph:null};
  }
  app.get(root+'/draft-workflows/:id/publish',{preHandler:admin},async(req,reply)=>{
   reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req);
   if(!uuid(params.id))return reply.code(404).send({error:'Draft workflow unavailable.'});
   const review=await db.transaction(tx=>basicDraftPublishReview(tx,tenant,params.id));
-  return review??reply.code(404).send({error:'Draft workflow unavailable.'});
+  if(!review)return reply.code(404).send({error:'Draft workflow unavailable.'});
+  const {graph:_internalGraph,...view}=review;return view;
  });
  app.post(root+'/draft-workflows/:id/publish',{preHandler:admin,bodyLimit:1024},async(req,reply)=>{
   reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
@@ -218,6 +219,31 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
    return {flowId:params.id,name:String(updated.name),version:review.version,activeVersion:review.version,status:'active',assigned:false};
   });return saved??reply.code(409).send({error:'The exact draft, revision or current references changed. Review again; no assignment was changed.'});}
   catch{return reply.code(409).send({error:'Draft publication unconfirmed. Refresh saved workflows before retrying.'});}
+ });
+ // Edit the exact same unassigned basic draft, creating a new native revision.
+ // The previous draft revision is preserved and nothing becomes published.
+ app.patch(root+'/draft-workflows/:id/basic-details',{preHandler:admin,bodyLimit:2048},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
+  const bounded=(v:unknown,max:number):v is string=>typeof v==='string'&&v===v.trim()&&v.length>=1&&v.length<=max&&!/[\x00-\x1f\x7f]/.test(v);
+  if(!uuid(params.id)||!exact(raw,['reviewDigest','confirmed','name','taskTitle'])||typeof raw.reviewDigest!=='string'||!/^[a-f0-9]{64}$/.test(raw.reviewDigest)||raw.confirmed!==true||!bounded(raw.name,160)||!bounded(raw.taskTitle,160))return reply.code(400).send({error:'Review the exact draft and enter a short name and internal task title.'});
+  const name=raw.name,taskTitle=raw.taskTitle;
+  try{const saved=await withCallCommandRoutingLock(tenant,async tx=>{
+   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-capacity:'+tenant},0))`);
+   const review=await basicDraftPublishReview(tx,tenant,params.id,true);
+   if(!review?.eligible||!review.graph||review.reviewDigest!==raw.reviewDigest||review.name===name&&review.taskTitle===taskTitle||review.version>=2147483646)return null;
+   const duplicate=await tx.execute(sql`SELECT id FROM callcommand_flows WHERE tenant_id=${tenant} AND id<>${params.id} AND lower(name)=lower(${name}) AND deleted_at IS NULL AND status<>'archived' LIMIT 1`);
+   if(duplicate.rows.length)return null;
+   const graph=validateFlowGraph({start:review.graph.start,nodes:[{...review.graph.nodes[0],config:{actionType:'task',title:taskTitle}}]}).graph,nextVersion=review.version+1;
+   await tx.execute(sql`INSERT INTO callcommand_flow_versions(tenant_id,flow_id,version,graph_json,validation_json,published_by_user_id)
+    VALUES(${tenant},${params.id},${nextVersion},${JSON.stringify(graph)}::jsonb,${JSON.stringify({valid:true,reachable:1})}::jsonb,${actor})`);
+   const updated=(await tx.execute(sql`UPDATE callcommand_flows SET name=${name},version=${nextVersion},updated_at=NOW()
+    WHERE tenant_id=${tenant} AND id=${params.id} AND status='draft' AND version=${review.version} RETURNING id,name,version,status`)).rows[0];
+   if(!updated||updated.version!==nextVersion||updated.status!=='draft'||updated.name!==name)throw Error('Exact draft edit unconfirmed.');
+   await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.workflow.basic_draft_versioned',entityType:'call_flow',entityId:params.id,
+    metadata:{previousVersion:review.version,version:nextVersion,assigned:false}});
+   return {flowId:params.id,name,taskTitle,version:nextVersion,status:'draft',assigned:false};
+  });return saved??reply.code(409).send({error:'Draft changed, is referenced, or its new name is already in use. Reload before editing.'});}
+  catch{return reply.code(409).send({error:'Draft edit unconfirmed. Refresh existing workflows before retrying.'});}
  });
  // Account-level live readiness is not evidence for the exact business number.
  // Read only persisted native call/trace and current route configuration, with no

@@ -2,6 +2,7 @@
 import {ConstructionMyPacketCollection} from './ConstructionPacketCollection';
 import {ConstructionProjectSelections} from './ConstructionProjectSelections';
 import {ConstructionSiteContacts} from './ConstructionSiteContacts';
+import {ConstructionTurnoverKit} from './ConstructionTurnoverKit';
 import {ConstructionTurnoverFieldWork} from './ConstructionTurnoverFieldWork';
 import {ConstructionTurnoverSignoffIntake} from './ConstructionTurnoverSignoffIntake';
 
@@ -16,6 +17,7 @@ import { EquipmentExpiryWorkbench } from './EquipmentExpiryWorkbench';
 import { ConstructionEquipmentWarranty } from './ConstructionEquipmentWarranty';
 import { ConstructionWarrantyClock } from './ConstructionWarrantyClock';
 import { ConstructionCallbackDaily } from './ConstructionCallbackDaily';
+import {ConstructionWarrantyContactWork} from './ConstructionWarrantyContactWork';
 import { ConstructionCallbackTriage } from './ConstructionCallbackTriage';
 import { ConstructionWarrantyEvidenceReview } from './ConstructionWarrantyEvidenceReview';
 import { ConstructionWarrantyDuplicates } from './ConstructionWarrantyDuplicates';
@@ -723,6 +725,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             <p>Due {String(item.data.due)} · {item.status === 'signed' ? 'Signed by ' + String(item.data.signedBy) : 'Awaiting sign-off'}</p>
             {item.data.note && <p>{String(item.data.note)}</p>}
             {item.status==='open'&&<ConstructionTurnoverFieldWork key={'turnover-work:'+tenantId+':'+item.id} tenantId={tenantId} projectId={selected.id} itemId={item.id} canWrite={canWrite} onSaved={()=>void reload()}/>}
+            {canManage&&<ConstructionTurnoverKit key={'physical-kit:'+tenantId+':'+item.id} tenantId={tenantId} projectId={selected.id} itemId={item.id} canWrite={canWrite} onSaved={()=>void reload()}/>}
             {canManage&&<ConstructionTurnoverSignoffIntake tenantId={tenantId} projectId={selected.id} itemId={item.id} canWrite={canWrite} onSaved={()=>void reload()}/>}
             {canWrite && item.status === 'open' && <form style={stack} onSubmit={e => afterSubmit(e, f => update(item, { status: 'signed', data: { ...item.data, signedBy: value(f, 'signer') } }))}>
               <label>Sign-off recorded for <input name="signer" required maxLength={120} /></label>
@@ -762,6 +765,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           {claims.map(item => <article key={item.id}>
             {canManage&&<ConstructionCallbackTriage key={'triage:'+tenantId+':'+item.id+':'+item.version} tenantId={tenantId}
               projectId={selected.id} claimId={item.id} claimVersion={item.version} canWrite={canWrite}/>}
+            {canManage&&<ConstructionWarrantyContactWork key={'contact-work:'+tenantId+':'+item.id+':'+item.version} tenantId={tenantId} projectId={selected.id} claimId={item.id} claimVersion={item.version} canWrite={canWrite}/>}
             {canManage&&<ConstructionWarrantyEvidenceReview key={'evidence:'+tenantId+':'+item.id} tenantId={tenantId} projectId={selected.id}
               claimId={item.id} claimVersion={item.version} canWrite={canWrite}/>}
             <h4 id={'construction-record-'+item.id} tabIndex={-1}>{item.title}</h4>
