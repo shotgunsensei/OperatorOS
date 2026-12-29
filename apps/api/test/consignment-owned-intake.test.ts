@@ -119,6 +119,13 @@ test('signed manager records exact shop-owned acquisition without consignor liab
     const counted=await call('POST',201,countPath,count);assert.equal(counted.missingCount,1);assert.equal(counted.correctedCount,1);assert.deepEqual(await call('POST',200,countPath,count),counted);assert.deepEqual(await call('GET',200,countPath+'?requestId='+count.requestId),counted);
     const currentOwned=(await call('GET',200)).records.filter((r:any)=>observations.some((o:any)=>o.id===r.id));assert.equal(currentOwned.length,3);
     for(const row of currentOwned){const o=observations.find((o:any)=>o.id===row.id);assert.equal(row.status,'quarantined');assert.equal(row.data.condition,'needs_review');assert.equal(row.data.binCode,o.outcome==='misplaced'?'HOLD/OTHER':'HOLD/BULK');assert.equal(row.version,o.version+(o.outcome==='misplaced'?1:0));assert.equal(row.data.acquisitionCostCents,400);}
+    const missingPath='/owned-count-missing',missingRow=(await call('GET',200,missingPath)).rows.find((r:any)=>r.countId===count.requestId);assert.equal(missingRow.eligible,true);assert.equal(missingRow.originalBin,'HOLD/BULK');
+    const find={requestId:randomUUID(),countId:count.requestId,stockId:missingRow.stockId,version:missingRow.version,sku:missingRow.sku,foundBin:'HOLD/FOUND',observation:'Physically found and matched exact original missing custody tag.',reviewed:true};
+    await call('POST',403,missingPath,find,clerk);await call('POST',409,missingPath,find,other,other.currentTenantId);await call('POST',409,missingPath,{...find,sku:'UNRELATED'});
+    const found=await call('POST',201,missingPath,find);assert.ok(found.movementId);assert.equal(found.newVersion,find.version+1);assert.deepEqual(await call('POST',200,missingPath,find),found);assert.deepEqual(await call('GET',200,missingPath+'?requestId='+find.requestId),found);await call('POST',409,missingPath,{...find,requestId:randomUUID()});
+    assert.equal((await call('GET',200,missingPath)).rows.some((r:any)=>r.countId===count.requestId&&r.stockId===find.stockId),false);
+    assert.deepEqual(await call('GET',200,countPath+'?requestId='+count.requestId),counted);
+    const foundStock=(await call('GET',200)).records.find((r:any)=>r.id===find.stockId);assert.equal(foundStock.status,'quarantined');assert.equal(foundStock.data.condition,'needs_review');assert.equal(foundStock.data.binCode,'HOLD/FOUND');assert.equal(foundStock.data.acquisitionCostCents,400);
     assert.equal((await call('GET',200)).records.some((r:any)=>['recorded_cart','recorded_batch_payout','period_statement'].includes(r.kind)),false);
 
   }finally{
