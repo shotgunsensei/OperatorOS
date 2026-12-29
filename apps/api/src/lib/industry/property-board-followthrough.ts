@@ -414,6 +414,36 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
         return {created:true,receipt:privateReceipt({status:'submitted',evidenceDigest})};
       });
     },
+    submitCompletionCohort(actor:PropertyActor,items:Array<BoardCompletionInput&{followId:string}>,readOnly=false){
+      return managed(actor,async db=>{
+        if(items.length<2||items.length>8||new Set(items.map(item=>item.followId)).size!==items.length||!await officer(db,actor.tenantId,actor.userId))throw conflict();
+        const checked=[];
+        for(const input of [...items].sort((a,b)=>a.followId.localeCompare(b.followId,'en'))){
+          const follow=await row(db,actor.tenantId,input.followId,true);
+          if(!follow||follow.officer_id!==actor.userId)throw missing();
+          if(input.supersedesReturnDigest||!await currentSource(db,actor.tenantId,follow)||follow.source_digest!==input.sourceDigest||
+            boardAcknowledgmentDigest(follow)!==input.acknowledgmentDigest||input.reviewerId===actor.userId||!await officer(db,actor.tenantId,input.reviewerId))throw conflict();
+          const snapshot={followId:input.followId,recorderId:actor.userId,sourceDigest:input.sourceDigest,acknowledgmentDigest:input.acknowledgmentDigest,
+            reviewerId:input.reviewerId,evidenceReference:input.evidenceReference,completionSummary:input.completionSummary};
+          const evidenceDigest=boardEvidenceDigest(actor.tenantId,snapshot);
+          const prior=boardCompletionState(actor.tenantId,follow,await boardCompletionRows(db,actor.tenantId,[input.followId]));
+          if(prior.stored&&(!prior.proof||prior.proof.evidenceDigest!==evidenceDigest||prior.proof.supersedesReturnDigest||prior.proof.reviewerReplacement))throw conflict();
+          checked.push({input,snapshot,evidenceDigest,prior});
+        }
+        if(readOnly||checked.some(item=>item.prior.stored)){
+          if(!checked.every(item=>item.prior.proof&&item.prior.stored)||new Set(checked.map(item=>item.prior.proof!.recordedAt.valueOf())).size!==1)throw conflict();
+          return {created:false,receipts:checked.map(({input,prior})=>({followId:input.followId,sourceDigest:input.sourceDigest,...privateReceipt(prior.proof!),recordedAt:prior.proof!.recordedAt.toISOString()}))};
+        }
+        const receipts=[];
+        for(const {input,snapshot,evidenceDigest} of checked){
+          const result=await db.query<{created_at:Date}>(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+            VALUES ($1,$2,$3,'hoa-property-management',$4,'Private board action completion evidence','submitted',$5::jsonb) RETURNING created_at`,
+            [boardCompletionKey(actor.tenantId,input.followId),actor.tenantId,actor.userId,boardCompletionKind,JSON.stringify({...snapshot,evidenceDigest})]);
+          if(!result.rows[0])throw conflict();receipts.push({followId:input.followId,sourceDigest:input.sourceDigest,...privateReceipt({status:'submitted',evidenceDigest}),recordedAt:result.rows[0].created_at.toISOString()});
+        }
+        return {created:true,receipts};
+      });
+    },
     recordCompletion(actor:PropertyActor,id:string,input:BoardCompletionInput){
       return managed(actor,async db=>{
         const follow=await row(db,actor.tenantId,id,true);
