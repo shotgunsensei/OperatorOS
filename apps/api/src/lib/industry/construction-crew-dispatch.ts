@@ -1076,8 +1076,10 @@ export async function listPersonalCrewWork(s:Omit<Scope,'projectId'|'manager'>){
    ORDER BY CASE WHEN dispatch.status='field_blocked' THEN 0 WHEN dispatch.status='acknowledged' THEN 1 ELSE 2 END,dispatch.data->>'startsAt',dispatch.id LIMIT 201`);
   const result=[];
   const graphs=new Map<string,Awaited<ReturnType<typeof dependencyGraph>>>();
+  const assignedRows=new Map<string,Row[]>();
   for(const target of rows.rows.slice(0,200)){
    const scope={...root,projectId:target.projectId},row=await getAppointment(tx,scope,target.id);
+   const group=assignedRows.get(target.projectId)??[];group.push(row);assignedRows.set(target.projectId,group);
    let dependencyBlocked=false;
    if(row.status==='scheduled'){
     let graph=graphs.get(target.projectId);if(!graph){graph=await dependencyGraph(tx,scope);graphs.set(target.projectId,graph);}
@@ -1092,6 +1094,8 @@ export async function listPersonalCrewWork(s:Omit<Scope,'projectId'|'manager'>){
     canReportBlocker:validWindow&&workOpen&&appointment.canReportBlocker,canOpenHandoff:validWindow&&row.status==='acknowledged'&&target.milestoneStatus==='in_progress',
     fieldBlockCode:row.status==='field_blocked'?String(row.data.fieldBlockCode??''):null,fieldBlockReason:row.status==='field_blocked'?String(row.data.fieldBlockReason??''):null});
   }
-  return {assignments:result,truncated:rows.rows.length>200};
+  const labels:Awaited<ReturnType<typeof crewResourceLabels>>=new Map();
+  for(const [projectId,appointments] of assignedRows)for(const [id,allocation] of await crewResourceLabels(tx,{...root,projectId},appointments))labels.set(id,allocation);
+  return {assignments:result.map(row=>({...row,...labels.get(row.id)})),truncated:rows.rows.length>200};
  });
 }
