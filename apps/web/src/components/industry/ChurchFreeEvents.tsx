@@ -36,6 +36,9 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
   const [draftReview,setDraftReview]=useState<{id:string;version:number;tenantId:string;action:'edit'|'open'}|null>(null);
   const [closeReview,setCloseReview]=useState<{tenantId:string;id:string;version:number;status:'draft'|'open'}|null>(null);
   const [queueWorking,setQueueWorking]=useState(false);
+  const [templateId,setTemplateId]=useState('');
+  const [templateDraft,setTemplateDraft]=useState<{sourceId:string;sourceVersion:number;tenantId:string;title:string;date:string;time:string;location:string;capacity:string}|null>(null);
+  const [templateError,setTemplateError]=useState('');
   const busy=useRef(false);
   const events=records.filter(row=>row.kind==='church_free_event');
   const refresh=async(eventId:string)=>{
@@ -74,6 +77,34 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
       setDraftReview(null);
     });
   }
+  const closedTemplates=events.filter(row=>row.tenantId===tenantId&&row.status==='closed').sort((a,b)=>String(b.data.date).localeCompare(String(a.data.date)));
+  function prepareTemplate() {
+    if(disabled||queueWorking||getActiveTenantId()!==tenantId)return;
+    const source=closedTemplates.find(row=>row.id===templateId);
+    if(!source)return;
+    setTemplateError('');
+    setTemplateDraft({sourceId:source.id,sourceVersion:source.version,tenantId,title:source.title,date:'',
+      time:String(source.data.time),location:String(source.data.location),capacity:String(source.data.capacity)});
+  }
+  function saveTemplate(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const draft=templateDraft;
+    if(!draft||disabled||queueWorking||draft.tenantId!==tenantId||getActiveTenantId()!==tenantId)return;
+    const source=closedTemplates.find(row=>row.id===draft.sourceId&&row.version===draft.sourceVersion);
+    if(!source){setTemplateError('The source event changed. Choose the current closed event again.');return;}
+    const title=draft.title.trim(),data={date:draft.date,time:draft.time,location:draft.location.trim(),capacity:draft.capacity};
+    if(data.date<=String(source.data.date)){setTemplateError('Choose a new date after the original event.');return;}
+    if(events.some(row=>row.tenantId===tenantId&&row.status!=='closed'&&row.title.trim().toLowerCase()===title.toLowerCase()&&
+      String(row.data.date)===data.date&&String(row.data.time)===data.time&&String(row.data.location).trim().toLowerCase()===data.location.toLowerCase())){
+      setTemplateError('A matching current event is already in this workspace. Review it instead of creating another draft.');return;
+    }
+    setTemplateError('');
+    void transact(async()=>{
+      await create({kind:'church_free_event',status:'draft',title,data},saved=>saved.tenantId===tenantId&&saved.id!==source.id&&
+        saved.kind==='church_free_event'&&saved.status==='draft'&&saved.title===title&&Object.entries(data).every(([key,value])=>String(saved.data[key])===value));
+      setTemplateDraft(null);setTemplateId('');
+    });
+  }
   function createEvent(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form=event.currentTarget,values=new FormData(form);
@@ -93,6 +124,26 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
       <label>Seat capacity <input name="capacity" type="number" min={1} max={200} required/></label>
       <button type="submit" disabled={disabled}>Save private event draft</button>
     </form>
+    {closedTemplates.length>0&&<section aria-label="Prepare a repeat free event" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
+      <h4>Plan the next repeat event</h4>
+      <p>Reuse a previous event's title, time, location and seat limit as editable starting points. Registrations, waitlists, attendance, readiness records and approvals do not carry forward.</p>
+      {!templateDraft?<><label>Previous closed event <select value={templateId} disabled={disabled||queueWorking} onChange={event=>setTemplateId(event.target.value)}>
+        <option value="">Choose a closed event</option>
+        {closedTemplates.map(row=><option key={row.id} value={row.id}>{row.title} — {String(row.data.date)} — {String(row.data.location)}</option>)}
+      </select></label><button type="button" disabled={disabled||queueWorking||!templateId} onClick={prepareTemplate}>Prepare next event draft</button></>:
+      <form aria-label="Review new repeat event draft" onSubmit={saveTemplate} style={{display:'grid',gap:8,minWidth:0}}>
+        <p>Confirm the new date, available location and appropriate seat limit. This creates only a new private draft; opening registration remains separate.</p>
+        <label>Repeat event title <input required maxLength={160} value={templateDraft.title} onChange={event=>setTemplateDraft({...templateDraft,title:event.target.value})}/></label>
+        <label>New event date <input type="date" required value={templateDraft.date} onChange={event=>setTemplateDraft({...templateDraft,date:event.target.value})}/></label>
+        <label>Repeat event local time <input type="time" required value={templateDraft.time} onChange={event=>setTemplateDraft({...templateDraft,time:event.target.value})}/></label>
+        <label>Repeat event location <input required maxLength={120} value={templateDraft.location} onChange={event=>setTemplateDraft({...templateDraft,location:event.target.value})}/></label>
+        <label>Reviewed seat limit <input type="number" required min={1} max={200} value={templateDraft.capacity} onChange={event=>setTemplateDraft({...templateDraft,capacity:event.target.value})}/></label>
+        <label><input type="checkbox" required/> I reviewed the new schedule and seat limit.</label>
+        <button type="submit" disabled={disabled||queueWorking}>Create reviewed private repeat draft</button>
+        <button type="button" disabled={queueWorking} onClick={()=>{setTemplateDraft(null);setTemplateError('');}}>Cancel repeat event draft</button>
+      </form>}
+      {templateError&&<p role="alert">{templateError}</p>}
+    </section>}
     {events.map(row=>{
       const reviewing=closeReview?.id===row.id&&closeReview.tenantId===tenantId;
       const closeCurrent=reviewing&&row.tenantId===tenantId&&row.version===closeReview.version&&row.status===closeReview.status;
