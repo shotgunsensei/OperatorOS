@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { AlertTriangle, CalendarClock, CheckCircle2, Clock3, Download, Loader2, PhoneCall, Plus, ShieldCheck, Trash2 } from 'lucide-react';
+import { AlertTriangle, CalendarClock, CheckCircle2, Clock3, Download, History, Loader2, PhoneCall, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { getActiveTenantId,moduleShellApi } from '@/lib/auth';
 import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-tokens';
 import type { OutCallRouteArea } from './OutCallRoute.contract';
@@ -187,7 +187,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
     setVerificationPhone(canonicalPhone);setVerificationOrigin('existing');
     setVerificationCode('');setError('');setNotice('');
   }
-  const completedChecks = [accepted, verified, hasProfile, providerReady].filter(Boolean).length;
+  const completedChecks = [accepted, !!callbackScope, hasProfile, providerReady].filter(Boolean).length;
   const confirmed=acceptedCallback&&acceptedCallback.tenantId===getActiveTenantId()&&acceptedCallback.tenantId===workspace.settings?.tenantId&&acceptedCallback.userId===workspace.settings?.userId?acceptedCallback:undefined;
   const guidedSchedule=view==='overview'&&canWrite&&(completedChecks===4||scheduleUnresolved||!!confirmed);
   const scheduleForm=guidedSchedule||['schedules','reminders'].includes(view);
@@ -195,7 +195,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
   const prepareProfile = { href: hrefFor('/contacts'), label: 'Prepare a private profile' };
   const nextAction = !accepted ? { href: '#outcall-readiness', label: 'Review safety acknowledgement' }
     : !providerReady ? (hasProfile ? { href: '#outcall-readiness', label: 'See what is blocking calling' } : prepareProfile)
-      : !verified ? { href: hrefFor('/verification'), label: 'Verify my mobile' }
+      : !callbackScope ? { href: hrefFor('/verification'), label: 'Verify my mobile' }
         : !hasProfile ? prepareProfile
           : { href: guidedSchedule?'#outcall-schedule':hrefFor('/schedules'), label: 'Open verified-self call setup' };
   const calls = [...workspace.calls, ...olderCalls.filter(row => !workspace.calls.some(current => current.id === row.id))];
@@ -349,7 +349,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
       )}
 
       {view === 'overview' && <section className={styles.currentStep} aria-label="Your next callback setup step">
-        <div><span className={styles.eyebrow}>Next step</span>
+        <div><span className={styles.eyebrow}>OUTCALL / Your private callback / Next step</span>
           <h2>{completedChecks===4?'Review your verified callback setup':'Get your private callback ready'}</h2>
           <p>This opens a setup page or checklist. It does not send a code, place a call, or set a schedule.</p>
         </div>
@@ -360,11 +360,12 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
         <header className={styles.readinessHeader}><div><span className={styles.eyebrow}>Verified-self calling</span><h2 style={{ marginTop: 7, fontSize: 20 }}>Readiness and safety</h2></div><span className={styles.checkCount}>{completedChecks} of 4 checks complete</span></header>
         <progress className={styles.progress} max={4} value={completedChecks} aria-label="Setup checks completed" />
         <div className={styles.checks}>
-          <Status ok={accepted} text={accepted ? 'Safety acknowledgement saved' : 'Review the safety acknowledgement'} />
-          <Status ok={verified} text={verified ? `Verified ${workspace.settings?.phoneMasked}` : 'Mobile verification required'} />
-          <Status ok={workspace.profiles.length > 0} text={workspace.profiles.length > 0 ? 'Rescue profile configured' : 'Add a rescue profile'} />
-          <Status ok={providerReady} text={workspace.provider.name === 'test' ? 'Test mode: no real calls' : providerReady ? 'Calling setup authorized; provider connection not checked' : workspace.provider.configured ? 'Calling awaits activation' : 'Calling setup required'} />
+          <Status label="01 / Safety acknowledgement" ok={accepted} text={accepted ? 'Safety acknowledgement saved' : 'Review the safety acknowledgement'} />
+          <Status label="02 / My verified destination" ok={!!callbackScope} text={callbackScope?`Verified ${callbackScope.phoneMasked}`:verified?'Masked destination receipt unavailable; review verification':'Mobile verification required'} />
+          <Status label="03 / Private call message" ok={workspace.profiles.length > 0} text={workspace.profiles.length > 0 ? 'Rescue profile configured' : 'Add a rescue profile'} />
+          <Status label="04 / Calling service policy" ok={providerReady} text={workspace.provider.name === 'test' ? 'Test mode: no real calls' : providerReady ? 'Calling setup authorized; provider connection not checked' : workspace.provider.configured ? 'Calling awaits activation' : 'Calling setup required'} />
         </div>
+        <div className={styles.policyStrip} aria-label="Current allowed calling boundary"><ShieldCheck size={18} aria-hidden="true"/><div><strong>One verified-self destination.</strong><span> {workspace.safety.arbitraryDestinations===false?'Arbitrary destinations disabled. ':'Only the independently verified number can be used. '}{workspace.safety.recording===false?'Recording off. ':''}Not an emergency service.</span></div></div>
         {!accepted && (
           <button data-testid="button-outcall-accept-safety" style={{ ...button, marginTop: 16 }} disabled={!canWrite || !!busy}
             onClick={() => run('safety', moduleShellApi.outcall.acceptSafety, 'Safety acknowledgement saved.')}>
@@ -384,6 +385,11 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
         </nav>
       </details>}
 
+      {view==='overview'&&<nav className={styles.workActions} aria-label="Current call work">
+        <Link href={hrefFor('/calls')}><PhoneCall size={19} aria-hidden="true"/><span><strong>Manage existing requests</strong><small>Check or cancel an exact scheduled callback.</small></span></Link>
+        <Link href={hrefFor('/delivery')}><ShieldCheck size={19} aria-hidden="true"/><span><strong>Review retained delivery evidence</strong><small>Calling service results are not proof you answered.</small></span></Link>
+        <Link href={hrefFor('/history')}><History size={19} aria-hidden="true"/><span><strong>Browse prior callback history</strong><small>Find existing saved requests without placing another.</small></span></Link>
+      </nav>}
       {['overview','schedules','delivery','history','calls'].includes(view)&&!recordId&&workspace.settings?.tenantId===getActiveTenantId()&&typeof workspace.settings?.userId==='string'&&
         <OutCallWorkQueue tenantId={workspace.settings.tenantId} userId={workspace.settings.userId} openRecord={id=>router.push(hrefFor('/calls/'+encodeURIComponent(id)))}/>}
       {['delivery','history','calls'].includes(view)&&workspace.settings?.tenantId===getActiveTenantId()&&typeof workspace.settings?.userId==='string'&&
@@ -391,11 +397,11 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
       {view==='delivery'&&<p><Link href={hrefFor('/history')}>Open complete call history and older requests</Link></p>}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,300px),1fr))', gap: space.lg }}>
         {view === 'verification' && <section id="outcall-setup" tabIndex={-1} style={cardStyle}>
-          <h2 style={{ marginTop: 0, fontSize: 18 }}>Verified mobile</h2>
-          {verified ? <p><CheckCircle2 size={16} /> {workspace.settings?.phoneMasked}</p> : (
+          <span className={styles.eyebrow}>Setup / Phone ownership</span><h2 style={{ marginTop: 5, fontSize: 20 }}>Verified mobile</h2>
+          {verified ? <div className={styles.destinationCard}><CheckCircle2 size={22} aria-hidden="true"/><div><strong>{callbackScope?callbackScope.phoneMasked:'Masked receipt not confirmed'}</strong><small>{callbackScope?'Current workspace verification recorded '+new Date(callbackScope.phoneVerifiedAt).toLocaleString():'Reopen the verified workspace or contact support before requesting a callback.'}</small></div></div> : (
             <>
               <label>Mobile number, including country code<input type="tel" inputMode="tel" autoComplete="tel" data-testid="input-outcall-phone" style={input} value={phone} onChange={e => {setPhone(e.target.value);setVerificationCode('');setNotice('');setError('');}} placeholder="+1 555 123 4567" disabled={!canWrite||!!busy||!!verificationPhone} /></label>
-              <p style={{ color: semantic.textMuted, fontSize: fontSize.sm }}>We send a one-time code to confirm this is your number. It is the only destination OutCall can call.</p>
+              <p style={{ color: semantic.textMuted, fontSize: fontSize.sm }}>Enter only your own mobile number. {workspace.provider.name==='test'?'This is test mode; no real SMS or telephone delivery is established.':'A one-time code can be requested when calling policy permits it. This is the only destination OutCall can call.'}</p>
               {workspace.provider.name === 'test' ? (
                 <button data-testid="button-outcall-verify-phone" style={button} disabled={!canVerify}
                   onClick={() => {if(!canonicalPhone)return;void run('phone',async()=>{
@@ -503,8 +509,8 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
             actionLabel="Remove trigger" actionEnabled={canWrite} onAction={row => run(`trigger-${row.id}`, () => moduleShellApi.outcall.deleteTrigger(row.id), 'Private trigger removed.')} />
         </section>}
 
-        {(scheduleForm||['calls','history'].includes(view)) && <section id="outcall-schedule" tabIndex={-1} style={cardStyle}>
-          <h2 style={{ marginTop: 0, fontSize: 18 }}>{view === 'history' ? 'Call delivery history' : view === 'calls' ? 'Call requests' : view === 'reminders' ? 'Exit-call reminders' : 'Schedule an exit call'}</h2>
+        {(scheduleForm||['calls','history'].includes(view)) && <section id="outcall-schedule" tabIndex={-1} style={{...cardStyle,minWidth:0,overflowWrap:'anywhere'}}>
+          <span className={styles.eyebrow}>{scheduleForm?'Callback / Prepare and review':'Callback / Saved records'}</span><h2 style={{ marginTop: 5, fontSize: 20 }}>{view === 'history' ? 'Call delivery history' : view === 'calls' ? 'Call requests' : view === 'reminders' ? 'Exit-call reminders' : 'Schedule an exit call'}</h2>
           <p style={{ color: semantic.textMuted }}>Calls can only go to your verified number.</p>
           {scheduleForm && <>
           {confirmed&&<section aria-label="Confirmed callback request" style={{...cardStyle,marginBottom:space.md,display:'grid',gap:space.sm,overflowWrap:'anywhere'}}>
@@ -513,10 +519,10 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
             <Link href={hrefFor('/calls/'+encodeURIComponent(confirmed.id))} style={{color:outCallLink,minHeight:44,display:'inline-flex',alignItems:'center'}}>Open accepted callback and check outcome</Link>
             <button type="button" style={{...button,background:semantic.bg,color:semantic.text,border:`1px solid ${semantic.border}`}} disabled={!!busy||scheduleUnresolved} onClick={()=>{setAcceptedCallback(undefined);setRunAt('');setQuickRunAt(null);setNotice('');}}>Prepare a separate callback</button>
           </section>}
-          {!confirmed&&verified&&selectedProfile&&<div style={{...cardStyle,marginBottom:space.sm,overflowWrap:'anywhere'}} aria-label="Current callback selection"><strong>Current selection</strong><p style={{margin:0}}>{workspace.settings?.phoneMasked} / {String(selectedProfile.name??'Named profile')}</p><small>Only this verified destination will be called. The linked profile name is current, not a delivery receipt.</small></div>}
+          {!confirmed&&callbackScope&&selectedProfile&&<div className={styles.destinationCard} aria-label="Current callback selection"><PhoneCall size={22} aria-hidden="true"/><div><small>Current selection</small><strong>{callbackScope.phoneMasked} / {String(selectedProfile.name??'Named profile')}</strong><small>Only this verified destination will be called. The linked profile name is current, not a delivery receipt.</small></div></div>}
           {scheduleStorageBlocked&&<p role="status">Callback recovery storage is unavailable or inconsistent. No new callback will be requested until this is resolved.</p>}
           {scheduleUnresolved&&pendingSchedule.current&&<p role="status">Original request: {pendingSchedule.current.basis.phoneMasked} · {pendingSchedule.current.request.runAt?new Date(pendingSchedule.current.request.runAt).toLocaleString():'as soon as accepted'}. Check its record before changing the request.</p>}
-          {verified&&<p>Verified callback destination: {workspace.settings?.phoneMasked||'Number verified (masked receipt unavailable)'}</p>}
+          {verified&&<p>Verified callback destination: {callbackScope?.phoneMasked||'Number verified (masked receipt unavailable)'}</p>}
           <label>Rescue profile for callback<select aria-label="Rescue profile for callback" style={{...input,marginBottom:10}} value={scheduleProfile}
             disabled={!canWrite||!!busy||scheduleUnresolved||!!confirmed} onChange={event=>setScheduleProfile(event.target.value)}>
             <option value="">Choose a rescue profile</option>
@@ -658,10 +664,10 @@ function callStatus(call: Row): string {
     : call.provider==='test'&&call.status==='completed'?'Test completed (no real phone call)':String(call.providerStatus || call.status).replaceAll('_', ' ');
 }
 
-function Status({ ok, text }: { ok: boolean; text: string }) {
+function Status({ label,ok,text }: { label:string;ok:boolean;text:string }) {
   return <div className={styles.status} data-ready={ok}>
     {ok ? <CheckCircle2 size={19} color={semantic.accentSuccess} aria-hidden="true" /> : <AlertTriangle size={19} color="#e8b74f" aria-hidden="true" />}
-    <span><small>{ok ? 'Ready' : 'Needs attention'}</small><strong>{text}</strong></span>
+    <span><small>{label} · {ok ? 'Ready' : 'Needs attention'}</small><strong>{text}</strong></span>
   </div>;
 }
 
@@ -691,8 +697,8 @@ function ActionList({
   extra?: (row: Row) => React.ReactNode;
 }) {
   if (!rows.length) return <p style={{ color: semantic.textMuted }}>{empty}</p>;
-  return <ul style={{ paddingLeft: 20, color: semantic.textMuted }}>{rows.map(row => <li key={row.id} style={{ marginTop: 8 }}>
-    <Clock3 size={12} /> {render(row)}{' '}
+  return <ul className={styles.recordList}>{rows.map(row => <li key={row.id}>
+    <div className={styles.recordDescription}><Clock3 size={16} aria-hidden="true"/><span>{render(row)}</span></div><div className={styles.recordActions}>
     {secondaryActionLabel && onSecondaryAction && <button type="button" aria-label={secondaryActionLabel} disabled={!secondaryActionEnabled} onClick={() => onSecondaryAction(row)}
       style={{ border: 0, background: 'transparent', color: outCallLink, cursor: 'pointer', fontWeight: 700 }}>
       {secondaryActionLabel}
@@ -701,6 +707,6 @@ function ActionList({
       style={{ border: 0, background: 'transparent', color: semantic.accentDanger, cursor: 'pointer', fontWeight: 700 }}>
       {actionLabel}
     </button>}{' '}
-    {extra?.(row)}
+    {extra?.(row)}</div>
   </li>)}</ul>;
 }
