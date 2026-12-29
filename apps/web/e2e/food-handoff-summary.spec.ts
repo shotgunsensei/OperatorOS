@@ -66,7 +66,7 @@ test('390px internal safe-drop overview rejects stale or changed sealed drawer t
 test('390px manager checks the exact safe drop after a mismatched receipt without repeating the write',async({page})=>{
   const origin='http://127.0.0.1:41964',tenant='synthetic-food-handoff';
   const prefix='/api/modules/food-truck-ops/register/stations/synthetic-station/history/synthetic-drawer/safe-drops';
-  const drop={id:'original-cash-movement',amountCents:3900,movedAt:'2026-12-14T12:20:12.994Z',evidence:null,canAccept:true};
+  const drop={id:'11111111-1111-4111-8111-111111111111',amountCents:3900,movedAt:'2026-12-14T12:20:12.994Z',evidence:null,canAccept:true};
   const writes:string[]=[];
   let exactReads=0;
   const built=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
@@ -85,15 +85,15 @@ test('390px manager checks the exact safe drop after a mismatched receipt withou
     if(req.method()==='PUT'){
       writes.push(url.pathname);
       expect(url.pathname).toMatch(new RegExp(prefix+'/'+drop.id+'/[a-f0-9-]{36}$'));
-      expect(req.postDataJSON()).toEqual({sourceRef:'SHIFT-039',amountCents:3900,movedAt:drop.movedAt,independentlyReceived:true});
+      expect(req.postDataJSON()).toEqual({sourceRef:'SHIFT-039',amountCents:3900,movedAt:drop.movedAt,independentlyReceived:true,expectedActorId:'synthetic-manager'});
       return handler.fulfill({status:201,json:{sourceRef:'OTHER-RECEIPT',acceptedAt:'2026-12-14T13:01:00.000Z'}});
     }
-    if(url.pathname!==prefix)return handler.abort();
-    if(!url.searchParams.size)return handler.fulfill({json:{drops:[drop],nextCursor:null}});
-    expect(url.searchParams.get('movementId')).toBe(drop.id);
+    if(url.pathname===prefix)return handler.fulfill({json:{drops:[drop],nextCursor:null}});
+    expect(url.pathname).toMatch(new RegExp(prefix+'/'+drop.id+'/[a-f0-9-]{36}$'));
     exactReads++;
     const evidence={sourceRef:'SHIFT-039',acceptedAt:'2026-12-14T13:01:00.000Z'};
-    return handler.fulfill({json:{drops:[exactReads===1?{...drop,id:'another-cash-movement',evidence,canAccept:false}:{...drop,evidence,canAccept:false}],nextCursor:null}});
+    const basis={actorId:'synthetic-manager',stationId:'synthetic-station',drawerId:'synthetic-drawer',movementId:drop.id,commandId:url.pathname.split('/').at(-1),amountCents:drop.amountCents,movedAt:drop.movedAt};
+    return handler.fulfill({json:exactReads===1?{...basis,state:'absent',evidence:null}:exactReads===2?{...basis,movementId:'other',state:'matched',evidence}:exactReads===3?{...basis,actorId:'other-manager',state:'matched',evidence}:{...basis,state:'matched',evidence}});
   });
   await page.setViewportSize({width:390,height:844});
   await page.goto(origin);
@@ -106,14 +106,20 @@ test('390px manager checks the exact safe drop after a mismatched receipt withou
   await handoff.getByRole('button',{name:'Record independent receipt'}).click();
   await expect(handoff.getByRole('alert')).toContainText('Could not verify the original receipt');
   await expect(handoff.getByText('Independent receipt recorded: OTHER-RECEIPT')).toHaveCount(0);
+  await page.reload();
+  await page.addScriptTag({content:built.outputFiles.find(f=>f.path.endsWith('.js'))!.text});
+  await page.getByText('Safe-drop handoff',{exact:true}).click();
   const check=handoff.getByRole('button',{name:'Check original handoff receipt'});
   await check.click();
   await expect(handoff.getByRole('alert')).toContainText('no longer matches');
   await expect(handoff.getByRole('button',{name:'Retry same handoff receipt'})).toHaveCount(0);
   await check.click();
+  await expect(handoff.getByRole('alert')).toContainText('belongs to another manager');
+  await expect(handoff.getByRole('button',{name:'Retry same handoff receipt'})).toHaveCount(0);
+  await check.click();
   await expect(handoff.getByText('Independent receipt recorded: SHIFT-039')).toBeVisible();
   await expect(check).toHaveCount(0);
-  expect(exactReads).toBe(2);
+  expect(exactReads).toBe(4);
   expect(writes).toHaveLength(1);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
