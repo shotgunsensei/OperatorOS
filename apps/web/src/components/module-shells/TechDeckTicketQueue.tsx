@@ -5,6 +5,7 @@ import CoreSuiteSection from './CoreSuiteSection';
 import TechDeckDispatchDesk from './TechDeckDispatchDesk';
 import TechDeckWorkLog from './TechDeckWorkLog';
 import TechDeckWorkEvidence from './TechDeckWorkEvidence';
+import TechDeckResolutionReview from './TechDeckResolutionReview';
 import TechDeckRecurrence from './TechDeckRecurrence';
 import TechDeckPriorityReview from './TechDeckPriorityReview';
 import TechDeckFollowupDesk from './TechDeckFollowupDesk';
@@ -731,6 +732,7 @@ export default function TechDeckTicketQueue({
                 {canWriteTickets&&isMine&&activeTicket(ticket)&&<button type='button' disabled={workLogBlocked||followupBlocked||runbookBlocked||dispatchBlocked||resolutionBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setWorkLogRequest({ticketId:ticket.id,version:ticket.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Log actual work on #{ticket.number}</button>}
                 {canWriteTickets&&isMine&&['open','in_progress','waiting_on_client'].includes(ticket.status)&&<TechDeckPriorityReview key={'priority-review:'+tenantKey+':'+currentUserId+':'+ticket.id+':'+ticket.version} tenant={tenantKey} actor={currentUserId} ticket={ticket} disabled={Boolean(updatingId)||resolutionBlocked} onSaved={()=>setReloadVersion(v=>v+1)}/>}
                 {canWriteTickets&&(isMine||canDispatchTickets)&&<TechDeckWorkEvidence key={"work-evidence:"+tenantKey+":"+currentUserId+":"+ticket.id+":"+ticket.version} tenant={tenantKey} actor={currentUserId} ticket={ticket} disabled={resolutionBlocked||workLogBlocked||followupBlocked||runbookBlocked||dispatchBlocked||Boolean(updatingId)} onBlocked={setResolutionBlocked} onSaved={()=>setReloadVersion(v=>v+1)}/>}
+                {canWriteTickets&&canDispatchTickets&&<TechDeckResolutionReview key={'resolution-review:'+tenantKey+':'+currentUserId+':'+ticket.id+':'+ticket.version} tenant={tenantKey} actor={currentUserId} ticket={ticket} disabled={resolutionBlocked||workLogBlocked||followupBlocked||runbookBlocked||dispatchBlocked||Boolean(updatingId)} onBlocked={setResolutionBlocked} onSaved={()=>setReloadVersion(v=>v+1)}/>}
                 {canWriteTickets&&isMine&&ticket.status==='resolved'&&ticket.resolvedAt&&<TechDeckRecurrence key={tenantKey+':'+currentUserId+':'+ticket.id} tenant={tenantKey} actor={currentUserId} ticket={ticket} onSaved={()=>setReloadVersion(v=>v+1)}/>}
                 {actionError?.ticketId === ticket.id && (
                   <div className="techdeck-ticket-inline-error" role="alert">
