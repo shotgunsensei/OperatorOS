@@ -2,6 +2,7 @@
 import {useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {getActiveTenantId,moduleShellApi,type TechDeckTicket,type TechDeckFollowupInput,type TechDeckFollowupReceipt} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import TechDeckResumeFollowup from './TechDeckResumeFollowup';
 const panel={...cardStyle,display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'} satisfies CSSProperties;
 const button={...buttonStyles.secondary,minHeight:44,whiteSpace:'normal'} satisfies CSSProperties;
 const field={display:'block',width:'100%',minHeight:44,boxSizing:'border-box',color:semantic.text,background:semantic.bg} satisfies CSSProperties;
@@ -37,7 +38,7 @@ export default function TechDeckFollowupDesk({tenant,actor,tickets,onUpdated}:{t
   <button type="button" style={button} disabled={busy||!!pending} onClick={()=>void run(loadQueue)}>Load my due follow-ups</button>
   {queue&&<><p>{queue.entries.length?queue.more?'Showing the first 100 assigned waiting follow-ups.':'Current assigned waiting follow-ups.':'No recorded follow-ups on your current waiting tickets.'}</p>
    {queue.entries.map(r=><article key={r.commandId} style={panel}><strong>#{r.number}: {r.title}</strong><p>{r.needsReview?'Ticket changed since this plan; review current ownership and next action.':Date.parse(r.input.dueAt)<=Date.now()?'Follow-up due now':'Scheduled for '+new Date(r.input.dueAt).toLocaleString()}</p>
-   <p>{r.input.reason}</p><button type="button" style={button} disabled={busy||!!pending} onClick={()=>void review(r.ticketId)}>Review or reschedule this follow-up</button></article>)}</>}
+   <p>{r.input.reason}</p><button type="button" style={button} disabled={busy||!!pending} onClick={()=>void review(r.ticketId)}>Review or reschedule this follow-up</button>{!r.needsReview&&<TechDeckResumeFollowup key={r.commandId} tenant={tenant} actor={actor} plan={r} disabled={busy||!!pending} onSaved={()=>void run(async()=>{const t=await moduleShellApi.techdeck.get(r.ticketId);if(current()&&t.id===r.ticketId&&t.tenantId===tenant)onUpdated(t);await loadQueue();})}/>}</article>)}</>}
   {pending?<button type="button" style={button} disabled={busy} onClick={()=>void persist(pending)}>Retry original follow-up</button>:<>
    <label>My assigned ticket<select style={field} value={selected} disabled={busy} onChange={e=>{setSelected(e.target.value);setBasis(null);}}><option value="">Choose your ticket</option>{tickets.filter(t=>allowed(t,actor)).map(t=><option key={t.id} value={t.id}>#{t.number} - {t.title}</option>)}</select></label>
    <button type="button" style={button} disabled={busy||!selected} onClick={()=>void review(selected)}>Review ticket and plan follow-up</button>

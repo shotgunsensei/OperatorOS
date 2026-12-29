@@ -1,6 +1,7 @@
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
 import {z} from 'zod';
-import {sql} from 'drizzle-orm';
+import {createHash} from 'node:crypto';
+import {and,eq,sql} from 'drizzle-orm';
 import {db} from '../db.js';
 import {activityFeed,techdeckTicketComments} from '../schema.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
@@ -10,6 +11,10 @@ const iso=z.string().datetime().refine(v=>new Date(v).toISOString()===v);
 const input=z.object({expectedVersion:z.number().int().min(1).max(2147483646),expectedStatus:z.enum(['open','in_progress','waiting_on_client']),
  dueAt:iso,reason:z.string().trim().min(3).max(500),reviewed:z.literal(true)}).strict();
 const record=z.object({ticketId:id,actorId:id,commandId:id,commentId:id,version:z.number().int().min(2),input,recordedAt:iso}).strict();
+const resumeInput=z.object({expectedVersion:z.number().int().min(1).max(2147483646),planCommandId:id,observedResponse:z.string().trim().min(10).max(1000),nextAction:z.string().trim().min(5).max(500),reviewed:z.literal(true)}).strict();
+const resumeReceipt=z.object({ticketId:id,actorId:id,commandId:id,commentId:id,planCommandId:id,version:z.number().int().min(2),digest:z.string().regex(/^[a-f0-9]{64}$/),recordedAt:iso}).strict();
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+async function originalResume(tx:Tx,tenant:string,actor:string,ticket:string,command:string){const rows=await tx.select().from(activityFeed).where(and(eq(activityFeed.tenantId,tenant),eq(activityFeed.entityType,'techdeck_ticket'),eq(activityFeed.entityId,ticket),eq(activityFeed.action,'waiting_followup_resumed'),sql`${activityFeed.metadata}->>'commandId'=${command}`)).limit(2);if(!rows.length)return {found:false as const};const row=rows[0],p=resumeReceipt.safeParse(row.metadata);if(rows.length!==1||row.userId!==actor||!p.success||p.data.actorId!==actor||p.data.ticketId!==ticket||p.data.commandId!==command)return {found:true as const,data:null};return {found:true as const,data:p.data};}
 function scope(r:FastifyRequest){const request=r as FastifyRequest&{tenantContext:TenantContext;user:{id:string}};return !request.tenantContext.viaPlatformRole&&request.tenantContext.status==='active'?{tenant:request.tenantContext.tenantId,actor:request.user.id}:null;}
 const missing=(r:FastifyReply)=>r.code(404).send({code:'TICKET_NOT_FOUND',error:'Ticket not found.'});
 const invalid=(r:FastifyReply)=>r.code(400).send({code:'TICKET_FOLLOWUP_INVALID',error:'Review the exact assigned ticket, next action and future follow-up time.'});
@@ -69,4 +74,21 @@ export function registerTechDeckFollowupRoutes(app:FastifyInstance){
    return reply.code(result.created?201:200).send(result.data);
   }catch{request.log.error('Exact TechDeck follow-up could not be confirmed');return reply.code(503).send({code:'TICKET_FOLLOWUP_RETRY',error:'Could not confirm follow-up. Retry the original reference.'});}
  });
+ const resumePath=root+'/tickets/:ticketId/followup-resume/:commandId';
+ app.get(resumePath,guard,async(request,reply)=>{const s=scope(request),p=z.object({ticketId:id,commandId:id}).strict().safeParse(request.params);if(!s||!p.success||!z.object({}).strict().safeParse(request.query).success)return missing(reply);const result=await db.transaction(tx=>originalResume(tx,s.tenant,s.actor,p.data.ticketId,p.data.commandId));return result.found&&result.data?result.data:missing(reply);});
+ app.put(resumePath,{...guard,bodyLimit:7000},async(request,reply)=>{const s=scope(request),p=z.object({ticketId:id,commandId:id}).strict().safeParse(request.params),b=resumeInput.safeParse(request.body);if(!s)return missing(reply);if(!p.success||!b.success||!z.object({}).strict().safeParse(request.query).success)return invalid(reply);const {ticketId,commandId}=p.data,c=b.data,digest=createHash('sha256').update(JSON.stringify(c)).digest('hex');
+  try{const result=await db.transaction(async tx=>{
+   if(!(await tx.execute(sql`SELECT 1 FROM tenant_users m JOIN users u ON u.id=m.user_id AND u.status='active' WHERE m.tenant_id=${s.tenant} AND m.user_id=${s.actor} AND m.role IN ('owner','admin','member') FOR SHARE OF m,u`)).rows.length)return {state:'missing' as const};
+   const t=(await tx.execute<{version:number;assignedToUserId:string|null;status:string;number:number}>(sql`SELECT version,assigned_to_user_id AS "assignedToUserId",status,number FROM techdeck_tickets WHERE tenant_id=${s.tenant} AND id=${ticketId} AND deleted_at IS NULL FOR UPDATE`)).rows[0];if(!t)return {state:'missing' as const};
+   const prior=await originalResume(tx,s.tenant,s.actor,ticketId,commandId);if(prior.found)return prior.data?.digest===digest?{state:'ok' as const,created:false,data:prior.data}:{state:'changed' as const};
+   if(t.status!=='waiting_on_client'||t.version!==c.expectedVersion||t.assignedToUserId!==s.actor)return {state:'changed' as const};
+   const plans=(await tx.execute<{actorId:string;data:unknown;version:number}>(sql`SELECT created_by_user_id AS "actorId",data,version FROM module_workflow_items WHERE tenant_id=${s.tenant} AND module_slug='techdeck' AND item_type=${kind} AND status='recorded' AND deleted_at IS NULL AND data->>'ticketId'=${ticketId} AND (data->>'version')::int=${t.version} LIMIT 2`)).rows;
+   const plan=record.safeParse(plans[0]?.data);if(plans.length!==1||plans[0].version!==1||plans[0].actorId!==s.actor||!plan.success||plan.data.actorId!==s.actor||plan.data.commandId!==c.planCommandId||plan.data.ticketId!==ticketId||plan.data.version!==t.version)return {state:'changed' as const};
+   const now=new Date(),updated=(await tx.execute<{version:number}>(sql`UPDATE techdeck_tickets SET status='in_progress',resolved_at=NULL,closed_at=NULL,version=version+1,updated_at=${now} WHERE tenant_id=${s.tenant} AND id=${ticketId} AND version=${t.version} AND deleted_at IS NULL RETURNING version`)).rows[0];if(updated?.version!==t.version+1)throw Error('Waiting follow-up resume not persisted');
+   const [comment]=await tx.insert(techdeckTicketComments).values({tenantId:s.tenant,ticketId,authorUserId:s.actor,body:'Waiting follow-up resolved: '+c.observedResponse+'\nNext internal action: '+c.nextAction}).returning({id:techdeckTicketComments.id});if(!comment)throw Error('Resume note unavailable');
+   const data=resumeReceipt.parse({ticketId,actorId:s.actor,commandId,commentId:comment.id,planCommandId:c.planCommandId,version:updated.version,digest,recordedAt:now.toISOString()});
+   await tx.insert(activityFeed).values([{tenantId:s.tenant,userId:s.actor,entityType:'techdeck_ticket',entityId:ticketId,action:'waiting_followup_resumed',metadata:data},{tenantId:s.tenant,userId:s.actor,entityType:'techdeck_ticket',entityId:ticketId,action:'status_changed',metadata:{number:t.number,fromStatus:t.status,toStatus:'in_progress',commentId:comment.id,followupResumeCommandId:commandId}}]);return {state:'ok' as const,created:true,data};
+  });if(result.state==='missing')return missing(reply);if(result.state==='changed')return changed(reply);return reply.code(result.created?201:200).send(result.data);}catch{request.log.error('Exact TechDeck follow-up resume not confirmed');return reply.code(503).send({code:'TICKET_FOLLOWUP_RETRY',error:'Check original resume reference.'});}
+ });
+
 }
