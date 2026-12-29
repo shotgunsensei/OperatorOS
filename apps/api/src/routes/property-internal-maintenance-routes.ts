@@ -11,7 +11,8 @@ const vendorKind='private_hoa_native_vendor_closeout_v1';
 const activeStatuses=['bound','acknowledged','submitted'];
 const id=z.string().uuid(),ver=z.number().int().positive().max(2_147_483_646),wire=z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).pipe(ver);
 const source=z.object({unitId:id,unitVersion:ver,workVersion:ver}).strict();
-const action=z.enum(['bind','acknowledge','submit','return','withdraw','accept','reschedule','release']);
+const action=z.enum(['bind','acknowledge','submit','return','withdraw','accept','reschedule','release','checkpoint']);
+const checkpointState=z.enum(['work_started','parts_needed','site_access_blocked','verification_pending']);
 const staffWorkday=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value=>{const d=new Date(value+'T00:00:00Z');return Number.isFinite(d.valueOf())&&d.toISOString().slice(0,10)===value&&value>='2000-01-01'&&value<='2099-12-31';});
 const common=source.extend({requestId:id,confirmed:z.literal(true)}).strict();
 const command=z.discriminatedUnion('action',[
@@ -20,6 +21,7 @@ const command=z.discriminatedUnion('action',[
  common.extend({action:z.literal('submit'),taskId:id,taskVersion:ver,resolution:z.string().trim().min(8).max(1500)}).strict(),
  common.extend({action:z.literal('return'),taskId:id,taskVersion:ver}).strict(),
  common.extend({action:z.literal('withdraw'),taskId:id,taskVersion:ver}).strict(),
+ common.extend({action:z.literal('checkpoint'),taskId:id,taskVersion:ver,checkpointState,checkpointNote:z.string().trim().min(8).max(600)}).strict(),
  common.extend({action:z.literal('release'),taskId:id,taskVersion:ver,releaseReason:z.string().trim().min(8).max(600)}).strict(),
  common.extend({action:z.literal('accept'),taskId:id,taskVersion:ver}).strict(),
  common.extend({action:z.literal('reschedule'),taskId:id,taskVersion:ver,previousScheduledDate:staffWorkday,newScheduledDate:staffWorkday}).strict(),
@@ -27,7 +29,7 @@ const command=z.discriminatedUnion('action',[
 const taskData=source.extend({workId:id,ownerUserId:id,ownerMembershipId:id}).strict();
 const receiptData=z.object({workId:id,unitId:id,unitVersion:ver,workVersion:ver,requestId:id,taskId:id,taskVersion:ver,
  actorMembershipId:id,action,taskStatus:z.enum(['bound','acknowledged','submitted','withdrawn','accepted']),nativeWorkVersion:ver,nativeStatus:z.enum(['scheduled','awaiting_acceptance','accepted']),
- commandDigest:z.string().regex(/^[a-f0-9]{64}$/),recordedAt:z.string().datetime(),previousScheduledDate:staffWorkday.optional(),newScheduledDate:staffWorkday.optional(),releaseReason:z.string().trim().min(8).max(600).optional()}).strict();
+ commandDigest:z.string().regex(/^[a-f0-9]{64}$/),recordedAt:z.string().datetime(),previousScheduledDate:staffWorkday.optional(),newScheduledDate:staffWorkday.optional(),releaseReason:z.string().trim().min(8).max(600).optional(),checkpointState:checkpointState.optional(),checkpointNote:z.string().trim().min(8).max(600).optional()}).strict();
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];type Row=typeof items.$inferSelect;
 type Actor={tenantId:string;userId:string;manager:boolean};
 class Refusal extends Error{constructor(readonly status:number,message:string){super(message);}}
@@ -400,13 +402,23 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
      if(e.workId!==workId||e.taskVersion!==row.version||e.nativeWorkVersion!==actual.work.version)throw stale();
      acceptance={receiptId:records[0].id,recordedAt:e.recordedAt};
     }
+    let checkpoint:{receiptId:string;state:z.infer<typeof checkpointState>;note:string;recordedAt:string}|undefined;
+    if(row&&view?.sourceCurrent&&row.status==='acknowledged'&&actual.work.status==='scheduled'){
+     const d=taskData.parse(row.data);
+     const [record]=await tx.select().from(items).where(and(...scope(a.tenantId,eventKind),eq(items.createdByUserId,d.ownerUserId),
+      sql`${items.data}->>'taskId'=${row.id}`,sql`${items.data}->>'action'='checkpoint'`,
+      sql`${items.data}->>'taskVersion'=${String(row.version)}`,sql`${items.data}->>'nativeWorkVersion'=${String(actual.work.version)}`,
+      sql`${items.data}->>'unitVersion'=${String(actual.unit.version)}`)).limit(1);
+     if(record){const e=receiptData.parse(record.data);if(e.actorMembershipId!==d.ownerMembershipId||!e.checkpointState||!e.checkpointNote)throw stale();
+      checkpoint={receiptId:record.id,state:e.checkpointState,note:e.checkpointNote,recordedAt:e.recordedAt};}
+    }
     let staffRelease:{receiptId:string;reason:string;recordedAt:string}|undefined;
     if(a.manager&&!row&&actual.work.status==='scheduled'){
       const [released]=await tx.select().from(items).where(and(...scope(a.tenantId,eventKind),sql`${items.data}->>'workId'=${workId}`,sql`${items.data}->>'action'='release'`,sql`${items.data}->>'nativeWorkVersion'=${String(actual.work.version)}`,sql`${items.data}->>'unitVersion'=${String(actual.unit.version)}`)).orderBy(desc(items.createdAt)).limit(1);
       if(released){const e=receiptData.parse(released.data);if(e.releaseReason&&e.nativeStatus==='scheduled'&&e.taskStatus==='withdrawn')staffRelease={receiptId:released.id,reason:e.releaseReason,recordedAt:e.recordedAt};}
     }
     return {tenantId:a.tenantId,workId,...p,workStatus:actual.work.status,manager:a.manager,
-     canBind:a.manager&&actual.work.status==='scheduled'&&!row,...(staffRelease?{staffRelease}:{}),
+     canBind:a.manager&&actual.work.status==='scheduled'&&!row,...(checkpoint?{checkpoint}:{}),...(staffRelease?{staffRelease}:{}),
      task:view?{...view,acceptance,...(a.manager?{ownerName,ownerCurrent}:{})}:null};
    });
   }catch(e){return fail(reply,e);}
@@ -451,6 +463,7 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
      const d=taskData.parse(current.data),v=taskView(current,a,p,actual);
      if(p.action==='acknowledge'&&!v.canAcknowledge||p.action==='submit'&&!v.canSubmit)throw stale();
      if(p.action==='release'&&!v.canRelease)throw stale();
+     if(p.action==='checkpoint'&&!v.canSubmit)throw stale();
      if(p.action==='return'||p.action==='accept'){
       if(!v.canReview)throw stale();
       if(p.action==='accept'){
@@ -475,7 +488,7 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
       // accepting it, even if staff is unavailable; legacy reassignment restored.
       if(native.status==='awaiting_acceptance')native=await nativeUpdate(tx,a,native,'scheduled',{resolution:null,reviewNote:'Internal binding withdrawn; submitted work was not accepted.'});
      }
-     const status=p.action==='acknowledge'?'acknowledged':p.action==='submit'?'submitted':(p.action==='return'||p.action==='reschedule')?'bound':p.action==='accept'?'accepted':'withdrawn';
+     const status=p.action==='acknowledge'||p.action==='checkpoint'?'acknowledged':p.action==='submit'?'submitted':(p.action==='return'||p.action==='reschedule')?'bound':p.action==='accept'?'accepted':'withdrawn';
      [saved]=await tx.update(items).set({status,data:{...d,unitVersion:p.unitVersion,workVersion:native.version},version:current.version+1,updatedAt:new Date()})
       .where(and(...taskScope(a.tenantId,workId),eq(items.id,current.id),eq(items.version,current.version))).returning();
      if(!saved)throw stale();
@@ -483,7 +496,7 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
     const receipt=receiptData.parse({workId,unitId:p.unitId,unitVersion:p.unitVersion,workVersion:p.workVersion,requestId:p.requestId,
      taskId:saved.id,taskVersion:saved.version,actorMembershipId:a.membershipId,action:p.action,taskStatus:saved.status,
      nativeWorkVersion:native.version,nativeStatus:native.status,commandDigest:digest(p),recordedAt:new Date().toISOString(),
-     ...(p.action==='reschedule'?{previousScheduledDate:p.previousScheduledDate,newScheduledDate:p.newScheduledDate}:{}),...(p.action==='release'?{releaseReason:p.releaseReason}:{})});
+     ...(p.action==='reschedule'?{previousScheduledDate:p.previousScheduledDate,newScheduledDate:p.newScheduledDate}:{}),...(p.action==='release'?{releaseReason:p.releaseReason}:{}),...(p.action==='checkpoint'?{checkpointState:p.checkpointState,checkpointNote:p.checkpointNote}:{})});
     const [event]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:eventKind,title:'Internal maintenance action receipt',status:'recorded',
       data:receipt,createdByUserId:a.userId}).returning();
     return {created:true,body:projection(event,a)};
