@@ -1452,6 +1452,31 @@ export async function registerFaultlineLabRoutes(app: FastifyInstance): Promise<
       return reply.header('Cache-Control','private, no-store').send({assignment});
     }catch(error){if(handleFaultlineError(reply,error))return;throw error;}
   });
+  app.patch('/v1/modules/faultlinelab/assignments/:id/brief',{preHandler:adminGuards},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    try{
+      const id=param(request),input=body(request),expectedVersion=faultlineExpectedVersion(input.expectedVersion);
+      if(Object.keys(input).some(k=>!['expectedVersion','title','instructions'].includes(k))||!Object.hasOwn(input,'title')||!Object.hasOwn(input,'instructions'))
+        throw new FaultlineValidationError('Only the current assignment briefing may be revised','FAULTLINE_ASSIGNMENT_TRANSITION_INVALID',422);
+      const title=faultlineText(input.title,'title',200,{singleLine:true})||null;
+      const instructions=faultlineText(input.instructions,'instructions',5000)||null;
+      const result=await db.transaction(async tx=>{
+        const current=faultlineFirst(await tx.execute(sql`SELECT * FROM faultlinelab_assignments WHERE tenant_id=${tenant(request)} AND id=${id} AND archived_at IS NULL FOR UPDATE`));
+        if(!current)return {missing:true};
+        if(current.version!==expectedVersion||!['assigned','in_progress'].includes(current.status))return {conflict:true};
+        if(current.title===title&&current.instructions===instructions)return {conflict:true};
+        const updated=faultlineFirst(await tx.execute(sql`UPDATE faultlinelab_assignments SET title=${title},instructions=${instructions},updated_at=NOW(),version=version+1
+          WHERE tenant_id=${tenant(request)} AND id=${id} AND version=${expectedVersion} AND status IN ('assigned','in_progress') AND archived_at IS NULL RETURNING *`));
+        if(!updated)return {conflict:true};
+        await writeAudit({actorUserId:user(request),tenantId:tenant(request),action:'faultlinelab_assignment_brief_changed',targetType:'faultlinelab_assignment',targetId:id,
+          before:{version:current.version},after:{version:updated.version,titleChanged:current.title!==title,instructionsChanged:current.instructions!==instructions},ipAddress:request.ip},request,tx);
+        return {assignment:updated};
+      });
+      if(result.missing)return notFound(reply,'Assignment');
+      if(!result.assignment)return reply.code(409).send({error:'Assignment changed, completed, or briefing unchanged',code:'FAULTLINE_VERSION_CONFLICT'});
+      return {assignment:result.assignment};
+    }catch(error){if(handleFaultlineError(reply,error))return;throw error;}
+  });
   app.get(
     '/v1/modules/faultlinelab/members',
     { preHandler: adminGuards },
