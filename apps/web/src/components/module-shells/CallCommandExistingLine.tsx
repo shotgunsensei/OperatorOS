@@ -91,7 +91,7 @@ export default function CallCommandExistingLine({lines,profiles,flows,numbers,ca
         <button type="button" style={button} onClick={()=>setStage('destination')}>Review the ticket destination for these callers</button>
       </div>}
       {stage==='evidence'&&canAdmin&&current&&<div style={{display:'grid',gap:8}}>
-        <IncomingLineEvidence key={tenant+':'+line.id+':'+line.version} line={line} canAdmin={canAdmin} disabled={disabled} hrefFor={hrefFor}/>
+        <IncomingLineEvidence key={tenant+':'+line.id+':'+line.version} line={line} canAdmin={canAdmin} disabled={disabled} hrefFor={hrefFor} onReviewSecurity={()=>setStage('security')}/>
         {!savedReady&&<a href={hrefFor('/numbers')}>Review the saved number's connection checks</a>}
         {!runtimeConfigured&&<a href={hrefFor('/health')}>Review deployment and Realtime readiness</a>}
         <a href={hrefFor('/calls')}>Open actual call history</a>

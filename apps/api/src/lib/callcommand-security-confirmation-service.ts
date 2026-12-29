@@ -57,6 +57,17 @@ export async function revokeSecurityAssociation(tenant:string,actor:string,id:st
 });}
 
 export async function listSecurityLines(tenant:string){const result=await db.execute(sql`SELECT c.id,c.name,c.phone_e164,c.active_flow_id,f.name AS flow_name,f.active_version FROM callcommand_channels c JOIN callcommand_flows f ON f.tenant_id=c.tenant_id AND f.id=c.active_flow_id AND f.status='active' AND f.deleted_at IS NULL WHERE c.tenant_id=${tenant} AND c.deleted_at IS NULL AND c.product_mode='general' AND c.routing_mode<>'msp' ORDER BY c.name,c.id LIMIT 100`);return Promise.all(result.rows.map(async row=>{const id=String(row.id),config=await one(db,tenant,configKind,'channelId',id);return {id,name:String(row.name),phoneMasked:maskPhone(String(row.phone_e164)),flowId:String(row.active_flow_id),flowName:String(row.flow_name),flowVersion:Number(row.active_version),revision:config?.version??0,enabled:config?.data.enabled===true&&config.data.flowId===row.active_flow_id&&config.data.flowVersion===Number(row.active_version),configurationState:!config?'not-configured':config.data.enabled!==true?'disabled':config.data.flowId===row.active_flow_id&&config.data.flowVersion===Number(row.active_version)?'enabled':'workflow-changed'};}));}
+// Redacted current policy evidence: no caller association, digest, PIN, or historical identity is returned.
+export async function securityLineReadiness(tenant:string,id:string,flowId:string|null,flowVersion:number|null){
+  const rows=await db.select({revision:items.version,data:items.data}).from(items).where(and(...scope(tenant,configKind),sql`${items.data}->>'channelId'=${id}`)).limit(2);
+  if(rows.length>1)return {state:'ambiguous',revision:null};
+  const config=rows[0];
+  if(!config)return {state:'not-configured',revision:null};
+  if(config.data.enabled!==true)return {state:'disabled',revision:config.revision};
+  if(!flowId||!flowVersion||config.data.flowId!==flowId||config.data.flowVersion!==flowVersion)return {state:'workflow-changed',revision:config.revision};
+  const active=await db.select({id:items.id}).from(items).where(and(...scope(tenant,assocKind),eq(items.status,'active'))).limit(1);
+  return {state:active.length?'enabled':'enabled-no-active-codes',revision:config.revision};
+}
 export async function setSecurityLine(tenant:string,actor:string,id:string,raw:unknown){
   if(!exact(raw,['enabled','expectedRevision','flowId','flowVersion'])||typeof raw.enabled!=='boolean'||!Number.isSafeInteger(raw.expectedRevision)||!securityUuid(raw.flowId)||!Number.isSafeInteger(raw.flowVersion))return null;
   return db.transaction(async tx=>{await lock(tx,tenant);
