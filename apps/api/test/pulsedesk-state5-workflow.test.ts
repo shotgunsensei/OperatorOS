@@ -192,6 +192,25 @@ test('PulseDesk completes the shared-directory service-desk workflow with privac
   assert.equal(assignmentResponse.statusCode, 200, assignmentResponse.body);
   ticket = assignmentResponse.json().ticket;
   assert.equal(ticket.status, 'assigned');
+  const currentWork=async(actor:any,scope:string)=>{const response=await inject('GET','/v1/modules/pulsedesk/tickets?workScope='+scope,actor);assert.equal(response.statusCode,200,response.body);return response.json().tickets;};
+  assert.ok((await currentWork(member,'mine-open')).some((r:any)=>r.id===ticket.id));
+  assert.ok(!(await currentWork(ownerA,'mine-open')).some((r:any)=>r.id===ticket.id));
+  assert.ok(!(await currentWork(ownerB,'mine-open')).some((r:any)=>r.id===ticket.id));
+  assert.ok(!(await currentWork(member,'unassigned-open')).some((r:any)=>r.id===ticket.id));
+  const workSaved=await inject('POST','/v1/modules/pulsedesk/saved-views',member,{name:'My open work',filters:{workScope:'mine-open'},sort:{field:'updatedAt',direction:'desc'},shared:false});
+  assert.equal(workSaved.statusCode,201,workSaved.body);assert.deepEqual(workSaved.json().filters,{workScope:'mine-open'});
+  const stage=async(action:string,actor:any,version:number)=>inject('POST','/v1/modules/pulsedesk/tickets/'+ticket.id+'/actions/'+action,actor,{expectedVersion:version});
+  assert.equal((await stage('archive',member,ticket.version)).statusCode,403);
+  assert.equal((await stage('in_progress',viewer,ticket.version)).statusCode,403);
+  assert.equal((await stage('in_progress',ownerB,ticket.version)).statusCode,404);
+  const initialVersion=ticket.version,started=await stage('in_progress',member,initialVersion);
+  assert.equal(started.statusCode,200,started.body);ticket=started.json();assert.equal(ticket.status,'in_progress');assert.equal(ticket.assignedToUserId,member.id);
+  assert.equal((await stage('waiting_vendor',member,initialVersion)).statusCode,409);
+  const waiting=await stage('waiting_vendor',member,ticket.version);
+  assert.equal(waiting.statusCode,200,waiting.body);ticket=waiting.json();assert.equal(ticket.status,'waiting_vendor');
+  const resumed=await stage('in_progress',member,ticket.version);
+  assert.equal(resumed.statusCode,200,resumed.body);ticket=resumed.json();assert.equal(ticket.status,'in_progress');
+
 
   const internalMarker = 'Internal vendor triage stays private.';
   const internalNote = await inject('POST', `/v1/modules/pulsedesk/tickets/${ticket.id}/internal-notes`, member, {
@@ -307,6 +326,7 @@ test('PulseDesk completes the shared-directory service-desk workflow with privac
   const resolve = await inject('POST', `/v1/modules/pulsedesk/tickets/${ticket.id}/actions/resolve`, member, { expectedVersion: ticket.version });
   assert.equal(resolve.statusCode, 200, resolve.body);
   ticket = resolve.json();
+  assert.ok(!(await currentWork(member,'mine-open')).some((r:any)=>r.id===ticket.id));
   const close = await inject('POST', `/v1/modules/pulsedesk/tickets/${ticket.id}/actions/close`, member, { expectedVersion: ticket.version });
   assert.equal(close.statusCode, 200, close.body);
   ticket = close.json();
@@ -318,6 +338,7 @@ test('PulseDesk completes the shared-directory service-desk workflow with privac
   const secondTicketResponse = await inject('POST', '/v1/modules/pulsedesk/tickets', member, { summary: 'Second operational ticket', phiAcknowledged: true });
   assert.equal(secondTicketResponse.statusCode, 201, secondTicketResponse.body);
   const secondTicket = secondTicketResponse.json();
+  assert.ok((await currentWork(member,'unassigned-open')).some((r:any)=>r.id===secondTicket.id));
   const bulkStatus = await inject('POST', '/v1/modules/pulsedesk/tickets/bulk', ownerA, { action: 'status', toStatus: 'triage', tickets: [{ id: secondTicket.id, expectedVersion: secondTicket.version }] });
   assert.equal(bulkStatus.statusCode, 200, bulkStatus.body);
   const bulkArchive = await inject('POST', '/v1/modules/pulsedesk/tickets/bulk', ownerA, { action: 'archive', tickets: [{ id: secondTicket.id, expectedVersion: bulkStatus.json().tickets[0].version }] });

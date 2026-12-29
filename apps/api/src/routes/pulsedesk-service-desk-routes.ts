@@ -469,6 +469,12 @@ async function listTickets(request: FastifyRequest, reply: FastifyReply) {
     const offset = pulseDeskInteger(Number(query.offset ?? 0), 'offset', 0, 1_000_000);
     const conditions = [eq(pulsedeskRequests.tenantId, tenant(request))];
     if (query.includeArchived !== 'true') conditions.push(isNull(pulsedeskRequests.archivedAt));
+    if (query.workScope) {
+      const workScope=pulseDeskEnum(query.workScope,'workScope',['mine-open','unassigned-open'] as const);
+      conditions.push(inArray(pulsedeskRequests.status,PULSEDESK_TICKET_STATUSES.filter(status=>status!=='resolved'&&status!=='closed')));
+      conditions.push(isNull(pulsedeskRequests.archivedAt));
+      conditions.push(workScope==='mine-open'?eq(pulsedeskRequests.assignedToUserId,user(request)):isNull(pulsedeskRequests.assignedToUserId));
+    }
     if (query.status) conditions.push(eq(pulsedeskRequests.status, pulseDeskEnum(query.status, 'status', PULSEDESK_TICKET_STATUSES)));
     if (query.priority) conditions.push(eq(pulsedeskRequests.priority, pulseDeskEnum(query.priority, 'priority', PULSEDESK_TICKET_PRIORITIES)));
     if (query.category) conditions.push(eq(pulsedeskRequests.category, pulseDeskEnum(query.category, 'category', PULSEDESK_TICKET_CATEGORIES)));
@@ -706,7 +712,10 @@ async function transitionTicket(request: FastifyRequest, reply: FastifyReply, fo
     if (action === 'resolve') toStatus = 'resolved';
     else if (action === 'close') toStatus = 'closed';
     else if (action === 'reopen') toStatus = 'triage';
-    else if (action === 'archive') archive = true;
+    else if (action === 'archive') {
+      if (!capabilities(request).canManage) return reply.code(403).send({ error: 'PulseDesk manager access is required', code: 'PULSEDESK_MANAGER_REQUIRED' });
+      archive = true;
+    }
     else toStatus = pulseDeskEnum(body.toStatus ?? action, 'toStatus', PULSEDESK_TICKET_STATUSES);
     if (!archive) assertPulseDeskTicketTransition(ticket.status, toStatus);
     const now = new Date();
@@ -1236,13 +1245,14 @@ async function updateKnowledge(request: FastifyRequest, reply: FastifyReply) {
   } catch (error) { if (handleError(reply, error)) return; throw error; }
 }
 
-const SAVED_VIEW_FILTERS = new Set(['status', 'priority', 'category', 'queueId', 'teamId', 'assignedToUserId', 'directoryOrganizationId', 'directorySiteId', 'departmentId', 'search', 'includeArchived']);
+const SAVED_VIEW_FILTERS = new Set(['status', 'priority', 'category', 'queueId', 'teamId', 'assignedToUserId', 'directoryOrganizationId', 'directorySiteId', 'departmentId', 'search', 'includeArchived', 'workScope']);
 const SAVED_VIEW_SORTS = new Set(['createdAt', 'updatedAt', 'priority', 'status', 'number']);
 
 function savedViewInput(body: Record<string, unknown>) {
   const filters = body.filters ?? {};
   if (!filters || typeof filters !== 'object' || Array.isArray(filters)) throw new PulseDeskServiceDeskError('filters must be an object', 'PULSEDESK_FIELD_INVALID', 'filters');
   for (const [key, value] of Object.entries(filters as Record<string, unknown>)) {
+    if (key==='workScope') pulseDeskEnum(value,'workScope',['mine-open','unassigned-open'] as const);
     if (!SAVED_VIEW_FILTERS.has(key) || !['string', 'number', 'boolean'].includes(typeof value)) throw new PulseDeskServiceDeskError('Saved-view filter is not supported', 'PULSEDESK_SAVED_VIEW_FILTER_INVALID', `filters.${key}`);
   }
   const sort = body.sort ?? { field: 'updatedAt', direction: 'desc' };

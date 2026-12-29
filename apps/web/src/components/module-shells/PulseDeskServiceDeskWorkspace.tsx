@@ -27,7 +27,7 @@ import PulseDeskCallIntakeReview from './PulseDeskCallIntakeReview';
 import PulseDeskPendingCallIntakes from './PulseDeskPendingCallIntakes';
 
 const PHI_WARNING = 'Operational information only. Do not enter patient names, MRNs, dates of birth, diagnoses, insurance details, treatment information, or clinical notes.';
-const EMPTY_QUEUE_FILTERS = { search: '', status: '', priority: '' };
+const EMPTY_QUEUE_FILTERS = { search: '', status: '', priority: '', workScope: '' };
 const QUEUE_SORTS = ['createdAt', 'updatedAt', 'priority', 'status', 'number'];
 const DEFAULT_QUEUE_SORT = { field: 'updatedAt', direction: 'desc' };
 const EMPTY_QUEUE_VIEW = { id: '', filters: EMPTY_QUEUE_FILTERS, sort: DEFAULT_QUEUE_SORT };
@@ -37,11 +37,12 @@ function recallQueueView(view: Record<string, unknown>, configuration: PulseDesk
   if (!view.filters || typeof view.filters !== 'object' || Array.isArray(view.filters)) return null;
   const filters = { ...EMPTY_QUEUE_FILTERS };
   for (const [key, value] of Object.entries(view.filters)) {
-    if (key !== 'search' && key !== 'status' && key !== 'priority') return null;
+    if (key !== 'search' && key !== 'status' && key !== 'priority' && key !== 'workScope') return null;
     if (typeof value !== 'string') return null;
     if (key === 'search' && (value.length > 100 || /[\r\n]/.test(value))) return null;
     if (key === 'status' && !configuration?.defaults.statuses.includes(value)) return null;
     if (key === 'priority' && !configuration?.defaults.priorities.includes(value)) return null;
+    if (key === 'workScope' && !['mine-open','unassigned-open'].includes(value)) return null;
     filters[key] = value;
   }
   if (!view.sort || typeof view.sort !== 'object' || Array.isArray(view.sort)) return null;
@@ -141,6 +142,7 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
     if (filters.search) params.set('search', filters.search);
     if (filters.status) params.set('status', filters.status);
     if (filters.priority) params.set('priority', filters.priority);
+    if (filters.workScope) params.set('workScope',filters.workScope);
     return params.toString();
   }, [filters, sort]);
 
@@ -338,7 +340,14 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
 
   async function transition(action: string) {
     if (!detail) return;
-    await mutate(`Ticket ${action}`, () => moduleShellApi.pulsedesk.transitionServiceTicket(detail.ticket.id, action, detail.ticket.version), { detailId: detail.ticket.id });
+    const prior=detail.ticket;
+    await mutate('Ticket '+action, async()=>{
+      const saved=await moduleShellApi.pulsedesk.transitionServiceTicket(prior.id,action,prior.version);
+      const expected=action==='reopen'?'triage':action==='resolve'?'resolved':action==='close'?'closed':action==='archive'?prior.status:action;
+      if(saved.id!==prior.id||saved.version!==prior.version+1||saved.status!==expected||action==='archive'&&!saved.archivedAt)
+        throw new Error('Exact ticket change could not be verified. Refresh before another action.');
+      return saved;
+    }, { detailId: prior.id });
   }
 
   async function uploadAttachment(event: FormEvent<HTMLFormElement>) {
@@ -439,6 +448,11 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
             onOpen={id=>{setIntakeReviewId(id);void loadTicket(id);}}/>}
           <section className="pds-card">
             <Heading icon={Inbox} title={`Ticket queue (${ticketTotal})`} subtitle="Find, filter, sort, save views, and update operational work from one queue." />
+            <div className="pds-actions" role="group" aria-label="Technician work queues">
+              <button type="button" className="pds-secondary" aria-pressed={filters.workScope==='mine-open'} onClick={()=>changeQueueFilter('workScope',filters.workScope==='mine-open'?'':'mine-open')}>My open assigned requests</button>
+              <button type="button" className="pds-secondary" aria-pressed={filters.workScope==='unassigned-open'} onClick={()=>changeQueueFilter('workScope',filters.workScope==='unassigned-open'?'':'unassigned-open')}>Unassigned open requests</button>
+            </div>
+            {filters.workScope&&<p className="pds-route-context">{filters.workScope==='mine-open'?'Open requests assigned to your signed-in account.':'Open requests without an assigned operator.'} Resolved, closed and archived requests are excluded.</p>}
             <div className="pds-filters"><Search size={15} /><input aria-label="Search requests" maxLength={100} value={filters.search} onChange={event => changeQueueFilter('search', event.target.value)} placeholder="Search summary or location" /><select aria-label="Filter requests by status" value={filters.status} onChange={event => changeQueueFilter('status', event.target.value)}><option value="">All statuses</option>{configuration?.defaults.statuses.map(value => <option key={value}>{value}</option>)}</select><select aria-label="Filter requests by priority" value={filters.priority} onChange={event => changeQueueFilter('priority', event.target.value)}><option value="">All priorities</option>{configuration?.defaults.priorities.map(value => <option key={value}>{value}</option>)}</select></div>
             {canManageModule && <div className="pds-bulk"><button type="button" className="pds-secondary" onClick={() => void bulkAction('status', 'triage')}><Filter size={13} /> Move selected to triage</button><button type="button" className="pds-danger" onClick={() => void bulkAction('archive')}><Archive size={13} /> Archive selected</button></div>}
             <div className="pds-list">{tickets.length ? tickets.map(ticket => <article key={ticket.id} className={`pds-ticket${detail?.ticket.id === ticket.id ? ' selected' : ''}`}>
@@ -533,6 +547,7 @@ function TicketDetail({ tenantKey,routedIntakeId,onRefreshIntake,detailLoading, 
     {canWrite && detail.capabilities.canViewInternal && <PulseDeskCallIntakeReview key={tenantKey+':'+ticket.id+':'+ticket.version} tenantKey={tenantKey} ticket={ticket} configuration={configuration} canWrite={canWrite} busy={Boolean(busy)} routedIntent={routedIntakeId===ticket.id} onSaved={onRefreshIntake}/>}
     {canWrite && detail.capabilities.canViewInternal && <form key={`${ticket.id}-${ticket.version}`} className="pds-form" onSubmit={onUpdate}><h4>Edit operational ticket</h4><input name="summary" aria-label="Updated request summary" required minLength={5} maxLength={160} defaultValue={ticket.summary} /><textarea name="description" aria-label="Updated operational context" maxLength={10000} defaultValue={ticket.description} /><div className="pds-grid-3"><select name="priority" aria-label="Updated priority" defaultValue={ticket.priority}>{configuration?.defaults.priorities.map(value => <option key={value}>{value}</option>)}</select><select name="category" aria-label="Updated category" defaultValue={ticket.category}>{configuration?.defaults.categories.map(value => <option key={value}>{value}</option>)}</select><select name="ticketTypeKey" aria-label="Updated request type" defaultValue={ticket.ticketTypeKey}>{configuration?.defaults.types.map(value => <option key={value}>{value}</option>)}</select></div><input name="locationLabel" aria-label="Updated operational location" maxLength={120} defaultValue={ticket.locationLabel ?? ''} placeholder="Operational location" /><label className="pds-ack">{PHI_WARNING}</label><button disabled={Boolean(busy)}>Save ticket changes</button></form>}
     {canManage && detail.capabilities.canManage && <form className="pds-inline" onSubmit={onAssign}><select name="assignedToUserId" aria-label="Assigned operator" defaultValue={ticket.assignedToUserId ?? ''}><option value="">Unassigned</option>{assignees.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select><select name="queueId" aria-label="Assigned queue" defaultValue={ticket.queueId ?? ''}><option value="">No queue</option>{configuration?.queues.filter(row => row.active).map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select><select name="teamId" aria-label="Assigned team" defaultValue={ticket.teamId ?? ''}><option value="">No team</option>{configuration?.teams.filter(row => row.active).map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select><button disabled={Boolean(busy)}>Assign</button></form>}
+    {canWrite && detail.capabilities.canViewInternal && !ticket.archivedAt&&<PulseDeskWorkStatus key={tenantKey+':'+ticket.id+':'+ticket.version} ticket={ticket} busy={Boolean(busy)} onTransition={onTransition}/>}
     {canWrite && detail.capabilities.canViewInternal && <div className="pds-actions"><button type="button" className="pds-secondary" onClick={onEvaluate}>Evaluate SLA</button>{ticket.status !== 'resolved' && ticket.status !== 'closed' && <button type="button" onClick={() => onTransition('resolve')}>Resolve</button>}{ticket.status === 'resolved' && <button type="button" onClick={() => onTransition('close')}>Close</button>}{(ticket.status === 'resolved' || ticket.status === 'closed') && <button type="button" onClick={() => onTransition('reopen')}>Reopen</button>}{canManage && detail.capabilities.canManage && !ticket.archivedAt && <button type="button" className="pds-danger" onClick={() => onTransition('archive')}>Archive</button>}</div>}
     <section><h4>Conversation and internal work</h4>{detail.messages.length ? detail.messages.map(message => <article key={message.id} className={`pds-message ${message.visibility}`}><strong>{message.visibility === 'internal' ? 'Internal note' : 'Requester-visible reply'}</strong><p>{message.body}</p><small>{formatDate(message.createdAt)}</small></article>) : <Empty text="No replies or internal notes yet." />}</section>
     {canWrite && <form className="pds-form" onSubmit={event => onReply(event, 'requester')}><textarea name="body" required aria-label="Requester-visible operational reply" placeholder="Requester-visible operational reply" /><label className="pds-ack">{PHI_WARNING}</label><button type="submit">Add requester-visible reply</button></form>}
@@ -544,6 +559,31 @@ function TicketDetail({ tenantKey,routedIntakeId,onRefreshIntake,detailLoading, 
 }
 
 function OperationCard({ icon, title, count, form, rows }: { icon: React.ElementType; title: string; count: number; form: React.ReactNode; rows: Array<{ id: string; title: string; meta: string }> }) { return <section className="pds-card"><Heading icon={icon} title={`${title} (${count})`} subtitle={PHI_WARNING} />{form}<div className="pds-list">{rows.length ? rows.slice(0, 20).map(row => <article className="pds-row" key={row.id}><strong>{row.title}</strong><small>{row.meta}</small></article>) : <Empty text={`No ${title.toLowerCase()} yet.`} />}</div></section>; }
+const operationalActions:Record<string,readonly string[]>={
+ new:['triage','in_progress'],triage:['in_progress','waiting_department','waiting_vendor','escalated'],
+ assigned:['triage','in_progress','waiting_department','waiting_vendor','escalated'],
+ waiting_department:['triage','in_progress','escalated'],waiting_vendor:['triage','in_progress','escalated'],
+ in_progress:['waiting_department','waiting_vendor','escalated'],escalated:['in_progress','waiting_department','waiting_vendor'],
+};
+const workLabels:Record<string,string>={triage:'Return to triage',in_progress:'Start or resume work',waiting_department:'Waiting on department',waiting_vendor:'Waiting on vendor',escalated:'Escalate for follow-up'};
+function PulseDeskWorkStatus({ticket,busy,onTransition}:{ticket:PulseDeskServiceTicket;busy:boolean;onTransition:(action:string)=>void}){
+ const [next,setNext]=useState(''),[review,setReview]=useState(false);
+ const options=operationalActions[ticket.status]??[];
+ if(!options.length)return null;
+ return <section aria-label="Operational next action" style={{display:'grid',gap:8}}>
+  <h4>Move work to its next stage</h4>
+  <p>Record the current operational stage without resolving the ticket. This does not assign a technician, contact a vendor, or send a message.</p>
+  <label>Next operational status <select value={next} disabled={busy||review} onChange={event=>setNext(event.target.value)}>
+   <option value="">Choose the next work stage</option>{options.map(action=><option key={action} value={action}>{workLabels[action]}</option>)}
+  </select></label>
+  {!review?<button type="button" disabled={busy||!options.includes(next)} onClick={()=>setReview(true)}>Review work status change</button>:
+   <div role="group" aria-label="Review exact ticket work status">
+    <p>{ticket.humanId}: {ticket.status.replaceAll('_',' ')} to {next.replaceAll('_',' ')}. The current assignment and SLA policy are unchanged.</p>
+    <button type="button" disabled={busy||!options.includes(next)} onClick={()=>{setReview(false);setNext('');onTransition(next);}}>Confirm work status</button>
+    <button type="button" className="pds-secondary" disabled={busy} onClick={()=>setReview(false)}>Cancel work status review</button>
+   </div>}
+ </section>;
+}
 function ConfigRows({ configuration }: { configuration: PulseDeskServiceConfiguration | null }) { if (!configuration) return <Empty text="Configuration unavailable." />; return <div className="pds-config"><div><strong>Queues</strong><span>{configuration.queues.map(row => row.name).join(', ') || 'None'}</span></div><div><strong>Teams</strong><span>{configuration.teams.map(row => row.name).join(', ') || 'None'}</span></div><div><strong>SLA policies</strong><span>{configuration.slaPolicies.map(row => `${row.name} (${row.responseMinutes}/${row.resolutionMinutes} min)`).join(', ') || 'None'}</span></div><div><strong>Lifecycle</strong><span>{configuration.defaults.statuses.join(' → ')}</span></div></div>; }
 
 const css = `
