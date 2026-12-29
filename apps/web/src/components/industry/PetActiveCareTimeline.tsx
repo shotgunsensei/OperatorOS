@@ -1,4 +1,6 @@
 'use client';
+import {PetOfflineTrialDraft} from './PetOfflineTrialDraft';
+
 import {useEffect,useRef,useState} from 'react';
 import {useAuth} from '@/components/AuthProvider';
 import {getActiveTenantId} from '@/lib/auth';
@@ -19,7 +21,7 @@ type View={tenantId:string;visitId:string;visitVersion:number;visitStatus:string
 const panel={...cardStyle,display:'grid',gap:8,padding:12,minWidth:0,overflowWrap:'anywhere'} as const,button={...buttonStyles.secondary,minHeight:44,whiteSpace:'normal'} as const;
 const uuid=(v:unknown)=>typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(v);
 const validGoal=(g:Goal)=>!!g&&uuid(g.goalId)&&Number.isInteger(g.goalVersion)&&g.goalVersion>0&&typeof g.label==='string'&&!!g.label.trim()&&g.label.length<=100;
-export function PetActiveCareTimeline({tenantId,visitId,version,status,ready,allowCompletion=false,onOpenCompletion}:{tenantId:string;visitId:string;version:number;status:string;ready:boolean;allowCompletion?:boolean;onOpenCompletion?:()=>void}){
+export function PetActiveCareTimeline({tenantId,visitId,version,status,ready,trainingVisit=false,allowCompletion=false,onOpenCompletion}:{tenantId:string;visitId:string;version:number;status:string;ready:boolean;trainingVisit?:boolean;allowCompletion?:boolean;onOpenCompletion?:()=>void}){
  const {user,captureIdentity}=useAuth(),[view,setView]=useState<View|null>(null),[choice,setChoice]=useState<Milestone|''>(''),[goalId,setGoalId]=useState(''),[planId,setPlanId]=useState(''),[reason,setReason]=useState<StopReason|''>(''),[task,setTask]=useState<ServiceTask|''>(''),[taskOutcome,setTaskOutcome]=useState<TaskOutcome|''>(''),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[batchChoices,setBatchChoices]=useState<Partial<Record<ServiceTask,TaskOutcome>>>({}),[batchConfirmed,setBatchConfirmed]=useState(false),[batchAttempt,setBatchAttempt]=useState<TaskBatch|null>(null),[trialAttempt,setTrialAttempt]=useState<TrialBatch|null>(null),[trialChoices,setTrialChoices]=useState<TrialMilestone[]>([]),[trialGoal,setTrialGoal]=useState(''),[trialConfirmed,setTrialConfirmed]=useState(false),[message,setMessage]=useState('');
  const scope=JSON.stringify([tenantId,user?.id,visitId,version,status,ready,allowCompletion]),latest=useRef(scope);latest.current=scope;const pending=useRef<AbortController|null>(null);
  useEffect(()=>{const clear=()=>{pending.current?.abort();pending.current=null;setView(null);setChoice('');setGoalId('');setPlanId('');setReason('');setTask('');setTaskOutcome('');setConfirmed(false);setBatchChoices({});setBatchConfirmed(false);setBatchAttempt(null);setTrialAttempt(null);setTrialChoices([]);setTrialGoal('');setTrialConfirmed(false);setBusy(false);setMessage('');};clear();const hide=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('offline',clear);window.addEventListener('storage',clear);document.addEventListener('visibilitychange',hide);return()=>{pending.current?.abort();window.removeEventListener('offline',clear);window.removeEventListener('storage',clear);document.removeEventListener('visibilitychange',hide);};},[scope]);
@@ -80,6 +82,7 @@ export function PetActiveCareTimeline({tenantId,visitId,version,status,ready,all
  if(!user||getActiveTenantId()!==tenantId)return null;
  return <details aria-label="In-service care timeline" style={panel}><summary>In-service care timeline</summary><p>Record things actually observed during this checked-in visit. The server records the time and exact assigned account. The timeline is internal and is not a measured training, clinical or visit completion result.</p>
   <button type="button" style={button} disabled={!ready||busy||(!!batchAttempt||!!trialAttempt||trialChoices.length>0)} onClick={()=>void run()}>Review current care timeline</button>
+  {trainingVisit&&status==='arrived'&&<PetOfflineTrialDraft tenantId={tenantId} visitId={visitId} version={version} ready={ready} onRecorded={()=>{setView(null);setTrialChoices([]);setTrialGoal('');setTrialConfirmed(false);setChoice('');setConfirmed(false);}}/>}
   {view&&<><p>{states[view.activityState]} · {view.events.length} recorded milestones</p>
     {view.events.map(e=><div key={e.id} style={panel}><strong>{e.taskPriorId?'Later actual completion · ':''}{e.serviceTask?taskLabels[e.serviceTask.task]+' · '+taskOutcomes[e.serviceTask.outcome]:milestones[e.milestone]}{e.goal?' · '+e.goal.label:''}{e.planId?' · approved plan trial':''}{e.stopReason?' · '+reasons[e.stopReason]:''}</strong><small>{new Date(e.recordedAt).toLocaleTimeString()} ({new Date(e.recordedAt).toLocaleDateString()})</small></div>)}
     {status==='arrived'&&['finished','ended_early'].includes(view.activityState)&&allowCompletion&&onOpenCompletion&&
