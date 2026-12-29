@@ -1,4 +1,4 @@
-import {turnoverFieldCommand,readTurnoverFieldWork,saveTurnoverFieldWork,listMyTurnoverFieldWork,listTurnoverPreparationReview,turnoverAssignmentGroupCommand,readTurnoverAssignmentGroup,applyTurnoverAssignmentGroup,turnoverSubmitGroupCommand,applyTurnoverSubmitGroup} from '../lib/industry/construction-turnover-field-work.js';
+import {turnoverFieldCommand,readTurnoverFieldWork,saveTurnoverFieldWork,listMyTurnoverFieldWork,listTurnoverPreparationReview,turnoverAssignmentGroupCommand,readTurnoverAssignmentGroup,applyTurnoverAssignmentGroup,turnoverSubmitGroupCommand,applyTurnoverSubmitGroup,turnoverReviewGroupCommand,applyTurnoverReviewGroup} from '../lib/industry/construction-turnover-field-work.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
@@ -131,6 +131,11 @@ export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManage
    if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Current assigned turnover work not found.'});
    const p=projectPath.safeParse(r.params),c=turnoverSubmitGroupCommand.safeParse(r.body);if(!p.success||!c.success||!noQuery.safeParse(r.query).success)return invalid(reply);
    try{return await applyTurnoverSubmitGroup({...scope(r,p.data.projectId),itemId:'',manager:false},c.data);}catch(e){return failure(reply,e);}
+  });
+  app.post('/v1/modules/permit-warranty/projects/:projectId/turnover-field-review-group',{onRequest:noStore,preHandler:[...read,requireTenantModuleWriteAccess],bodyLimit:16384},async(r,reply)=>{
+   if(!canSetup(r))return reply.code(404).send({error:'Current independent turnover preparation review not found.'});
+   const p=projectPath.safeParse(r.params),c=turnoverReviewGroupCommand.safeParse(r.body);if(!p.success||!c.success||!noQuery.safeParse(r.query).success)return invalid(reply);
+   try{return await applyTurnoverReviewGroup({...scope(r,p.data.projectId),itemId:'',manager:true},c.data);}catch(e){return failure(reply,e);}
   });
   const fieldWorkPath='/v1/modules/permit-warranty/projects/:projectId/turnover-field-work/:itemId';
   for(const method of ['GET','POST'] as const)app.route({method,url:fieldWorkPath,onRequest:noStore,preHandler:method==='POST'?[...read,requireTenantModuleWriteAccess]:read,...(method==='POST'?{bodyLimit:4096}:{}),handler:async(r,reply)=>{
