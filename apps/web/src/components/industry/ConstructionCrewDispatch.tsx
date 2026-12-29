@@ -1,4 +1,5 @@
 'use client';
+import {ConstructionSiteLogistics} from './ConstructionSiteLogistics';
 import {ConstructionFieldBlockerTask} from './ConstructionFieldBlockerTask';
 import {ConstructionCrewSameSlotResume} from './ConstructionCrewSameSlotResume';
 
@@ -260,6 +261,7 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
         {r.data.fieldBlockResolvedAt&&<p><strong>Prior administrative blocker cleared</strong> · {String(r.data.fieldBlockResolutionReason)} · Reference {String(r.data.fieldBlockResolutionReference)}</p>}
         {r.data.fieldBlockedAt&&!r.data.fieldBlockResolvedAt&&<p><strong>{blockLabels[String(r.data.fieldBlockCode) as keyof typeof blockLabels]}</strong> · {String(r.data.fieldBlockReason)}
           {' · '}{stamp(r.data.fieldBlockedAt)}</p>}
+        {m&&(canManage||r.canReportBlocker||r.canAcknowledge)&&['scheduled','acknowledged','field_blocked'].includes(r.status)&&<ConstructionSiteLogistics tenantId={tenantId} projectId={projectId} appointmentId={r.id} milestoneId={m.id} appointmentVersion={r.version} milestoneVersion={m.version} canWrite={canWrite} disabled={working}/>}
         {m&&(canManage||r.canReportBlocker)&&<ConstructionCrewVisitObservation tenantId={tenantId} projectId={projectId} appointmentId={r.id} milestoneId={m.id} appointmentVersion={r.version} milestoneVersion={m.version} canWrite={canWrite} disabled={working}/>}
         {canWrite&&m&&['in_progress','complete'].includes(m.status)&&r.status==='acknowledged'&&(canManage||r.canReportBlocker)&&
           <ConstructionCrewCompletionHandoff key={tenantId+':'+projectId+':'+r.id+':'+r.version+':'+m.version}
