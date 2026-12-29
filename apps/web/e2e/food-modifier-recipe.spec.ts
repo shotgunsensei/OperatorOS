@@ -87,6 +87,18 @@ test('manager publishes complete exact option recipe on phone; held cash sale de
     await prep.getByRole('button',{name:'Calculate ingredient needs'}).click();
     const results=prep.getByRole('region',{name:'Prep ingredient results'});
     await expect(results).toContainText('Exact modifier recipe found');await expect(results).toContainText('Need 90 g');await expect(results).toContainText('Need 3 each');
+    await results.getByRole('button',{name:'Physically recount Beans stock'}).click();
+    const countRun=stock.getByRole('region',{name:'Physical count run'});
+    await expect(countRun.getByLabel('Count Beans stock · g')).toBeChecked();
+    await expect(countRun.getByLabel('Count Shell stock · each')).not.toBeChecked();
+    await countRun.getByRole('button',{name:'Start count run'}).click();
+    await countRun.getByLabel('Measured quantity (g)').fill('100');
+    await countRun.getByRole('button',{name:'Record count and next'}).click();
+    await expect(countRun).toContainText('1 physical count recorded.');
+    await countRun.getByRole('button',{name:'Start another count run'}).click();
+    await prep.getByRole('button',{name:'Recheck ingredient balances'}).click();
+    await expect(results).toContainText('Recorded balance 100 g');
+
     await prep.getByLabel('Item and size to prep').selectOption(JSON.stringify(['taco','regular']));
     await prep.getByRole('region',{name:'Prep modifier configuration'}).getByLabel('Rice',{exact:true}).check();
     await prep.getByLabel('Planned portions').fill('1');await prep.getByRole('button',{name:'Add prep line'}).click();
