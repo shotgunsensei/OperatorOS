@@ -9,7 +9,7 @@ type Batch={requestId:string;items:{projectId:string;id:string;expectedVersion:n
 const base='/api/modules/permit-warranty',stack={display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
 export function ConstructionPunchWorkerBatch({tenantId,openJob}:{tenantId:string;openJob:(job:string,id:string)=>void}){
  const [opened,setOpened]=useState(false),[rows,setRows]=useState<Work[]>(),[choices,setChoices]=useState<Record<string,Pick>>({}),
- [confirm,setConfirm]=useState(false),[batch,setBatch]=useState<Batch>(),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[truncated,setTruncated]=useState(false);
+ [pendingSelection,setPendingSelection]=useState<string>(),[confirm,setConfirm]=useState(false),[batch,setBatch]=useState<Batch>(),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[truncated,setTruncated]=useState(false);
  const active=useRef<AbortController|null>(null);
  useEffect(()=>()=>active.current?.abort(),[tenantId]);
  async function request(signal:AbortSignal,path:string,body?:object){
@@ -32,10 +32,13 @@ export function ConstructionPunchWorkerBatch({tenantId,openJob}:{tenantId:string
  function toggle(r:Work,checked:boolean){
   setConfirm(false);
   if(!checked){setChoices(old=>{const next={...old};delete next[r.id];return next;});return;}
+  setPendingSelection(r.id);
   void run(async signal=>{
+   try {
    const data=await request(signal,'/projects/'+encodeURIComponent(r.projectId)+'/punch-list/'+encodeURIComponent(r.id)+'/agenda-proof?version='+r.version);
    if(data.id!==r.id||data.version!==r.version||!Array.isArray(data.proofs)||data.proofs.length>100||typeof data.truncated!=='boolean')throw Error('Current exact after-work reference list not verified.');
    setChoices(old=>({...old,[r.id]:{proofId:'',proofs:data.proofs,truncated:data.truncated}}));
+   } finally { if(!signal.aborted)setPendingSelection(undefined); }
   });
  }
  const selected=(rows??[]).filter(r=>!!choices[r.id]),proofIds=selected.map(r=>choices[r.id].proofId);
@@ -57,7 +60,7 @@ export function ConstructionPunchWorkerBatch({tenantId,openJob}:{tenantId:string
    {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}{truncated&&<p>Only the bounded prioritized desk is loaded.</p>}
    {rows&&rows.length===0&&<p>No open assigned punch items in this desk.</p>}
    {rows?.map(r=><article key={r.id+':'+r.version} style={{...stack,borderTop:'1px solid currentColor',paddingBlock:space.sm}}>
-    <label><input type="checkbox" checked={!!choices[r.id]} disabled={busy||!!batch} onChange={e=>toggle(r,e.target.checked)}/> {r.jobTitle} / {r.title}</label><p>{r.location} / {r.trade}; before reference {r.beforeReference}; {r.instructions}</p>
+    <label><input type="checkbox" checked={!!choices[r.id]||pendingSelection===r.id} disabled={busy||!!batch} onChange={e=>toggle(r,e.target.checked)}/> {r.jobTitle} / {r.title}</label><p>{r.location} / {r.trade}; before reference {r.beforeReference}; {r.instructions}</p>
     {r.reviewNote&&<p>Prior review: {r.reviewNote}</p>}
     {choices[r.id]&&<><label>My distinct after-work reference for {r.title}<select style={{width:'100%',minHeight:44}} disabled={busy||!!batch} value={choices[r.id].proofId} onChange={e=>{setConfirm(false);setChoices(old=>({...old,[r.id]:{...old[r.id],proofId:e.target.value}}));}}><option value="">Select exact recorded reference</option>{choices[r.id].proofs.map(p=><option value={p.id} key={p.id}>{p.reference} / {p.observed}</option>)}</select></label>
      {!choices[r.id].proofs.length&&<p>No current reference eligible; record actual evidence first.</p>}{choices[r.id].truncated&&<p>First 100 eligible proof references shown.</p>}</>}
