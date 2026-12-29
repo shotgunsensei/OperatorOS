@@ -116,8 +116,42 @@ function NativeTicketOutcomes({tenant,callId}:{tenant:string;callId:string}){
    <strong>Open work already created from this call</strong><p style={{margin:0}}>Check original linked native records before creating more work. The preferred destination may have changed since the call; this check never creates another ticket.</p>
    <button type="button" style={button} disabled={busy} onClick={()=>void load()}>Find original native follow-up records</button>
    {rows&&(!rows.length?<p>No exact linked native outcome was verified in the destinations you currently manage. Other records or external delivery may exist.</p>:<ul style={{margin:0,paddingInlineStart:20}}>{rows.map(row=><li key={row.kind}>{row.state==='linked'&&row.path?<a href={row.path}>Open original {nativeOutcomePaths[row.kind][0]}</a>:<span>{nativeOutcomePaths[row.kind][0]}: {row.state==='conflict'?'Multiple or ambiguous links; review existing records.':'Previously linked record no longer available.'}</span>}</li>)}</ul>)}
+   <NativeResolutionReview tenant={tenant} callId={callId}/>
    {note&&<p role="status">{note}</p>}
  </section>;
+}
+type NativeResolution=NativeOutcome&{currentStatus?:string;recordVersion?:number;reviewDigest?:string|null;reviewedAt?:string|null};
+function NativeResolutionReview({tenant,callId}:{tenant:string;callId:string}){
+ const controller=useRef<AbortController|null>(null),[rows,setRows]=useState<NativeResolution[]|null>(null),[selected,setSelected]=useState<string>(''),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ useEffect(()=>{const clear=()=>{controller.current?.abort();controller.current=null;setRows(null);setSelected('');setConfirmed(false);setBusy(false);setNote('');};const hide=()=>{if(document.visibilityState!=='visible')clear();};
+  window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hide);
+  return()=>{controller.current?.abort();window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hide);};},[tenant,callId]);
+ const target=rows?.find(row=>row.kind===selected&&row.reviewDigest&&row.recordId);
+ async function read(save=false){
+  if(controller.current||!tenant||getActiveTenantId()!==tenant||!navigator.onLine||document.visibilityState!=='visible'||save&&(!target||!confirmed))return;
+  const c=new AbortController();controller.current=c;setBusy(true);setNote('');setConfirmed(false);
+  try{const v=await request(tenant,'/calls/'+encodeURIComponent(callId)+'/native-resolution',save?'POST':'GET',save?{kind:target!.kind,recordId:target!.recordId,reviewDigest:target!.reviewDigest,confirmed:true}:undefined,c.signal);
+   if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+   if(v.callId!==callId||!Array.isArray(v.results)||v.results.length>4||new Set(v.results.map((r:NativeResolution)=>r.kind)).size!==v.results.length||v.results.some((r:NativeResolution)=>!r||!Object.hasOwn(nativeOutcomePaths,r.kind)||!['linked','unavailable','conflict'].includes(r.state)||
+     (r.state==='linked'?typeof r.recordId!=='string'||!/^[a-f0-9-]{36}$/i.test(r.recordId)||r.path!=='/modules/'+nativeOutcomePaths[r.kind][1]+'/'+r.recordId||typeof r.currentStatus!=='string'||!/^[a-z_]{1,40}$/.test(r.currentStatus)||!Number.isInteger(r.recordVersion)||Number(r.recordVersion)<1||
+       r.reviewedAt!=null&&!Number.isFinite(Date.parse(r.reviewedAt))||r.reviewDigest!=null&&(!/^[a-f0-9]{64}$/.test(r.reviewDigest)||!!r.reviewedAt):r.recordId!==null||r.path!==null))||
+     save&&!v.results.some((r:NativeResolution)=>r.kind===target!.kind&&r.recordId===target!.recordId&&r.recordVersion===target!.recordVersion&&r.currentStatus===target!.currentStatus&&r.reviewedAt&&r.reviewDigest===null))throw Error('Exact native resolution status unconfirmed.');
+   setRows(v.results);setSelected('');if(save)setNote('Recorded review of the original native status. No ticket was edited and caller contact is not verified.');
+  }catch(e){if(!c.signal.aborted){setRows(null);setSelected('');setNote(save?'Review unconfirmed. Reload exact native outcomes before further action.':e instanceof Error?e.message:'Native status unavailable.');}}
+  finally{if(controller.current===c){controller.current=null;setBusy(false);}}
+ }
+ return <details><summary>Review actual native ticket status and closure</summary><div style={{display:'grid',gap:8}}>
+  <p>Read the current saved status of the exact original ticket, request, job or lead in a destination you manage. Reviewing a terminal status preserves the original call link without changing the record, creating another ticket, or asserting a successful caller contact.</p>
+  <button type="button" style={button} disabled={busy} onClick={()=>void read()}>Load current linked native outcomes</button>
+  {rows&&(!rows.length?<p>No original native outcome currently accessible for review.</p>:rows.map(row=><article key={row.kind} style={{...cardStyle,padding:8,display:'grid',gap:6}}>
+   <strong>{nativeOutcomePaths[row.kind][0]}</strong>
+   {row.state==='linked'?<><a href={row.path!}>Open original record</a><p>Current saved status: {row.currentStatus?.replaceAll('_',' ')} · revision {row.recordVersion}</p>
+    {row.reviewedAt?<p>Current status reviewed {new Date(row.reviewedAt).toLocaleString()}; no caller contact is verified.</p>:row.reviewDigest?<><label><input type="radio" name={'native-resolution-'+callId} checked={selected===row.kind} disabled={busy} onChange={()=>{setSelected(row.kind);setConfirmed(false);}}/> Review this exact terminal native status</label></>:<small>This current status does not qualify for closure review.</small>}</>:<p>{row.state==='conflict'?'Ambiguous original linked outcome.':'Original linked outcome no longer available under current scope.'}</p>}
+  </article>))}
+  {target&&<><label><input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed the exact current saved native outcome and understand this does not verify customer contact, resolution beyond that status, billing, or payment.</label>
+   <button type="button" style={button} disabled={busy||!confirmed} onClick={()=>void read(true)}>Record reviewed native ticket status</button></>}
+  {note&&<p role="status">{note}</p>}
+ </div></details>;
 }
 export function TicketRouteChoice({callId,canWrite,canAdmin=false,summary,onChoice}:{callId:string;canWrite:boolean;canAdmin?:boolean;summary:string;onChoice:(value:TicketDestination|'lead'|'all')=>void}){
  const tenant=getActiveTenantId()??'',[preference,setPreference]=useState<{sourceVersion:string;destination:TicketDestination;canExternalReview:boolean;canCheckExternalReceipt?:boolean;callerIdentity?:CallerIdentity|null}|null>(null),[choice,setChoice]=useState<TicketDestination|'lead'|'all'>('all'),[message,setMessage]=useState('');
