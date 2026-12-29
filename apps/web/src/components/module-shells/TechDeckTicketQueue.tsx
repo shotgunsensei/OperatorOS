@@ -151,6 +151,7 @@ export default function TechDeckTicketQueue({
   const [workLogRequest,setWorkLogRequest]=useState<{ticketId:string;version:number;requestId:string;tenant:string;actor:string}>(),[workLogBlocked,setWorkLogBlocked]=useState(false);
   const [followupRequest,setFollowupRequest]=useState<{ticketId:string;version:number;requestId:string;tenant:string;actor:string}>(),[followupBlocked,setFollowupBlocked]=useState(false);
   const [runbookRequest,setRunbookRequest]=useState<{ticketId:string;version:number;requestId:string;tenant:string;actor:string}>(),[runbookBlocked,setRunbookBlocked]=useState(false);
+  const [resolutionBlocked,setResolutionBlocked]=useState(false);
   const [dispatchRequest,setDispatchRequest]=useState<{ticketId:string;version:number;assignee:string|null;requestId:string;tenant:string;actor:string}>(),[dispatchBlocked,setDispatchBlocked]=useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -292,7 +293,7 @@ export default function TechDeckTicketQueue({
   }
 
   async function updateStatus(ticket: TechDeckTicket, status: TechDeckTicketStatus) {
-    if (!canWriteTickets || ticket.status === status || updatingId) return;
+    if (!canWriteTickets || ticket.status === status || updatingId || resolutionBlocked) return;
     setUpdatingId(ticket.id);
     setActionError(null);
     try {
@@ -309,7 +310,7 @@ export default function TechDeckTicketQueue({
   }
 
   async function updatePriority(ticket: TechDeckTicket, priority: TechDeckTicketPriority) {
-    if (!canWriteTickets || ticket.priority === priority || updatingId) return;
+    if (!canWriteTickets || ticket.priority === priority || updatingId || resolutionBlocked) return;
     setUpdatingId(ticket.id);
     setActionError(null);
     try {
@@ -441,7 +442,7 @@ export default function TechDeckTicketQueue({
       )}
 
       {canDispatchTickets&&<TechDeckDispatchDesk key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requested={dispatchRequest} onBlocked={setDispatchBlocked} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
-      {canWriteTickets&&<TechDeckFollowupDesk key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requested={followupRequest} onBlocked={setFollowupBlocked} handoffDisabled={workLogBlocked||runbookBlocked||dispatchBlocked||Boolean(updatingId)} onResumeWork={t=>setWorkLogRequest({ticketId:t.id,version:t.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
+      {canWriteTickets&&<TechDeckFollowupDesk key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requested={followupRequest} onBlocked={setFollowupBlocked} handoffDisabled={workLogBlocked||runbookBlocked||dispatchBlocked||resolutionBlocked||Boolean(updatingId)} onResumeWork={t=>setWorkLogRequest({ticketId:t.id,version:t.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
       {canWriteTickets&&<TechDeckTicketRunbooks key={tenantKey+':'+currentUserId+':'+requestedTicketId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requestedId={requestedTicketId} requested={runbookRequest} onBlocked={setRunbookBlocked} onUpdated={t=>setTickets(old=>old.map(r=>r.id===t.id?t:r))}/>}
       {canWriteTickets&&<TechDeckWorkLog key={tenantKey+':'+currentUserId} tenant={tenantKey} actor={currentUserId} tickets={tickets} requested={workLogRequest} onBlocked={setWorkLogBlocked}/>}
       {canWriteTickets && <details className="techdeck-ticket-compose">
@@ -671,7 +672,7 @@ export default function TechDeckTicketQueue({
                     <span>Status</span>
                     <select
                       value={ticket.status}
-                      disabled={!canWriteTickets || Boolean(updatingId)}
+                      disabled={!canWriteTickets || Boolean(updatingId)||resolutionBlocked}
                       onChange={(event) => updateStatus(ticket, event.target.value as TechDeckTicketStatus)}
                       data-testid={`techdeck-ticket-status-${ticket.id}`}
                     >
@@ -684,7 +685,7 @@ export default function TechDeckTicketQueue({
                     <span>Priority</span>
                     <select
                       value={ticket.priority}
-                      disabled={!canWriteTickets || Boolean(updatingId)}
+                      disabled={!canWriteTickets || Boolean(updatingId)||resolutionBlocked}
                       onChange={(event) => updatePriority(ticket, event.target.value as TechDeckTicketPriority)}
                       data-testid={`techdeck-ticket-priority-${ticket.id}`}
                     >
@@ -695,7 +696,7 @@ export default function TechDeckTicketQueue({
                   </label>
                   <button
                     type="button"
-                    disabled={!canWriteTickets || Boolean(updatingId) || !canChangeAssignment}
+                    disabled={!canWriteTickets || Boolean(updatingId) || !canChangeAssignment||resolutionBlocked}
                     onClick={() => updateAssignment(ticket)}
                     data-testid={`techdeck-ticket-assignment-${ticket.id}`}
                   >
@@ -714,7 +715,7 @@ export default function TechDeckTicketQueue({
                     <button
                       type="button"
                       className="techdeck-ticket-archive"
-                      disabled={Boolean(updatingId)}
+                      disabled={Boolean(updatingId)||resolutionBlocked}
                       onClick={() => archiveTicket(ticket)}
                       data-testid={`techdeck-ticket-archive-${ticket.id}`}
                     >
@@ -724,12 +725,12 @@ export default function TechDeckTicketQueue({
                   )}
                 </div>
 
-                {canDispatchTickets&&activeTicket(ticket)&&<button type="button" disabled={followupBlocked||workLogBlocked||runbookBlocked||dispatchBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setDispatchRequest({ticketId:ticket.id,version:ticket.version,assignee:ticket.assignedToUserId,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Review technician dispatch on #{ticket.number}</button>}
-                {canWriteTickets&&isMine&&activeTicket(ticket)&&<button type="button" disabled={followupBlocked||workLogBlocked||runbookBlocked||dispatchBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setRunbookRequest({ticketId:ticket.id,version:ticket.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Use reviewed runbook on #{ticket.number}</button>}
-                {canWriteTickets&&isMine&&activeTicket(ticket)&&<button type="button" disabled={followupBlocked||workLogBlocked||runbookBlocked||dispatchBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setFollowupRequest({ticketId:ticket.id,version:ticket.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Plan follow-up on #{ticket.number}</button>}
-                {canWriteTickets&&isMine&&activeTicket(ticket)&&<button type='button' disabled={workLogBlocked||followupBlocked||runbookBlocked||dispatchBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setWorkLogRequest({ticketId:ticket.id,version:ticket.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Log actual work on #{ticket.number}</button>}
-                {canWriteTickets&&isMine&&['open','in_progress','waiting_on_client'].includes(ticket.status)&&<TechDeckPriorityReview key={'priority-review:'+tenantKey+':'+currentUserId+':'+ticket.id+':'+ticket.version} tenant={tenantKey} actor={currentUserId} ticket={ticket} disabled={Boolean(updatingId)} onSaved={()=>setReloadVersion(v=>v+1)}/>}
-                {canWriteTickets&&(isMine||canDispatchTickets)&&<TechDeckWorkEvidence key={"work-evidence:"+tenantKey+":"+currentUserId+":"+ticket.id+":"+ticket.version} tenant={tenantKey} actor={currentUserId} ticket={ticket}/>}
+                {canDispatchTickets&&activeTicket(ticket)&&<button type="button" disabled={followupBlocked||workLogBlocked||runbookBlocked||dispatchBlocked||resolutionBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setDispatchRequest({ticketId:ticket.id,version:ticket.version,assignee:ticket.assignedToUserId,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Review technician dispatch on #{ticket.number}</button>}
+                {canWriteTickets&&isMine&&activeTicket(ticket)&&<button type="button" disabled={followupBlocked||workLogBlocked||runbookBlocked||dispatchBlocked||resolutionBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setRunbookRequest({ticketId:ticket.id,version:ticket.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Use reviewed runbook on #{ticket.number}</button>}
+                {canWriteTickets&&isMine&&activeTicket(ticket)&&<button type="button" disabled={followupBlocked||workLogBlocked||runbookBlocked||dispatchBlocked||resolutionBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setFollowupRequest({ticketId:ticket.id,version:ticket.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Plan follow-up on #{ticket.number}</button>}
+                {canWriteTickets&&isMine&&activeTicket(ticket)&&<button type='button' disabled={workLogBlocked||followupBlocked||runbookBlocked||dispatchBlocked||resolutionBlocked||Boolean(updatingId)} style={{minHeight:44}} onClick={()=>setWorkLogRequest({ticketId:ticket.id,version:ticket.version,requestId:crypto.randomUUID(),tenant:tenantKey,actor:currentUserId})}>Log actual work on #{ticket.number}</button>}
+                {canWriteTickets&&isMine&&['open','in_progress','waiting_on_client'].includes(ticket.status)&&<TechDeckPriorityReview key={'priority-review:'+tenantKey+':'+currentUserId+':'+ticket.id+':'+ticket.version} tenant={tenantKey} actor={currentUserId} ticket={ticket} disabled={Boolean(updatingId)||resolutionBlocked} onSaved={()=>setReloadVersion(v=>v+1)}/>}
+                {canWriteTickets&&(isMine||canDispatchTickets)&&<TechDeckWorkEvidence key={"work-evidence:"+tenantKey+":"+currentUserId+":"+ticket.id+":"+ticket.version} tenant={tenantKey} actor={currentUserId} ticket={ticket} disabled={resolutionBlocked||workLogBlocked||followupBlocked||runbookBlocked||dispatchBlocked||Boolean(updatingId)} onBlocked={setResolutionBlocked} onSaved={()=>setReloadVersion(v=>v+1)}/>}
                 {canWriteTickets&&isMine&&ticket.status==='resolved'&&ticket.resolvedAt&&<TechDeckRecurrence key={tenantKey+':'+currentUserId+':'+ticket.id} tenant={tenantKey} actor={currentUserId} ticket={ticket} onSaved={()=>setReloadVersion(v=>v+1)}/>}
                 {actionError?.ticketId === ticket.id && (
                   <div className="techdeck-ticket-inline-error" role="alert">
