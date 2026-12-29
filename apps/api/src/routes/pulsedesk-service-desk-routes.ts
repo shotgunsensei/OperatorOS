@@ -1433,6 +1433,45 @@ async function createFacilityRequest(request: FastifyRequest, reply: FastifyRepl
   } catch (error) { if (handleError(reply, error)) return; throw error; }
 }
 
+// Exact internal facility intake from one existing operational ticket. The
+// ticket lock serializes command replay and the native task plus audit receipt.
+const facilityIntakeAction='exact_facility_intake';
+const facilityIntakeCommand=z.object({commandId:z.string().uuid(),expectedVersion:z.number().int().positive(),title:z.string().trim().min(2).max(200),requestType:z.enum(['maintenance','equipment','access','other']),priority:z.enum(['low','normal','high','critical']),phiAcknowledged:z.literal(true)}).strict();
+const facilityIntakeReceipt=z.object({commandId:z.string().uuid(),expectedVersion:z.number().int().positive(),facilityId:z.string().uuid(),title:z.string(),requestType:z.enum(['maintenance','equipment','access','other']),priority:z.enum(['low','normal','high','critical']),directorySiteId:z.string().uuid().nullable(),departmentId:z.string().uuid().nullable(),locationLabel:z.string().nullable()}).strict();
+async function exactFacilityIntake(request:FastifyRequest,reply:FastifyReply,write=false){
+ reply.header('Cache-Control','private, no-store');
+ try{
+  const {id}=request.params as {id:string},t=tenant(request),actor=user(request);
+  const parsed=write?facilityIntakeCommand.safeParse(pulseDeskObject(request.body)):null,q=request.query as Record<string,unknown>;
+  if(!z.string().uuid().safeParse(id).success||write&&(!parsed?.success||Object.keys(q).length)||!write&&(Object.keys(q).length!==1||!z.string().uuid().safeParse(q.commandId).success))return reply.code(400).send({error:'Choose one exact facility task.'});
+  const cmd=parsed?.success?{...parsed.data,title:pulseDeskText(parsed.data.title,'title',200,{required:true,singleLine:true,min:2})!}:null;
+  const commandId=cmd?.commandId??String(q.commandId);
+  const result=await db.transaction(async tx=>{
+   const [ticket]=await tx.select().from(pulsedeskRequests).where(and(eq(pulsedeskRequests.tenantId,t),eq(pulsedeskRequests.id,id),isNull(pulsedeskRequests.archivedAt))).limit(1).for('update');
+   if(!ticket)return null;
+   const [prior]=await tx.select().from(activityFeed).where(and(eq(activityFeed.tenantId,t),eq(activityFeed.entityType,'pulsedesk_ticket'),eq(activityFeed.entityId,id),eq(activityFeed.action,facilityIntakeAction),sql`${activityFeed.metadata}->>'commandId' = ${commandId}`)).limit(1);
+   if(prior){
+    const receipt=facilityIntakeReceipt.safeParse(prior.metadata);
+    if(!receipt.success)throw new PulseDeskServiceDeskError('Facility intake receipt changed','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
+    if(prior.userId!==actor)return cmd?{conflict:true as const}:null;
+    if(cmd&&(receipt.data.expectedVersion!==cmd.expectedVersion||receipt.data.title!==cmd.title||receipt.data.requestType!==cmd.requestType||receipt.data.priority!==cmd.priority))return {conflict:true as const};
+    const [facility]=await tx.select().from(pulsedeskFacilityRequests).where(and(eq(pulsedeskFacilityRequests.tenantId,t),eq(pulsedeskFacilityRequests.id,receipt.data.facilityId),eq(pulsedeskFacilityRequests.ticketId,id),isNull(pulsedeskFacilityRequests.archivedAt))).limit(1);
+    return facility?{tenantId:t,ticketId:id,receipt:receipt.data,facilityStatus:facility.status,replayed:true}:null;
+   }
+   if(!cmd)return null;
+   if(ticket.version!==cmd.expectedVersion||['resolved','closed'].includes(ticket.status))return {conflict:true as const};
+   await assertOperationalReferences({tenantId:t,siteId:ticket.directorySiteId,departmentId:ticket.departmentId});
+   const [facility]=await tx.insert(pulsedeskFacilityRequests).values({tenantId:t,ticketId:id,directorySiteId:ticket.directorySiteId,departmentId:ticket.departmentId,locationLabel:ticket.locationLabel,requestType:cmd.requestType,title:cmd.title,priority:cmd.priority,requestedByUserId:actor,updatedByUserId:actor}).returning();
+   const receipt={commandId,expectedVersion:cmd.expectedVersion,facilityId:facility.id,title:cmd.title,requestType:cmd.requestType,priority:cmd.priority,directorySiteId:ticket.directorySiteId,departmentId:ticket.departmentId,locationLabel:ticket.locationLabel};
+   await audit(tx,{tenantId:t,userId:actor,action:facilityIntakeAction,entityType:'ticket',entityId:id,metadata:receipt});
+   return {tenantId:t,ticketId:id,receipt,facilityStatus:facility.status,replayed:false};
+  });
+  if(!result)return notFound(reply,'facility intake');
+  if('conflict' in result)return reply.code(409).send({error:'The ticket or facility intake command changed. Review the exact current ticket.'});
+  return reply.code(write&&!result.replayed?201:200).send(result);
+ }catch(error){if(handleError(reply,error))return;throw error;}
+}
+
 async function updateFacilityRequest(request: FastifyRequest, reply: FastifyReply) {
   try {
     const body = pulseDeskObject(request.body); const { id } = request.params as { id: string };
@@ -1790,6 +1829,8 @@ export async function registerPulseDeskServiceDeskRoutes(app: FastifyInstance) {
   app.patch('/v1/modules/pulsedesk/supply-requests/:id', { preHandler: internalGuards }, updateSupplyRequest);
   app.get('/v1/modules/pulsedesk/facility-requests', { preHandler: readGuards }, listFacilityRequests);
   app.post('/v1/modules/pulsedesk/facility-requests', { preHandler: writeGuards }, createFacilityRequest);
+  app.get('/v1/modules/pulsedesk/tickets/:id/facility-intake',{preHandler:internalGuards},(request,reply)=>exactFacilityIntake(request,reply));
+  app.post('/v1/modules/pulsedesk/tickets/:id/facility-intake',{preHandler:internalGuards},(request,reply)=>exactFacilityIntake(request,reply,true));
   app.get('/v1/modules/pulsedesk/facility-requests/:id/work',{preHandler:internalGuards},async(req,reply)=>{try{return await exactFacilityWork(req,reply);}catch(e){if(handleError(reply,e))return;throw e;}});
   app.post('/v1/modules/pulsedesk/facility-requests/:id/work',{preHandler:internalGuards,bodyLimit:1024},async(req,reply)=>{try{return await exactFacilityWork(req,reply,true);}catch(e){if(handleError(reply,e))return;throw e;}});
   app.patch('/v1/modules/pulsedesk/facility-requests/:id', { preHandler: internalGuards }, updateFacilityRequest);

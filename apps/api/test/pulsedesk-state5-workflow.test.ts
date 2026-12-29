@@ -548,3 +548,19 @@ test('PulseDesk exact equipment issue creation locks recorded asset identity and
  assert.equal(updated.version,asset.version+1);check(await inject('POST',path,member,input),409);
  const unchanged=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.assetId,asset.id));assert.equal(unchanged.length,1);assert.equal(unchanged[0].locationLabel,'Room A');
 });
+test('PulseDesk linked facility intake exact native ticket command and actor recovery',async()=>{
+ const t=ownerA.currentTenantId,check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const [ticket]=await db.insert(pulsedeskRequests).values({tenantId:t,number:900008,createdByUserId:viewer.id,assignedToUserId:member.id,summary:'Synthetic linked facility intake',description:'Operational context',status:'in_progress',category:'it_infrastructure',priority:'normal',locationLabel:'Room A'}).returning();
+ const path='/v1/modules/pulsedesk/tickets/'+ticket.id+'/facility-intake',commandId=randomUUID(),read=path+'?commandId='+commandId;
+ const input={commandId,expectedVersion:ticket.version,title:'Inspect office door latch',requestType:'maintenance',priority:'normal',phiAcknowledged:true};
+ check(await inject('GET',read,member),404);check(await inject('POST',path,member,{...input,expectedVersion:ticket.version+1}),409);
+ check(await inject('POST',path,viewer,input),403);check(await inject('POST',path,ownerB,input),404);
+ const attempts=await Promise.all([inject('POST',path,member,input),inject('POST',path,member,input)]);
+ assert.deepEqual(attempts.map(r=>r.statusCode).sort(),[200,201]);assert.equal(attempts[0].json().receipt.facilityId,attempts[1].json().receipt.facilityId);
+ const exact=check(await inject('GET',read,member),200);assert.equal(exact.receipt.locationLabel,'Room A');assert.equal(exact.receipt.expectedVersion,ticket.version);assert.equal(exact.facilityStatus,'new');
+ check(await inject('GET',read,ownerA),404);check(await inject('GET',read,viewer),403);check(await inject('GET',read,ownerB),404);
+ check(await inject('POST',path,ownerA,input),409);check(await inject('POST',path,member,{...input,title:'Changed work'}),409);
+ const rows=await db.select().from(pulsedeskFacilityRequests).where(eq(pulsedeskFacilityRequests.ticketId,ticket.id));assert.equal(rows.length,1);assert.equal(rows[0].requestedByUserId,member.id);assert.equal(rows[0].locationLabel,'Room A');assert.equal(rows[0].assignedToUserId,null);
+ const events=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,t),eq(activityFeed.entityId,ticket.id),eq(activityFeed.action,'exact_facility_intake')));assert.equal(events.length,1);
+ const [unchanged]=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.id,ticket.id));assert.equal(unchanged.status,ticket.status);assert.equal(unchanged.version,ticket.version);
+});
