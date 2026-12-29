@@ -1113,6 +1113,50 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
    }
    return {callId,results};
  }
+ // Work through original terminal native tickets without guessing delivery
+ // from current routing preferences or changing any destination record.
+ app.get(root+'/native-resolution-workday',{preHandler:admin},async(req,reply)=>{
+   reply.header('Cache-Control','private, no-store');const {tenant,actor}=authority(req);
+   const authorized:string[]=[];
+   for(const module of ['techdeck','tradeflowkit','pulsedesk']){
+     const access=await resolveTenantModuleAccess(actor,tenant,module,{requireTenantGrants:true});
+     if(access.hasAccess&&access.accessLevel==='manager'&&!access.viaPlatformRole)authorized.push(module);
+   }
+   if(!authorized.length)return {items:[],truncated:false};
+   const limit=25;
+   const rows=await db.execute(sql`SELECT DISTINCT c.id,c.created_at,ch.name AS line_name
+     FROM callcommand_calls c JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
+     JOIN shared_resource_references src ON src.tenant_id=c.tenant_id AND src.resource_id=c.id AND src.resource_type='callcommand_call'
+     JOIN modules sm ON sm.id=src.module_id AND sm.slug=${slug}
+     JOIN shared_resource_links l ON l.tenant_id=src.tenant_id AND l.source_reference_id=src.id
+     JOIN shared_resource_references dst ON dst.tenant_id=l.tenant_id AND dst.id=l.destination_reference_id
+     JOIN modules dm ON dm.id=dst.module_id
+     JOIN shared_workflow_runs r ON r.tenant_id=l.tenant_id AND r.id=l.workflow_run_id
+     JOIN shared_domain_events e ON e.tenant_id=l.tenant_id AND e.id=l.event_id AND e.workflow_run_id=r.id
+     WHERE c.tenant_id=${tenant} AND c.provider='twilio' AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL
+     AND c.direction IN ('inbound','outbound') AND ch.product_mode='general' AND ch.routing_mode<>'msp'
+     AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts ctx WHERE ctx.tenant_id=c.tenant_id AND ctx.call_id=c.id)
+     AND dm.slug IN (${sql.join(authorized.map(m=>sql`${m}`),sql`, `)})
+     AND r.source_module_id=src.module_id AND r.destination_module_id=dst.module_id AND r.source_reference_id=src.id AND r.destination_reference_id=dst.id
+     AND r.status='completed' AND e.aggregate_id=c.id AND e.event_type='callcommand.call.analyzed.v1' AND e.status='delivered'
+     AND ((dm.slug='techdeck' AND dst.resource_type='techdeck_ticket' AND l.relationship='call_generated_ticket' AND r.workflow_key='callcommand.analysis_to_techdeck') OR
+          (dm.slug='pulsedesk' AND dst.resource_type='pulsedesk_request' AND l.relationship='call_generated_ticket' AND r.workflow_key='callcommand.analysis_to_pulsedesk' AND l.metadata_json->>'operationsOnlyApproved'='true') OR
+          (dm.slug='tradeflowkit' AND r.workflow_key='callcommand.analysis_to_tradeflowkit' AND ((dst.resource_type='tradeflowkit_job' AND l.relationship='call_generated_job') OR (dst.resource_type='tradeflowkit_lead' AND l.relationship='call_generated_lead'))))
+     ORDER BY c.created_at DESC,c.id DESC LIMIT ${limit+1}`);
+   const work=[];
+   for(const row of rows.rows.slice(0,limit)){
+    if(!uuid(row.id))return reply.code(409).send({error:'Original native relationship unavailable. Refresh saved call history.'});
+    const exact=await nativeOutcomes(db,tenant,actor,row.id,true);
+    if(!exact)continue;
+    for(const outcome of exact.results){
+     if(outcome.state==='linked'&&outcome.reviewDigest&&outcome.currentStatus&&outcome.recordId&&outcome.recordVersion){
+      work.push({callId:row.id,lineName:String(row.line_name??'Business number'),createdAt:new Date(String(row.created_at)).toISOString(),
+       kind:outcome.kind,recordId:outcome.recordId,currentStatus:outcome.currentStatus,recordVersion:outcome.recordVersion,reviewDigest:outcome.reviewDigest});
+     }
+    }
+   }
+   return {items:work,truncated:rows.rows.length>limit};
+ });
  app.get(root+'/calls/:id/native-outcomes',{preHandler:admin},async(req,reply)=>{
    reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req);
    const result=uuid(params.id)?await nativeOutcomes(db,tenant,actor,params.id):null;

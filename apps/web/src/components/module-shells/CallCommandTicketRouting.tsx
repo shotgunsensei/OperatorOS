@@ -212,6 +212,44 @@ export function CallTicketReviewWorkday({disabled,hrefFor}:{disabled:boolean;hre
   </article>)}</>}{note&&<p role="status">{note}</p>}
  </section>;
 }
+type NativeResolutionWorkdayItem={callId:string;lineName:string;createdAt:string;kind:string;recordId:string;currentStatus:string;recordVersion:number;reviewDigest:string};
+const nativeReviewKinds:Record<string,string>={techdeck_ticket:'TechDeck support ticket',pulsedesk_request:'PulseDesk operations request',tradeflowkit_job:'TradeFlowKit service job',tradeflowkit_lead:'TradeFlowKit sales lead'};
+const nativeTerminalStatus:Record<string,string[]>={techdeck_ticket:['resolved','closed'],pulsedesk_request:['resolved','closed'],tradeflowkit_job:['done','invoiced','paid','canceled'],tradeflowkit_lead:['converted','lost']};
+const nativeReviewKey=(v:NativeResolutionWorkdayItem)=>v.callId+':'+v.kind+':'+v.recordId;
+export function NativeTicketResolutionWorkday({disabled,hrefFor}:{disabled:boolean;hrefFor:(path:string)=>string}){
+ const tenant=getActiveTenantId()??'',controller=useRef<AbortController|null>(null),[items,setItems]=useState<NativeResolutionWorkdayItem[]|null>(null),[busy,setBusy]=useState(false),[truncated,setTruncated]=useState(false),[note,setNote]=useState(''),[selected,setSelected]=useState('');
+ useEffect(()=>{const clear=()=>{controller.current?.abort();controller.current=null;setItems(null);setSelected('');setBusy(false);setTruncated(false);setNote('');};const hide=()=>{if(document.visibilityState!=='visible')clear();};
+  window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hide);
+  return()=>{controller.current?.abort();window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hide);};},[tenant]);
+ async function run(row?:NativeResolutionWorkdayItem){
+  if(disabled||controller.current||!tenant||getActiveTenantId()!==tenant||!navigator.onLine||document.visibilityState!=='visible'||row&&selected!==nativeReviewKey(row))return;
+  const c=new AbortController();controller.current=c;setBusy(true);setNote('');setSelected('');if(!row)setItems(null);
+  try{
+   const r=await fetch(root+(row?'/calls/'+encodeURIComponent(row.callId)+'/native-resolution':'/native-resolution-workday'),{method:row?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,...(row?{'Content-Type':'application/json'}:{})},...(row?{body:JSON.stringify({kind:row.kind,recordId:row.recordId,reviewDigest:row.reviewDigest,confirmed:true})}:{})}),v=await r.json();
+   if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store'))throw Error(typeof v.error==='string'?v.error:'Could not verify original native ticket outcome.');
+   if(row){
+    if(v.callId!==row.callId||!Array.isArray(v.results)||!v.results.some((x:any)=>x.kind===row.kind&&x.recordId===row.recordId&&x.currentStatus===row.currentStatus&&x.recordVersion===row.recordVersion&&x.reviewDigest===null&&typeof x.reviewedAt==='string'&&Number.isFinite(Date.parse(x.reviewedAt))))throw Error('Exact review unconfirmed. Reload saved native outcomes.');
+    setItems(old=>old?.filter(x=>nativeReviewKey(x)!==nativeReviewKey(row))??null);
+    setNote('Reviewed the exact native status. The destination ticket and caller contact status were not changed.');
+   }else{
+    if(!Array.isArray(v.items)||v.items.length>100||typeof v.truncated!=='boolean'||v.items.some((x:NativeResolutionWorkdayItem)=>!x||!/^[a-f0-9-]{36}$/i.test(x.callId)||!/^[a-f0-9-]{36}$/i.test(x.recordId)||!Object.hasOwn(nativeTerminalStatus,x.kind)||!nativeTerminalStatus[x.kind].includes(x.currentStatus)||typeof x.lineName!=='string'||!Number.isFinite(Date.parse(x.createdAt))||!Number.isSafeInteger(x.recordVersion)||x.recordVersion<1||!/^[a-f0-9]{64}$/.test(x.reviewDigest))||new Set(v.items.map(nativeReviewKey)).size!==v.items.length)throw Error('Could not verify original native resolution workday.');
+    setItems(v.items);setTruncated(v.truncated);
+   }
+  }catch(e){if(!c.signal.aborted){setItems(null);setNote(e instanceof Error?e.message:'Review unconfirmed; reload original outcomes.');}}
+  finally{if(controller.current===c){controller.current=null;setBusy(false);}}
+ }
+ return <section aria-label="Native ticket status awaiting review" style={panel}>
+  <h3 style={{margin:0}}>Native ticket resolution review</h3><p>Review completed statuses from the latest 25 original linked calls, under your current destination manager access. This does not close tickets or verify caller notification.</p>
+  <button style={button} type="button" disabled={disabled||busy} onClick={()=>void run()}>Load actual native resolution workday</button>
+  {items&&<><p>{items.length} unreviewed terminal outcomes shown{truncated?' (earlier calls may remain)':''}.</p>{items.map(row=><article key={nativeReviewKey(row)} style={{...cardStyle,padding:9,display:'grid',gap:6,minWidth:0}}>
+   <strong>{row.lineName} · {nativeReviewKinds[row.kind]}</strong><span>{row.currentStatus.replaceAll('_',' ')} / revision {row.recordVersion} · {new Date(row.createdAt).toLocaleString()}</span>
+   <a style={button} href={hrefFor('/calls/'+encodeURIComponent(row.callId))}>Open exact original call and linked ticket</a>
+   <label><input type="radio" name="native-resolution-workday" checked={selected===nativeReviewKey(row)} disabled={disabled||busy} onChange={()=>setSelected(nativeReviewKey(row))}/> Record review of this exact current native status only.</label>
+   <button style={primary} type="button" disabled={disabled||busy||selected!==nativeReviewKey(row)} onClick={()=>void run(row)}>Record reviewed native status</button>
+  </article>)}</>}{note&&<p role="status">{note}</p>}
+ </section>;
+}
 const transportDescriptions:Record<string,string>={pending:'Waiting in the transport queue.',processing:'A transport worker is processing the request.',retry:'Transport is waiting for its next recorded attempt.',delivered:'Transport reports acceptance. This is not confirmation that the other system created a ticket.',recorded:'Recorded in test mode; nothing was delivered externally.',disabled:'Transport was disabled; no delivery confirmation.',dead_letter:'Transport failed or stopped. Review the connection and verify with the receiving system before taking further action.',cancelled:'Request cancelled or suppressed; no transport acceptance confirmed.',unverified:'The original transport evidence could not be verified.'};
 type ExternalDeliveryWorkdayItem={callId:string;receiptId:string;destination:'email'|'webhook';originalOutcome:'queued'|'suppressed';transportStatus:string;attempts:number|null;maxAttempts:number|null;updatedAt:string|null;transportAcceptedAt:string|null;independentReviewAvailable:boolean;remoteTicketConfirmed:false;createdAt:string;lineName:string};
 export function ExternalTicketDeliveryWorkday({disabled,hrefFor}:{disabled:boolean;hrefFor:(path:string)=>string}){

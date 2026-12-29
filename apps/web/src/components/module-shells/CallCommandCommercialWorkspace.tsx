@@ -1,6 +1,6 @@
 'use client';
 
-import {TicketRoutingSettings,TicketRouteChoice,CallTicketReviewWorkday,ExternalTicketDeliveryWorkday,type TicketDestination} from './CallCommandTicketRouting';
+import {TicketRoutingSettings,TicketRouteChoice,CallTicketReviewWorkday,ExternalTicketDeliveryWorkday,NativeTicketResolutionWorkday,type TicketDestination} from './CallCommandTicketRouting';
 import {UnusedRouteCleanup,RoutingAssignments,ArchiveRouteButton,PublishBasicDraft,ArchivedWorkflowDraftCopy,IncomingLineEvidence,assignedLines,lineLabel,assignableLine} from './CallCommandRoutingControls';
 import {CallCommandSecurityConfirmation} from './CallCommandSecurityConfirmation';
 import {isLiveProviderCall,aiHistoryOutcome,carrierHistoryOutcome,hasRecordedCarrierTerminal,aiHistoryConnected,safeRealtimeFailureReference,safeHistoryLineMask,transferHistoryOutcome} from './callcommand-live-history';
@@ -786,6 +786,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
     {view === 'calls' && <CallsWorkspace historyVerified={Boolean(commercialProduct)&&!commercialUnavailable} hasLiveCalls={generalCalls.length>0} recordId={recordId} onRefresh={()=>void refreshVisibleWorkspace()} calls={callRows} query={callQuery} setQuery={setCallQuery} selectedCallId={selectedCallId} setSelectedCallId={id => { setSelectedCallId(id); router.push(hrefFor(`/calls/${id}`)); }} detail={callDetail} detailLoading={callDetailLoading} canWrite={canWrite} canAdmin={canAdmin} busy={busy} numbers={commercialUnavailable?[]:displayedNumbers} hrefFor={hrefFor}/>}
 
     {view === 'actions'&&canAdmin&&<CallTicketReviewWorkday disabled={!!busy||commercialUnavailable} hrefFor={hrefFor}/>}
+    {view === 'actions'&&canAdmin&&<NativeTicketResolutionWorkday disabled={!!busy||commercialUnavailable} hrefFor={hrefFor}/>}
     {view === 'actions'&&canAdmin&&<ExternalTicketDeliveryWorkday disabled={!!busy||commercialUnavailable} hrefFor={hrefFor}/>}
     {view === 'actions'&&canWrite&&<CallCommandCallerWorkday canAdmin={canAdmin} disabled={!!busy||commercialUnavailable} hrefFor={hrefFor}/>}
     {view === 'actions'&&canWrite&&<CallCommandInvestigationWorkday disabled={!!busy||commercialUnavailable} canAdmin={canAdmin} hrefFor={hrefFor}/>}
