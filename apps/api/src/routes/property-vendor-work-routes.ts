@@ -88,6 +88,16 @@ export function registerPropertyVendorWorkRoutes(app:FastifyInstance,service=pro
     try{empty.parse(request.query);const input=correction.parse(request.body);const result=await service.recoverReturnedProof(actor(request),path.parse(request.params).jobId,input.proofDigest,input.instructions);return {prior:result.prior,replacement:result.replacement};}
     catch(error){return sendError(reply,request,error);}
   });
+  const cohort=z.object({reviewedWork:z.array(z.object({jobId:uuid,proofDigest:z.string().regex(/^[a-f0-9]{64}$/)}).strict()).min(2).max(10),eachProofReviewed:z.literal(true)}).strict();
+  app.put(base+'/acceptance-cohort',write,async(request,reply)=>{
+    try{empty.parse(request.query);const p=cohort.parse(request.body);const result=await service.acceptReviewedCohort(actor(request),p.reviewedWork);
+      return reply.code(result.created?201:200).send({work:result.work});}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/acceptance-cohort/recover',{...read,bodyLimit:8192},async(request,reply)=>{
+    try{empty.parse(request.query);const p=cohort.parse(request.body);const result=await service.acceptReviewedCohort(actor(request),p.reviewedWork,true);return {work:result.work};}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:jobId/accept',write,async(request,reply)=>{
     try{
       empty.parse(request.query);
