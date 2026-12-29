@@ -69,6 +69,15 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
     } catch(error){return respond(reply,request,error);}
   });
   if(options.followups) {
+    app.get(base+'/:caseId/clarification',read,async(request,reply)=>{
+      try{empty.parse(request.query);const {caseId}=casePath.parse(request.params);const level=(request as FastifyRequest & {tenantModuleAccessLevel?:string}).tenantModuleAccessLevel;return await service.readClarification(actor(request),caseId,level==='user'||level==='manager');}catch(error){return respond(reply,request,error);}
+    });
+    app.put(base+'/:caseId/clarification',write,async(request,reply)=>{
+      try{empty.parse(request.query);const {caseId}=casePath.parse(request.params);const input=z.object({expectedVersion:version,question:z.string().trim().min(5).max(220),residentVisibleConfirmed:z.literal(true)}).strict().parse(request.body);return await service.publishClarification(actor(request),caseId,input.expectedVersion,input.question);}catch(error){return respond(reply,request,error);}
+    });
+    app.put(base+'/:caseId/clarification-answer',write,async(request,reply)=>{
+      try{empty.parse(request.query);const {caseId}=casePath.parse(request.params);const input=z.object({expectedVersion:version,key:uuid,question:z.string().trim().min(5).max(220),answer:z.string().trim().min(1).max(1000),confirmed:z.literal(true)}).strict().parse(request.body);const saved=await service.answerClarification(actor(request),caseId,input.expectedVersion,input.key,input.question,input.answer);return reply.code(saved.created?201:200).send({caseId,followup:saved.followup});}catch(error){return respond(reply,request,error);}
+    });
     app.get(base+'/:caseId/follow-ups',read,async(request,reply)=>{
       try {
         const query=followupQuery.parse(request.query);
