@@ -95,6 +95,24 @@ test('signed exact worker business odometer attestations and independent reviews
   assert.deepEqual(both.map(r=>r.statusCode).sort(),[200,201]);const receipt=both[0].json().receipt;assert.deepEqual(receipt,both[1].json().receipt);assert.equal(receipt.totalMileageTenths,50);assert.equal(receipt.totalMilliseconds,clean.verifiedTime);
   const url=endpoint+'/receipt?commandId='+cmd.commandId;assert.deepEqual(check(await call('GET',url),200).receipt,receipt);check(await call('GET',url,secondManager),409);
   check(await call('GET',url,foreign,undefined,foreign.currentTenantId),404);check(await call('POST',endpoint+'/seal',manager,{...cmd,from:through}),409);
+  // An approved mileage challenge independently withholds new clean evidence,
+  // while original approvals and sealed period history remain exact.
+  const approvedFirst=check(await call('GET',q(first),worker),200);
+  const challenge={...key(first),action:'challenge',claimId:approvedFirst.claim.id,claimDigest:approvedFirst.claim.digest,approvalId:approvedFirst.decision.id,reason:'odometer_entry_error',confirmed:true};
+  check(await call('POST',mileage,manager,challenge),404);
+  check(await call('POST',mileage,other,challenge),404);
+  check(await call('POST',mileage,worker,{...challenge,approvalId:randomUUID()}),409);
+  const challenged=check(await call('POST',mileage,worker,challenge),201);
+  assert.deepEqual(check(await call('POST',mileage,worker,challenge),200),challenged);
+  const blockedMileage=await period();assert.equal(blockedMileage.canSeal,false);assert.equal(blockedMileage.verifiedMileage,15);
+  assert.equal(blockedMileage.rows.find((r:any)=>r.visitId===first.id).state,'mileage_challenge_pending');
+  check(await call('POST',endpoint+'/seal',manager,{...cmd,commandId:randomUUID(),reviewDigest:clean.reviewDigest}),409);
+  assert.deepEqual(check(await call('GET',url),200).receipt,receipt);
+  const resolve={...key(first),action:'resolve_challenge',claimId:challenge.claimId,claimDigest:challenge.claimDigest,approvalId:challenge.approvalId,challengeId:challenged.challenge.id,outcome:'retain',confirmed:true};
+  check(await call('POST',mileage,worker,resolve),404);check(await call('POST',mileage,manager,resolve),404);
+  const mileageRetained=check(await call('POST',mileage,secondManager,resolve),201);
+  assert.equal(mileageRetained.challenge.resolution.outcome,'retain');assert.deepEqual(check(await call('POST',mileage,secondManager,resolve),200),mileageRetained);
+  const restoredMileage=await period();assert.equal(restoredMileage.canSeal,true);assert.equal(restoredMileage.verifiedMileage,50);assert.notEqual(restoredMileage.reviewDigest,clean.reviewDigest);
   // PET-15 operational clock question changes *new* verified evidence, never recorded timestamps or sealed historical snapshots.
   const dispute=ops+'/visit-time-dispute',disputeUrl=(row:any)=>dispute+'?'+new URLSearchParams({visitId:row.id,visitVersion:String(row.version)});
   check(await call('GET',disputeUrl(first),other),404);
@@ -114,6 +132,15 @@ test('signed exact worker business odometer attestations and independent reviews
   check(await call('POST',dispute,manager,{...exclude,decision:'retain_original_evidence'}),409);
   const [unchangedClock]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,second.id));assert.equal(unchangedClock.version,second.version);assert.equal(unchangedClock.data.actualArrivedAt,second.data.actualArrivedAt);assert.equal(unchangedClock.data.actualCompletedAt,second.data.actualCompletedAt);
 
+  const approvedLast=check(await call('GET',q(finish),worker),200);
+  const lastChallenge={...key(finish),action:'challenge',claimId:approvedLast.claim.id,claimDigest:approvedLast.claim.digest,approvalId:approvedLast.decision.id,reason:'travel_method_correction',confirmed:true};
+  const lastQuestion=check(await call('POST',mileage,worker,lastChallenge),201);
+  const lastResolve={...key(finish),action:'resolve_challenge',claimId:lastChallenge.claimId,claimDigest:lastChallenge.claimDigest,approvalId:lastChallenge.approvalId,challengeId:lastQuestion.challenge.id,outcome:'exclude',confirmed:true};
+  const mileageExcluded=check(await call('POST',mileage,secondManager,lastResolve),201);
+  assert.equal(mileageExcluded.challenge.resolution.outcome,'exclude');
+  assert.equal((await period()).rows.find((r:any)=>r.visitId===finish.id).state,'mileage_challenge_excluded');
+  assert.deepEqual(check(await call('GET',url),200).receipt,receipt);
+  check(await call('POST',mileage,secondManager,{...lastResolve,outcome:'retain'}),409);
   const after=await ordinary();assert.equal(after.length,before.length);for(const row of before){const current=after.find(r=>r.id===row.id);if(row.id!==third.id)assert.deepEqual(current,row);}
   assert.equal(after.some(r=>r.kind.startsWith('private_worker_period')||r.kind.startsWith('private_visit_mileage')),false);
  }finally{
