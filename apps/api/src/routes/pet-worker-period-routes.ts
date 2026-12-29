@@ -23,6 +23,9 @@ const claimStored=visitPin.extend({sourceDigest:digest,claimDigest:digest,worker
  ...mileageShape,milesTenths:z.number().int().min(0).max(5000),recordedAt:stamp}).strict();
 const decisionStored=visitPin.extend({claimId:id,claimDigest:digest,recordedAt:stamp,reason:correctionReason.optional(),replacementClaimId:id.optional()}).strict();
 const periodPin=z.object({workerId:id,from:date,through:date}).strict(),periodCommand=periodPin.extend({commandId:id,reviewDigest:digest,confirmed:z.literal(true)}).strict();
+const selectedMileage=visitPin.extend({claimId:id,claimDigest:digest}).strict();
+const mileageBatch=periodPin.extend({reviewDigest:digest,selected:z.array(selectedMileage).min(1).max(12),confirmed:z.literal(true)}).strict();
+type PendingReview={id:string;digest:string;mode:'odometer'|'no_travel';meterRef:string|null;startTenths:number|null;endTenths:number|null;milesTenths:number;canApprove:boolean};
 const exportRow=z.object({visitId:id,visitVersion:version,date,observedMilliseconds:z.number().int().min(0).max(86400000),
  mileageTenths:z.number().int().min(0).max(5000),mileageClaimId:id,approvalId:id}).strict();
 const periodStored=periodPin.extend({commandId:id,reviewDigest:digest,recordedAt:stamp,rowsJson:z.string().min(2).max(80000),rowsDigest:digest,totalMilliseconds:z.number().int().min(0).max(8640000000),totalMileageTenths:z.number().int().min(0).max(500000)}).strict();
@@ -100,13 +103,17 @@ async function period(tx:Tx,a:Actor,p:z.infer<typeof periodPin>){
  const time=await readPetObservedTimeEvidence(tx,a.tenantId,p.workerId,p.from,p.through,missing,changed);
  const selected=time.evidence.filter(r=>r.date>=p.from&&r.date<=p.through);
  if(selected.length>100)throw changed('Review a shorter worker period with at most 100 visit records.');
- const rows:{visitId:string;visitVersion:number;date:string;observedMilliseconds:number|null;mileageTenths:number|null;mileageClaimId:string|null;approvalId:string|null;state:'ready'|'time_excluded'|'mileage_missing'|'mileage_pending'|'mileage_declined'|'mileage_conflict'}[]=[];
+ const rows:{visitId:string;visitVersion:number;date:string;observedMilliseconds:number|null;mileageTenths:number|null;mileageClaimId:string|null;approvalId:string|null;pendingReview?:PendingReview;state:'ready'|'time_excluded'|'mileage_missing'|'mileage_pending'|'mileage_declined'|'mileage_conflict'}[]=[];
  for(const r of selected){
   const base={visitId:r.id,visitVersion:r.version,date:r.date,observedMilliseconds:r.excluded?null:r.end-r.start,mileageTenths:null,mileageClaimId:null,approvalId:null};
   if(r.excluded){rows.push({...base,state:'time_excluded'});continue;}
   const s=await source(tx,a.tenantId,{visitId:r.id,visitVersion:r.version}),h=await history(tx,a.tenantId,s);
   if(!h.current){rows.push({...base,state:'mileage_missing'});continue;}
-  if(!h.decision||h.decision.row.status!=='approved'){rows.push({...base,mileageClaimId:h.current.row.id,state:h.decision?'mileage_declined':'mileage_pending'});continue;}
+  if(!h.decision||h.decision.row.status!=='approved'){
+   const c=h.current,worker=h.decision?null:await activeWorker(tx,a.tenantId,s);
+   const pendingReview:PendingReview|undefined=h.decision?undefined:{id:c.row.id,digest:c.data.claimDigest,mode:c.data.mode,meterRef:c.data.meterRef,startTenths:c.data.startTenths,endTenths:c.data.endTenths,milesTenths:c.data.milesTenths,
+    canApprove:a.userId!==s.worker&&matchesWorker(c,worker)&&!await overlappingApproved(tx,a.tenantId,c)};
+   rows.push({...base,mileageClaimId:c.row.id,state:h.decision?'mileage_declined':'mileage_pending',...(pendingReview?{pendingReview}:{})});continue;}
   if(await overlappingApproved(tx,a.tenantId,h.current)){rows.push({...base,mileageClaimId:h.current.row.id,approvalId:h.decision.row.id,state:'mileage_conflict'});continue;}
   rows.push({...base,mileageTenths:h.current.data.milesTenths,mileageClaimId:h.current.row.id,approvalId:h.decision.row.id,state:'ready'});
  }
@@ -191,6 +198,22 @@ export function registerPetWorkerPeriod(app:FastifyInstance,path:string,guards:p
  app.get(path+'/mileage',options,async(req,reply)=>{try{const a=actor(req),p=visitQuery.parse(req.query),r=await db.transaction(tx=>mileage(tx,a,p));return reply.code(r.status).send(r.body);}catch(e){return fail(reply,e);}});
  app.post(path+'/mileage',options,async(req,reply)=>{try{const a=actor(req),p=input.parse(req.body),r=await db.transaction(tx=>mileage(tx,a,p));return reply.code(r.status).send(r.body);}catch(e){return fail(reply,e);}});
  app.post(path+'/preview',options,async(req,reply)=>{try{const a=actor(req),p=periodPin.parse(req.body);if(!a.manager)throw missing();return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);return period(tx,a,p);});}catch(e){return fail(reply,e);}});
+ // All explicitly selected claims must still be current, independently reviewable
+ // and part of this exact observed-time period. Reuse the native single-claim
+ // guard in the same transaction; overlaps within the selected batch abort all.
+ app.post(path+'/approve-mileage',options,async(req,reply)=>{try{
+  const a=actor(req),p=mileageBatch.parse(req.body);if(!a.manager)throw missing();
+  if(new Set(p.selected.map(x=>x.visitId)).size!==p.selected.length)throw changed();
+  return await db.transaction(async tx=>{
+   await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);
+   const {workerId,from,through}=p,pin={workerId,from,through},view=await period(tx,a,pin);
+   if(view.reviewDigest!==p.reviewDigest||view.oversized||view.unplaced!==0)throw changed('The exact worker period changed or contains unplaced evidence. Review again.');
+   for(const c of p.selected){const row=view.rows.find(r=>r.visitId===c.visitId);
+    if(!row||row.visitVersion!==c.visitVersion||row.state!=='mileage_pending'||!row.pendingReview?.canApprove||row.pendingReview.id!==c.claimId||row.pendingReview.digest!==c.claimDigest)throw changed('Every selected mileage claim must still be independently reviewable.');}
+   for(const c of p.selected){const result=await mileage(tx,a,{...c,action:'decide',outcome:'approved',confirmed:true});if(result.status!==201)throw changed();}
+   return period(tx,a,pin);
+  });
+ }catch(e){return fail(reply,e);}});
  app.post(path+'/seal',options,async(req,reply)=>{try{const a=actor(req),p=periodCommand.parse(req.body);if(!a.manager)throw missing();
   const r=await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);const {commandId,reviewDigest,confirmed,...pin}=p;void confirmed;
    const prior=await savedPeriod(tx,a,commandId,{...pin,reviewDigest});if(prior)return {receipt:prior,replayed:true};

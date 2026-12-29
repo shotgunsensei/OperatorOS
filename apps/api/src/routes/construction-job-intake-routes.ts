@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {convertIntake,convertIntakeBatch,createIntake,reviewIntakeBatch,disposeIntake,IntakeError,listIntake,readIntakeDisposition,reviewIntake,recordIntakeFollowup} from '../lib/industry/construction-job-intake.js';
+import {convertIntake,convertIntakeBatch,createIntake,reviewIntakeCaptureBatch,applyIntakeCaptureBatch,readIntakeCaptureBatch,reviewIntakeBatch,disposeIntake,IntakeError,listIntake,readIntakeDisposition,reviewIntake,recordIntakeFollowup} from '../lib/industry/construction-job-intake.js';
 
 const base='/v1/modules/permit-warranty/job-intake';
 const uuid=z.string().uuid().transform(s=>s.toLowerCase());
@@ -67,6 +67,11 @@ export function registerConstructionIntakeRoutes(app:FastifyInstance,manager:(r:
     if(!p.success||!b.success||!query.safeParse(r.query).success)return invalid(reply);
     try{const result=await disposeIntake(scope(r),p.data.id,b.data);return reply.code(result.replayed?200:201).send(result);}catch(e){return fail(reply,e);}
   });
+  const capture=z.object({requestId:uuid,leads:z.array(intake).min(2).max(12)}).strict();
+  const privateManager=(r:FastifyRequest)=>manager(r)&&!(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole;
+  app.post(base+'/capture-group/review',{onRequest,preHandler:read,bodyLimit:32768},async(r,reply)=>{if(!privateManager(r))return hidden(reply);const b=capture.safeParse(r.body);if(!b.success||!query.safeParse(r.query).success)return invalid(reply);try{return await reviewIntakeCaptureBatch(scope(r),b.data);}catch(e){return fail(reply,e);}});
+  app.post(base+'/capture-group/apply',{onRequest,preHandler:write,bodyLimit:32768},async(r,reply)=>{if(!privateManager(r))return hidden(reply);const b=z.object({input:capture,expectedSha256:z.string().regex(/^[a-f0-9]{64}$/),confirmedActualRequests:z.literal(true)}).strict().safeParse(r.body);if(!b.success||!query.safeParse(r.query).success)return invalid(reply);try{const result=await applyIntakeCaptureBatch(scope(r),b.data.input,b.data.expectedSha256);return reply.code(result.replayed?200:201).send(result);}catch(e){return fail(reply,e);}});
+  app.get(base+'/capture-group/receipts/:requestId',{onRequest,preHandler:read},async(r,reply)=>{if(!privateManager(r))return hidden(reply);const p=z.object({requestId:uuid}).strict().safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);try{return await readIntakeCaptureBatch(scope(r),p.data.requestId);}catch(e){return fail(reply,e);}});
   app.post(base+'/batch-review',{onRequest,preHandler:read,bodyLimit:4096},async(r,reply)=>{
     if(!manager(r)||(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return hidden(reply);
     const v=z.object({ids:z.array(uuid).min(2).max(10)}).strict().safeParse(r.body);

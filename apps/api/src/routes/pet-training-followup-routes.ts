@@ -14,7 +14,7 @@ import type {TenantContext} from '../lib/tenant-auth.js';
 const slug='pet-service-manager',kind='industry_v1:private_training_followup_plan',ackKind='industry_v1:private_training_followup_ack';
 const id=z.string().uuid(),v=z.number().int().min(1).max(2147483646),digest=z.string().regex(/^[a-f0-9]{64}$/);
 const visitKey=z.object({visitId:id,visitVersion:v}).strict(),query=visitKey.extend({visitVersion:z.coerce.number().int().min(1).max(2147483646)}).strict();
-const selection=visitKey.extend({goalId:id,goalVersion:v,action:z.enum(['repeat_goal','refine_practice','prepare_achievement_review']),homeworkId:id.nullable(),homeworkVersion:v.nullable()}).strict();
+const selection=visitKey.extend({goalId:id,goalVersion:v,action:z.enum(['baseline_measurement','repeat_goal','refine_practice','prepare_achievement_review']),homeworkId:id.nullable(),homeworkVersion:v.nullable()}).strict();
 const commit=selection.extend({requestId:id,reviewDigest:digest,confirmed:z.literal(true)}).strict();
 const ack=visitKey.extend({planId:id,reviewDigest:digest,confirmed:z.literal(true)}).strict();
 const returnReason=z.enum(['practice_material_unavailable','goal_needs_clarification','assignment_needs_review']);
@@ -72,7 +72,10 @@ async function build(tx:Tx,a:Actor,p:Selection,context:Awaited<ReturnType<typeof
   Number.isInteger(m.data.observedSuccesses)&&Number(m.data.observedSuccesses)>=0&&Number(m.data.observedSuccesses)<=Number(m.data.observedAttempts))
   .map(m=>({id:m.id,version:m.version,date:String(m.data.date),successes:Number(m.data.observedSuccesses),attempts:Number(m.data.observedAttempts)}))
   .sort((x,y)=>x.date.localeCompare(y.date)||x.id.localeCompare(y.id));
- if(!reviewed.length||p.action==='prepare_achievement_review'&&!reviewed.some(m=>hitsTrainingTarget(m.successes,m.attempts,target,minimum)))throw changed();
+ // A baseline is an explicit plan for a working goal with no completed measurement,
+ // never a substitute for unverified/mismatched previous evidence.
+ if(p.action==='baseline_measurement'?measurements.length!==0:
+    !reviewed.length||p.action==='prepare_achievement_review'&&!reviewed.some(m=>hitsTrainingTarget(m.successes,m.attempts,target,minimum)))throw changed();
  if((p.homeworkId===null)!==(p.homeworkVersion===null)||p.action==='refine_practice'&&!p.homeworkId)throw changed();
  let homework:{id:string;version:number;edition:number;label:string;instructions:string;video:string}|null=null;
  if(p.homeworkId){

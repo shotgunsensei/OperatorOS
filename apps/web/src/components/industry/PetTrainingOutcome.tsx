@@ -36,7 +36,7 @@ export function PetTrainingOutcome({tenantId,visitId,visitVersion,date,ready}:{t
   const v=raw as View;
   if(!v||v.tenantId!==tenantId||v.visitId!==visitId||v.visitVersion!==visitVersion||v.date!==date||!uuid(v.planId)||!(/^[a-f0-9]{64}$/.test(v.sourceDigest))||
    !['awaiting_worker','awaiting_manager','reviewed'].includes(v.state)||typeof v.goalLabel!=='string'||!v.goalLabel.trim()||v.goalLabel.length>100||!bounded(v.target,1,100)||!bounded(v.minimum,1,100)||
-   !['repeat_goal','refine_practice','prepare_achievement_review'].includes(v.planAction)||!bounded(v.previousAttempts,1,10000)||!bounded(v.previousSuccesses,0,v.previousAttempts)||
+   !['baseline_measurement','repeat_goal','refine_practice','prepare_achievement_review'].includes(v.planAction)||(v.planAction==='baseline_measurement'?v.previousAttempts!==0:!bounded(v.previousAttempts,1,10000))||!bounded(v.previousSuccesses,0,v.previousAttempts)||
    (v.measurement!==null&&(!bounded(v.measurement.attempts,1,100)||!bounded(v.measurement.successes,0,v.measurement.attempts)))||
    typeof v.canRecord!=='boolean'||typeof v.canReview!=='boolean'||(v.canRecord&&v.state!=='awaiting_worker')||(v.canReview&&v.state!=='awaiting_manager')||
    (v.state==='awaiting_worker'?v.result!==null:!v.result||!uuid(v.result.id)||!Object.hasOwn(outcomes,v.result.outcome)||!instant(v.result.recordedAt)||(v.result.outcome==='measured_planned_goal')!==!!v.measurement)||
@@ -87,7 +87,7 @@ export function PetTrainingOutcome({tenantId,visitId,visitVersion,date,ready}:{t
  return <details aria-label="Completed training plan outcome" style={panel}><summary>Completed training plan outcome</summary>
   <p>Compare an acknowledged internal training plan with this exact completed visit. This does not change the visit, issue credits, mark the goal achieved or share anything with the household.</p>
   <button type="button" style={button} disabled={!ready||busy} onClick={()=>void run()}>Review planned versus observed training</button>
-  {current&&<><strong>{current.goalLabel}</strong><p>Prior recorded measurements: {current.previousSuccesses}/{current.previousAttempts}. Goal target {current.target}% with {current.minimum} minimum trials.</p>
+  {current&&<><strong>{current.goalLabel}</strong><p>{current.planAction==='baseline_measurement'?'Baseline plan: no previous completed measurement was recorded at plan review.':`Prior recorded measurements: ${current.previousSuccesses}/${current.previousAttempts}.`} Goal target {current.target}% with {current.minimum} minimum trials.</p>
    <p>{current.measurement?'Exact matching native measurement: '+current.measurement.successes+'/'+current.measurement.attempts:'No matching native planned-goal measurement. No count is inferred.'}</p>
    {current.result&&<p>Worker outcome: {outcomes[current.result.outcome]}</p>}{current.review&&<p>Manager decision: {decisions[current.review.decision]}</p>}
    {current.canRecord&&<>{!current.measurement&&<label>Actual session disposition<select style={field} value={choice} onChange={e=>{setChoice(e.target.value as Outcome|' ');setConfirm(false);}}><option value=" ">Choose actual disposition</option><option value="adapted_session">{outcomes.adapted_session}</option><option value="not_performed">{outcomes.not_performed}</option></select></label>}
