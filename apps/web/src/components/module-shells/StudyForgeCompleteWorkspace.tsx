@@ -4,6 +4,7 @@ import CoreSuiteSection from './CoreSuiteSection';
 import StudyForgeLearningDesk from './StudyForgeLearningDesk';
 import StudyForgeFlashcardFocus from './StudyForgeFlashcardFocus';
 import StudyForgeQuizWorkbench from './StudyForgeQuizWorkbench';
+import StudyForgePlanWorkday from './StudyForgePlanWorkday';
 
 import React, { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -290,7 +291,7 @@ function SetWorkspace({ set, plan, busy, act, close, canWrite }: { set: Item; pl
       {tab === 'flashcards' && studyTenant && user?.id && <StudyForgeFlashcardFocus key={set.id+':'+studyTenant+':'+user.id} setId={set.id} title={set.title} cards={set.cards} progress={set.progress??[]} tenantId={studyTenant} userId={user.id} canWrite={canWrite} disabled={busy} onCompleted={()=>void act(async()=>{},refresh)}/>}
       {tab === 'quiz' && studyTenant && user?.id && <Quiz set={set} busy={busy} act={act} canWrite={canWrite} tenantId={studyTenant} userId={user.id}/>}
       {tab === 'review' && <Review set={set} />}
-      {tab === 'plan' && <Plan set={set} busy={busy} act={act} canWrite={canWrite} />}
+      {tab === 'plan' && studyTenant && user?.id && <StudyForgePlanWorkday key={set.id+':'+studyTenant+':'+user.id} setId={set.id} planId={set.planId} title={set.title} sessions={set.studyPlan} tenantId={studyTenant} userId={user.id} canWrite={canWrite} disabled={busy} onSaved={()=>void act(async()=>{},refresh)}/>}
     </div>
     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
       <button disabled={busy || !canWrite} style={quiet} onClick={() => copy('duplicate')}><Copy size={15} /> Duplicate</button>
@@ -354,14 +355,6 @@ function Review({ set }: { set: Item }) {
     <article style={{ background: 'rgba(124,58,237,.13)', borderRadius: 12, padding: 14 }}><h3>Last-minute cram section</h3><ul>{(set.reviewSheet?.cramSection || []).map((bullet: string, index: number) => <li key={index} style={{ marginBottom: 8 }}>{bullet}</li>)}</ul></article>
     <article><h3>Short-answer practice</h3>{set.shortAnswers.map((question: Item) => <details key={question.id} style={{ background: '#090d1c', padding: 12, borderRadius: 8, marginBottom: 8 }}><summary>{question.question}</summary><p style={{ color: semantic.textMuted }}>{question.answer}</p></details>)}</article>
   </div>;
-}
-
-function Plan({ set, busy, act, canWrite }: { set: Item; busy: boolean; act: (action: () => Promise<unknown>, options?: { reloadSelected?: string }) => Promise<void>; canWrite: boolean }) {
-  return <div style={{ display: 'grid', gap: 10 }}>{set.studyPlan.map((session: Item) => <article key={session.id} style={{ background: '#090d1c', borderRadius: 10, padding: 13, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-    <div style={{ width: 42, height: 42, display: 'grid', placeItems: 'center', borderRadius: 12, background: session.completedAt ? '#065f46' : '#312e81' }}>{session.completedAt ? <Check size={19} /> : session.position + 1}</div>
-    <div style={{ flex: 1, minWidth: 200 }}><strong>{session.title}</strong><div style={{ color: semantic.textMuted }}>{session.scheduledFor ? new Date(`${String(session.scheduledFor).slice(0, 10)}T00:00:00`).toLocaleDateString() : 'Flexible'} · {session.estimatedMinutes} min</div><p style={{ marginBottom: 0 }}>{session.focus}</p></div>
-    <button disabled={busy || !canWrite} style={session.completedAt ? quiet : primary} onClick={() => void act(() => moduleShellApi.studyforge.completePlanItem(set.id, session.id, !session.completedAt), { reloadSelected: set.id })}>{session.completedAt ? 'Reopen' : 'Complete'}</button>
-  </article>)}</div>;
 }
 
 function Countdowns({ workspace, busy, act, canWrite }: { workspace: CompleteWorkspace; busy: boolean; act: (action: () => Promise<unknown>) => Promise<void>; canWrite: boolean }) {
