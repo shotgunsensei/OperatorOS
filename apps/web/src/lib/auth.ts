@@ -3996,6 +3996,7 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodRegisterCashReadback>(tenant,registerOrder(drawer,order)+'/cash/'+encodeURIComponent(operationId)),
   void: (tenant: string, drawer: string, id: string, expectedVersion: number, reason: string) =>
     foodRegisterFetch<unknown>(tenant,registerOrder(drawer,id)+'/void','PUT',{expectedVersion,reason}),
+  repeatReceiptSelections:(tenant:string,drawer:string,receipt:string)=>foodRegisterFetch<{orderId:string;drawerId:string;stationId:string;receiptId:string;sourceMenuId:string;lines:FoodRegisterSelection[]}>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/repeat-selections'),
   receipt: (tenant: string, drawer: string, id: string) =>
     foodRegisterFetch<FoodRegisterReceipt & Pick<FoodRegisterDrawerReceiptSummary,'stationId'>>(
       tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(id)),

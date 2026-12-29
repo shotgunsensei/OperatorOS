@@ -7,7 +7,7 @@ import { registerFoodRegisterStopLedgerRoutes } from './food-register-stop-ledge
 import { registerFoodRegisterDiscountRoutes } from './food-register-discount-routes.js';
 import { databasePool } from '../db.js';
 import { createRegisterOrder, listPendingRegisterOrders, readRegisterOrder, registerOrderInput, readRegisterCorrection, replaceRegisterOrder, cancelRegisterCorrection, registerCorrectionInput, cancelCorrectionInput, RegisterOrderError } from '../lib/industry/food-register-orders.js';
-import { findStationReceipt, listRegisterReceipts, readRegisterReceipt, readSealedRegisterReceiptSuffix, searchStationReceipts, validReceiptHistoryRange, RegisterReceiptNotFound } from '../lib/industry/food-register-receipts.js';
+import { readReceiptRepeatSelections, findStationReceipt, listRegisterReceipts, readRegisterReceipt, readSealedRegisterReceiptSuffix, searchStationReceipts, validReceiptHistoryRange, RegisterReceiptNotFound } from '../lib/industry/food-register-receipts.js';
 import { readClosedRegisterShift, listClosedRegisterShifts, reviewBlindDrawerClose, closeRegisterDrawer, readRegisterDrawerClose, RegisterCloseError } from '../lib/industry/food-register-close.js';
 import { listClosedRegisterMovements, listRegisterMovements, recordRegisterMovement, registerMovementInput, RegisterMovementError } from '../lib/industry/food-register-movements.js';
 import { voidRegisterOrder, RegisterVoidError } from '../lib/industry/food-register-void.js';
@@ -299,6 +299,11 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
     const key=path.data.receiptId,scope=registerReadScope(request,path.data.drawerId);
     try { return key.startsWith('sealed-')?await readSealedRegisterReceiptSuffix(scope,key.slice(7)):await readRegisterReceipt(scope,key); }
     catch (error) { return receiptFailure(request,reply,error); }
+  });
+  app.get(receiptListPath+'/:receiptId/repeat-selections',write,async(request,reply)=>{
+    const p=receiptPath.safeParse(request.params);if(!p.success||!querySchema.safeParse(request.query).success)return invalidReceipt(reply);
+    try{return await readReceiptRepeatSelections(registerReadScope(request,p.data.drawerId),p.data.receiptId);}
+    catch(error){return receiptFailure(request,reply,error);}
   });
   const refundPath=receiptListPath+'/:receiptId/cash-refunds';
   const refundRefusals = {
