@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {listWorkOrderTemplates,saveWorkOrderTemplate,readWorkOrderBlocker,writeWorkOrderBlocker,readWorkOrderCompletion,writeWorkOrderCompletion,acknowledgeSubcontractorOrder,listMySubcontractorWork,listSubcontractorCompletionReviews,reviewWorkOrderCompletionBatch,applyWorkOrderCompletionBatch,readWorkOrderCompletionBatch,respondToWorkOrderBatch,answerSubcontractorClarification,issueSubcontractorOrder,listSubcontractorOrders,withdrawSubcontractorOrder,WorkOrderError,workOrderWithdrawalReasons} from '../lib/industry/construction-subcontractor-work-orders.js';
+import {listWorkOrderTemplates,saveWorkOrderTemplate,readWorkOrderBlocker,writeWorkOrderBlocker,readWorkOrderCompletion,writeWorkOrderCompletion,acknowledgeSubcontractorOrder,listMySubcontractorWork,listMyScopeCompletionWork,applyMyScopeCompletionGroup,listSubcontractorCompletionReviews,reviewWorkOrderCompletionBatch,applyWorkOrderCompletionBatch,readWorkOrderCompletionBatch,respondToWorkOrderBatch,answerSubcontractorClarification,issueSubcontractorOrder,listSubcontractorOrders,withdrawSubcontractorOrder,WorkOrderError,workOrderWithdrawalReasons} from '../lib/industry/construction-subcontractor-work-orders.js';
 
 const slug='permit-warranty';
 const path='/v1/modules/'+slug+'/projects/:projectId/subcontractor-work-orders';
@@ -109,6 +109,15 @@ export function registerConstructionWorkOrderRoutes(app:FastifyInstance,manager:
   const completion=z.discriminatedUnion('action',[
     completionBase.extend({action:z.literal('report'),workOn:day,reference:z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{2,79}$/),summary:z.string().trim().min(6).max(750)}),
     completionBase.extend({action:z.literal('verify'),note:z.string().trim().min(6).max(550)}),completionBase.extend({action:z.literal('return'),note:z.string().trim().min(6).max(550)})]);
+  app.get(daily+'/completion-report-work',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+   const actor=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};if(actor.tenantContext.viaPlatformRole)return reply.code(404).send({error:'Current assigned completion work unavailable.'});
+   if(!empty.safeParse(r.query).success)return invalid(reply);try{return await listMyScopeCompletionWork(actor.tenantContext.tenantId,actor.user.id);}catch(e){return failure(reply,e);}
+  });
+  const scopeReport=completionBase.extend({action:z.literal('report'),workOn:day,reference:z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{2,79}$/),summary:z.string().trim().min(6).max(750)});
+  app.post(daily+'/completion-report-group',{onRequest:noStore,preHandler:write,bodyLimit:32768},async(r,reply)=>{
+   const actor=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};if(actor.tenantContext.viaPlatformRole)return reply.code(404).send({error:'Current assigned completion work unavailable.'});
+   const b=z.object({requestId:uuid,items:z.array(order.extend({version,editionSha256:z.string().regex(/^[a-f0-9]{64}$/),command:scopeReport}).strict()).min(2).max(10),confirmedActual:z.literal(true)}).strict().safeParse(r.body);if(!b.success||!empty.safeParse(r.query).success)return invalid(reply);try{const {confirmedActual:_,...input}=b.data,result=await applyMyScopeCompletionGroup(actor.tenantContext.tenantId,actor.user.id,input);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
+  });
   const barrierBase=z.object({requestId:uuid,expectedBasisSha256:z.string().regex(/^[a-f0-9]{64}$/),previousId:uuid.nullable(),note:z.string().trim().min(6).max(550),confirmedActual:z.literal(true)});
   const barrier=z.discriminatedUnion('action',[barrierBase.extend({action:z.literal('block'),category:z.enum(['materials','access','scope','equipment','prior_work'])}).strict(),barrierBase.extend({action:z.literal('clear')}).strict()]);
   for(const method of ['GET','POST'] as const)app.route({method,url:path+'/:id/obstruction',onRequest:noStore,preHandler:method==='GET'?read:write,...(method==='POST'?{bodyLimit:4096}:{}),handler:async(r,reply)=>{

@@ -173,6 +173,21 @@ test('signed staff intake pins an exact Pet booking while authorizing no booking
     assert.deepEqual(check(await req('GET',cohortPath+'/receipt?commandId='+cohort.commandId,manager),200).receipt,recordedCohort);
     check(await req('POST',cohortPath,manager,{...cohort,preferredTime:'16:00'}),409);
     for(const e of recordedCohort.entries){const current=check(await req('GET',newPath+'?requestId='+e.requestId,manager),200).requests[0];assert.equal(current.status,'pending');assert.equal(current.petId,e.petId);assert.equal(current.booking,null);}
+    const secondWorker=await create();await db.insert(tenantUsers).values({tenantId,userId:secondWorker.id,role:'member'});
+    const secondQual=await post('worker_qualification',secondWorker.name,{workerId:secondWorker.id,effectiveFrom:today,validThrough:through});
+    const secondHours=await post('worker_availability','Second synthetic hours',{...hoursData,workerId:secondWorker.id,qualificationId:secondQual.id,qualificationVersion:secondQual.version});
+    const multiBookPath=newPath+'/household/book',multiBookReview={householdId:household.id,householdVersion:household.version,timeZone:'UTC',duration:20,title:'Synthetic household visit',location:'Synthetic location',instruction:'',selection:recordedCohort.entries.map((entry:any,i:number)=>({requestId:entry.requestId,requestVersion:1,commandId:randomUUID(),qualificationId:i===0?qualification.id:secondQual.id,qualificationVersion:i===0?qualification.version:secondQual.version}))};
+    check(await req('POST',multiBookPath+'/preview',manager,{...multiBookReview,selection:[multiBookReview.selection[0],{...multiBookReview.selection[1],qualificationId:qualification.id}]}),400);
+    const initialMultiReview=check(await req('POST',multiBookPath+'/preview',manager,multiBookReview),200);
+    await patch(secondHours,{status:'released'});
+    const oldMultiCommand={commandId:randomUUID(),reviewDigest:initialMultiReview.reviewDigest,review:multiBookReview,confirmed:true};
+    check(await req('POST',multiBookPath,manager,oldMultiCommand),409);
+    for(const e of recordedCohort.entries)assert.equal(check(await req('GET',newPath+'?requestId='+e.requestId,manager),200).requests[0].status,'pending');
+    await post('worker_availability','Revised second synthetic hours',{...hoursData,workerId:secondWorker.id,qualificationId:secondQual.id,qualificationVersion:secondQual.version});
+    const multiPreview=check(await req('POST',multiBookPath+'/preview',manager,multiBookReview),200),multiCommand={...oldMultiCommand,reviewDigest:multiPreview.reviewDigest};
+    const multiReceipt=check(await req('POST',multiBookPath,manager,multiCommand),200).receipt;assert.equal(multiReceipt.entries.length,2);assert.deepEqual(check(await req('POST',multiBookPath,manager,multiCommand),200).receipt,multiReceipt);
+    for(const e of multiReceipt.entries){const current=check(await req('GET',newPath+'?requestId='+e.requestId,manager),200).requests[0];assert.equal(current.status,'booked');assert.equal(current.booking.id,e.bookingId);assert.equal(current.booking.startTime,'15:00');}
+
     const publicRows=check(await req('GET',ops),200).records;assert.equal(publicRows.some((r:any)=>r.kind==='private_staff_new_visit_intake'),false);assert.equal(publicRows.filter((r:any)=>r.kind==='service_booking'&&r.title==='Synthetic requested visit').length,1);
 
 

@@ -534,3 +534,43 @@ export async function applyWorkOrderCompletionBatch(root:Scope,input:ScopeReview
  const receipt={requestId:input.requestId,binding,expectedSha256,results},payload=JSON.stringify(receipt);
  const [saved]=await tx.insert(items).values({tenantId:root.tenantId,moduleSlug:slug,itemType:scopeReviewType,title:'Independent native scope completion review batch',status:'recorded',createdByUserId:root.actorId,data:{requestId:input.requestId,binding,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();return {receipt:{...receipt,id:saved.id},replayed:false};
 });}
+
+// The current worker may collect actual completed scopes across their own
+// acknowledged directions; the existing per-order proof and independent review
+// predicates remain the only authority for writes.
+const scopeReportGroupKind='construction_work_order_scope_report_group_v1';
+type ScopeReportGroup={requestId:string;items:{projectId:string;id:string;version:number;editionSha256:string;command:Extract<CompletionCommand,{action:'report'}>}[]};
+async function currentScopeReporter(tenantId:string,actorId:string){const a=await resolveTenantModuleAccess(actorId,tenantId,slug,{requireTenantGrants:true});if(!a.hasAccess||a.viaPlatformRole||!['user','manager'].includes(a.accessLevel))throw missing();}
+export async function listMyScopeCompletionWork(tenantId:string,actorId:string){
+ await currentScopeReporter(tenantId,actorId);const root={tenantId,actorId,projectId:'',manager:false};return db.transaction(async tx=>{
+ await lock(tx,root);
+ const candidates=await tx.execute<{id:string;projectId:string;projectTitle:string}>(sql`
+  SELECT o.id,p.id AS "projectId",p.title AS "projectTitle" FROM module_workflow_items o JOIN module_workflow_items p ON p.id::text=o.data->>'projectId' AND p.tenant_id=o.tenant_id AND p.module_slug=o.module_slug
+  AND p.item_type='industry_v1:project' AND p.deleted_at IS NULL WHERE o.tenant_id=${tenantId} AND o.module_slug=${slug} AND o.item_type=${workOrder} AND o.deleted_at IS NULL
+  AND o.status='acknowledged' AND o.data->>'assigneeId'=${actorId} ORDER BY o.data->>'due',o.id LIMIT 61`);
+ const work=[];let withheld=0;for(const r of candidates.rows.slice(0,60)){const s={...root,projectId:r.projectId};try{const row=await rowFor(tx,s,r.id),state=await workCompletionState(tx,s,r.id);
+  if(!state.canReport||!state.basis||!state.basisSha256)continue;
+  work.push({projectId:r.projectId,projectTitle:r.projectTitle,id:r.id,title:row.title,version:row.version,editionSha256:state.basis.editionSha256,basisSha256:state.basisSha256,previousReceiptId:state.history.at(-1)?.id??null,startsAt:state.basis.startsAt,endsAt:state.basis.endsAt,scope:String(row.data.scope),workArea:String(row.data.workArea)});
+ }catch(e){if(!(e instanceof WorkOrderError))throw e;withheld++;}}
+ return {work,withheld,truncated:candidates.rows.length>60};
+ });}
+export async function applyMyScopeCompletionGroup(tenantId:string,actorId:string,input:ScopeReportGroup){
+ await currentScopeReporter(tenantId,actorId);const root={tenantId,actorId,projectId:'',manager:false};
+ if(input.items.length<2||input.items.length>10||new Set(input.items.map(x=>x.id)).size!==input.items.length||new Set(input.items.map(x=>x.command.requestId)).size!==input.items.length||input.items.some(x=>x.command.requestId===input.requestId)||new Set(input.items.map(x=>x.command.reference.toLowerCase())).size!==input.items.length)throw blocked('Choose distinct actual work orders, proof references and original requests.');
+ return db.transaction(async tx=>{await lock(tx,root);const binding=digest(input),prior=await tx.select().from(items).where(and(scoped(root),eq(items.itemType,scopeReportGroupKind),sql`${items.data}->>'requestId'=${input.requestId}`)).limit(2);
+  // Even exact replay requires the same current owned direction and basis.
+  for(const q of input.items){const s={...root,projectId:q.projectId};await job(tx,s);const row=await rowFor(tx,s,q.id),state=await workCompletionState(tx,s,q.id);if(row.version!==q.version||!state.basis||state.basis.assigneeId!==actorId||state.basis.editionSha256!==q.editionSha256||state.basisSha256!==q.command.expectedBasisSha256)throw missing();}
+  if(prior.length){const r=prior[0],raw=r.data.payload;if(prior.length!==1||r.createdByUserId!==actorId||r.version!==1||r.status!=='recorded'||r.data.binding!==binding||typeof raw!=='string'||createHash('sha256').update(raw).digest('hex')!==r.data.sha256)throw blocked('Original scope report group receipt unavailable.');
+   let packet;try{packet=JSON.parse(raw);}catch{throw blocked('Original scope report group receipt unavailable.');}
+   if(packet.requestId!==input.requestId||packet.binding!==binding||!Array.isArray(packet.results)||packet.results.length!==input.items.length||input.items.some((q,i)=>{const x=packet.results[i];return !x||x.projectId!==q.projectId||x.orderId!==q.id||x.requestId!==q.command.requestId||x.basisSha256!==q.command.expectedBasisSha256||x.previousReceiptId!==q.command.previousReceiptId||x.workOn!==q.command.workOn||x.reference!==q.command.reference||x.summary!==q.command.summary||!x.receiptId;}))throw blocked('Original scope report group receipt unavailable.');
+   for(const [i,q] of input.items.entries()){const state=await workCompletionState(tx,{...root,projectId:q.projectId},q.id),x=packet.results[i],actual=state.history.find(h=>h.id===x.receiptId&&h.actorId===actorId&&h.requestId===q.command.requestId&&h.action==='report');if(!actual||actual.commandSha256!==digest({command:q.command,groupBinding:binding})||actual.basisSha256!==q.command.expectedBasisSha256||actual.previousReceiptId!==q.command.previousReceiptId||actual.workOn!==q.command.workOn||actual.reference!==q.command.reference||actual.summary!==q.command.summary)throw blocked('Original scope report group receipt unavailable.');}
+   return {receipt:{...packet,id:r.id},replayed:true};
+  }
+  const results=[];for(const q of input.items){const s={...root,projectId:q.projectId},state=await workCompletionState(tx,s,q.id);if(!state.canReport)throw blocked('One selected scope is no longer reportable. No group work recorded.');
+   const saved=await writeWorkOrderCompletionLocked(tx,s,q.id,q.command,binding);if(saved.replayed)throw blocked('Existing independent report cannot be reused as a group.');const r=saved.receipt;
+   results.push({projectId:q.projectId,orderId:q.id,receiptId:r.id,requestId:q.command.requestId,basisSha256:r.basisSha256,previousReceiptId:r.previousReceiptId,workOn:r.workOn,reference:r.reference,summary:r.summary});
+  }
+  const receipt={requestId:input.requestId,binding,results},payload=JSON.stringify(receipt),[saved]=await tx.insert(items).values({tenantId,moduleSlug:slug,itemType:scopeReportGroupKind,title:'Actual assigned subcontractor scope report group',status:'recorded',createdByUserId:actorId,data:{requestId:input.requestId,binding,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();
+  return {receipt:{...receipt,id:saved.id},replayed:false};
+ });
+}

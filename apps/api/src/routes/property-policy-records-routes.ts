@@ -96,6 +96,12 @@ export function registerPropertyPolicyRecordsRoutes(app:FastifyInstance,service=
       return await service.boardPreparationPacket(actor(request),input.entries);
     }catch(error){return sendError(reply,request,error);}
   });
+  app.put(base+'/requests/:requestId/preparation-targets/:eventId',write,async(request,reply)=>{
+    try{empty.parse(request.query);const {requestId,eventId}=eventPath.parse(request.params);
+      const p=z.object({expectedVersion:revision,documentDigest:z.string().regex(/^[a-f0-9]{64}$/),expectedSequence:z.number().int().min(0).max(9999),dueOn:z.string().regex(/^20\d\d-\d{2}-\d{2}$/).refine(v=>{const d=new Date(v+'T00:00:00Z');return Number.isFinite(d.valueOf())&&d.toISOString().slice(0,10)===v;}),reason:z.string().trim().min(8).max(300),internalTargetConfirmed:z.literal(true)}).strict().parse(request.body);
+      const {internalTargetConfirmed,...input}=p,result=await service.setPreparationTarget(actor(request),requestId,eventId,input);return reply.code(result.created?201:200).send(result.receipt);}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.get(base+'/requests/:requestId/preparation-receipt',read,async(request,reply)=>{
     try{
       const {expectedVersion}=receiptQuery.parse(request.query);

@@ -54,6 +54,7 @@ import { ConstructionPreinspectionPlan } from './ConstructionPreinspectionPlan';
 import { ConstructionCorrectionReviewWork } from './ConstructionCorrectionReviewWork';
 import { ConstructionMyCorrectionWork } from './ConstructionMyCorrectionWork';
 import { ConstructionInspectionCorrections } from './ConstructionInspectionCorrections';
+import {ConstructionJobSiteAssessments} from './ConstructionLeadSiteHandoff';
 import { ConstructionTurnoverAssignmentGroup } from './ConstructionTurnoverAssignmentGroup';
 import { ConstructionTurnoverSetup } from './ConstructionTurnoverSetup';
 import { ConstructionCloseoutReadiness } from './ConstructionCloseoutReadiness';
@@ -395,6 +396,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           </div>
           <small style={soft}>Counts reflect loaded project records, not an official authority or legal sign-off.</small>
           {canManage&&<ConstructionProjectResponsibility key={'project-responsibility:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite}/>}
+          {canManage&&<ConstructionJobSiteAssessments key={'job-site-assessments:'+tenantId+':'+selected.id} tenantId={tenantId} jobId={selected.id}/>}
           {canManage&&<ConstructionSiteContacts key={'site-contacts:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} onChanged={()=>void reload()}/>}
           {canManage&&<ConstructionProjectSelections key={'project-selections:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} onPlanned={()=>void reload()}/>}
           {canManage&&<ConstructionProjectHold key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} onChanged={reload}/>}

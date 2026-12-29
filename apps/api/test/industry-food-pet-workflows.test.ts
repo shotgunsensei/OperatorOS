@@ -97,6 +97,36 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     assert.deepEqual(check(await list(food, other), 200).records, []);
 
     const batchStop=check(await post(food,{kind:'service_event',title:'Prep batch stop',data:{date:'2027-04-10',startTime:'11:30',location:'Fictional market',lead:'Ash',brief:'',ordersServed:null,closeout:''}}),201);
+    // Atomic weekly return stops preserve only original venue/start/title and new reviewed crew notes.
+    const seriesPath=endpoint(food)+'/service-stop-series/'+batchStop.id;
+    const seriesCommand={requestId:randomUUID(),expectedActorId:owner.id,serviceVersion:batchStop.version,firstDate:'2027-04-17',count:2,crewLead:'New crew lead',brief:'Reviewed weekly venue',confirmed:true};
+    const makeSeries=(payload:Record<string,unknown>,u=owner)=>app.inject({method:'POST',url:seriesPath,headers:headers(u),payload});
+    check(await makeSeries(seriesCommand,staff),404);check(await makeSeries(seriesCommand,other),404);
+    check(await makeSeries({...seriesCommand,serviceVersion:batchStop.version+1}),409);
+    const stopSeriesReceipt=check(await makeSeries(seriesCommand),201);
+    assert.deepEqual(stopSeriesReceipt.entries.map((r:any)=>[r.date,r.title,r.startTime,r.location,r.lead,r.status,r.version]),[['2027-04-17','Prep batch stop','11:30','Fictional market','New crew lead','planned',1],['2027-04-24','Prep batch stop','11:30','Fictional market','New crew lead','planned',1]]);
+    assert.deepEqual(check(await makeSeries(seriesCommand),200),stopSeriesReceipt);
+    check(await makeSeries({...seriesCommand,requestId:randomUUID(),firstDate:'2027-04-24'}),409);
+    assert.deepEqual(check(await app.inject({method:'GET',url:seriesPath+'/receipts/'+seriesCommand.requestId,headers:headers(owner)}),200),stopSeriesReceipt);
+    check(await app.inject({method:'GET',url:seriesPath+'/receipts/'+seriesCommand.requestId,headers:headers(staff)}),404);
+    const seriesRecords=check(await list(food),200).records;
+    for(const e of stopSeriesReceipt.entries){const row=seriesRecords.find((r:any)=>r.id===e.id);assert.equal(row.data.ordersServed,null);assert.equal(row.data.closeout,'');assert.equal(row.data.brief,'Reviewed weekly venue');assert.equal(seriesRecords.some((r:any)=>r.kind==='prep_item'&&r.data.eventId===e.id),false);}
+    assert.equal(seriesRecords.some((r:any)=>r.kind==='service_event'&&r.data.date==='2027-05-01'),false);
+    const multiPath=endpoint(food)+'/multi-stop-prep';
+    const sharedLine={title:'Load cooler',quantity:2,unit:'tubs',assignedTo:'New crew lead',handoff:'Check clean tubs'};
+    const multiCmd={requestId:randomUUID(),expectedActorId:owner.id,confirmed:true,stops:stopSeriesReceipt.entries.map((e:any)=>({id:e.id,version:e.version})),lines:[sharedLine]};
+    const multi=(payload:Record<string,unknown>,u=owner)=>app.inject({method:'POST',url:multiPath,headers:headers(u),payload});
+    check(await multi(multiCmd,staff),404);check(await multi(multiCmd,other),404);
+    check(await multi({...multiCmd,stops:[multiCmd.stops[0],{...multiCmd.stops[1],version:2}]}),409);
+    const multiSaved=check(await multi(multiCmd),201);assert.equal(multiSaved.stops.length,2);
+    assert.ok(multiSaved.stops.every((s:any)=>s.tasks.length===1&&s.tasks[0].status==='pending'&&s.tasks[0].quantity===2));
+    assert.deepEqual(check(await multi(multiCmd),200),multiSaved);
+    check(await multi({...multiCmd,requestId:randomUUID()}),409);
+    assert.deepEqual(check(await app.inject({method:'GET',url:multiPath+'/receipts/'+multiCmd.requestId,headers:headers(owner)}),200),multiSaved);
+    check(await app.inject({method:'GET',url:multiPath+'/receipts/'+multiCmd.requestId,headers:headers(staff)}),404);
+    const multiRecords=check(await list(food),200).records;
+    for(const s of multiSaved.stops){const tasks=multiRecords.filter((r:any)=>r.kind==='prep_item'&&r.data.eventId===s.id);assert.equal(tasks.length,1);assert.deepEqual(tasks[0].data,{eventId:s.id,quantity:2,unit:'tubs',assignedTo:'New crew lead',handoff:'Check clean tubs'});assert.equal(tasks[0].status,'pending');}
+
     const batchPath=endpoint(food)+'/prep-item-batch/'+batchStop.id;
     const readBatch=(suffix='',u=owner)=>app.inject({method:'GET',url:batchPath+suffix,headers:headers(u)});
     const writeBatch=(payload:Record<string,unknown>,u=owner)=>app.inject({method:'POST',url:batchPath,headers:headers(u),payload});

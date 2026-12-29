@@ -19,6 +19,11 @@ const pin=z.object({requestId:id,requestVersion:ver,commandId:id,confirmed:z.lit
 const decline=pin.extend({action:z.literal('decline'),reason:z.enum(['schedule_unavailable','not_proceeding','source_changed'])}).strict();
 const bookingTerms=z.object({title:z.string().trim().min(2).max(160),duration:z.number().int().min(5).max(480),qualificationId:id,qualificationVersion:ver,roomId:id.nullable(),roomVersion:ver.nullable(),location:z.string().trim().min(1).max(140),instruction:z.string().trim().max(600)}).strict();
 const booking=pin.merge(bookingTerms).extend({action:z.literal('book'),workingHoursReview:z.object({timeZone:z.string().min(1).max(100),reviewDigest:hex}).strict().optional()}).strict();
+const householdBookChoice=pin.omit({confirmed:true}).extend({qualificationId:id,qualificationVersion:ver}).strict();
+const householdBookReview=z.object({householdId:id,householdVersion:ver,timeZone:z.string().min(1).max(100),duration:bookingTerms.shape.duration,title:bookingTerms.shape.title,location:bookingTerms.shape.location,instruction:bookingTerms.shape.instruction,selection:z.array(householdBookChoice).min(2).max(6)}).strict().refine(p=>new Set(p.selection.map(x=>x.requestId)).size===p.selection.length&&new Set(p.selection.map(x=>x.qualificationId)).size===p.selection.length&&new Set(p.selection.map(x=>x.commandId)).size===p.selection.length);
+const householdBookCommand=z.object({commandId:id,reviewDigest:hex,review:householdBookReview,confirmed:z.literal(true)}).strict().refine(p=>p.review.selection.every(x=>x.commandId!==p.commandId));
+const householdBookReceiptKind='industry_v1:private_staff_household_booking',householdBookReceipt=z.object({commandId:id,reviewDigest:hex,requestDigest:hex,entriesJson:z.string().max(4000),recordedAt:ts}).strict();
+const householdBookFact=householdBookChoice.extend({petId:id,bookingId:id,nextRequestVersion:ver}).strict();
 const availability=bookingTerms.omit({qualificationId:true,qualificationVersion:true}).extend({requestId:id,requestVersion:ver,timeZone:z.string().min(1).max(100),workers:z.array(z.object({qualificationId:id,qualificationVersion:ver}).strict()).min(1).max(4)}).strict();
 const amendment=pin.extend({action:z.literal('amend'),serviceType:source.shape.serviceType,preferredDate:day,preferredTime:time,source:source.shape.source}).strict();
 const command=z.discriminatedUnion('action',[intake,decline,booking,amendment]);
@@ -78,6 +83,56 @@ export function registerPetStaffNewVisit(app:FastifyInstance,path:string,guards:
   await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:cohortKind,status:'recorded',title:'Private household new visit request cohort',createdByUserId:a.userId,data:cohortStored.parse({householdId:p.householdId,householdVersion:p.householdVersion,serviceType:p.serviceType,preferredDate:p.preferredDate,preferredTime:p.preferredTime,source:p.source,commandId:p.commandId,recordedAt:at,entriesJson:JSON.stringify(entries)})});
   return {tenantId:a.tenantId,receipt:await cohortReceipt(tx,a,p.commandId,p)};
  });}catch(e){return fail(reply,e);}});
+ async function bookNative(tx:Tx,a:Actor,row:Row,d:z.infer<typeof stored>,p:z.infer<typeof booking>,at:string){
+   if(!(await context(tx,a.tenantId,d)).current||d.preferredDate<at.slice(0,10)||!!p.roomId!==!!p.roomVersion)throw changed('The selected request source or requested date changed.');
+   const q=await native(tx,a.tenantId,'worker_qualification',p.qualificationId),room=p.roomId?await native(tx,a.tenantId,'pet_room',p.roomId):null;
+   if(!q||q.status!=='qualified'||q.version!==p.qualificationVersion||p.roomId&&(!room||room.status!=='available'||room.version!==p.roomVersion||room.data.roomLabel!==p.location))throw changed('Choose the exact current available worker and optional room.');
+   const data=petContract.service_booking.parse({petId:d.petId,serviceType:d.serviceType,packageId:null,date:d.preferredDate,startTime:d.preferredTime,duration:p.duration,staff:q.title,workerQualificationId:q.id,location:p.location,...(room?{roomId:room.id}:{}),instruction:p.instruction,followUp:''});
+   if(p.workingHoursReview){const src=bookingSource(d,p,p.workingHoursReview.timeZone),ctx=await petFoundVisitContext(tx,a,src),v=await petFoundVisitOption(tx,a,src,{qualificationId:p.qualificationId,qualificationVersion:p.qualificationVersion,startTime:d.preferredTime},ctx,Date.parse(at),guard);if(hash(['staff-intake-worker-hours-v1',row.id,row.version,v.view.reviewDigest])!==p.workingHoursReview.reviewDigest)throw changed('Recorded worker hours or selected appointment option changed. Check the exact requested slot again.');}
+   await guard(tx,a.tenantId,a.userId,{status:'booked',data});
+   if(data.petId!==d.petId||data.serviceType!==d.serviceType||data.date!==d.preferredDate||data.startTime!==d.preferredTime||data.packageId!==null||data.workerQualificationId!==q.id)throw changed();
+   const [visit]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:service_booking',title:p.title,status:'booked',createdByUserId:a.userId,data}).returning();
+   await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:slug+'_industry_created',entityType:visit.itemType,entityId:visit.id,metadata:{moduleSlug:slug,status:'booked',source:'reviewed_staff_new_visit_request',requestId:row.id}});
+   return visit.id;
+ }
+ async function householdPlan(tx:Tx,a:Actor,p:z.infer<typeof householdBookReview>,at:string){
+  const entries:{row:Row;d:z.infer<typeof stored>;selection:z.infer<typeof householdBookChoice>;workerLabel:string;optionDigest:string}[]=[];
+  for(const choice of p.selection){const [row]=await tx.select().from(items).where(and(scope(a.tenantId,kind),eq(items.id,choice.requestId),eq(items.version,choice.requestVersion),eq(items.status,'pending'))).limit(1).for('share');if(!row)throw changed();const d=checked(row);
+   if(d.householdId!==p.householdId||d.householdVersion!==p.householdVersion||d.supersedesRequestId||!((await context(tx,a.tenantId,d)).current))throw changed();
+   if(entries.length&&(d.preferredDate!==entries[0].d.preferredDate||d.preferredTime!==entries[0].d.preferredTime||d.serviceType!==entries[0].d.serviceType||entries.some(x=>x.d.petId===d.petId)))throw changed('Choose different pets from the same active household, requesting the exact same service and time.');
+   const terms={title:p.title,duration:p.duration,roomId:null,roomVersion:null,location:p.location,instruction:p.instruction},src=bookingSource(d,terms,p.timeZone),ctx=await petFoundVisitContext(tx,a,src),v=await petFoundVisitOption(tx,a,src,{qualificationId:choice.qualificationId,qualificationVersion:choice.qualificationVersion,startTime:d.preferredTime},ctx,Date.parse(at),guard);
+   const optionDigest=hash(['staff-intake-worker-hours-v1',row.id,row.version,v.view.reviewDigest]);entries.push({row,d,selection:choice,workerLabel:v.view.workerLabel,optionDigest});
+  }
+  const view=entries.map(x=>({requestId:x.row.id,requestVersion:x.row.version,petId:x.d.petId,preferredDate:x.d.preferredDate,preferredTime:x.d.preferredTime,serviceType:x.d.serviceType,qualificationId:x.selection.qualificationId,qualificationVersion:x.selection.qualificationVersion,workerLabel:x.workerLabel,optionDigest:x.optionDigest}));
+  return {entries,view,reviewDigest:hash(['household-book-v1',a.tenantId,a.userId,p,view])};
+ }
+ async function householdReceipt(tx:Tx,a:Actor,commandId:string,expected?:z.infer<typeof householdBookCommand>){
+  const rs=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,householdBookReceiptKind),sql`${items.data}->>'commandId'=${commandId}`)).limit(2).for('share');if(!rs.length)return null;
+  const r=rs[0],d=householdBookReceipt.safeParse(r.data);if(rs.length!==1||r.deletedAt||r.version!==1||r.status!=='recorded'||r.createdByUserId!==a.userId||!d.success||expected&&(d.data.reviewDigest!==expected.reviewDigest||d.data.requestDigest!==hash(expected.review)))throw changed();
+  const entries=z.array(householdBookFact).min(2).max(6).parse(JSON.parse(d.data.entriesJson));if(new Set(entries.map(e=>e.requestId)).size!==entries.length||new Set(entries.map(e=>e.bookingId)).size!==entries.length||entries.some(e=>e.nextRequestVersion!==e.requestVersion+1)||expected&&(expected.review.selection.length!==entries.length||expected.review.selection.some((e,i)=>e.requestId!==entries[i].requestId||e.requestVersion!==entries[i].requestVersion||e.commandId!==entries[i].commandId||e.qualificationId!==entries[i].qualificationId||e.qualificationVersion!==entries[i].qualificationVersion)))throw changed();
+  for(const e of entries){const [request]=await tx.select().from(items).where(and(scope(a.tenantId,kind),eq(items.id,e.requestId),eq(items.version,e.nextRequestVersion),eq(items.status,'booked'))).limit(1).for('share');if(!request)throw changed();const d=checked(request);if(d.bookingId!==e.bookingId||d.petId!==e.petId||d.resolvedBy!==a.userId||d.resolutionCommandId!==e.commandId)throw changed();await view(tx,a,request);}
+  return {id:r.id,commandId:d.data.commandId,reviewDigest:d.data.reviewDigest,recordedAt:d.data.recordedAt,entries};
+ }
+ app.post(path+'/household/book/preview',opts,async(req,reply)=>{try{const a=actor(req),p=householdBookReview.parse(req.body);return await db.transaction(async tx=>{const r=await householdPlan(tx,a,p,await authorize(tx,a));return {tenantId:a.tenantId,reviewDigest:r.reviewDigest,entries:r.view};});}catch(e){return fail(reply,e);}});
+ app.get(path+'/household/book/receipt',opts,async(req,reply)=>{try{const a=actor(req),p=z.object({commandId:id}).strict().parse(req.query);return await db.transaction(async tx=>{await authorize(tx,a);return {tenantId:a.tenantId,receipt:await householdReceipt(tx,a,p.commandId)};});}catch(e){return fail(reply,e);}});
+ app.post(path+'/household/book',opts,async(req,reply)=>{try{const a=actor(req),p=householdBookCommand.parse(req.body);return await db.transaction(async tx=>{
+  const at=await authorize(tx,a),prior=await householdReceipt(tx,a,p.commandId,p);if(prior)return {tenantId:a.tenantId,receipt:prior};
+  const exact=await householdPlan(tx,a,p.review,at);if(exact.reviewDigest!==p.reviewDigest)throw changed();
+  const entries:z.infer<typeof householdBookFact>[]=[];
+  for(const x of exact.entries){const choice=x.selection,d=x.d,row=x.row;
+   const reuse=await tx.select({id:items.id}).from(items).where(and(scope(a.tenantId,kind),sql`((${items.data}->>'resolvedBy'=${a.userId} and ${items.data}->>'resolutionCommandId'=${choice.commandId}) or (${items.createdByUserId}=${a.userId} and ${items.data}->>'intakeCommandId'=${choice.commandId}))`)).limit(1);if(reuse.length)throw changed();
+   const terms={action:'book' as const,confirmed:true as const,...choice,title:p.review.title,duration:p.review.duration,location:p.review.location,instruction:p.review.instruction,roomId:null,roomVersion:null};
+   // Each exact option was reviewed before mutation; native guard rechecks the
+   // final current schedule including earlier staged visits. Recompute hours
+   // and options immediately under the same lock before its actual write.
+   const src=bookingSource(d,terms,p.review.timeZone),ctx=await petFoundVisitContext(tx,a,src),opt=await petFoundVisitOption(tx,a,src,{qualificationId:choice.qualificationId,qualificationVersion:choice.qualificationVersion,startTime:d.preferredTime},ctx,Date.parse(at),guard);
+   const child={...terms,workingHoursReview:{timeZone:p.review.timeZone,reviewDigest:hash(['staff-intake-worker-hours-v1',row.id,row.version,opt.view.reviewDigest])}};
+   const bookingId=await bookNative(tx,a,row,d,child,at),[updated]=await tx.update(items).set({status:'booked',version:row.version+1,updatedAt:new Date(at),data:stored.parse({...d,resolvedBy:a.userId,resolutionCommandId:choice.commandId,resolutionDigest:hash(child),resolvedAt:at,reason:null,bookingId})}).where(and(scope(a.tenantId,kind),eq(items.id,row.id),eq(items.version,row.version),eq(items.status,'pending'))).returning();if(!updated)throw changed();
+   entries.push({...choice,petId:d.petId,bookingId,nextRequestVersion:updated.version});await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'pet_staff_new_visit_resolved',entityType:kind,entityId:updated.id,metadata:{moduleSlug:slug,status:'booked',source:'exact_household_booking'}});
+  }
+  await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:householdBookReceiptKind,status:'recorded',title:'Private household request booking cohort',createdByUserId:a.userId,data:householdBookReceipt.parse({commandId:p.commandId,reviewDigest:p.reviewDigest,requestDigest:hash(p.review),entriesJson:JSON.stringify(entries),recordedAt:at})});
+  return {tenantId:a.tenantId,receipt:await householdReceipt(tx,a,p.commandId,p)};
+ });}catch(e){return fail(reply,e);}});
  app.post(path,opts,async(req,reply)=>{try{const a=actor(req),p=command.parse(req.body);return await db.transaction(async tx=>{
   const at=await authorize(tx,a),today=at.slice(0,10);
   if(p.action==='record'){const row=await intakeOne(tx,a,p,at);return {tenantId:a.tenantId,request:await view(tx,a,row)};}
@@ -95,17 +150,7 @@ export function registerPetStaffNewVisit(app:FastifyInstance,path:string,guards:
   }
   let bookingId:string|null=null;
   if(p.action==='decline'){if((p.reason==='source_changed')===c.current)throw changed('Choose the current applicable decline reason.');}
-  else{
-   if(!c.current||d.preferredDate<today||!!p.roomId!==!!p.roomVersion)throw changed('The selected request source or requested date changed.');
-   const q=await native(tx,a.tenantId,'worker_qualification',p.qualificationId),room=p.roomId?await native(tx,a.tenantId,'pet_room',p.roomId):null;
-   if(!q||q.status!=='qualified'||q.version!==p.qualificationVersion||p.roomId&&(!room||room.status!=='available'||room.version!==p.roomVersion||room.data.roomLabel!==p.location))throw changed('Choose the exact current available worker and optional room.');
-   const data=petContract.service_booking.parse({petId:d.petId,serviceType:d.serviceType,packageId:null,date:d.preferredDate,startTime:d.preferredTime,duration:p.duration,staff:q.title,workerQualificationId:q.id,location:p.location,...(room?{roomId:room.id}:{}),instruction:p.instruction,followUp:''});
-   if(p.workingHoursReview){const src=bookingSource(d,p,p.workingHoursReview.timeZone),ctx=await petFoundVisitContext(tx,a,src),v=await petFoundVisitOption(tx,a,src,{qualificationId:p.qualificationId,qualificationVersion:p.qualificationVersion,startTime:d.preferredTime},ctx,Date.parse(at),guard);if(hash(['staff-intake-worker-hours-v1',row.id,row.version,v.view.reviewDigest])!==p.workingHoursReview.reviewDigest)throw changed('Recorded worker hours or selected appointment option changed. Check the exact requested slot again.');}
-   await guard(tx,a.tenantId,a.userId,{status:'booked',data});
-   if(data.petId!==d.petId||data.serviceType!==d.serviceType||data.date!==d.preferredDate||data.startTime!==d.preferredTime||data.packageId!==null||data.workerQualificationId!==q.id)throw changed();
-   const [visit]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:service_booking',title:p.title,status:'booked',createdByUserId:a.userId,data}).returning();bookingId=visit.id;
-   await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:slug+'_industry_created',entityType:visit.itemType,entityId:visit.id,metadata:{moduleSlug:slug,status:'booked',source:'reviewed_staff_new_visit_request',requestId:row.id}});
-  }
+  else bookingId=await bookNative(tx,a,row,d,p,at);
   const [updated]=await tx.update(items).set({status:p.action==='book'?'booked':'declined',version:row.version+1,updatedAt:new Date(at),data:stored.parse({...d,resolvedBy:a.userId,resolutionCommandId:p.commandId,resolutionDigest,resolvedAt:at,reason:p.action==='decline'?p.reason:null,bookingId})}).where(and(scope(a.tenantId,kind),eq(items.id,row.id),eq(items.version,row.version),eq(items.status,'pending'))).returning();if(!updated)throw changed();await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'pet_staff_new_visit_resolved',entityType:kind,entityId:updated.id,metadata:{moduleSlug:slug,status:updated.status}});
   return {tenantId:a.tenantId,request:await view(tx,a,updated)};
  });}catch(e){return fail(reply,e);}});

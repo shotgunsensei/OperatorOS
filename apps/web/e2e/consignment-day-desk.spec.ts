@@ -24,6 +24,9 @@ test('390px shop day desk resolves exact expired hold then stages same available
  await page.getByRole('button',{name:'Day desk',exact:true}).click();
  const expired=page.getByRole('region',{name:'Expired holds to clear'});await expired.getByRole('button',{name:'Release expired hold'}).click();
  expect(requests).toHaveLength(0);
+ await expect(page.getByRole('button',{name:'Confirm release expired hold'})).toBeDisabled();
+ await page.getByLabel('Physically returned expired tag').fill('TAG-01');
+ await page.getByLabel('I checked this exact returned physical item', {exact:false}).check();
  await page.getByRole('button',{name:'Confirm release expired hold'}).click();
  await expect(expired.getByText('None currently recorded.')).toBeVisible();
  const floor=page.getByRole('region',{name:'Floor stock ready to sell'});await floor.getByRole('button',{name:'Stage unpaid checkout'}).click();

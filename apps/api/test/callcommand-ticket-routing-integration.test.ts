@@ -777,6 +777,24 @@ test('signed preferred published workflow route and reviewed external ticket que
   assert.equal((await call('GET',route+'/calls/'+noActionCall+'/no-ticket-review',200)).recorded,null);
   assert.equal(await count(),externalBeforeManual);
 
+  // Optional exact current code-match association is explicit and internal;
+  // the ordinary unverified manual path above remains unchanged.
+  const matchedSid='CA'+'f'.repeat(32),matchedCall=String((await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key,terminal_reconciled_at,provider_outcome)
+    SELECT tenant_id,id,profile_id,${'f'.repeat(64)},'***0083','+15550000083','inbound','support','twilio',${matchedSid},'completed',${'manual-matched:'+matchedSid},NOW(),'completed' FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${emptyLine} RETURNING id`)).rows[0].id);
+  await db.execute(sql`INSERT INTO callcommand_ingestion_events(tenant_id,source,provider_event_id,payload_sha256,call_id,status,processed_at) VALUES(${tenant},'twilio',${matchedSid+':incoming'},${'f'.repeat(64)},${matchedCall},'processed',NOW())`);
+  const [matchedAssociation]=await db.insert(moduleWorkflowItems).values({tenantId:tenant,createdByUserId:owner.id,moduleSlug:'callcommand-security-confirmation-private',itemType:'security_confirmation_association_v1',title:'Synthetic association',status:'active',data:{name:'Synthetic verified person',company:'Synthetic verified company',email:'verified@example.invalid'}}).returning();
+  await db.insert(moduleWorkflowItems).values({tenantId:tenant,createdByUserId:owner.id,moduleSlug:'callcommand-security-confirmation-private',itemType:'security_confirmation_session_v1',title:'Synthetic completed match',status:'recorded',data:{callId:matchedCall,channelId:emptyLine,providerSid:matchedSid,associationId:matchedAssociation.id,associationVersion:matchedAssociation.version,outcome:'code_matched'}});
+  const matchedPath='/failure-followup/'+matchedCall+'/manual-native-intake',matchedView=await call('GET',matchedPath,200);
+  assert.equal(matchedView.matchedIdentity.name,'Synthetic verified person');assert.equal(matchedView.matchedIdentity.email,'verified@example.invalid');assert.match(matchedView.matchedIdentity.digest,/^[a-f0-9]{64}$/);
+  assert.deepEqual(Object.keys(matchedView.matchedIdentity).sort(),['company','digest','email','name']);
+  const matchedInput={sourceVersion:matchedView.sourceVersion,destination:matchedView.destination,routeDigest:matchedView.routeDigest,note:'Reviewed synthetic support request',priority:'high',confirmed:true,operationsOnlyApproved:false,matchedIdentityDigest:matchedView.matchedIdentity.digest};
+  await call('POST',matchedPath,409,{...matchedInput,matchedIdentityDigest:'0'.repeat(64)});
+  const matchedSaved=await call('POST',matchedPath,200,matchedInput);assert.equal(matchedSaved.receipt.matchedIdentityIncluded,true);assert.equal(matchedSaved.matchedIdentity,null);
+  const matchedDescription=(await db.execute(sql`SELECT description FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${matchedSaved.receipt.recordId}`)).rows[0].description;
+  assert.match(String(matchedDescription),/code matched for support routing \(not account authentication\)/);assert.match(String(matchedDescription),/Synthetic verified company/);assert.match(String(matchedDescription),/verified@example\.invalid/);
+  await db.update(moduleWorkflowItems).set({version:matchedAssociation.version+1}).where(eq(moduleWorkflowItems.id,matchedAssociation.id));
+  assert.deepEqual(await call('POST',matchedPath,200,matchedInput),matchedSaved);
+  assert.equal(await count(),externalBeforeManual);
   // Original human-created native work enters the existing resolution workday.
   // No synthetic AI fabric edge, current preference or provider call is needed.
   await db.execute(sql`UPDATE techdeck_tickets SET status='resolved',version=version+1,updated_at=NOW() WHERE tenant_id=${tenant} AND id=${manualSaved.receipt.recordId}`);

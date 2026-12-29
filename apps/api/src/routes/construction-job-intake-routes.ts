@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {siteContactCommand,readSiteContacts,writeSiteContact,convertIntake,convertIntakeBatch,createIntake,reviewIntakeCaptureBatch,applyIntakeCaptureBatch,readIntakeCaptureBatch,reviewIntakeBatch,disposeIntake,IntakeError,listIntake,readIntakeDisposition,reviewIntake,recordIntakeFollowup,leadContactAttemptCommand,readIntakeContactAttempts,leadSiteAssessmentCommand,readLeadSiteAssessment,writeLeadSiteAssessment,intakeKickoffCommand,convertIntakeWithKickoff,readIntakeKickoff} from '../lib/industry/construction-job-intake.js';
+import {siteContactCommand,readSiteContacts,writeSiteContact,convertIntake,convertIntakeBatch,createIntake,reviewIntakeCaptureBatch,applyIntakeCaptureBatch,readIntakeCaptureBatch,reviewIntakeBatch,disposeIntake,IntakeError,listIntake,readIntakeDisposition,reviewIntake,recordIntakeFollowup,leadContactAttemptCommand,readIntakeContactAttempts,leadSiteAssessmentCommand,readLeadSiteAssessment,writeLeadSiteAssessment,leadSiteHandoffCommand,readLeadSiteHandoff,writeLeadSiteHandoff,readJobSiteAssessmentHandoffs,intakeKickoffCommand,convertIntakeWithKickoff,readIntakeKickoff} from '../lib/industry/construction-job-intake.js';
 
 const base='/v1/modules/permit-warranty/job-intake';
 const uuid=z.string().uuid().transform(s=>s.toLowerCase());
@@ -93,6 +93,14 @@ export function registerConstructionIntakeRoutes(app:FastifyInstance,manager:(r:
     if(!privateManager(r))return hidden(reply);const p=id.safeParse(r.params),c=method==='POST'?leadSiteAssessmentCommand.safeParse(r.body):undefined;if(!p.success||!query.safeParse(r.query).success||c?.success===false)return invalid(reply);
     try{return c?.success?await writeLeadSiteAssessment(scope(r),p.data.id,c.data):await readLeadSiteAssessment(scope(r),p.data.id);}catch(e){return fail(reply,e);}
   }});
+  for(const method of ['GET','POST'] as const)app.route({method,url:base+'/:id/site-assessment-handoff',onRequest,preHandler:method==='POST'?write:read,...(method==='POST'?{bodyLimit:4096}:{}),handler:async(r,reply)=>{
+    if(!privateManager(r))return hidden(reply);const p=id.safeParse(r.params),c=method==='POST'?leadSiteHandoffCommand.safeParse(r.body):undefined;if(!p.success||!query.safeParse(r.query).success||c?.success===false)return invalid(reply);
+    try{return c?.success?await writeLeadSiteHandoff(scope(r),p.data.id,c.data):await readLeadSiteHandoff(scope(r),p.data.id);}catch(e){return fail(reply,e);}
+  }});
+  app.get('/v1/modules/permit-warranty/projects/:id/intake-site-assessments',{onRequest,preHandler:read},async(r,reply)=>{
+    if(!privateManager(r))return hidden(reply);const p=id.safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{return await readJobSiteAssessmentHandoffs(scope(r),p.data.id);}catch(e){return fail(reply,e);}
+  });
   app.get(base+'/:id/contact-attempts',{onRequest,preHandler:read},async(r,reply)=>{
     if(!manager(r)||(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return hidden(reply);
     const p=id.safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);

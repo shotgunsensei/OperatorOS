@@ -597,7 +597,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     </nav>
     <div className="cs-work-area-name"><strong>{tab}</strong><small>{tabDescriptions[tab]}</small></div>
     {(pendingCheckout||recoveryUnreadable||checkoutInFlight)&&tab!=='Checkout'&&<section className="cs-recovery-banner" role="status"><strong>Original checkout requires review.</strong><span>Do not take a second tender to resolve it.</span><button type="button" style={buttonStyles.secondary} disabled={basketCancelling||batchHolding} onClick={()=>setTab('Checkout')}>Review original checkout</button></section>}
-    {!ops.loading&&!ops.error&&tab==='Day desk'&&<ConsignmentDayDesk key={'ConsignmentDayDesk:'+tenantId} tenantId={tenantId} records={ops.records} manager={ops.canManage} canEdit={canEdit&&getActiveTenantId()===tenantId} checkoutPending={checkoutBlocked||Boolean(restoreBasket)} basketCount={basketIds.length} onOpen={job=>{
+    {!ops.loading&&!ops.error&&tab==='Day desk'&&<ConsignmentDayDesk key={'ConsignmentDayDesk:'+tenantId} tenantId={tenantId} records={ops.records} manager={ops.canManage} canEdit={canEdit&&getActiveTenantId()===tenantId} checkoutPending={checkoutBlocked||Boolean(restoreBasket)} releaseBlocked={!!draft.tender||draft.verified} basketCount={basketIds.length} onOpen={job=>{
       if(getActiveTenantId()!==tenantId||basketCancelling)return;
       if(job==='receive'){goCounter('receive');return;}
       if(job!=='checkout'&&!ops.canManage)return;
@@ -614,7 +614,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         if(accepted&&getActiveTenantId()===tenantId)setTab('Checkout');
         return accepted;
       }
-      if(!holdExpired(record)||basketIds.includes(record.id)||restoreBasket)return false;
+      if(!holdExpired(record)||basketIds.includes(record.id)||restoreBasket||draft.tender||draft.verified)return false;
       await ops.update(record,{status:'on_floor'},saved=>{
         if(saved.id!==record.id||saved.tenantId!==tenantId||saved.version!==record.version+1||saved.kind!=='stock_item'||saved.status!=='on_floor'||saved.title!==record.title||saved.data.sku!==record.data.sku||saved.data.askingPriceCents!==record.data.askingPriceCents||Object.hasOwn(saved.data,'holdUntil')||Object.hasOwn(saved.data,'holdBy')||Object.hasOwn(saved.data,'heldByMe'))throw Error('Could not confirm exact expired hold release. Refresh before continuing.');
         return true;

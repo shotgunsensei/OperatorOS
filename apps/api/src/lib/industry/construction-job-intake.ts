@@ -464,3 +464,48 @@ export function writeLeadSiteAssessment(s:Scope,id:string,c:LeadAssessment){retu
  const fact={leadId:id,actorId:s.userId,command:c},[row]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:leadAssessmentKind,status:c.action,title:'Actual lead site assessment',createdByUserId:s.userId,data:{leadId:id,requestId:c.requestId,payload:JSON.stringify(fact),sha256:digest(fact)}}).returning({id:items.id});
  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.userId,entityType:leadAssessmentKind,entityId:row.id,action:'permit_lead_site_assessment_'+c.action,metadata:{leadId:id}});return assessmentView(s,await assessmentContext(tx,s,id));
 });}
+
+// Explicitly carry a reviewed actual pre-estimate observation into the linked
+// native job's private manager register; the lead/job/estimate records stay intact.
+const siteHandoffKind='construction_job_site_assessment_handoff_v1';
+export const leadSiteHandoffCommand=z.object({requestId:leadFollowupUuid,expectedLeadVersion:z.number().int().positive(),jobId:leadFollowupUuid,expectedJobVersion:z.number().int().positive(),recordId:leadFollowupUuid,reviewId:leadFollowupUuid,sourceSha256:z.string().regex(/^[a-f0-9]{64}$/),confirmedActualHandoff:z.literal(true)}).strict();
+type Handoff=z.infer<typeof leadSiteHandoffCommand>;
+const siteHandoffRows=(s:Scope,id:string)=>and(scoped(s),eq(items.itemType,siteHandoffKind),sql`${items.data}->>'leadId'=${id}`);
+const handoffFact=z.object({leadId:leadFollowupUuid,jobId:leadFollowupUuid,actorId:leadFollowupUuid,command:leadSiteHandoffCommand,conversionDigest:z.string().regex(/^[a-f0-9]{64}$/),site:z.string(),record:leadSiteAssessmentCommand,review:leadSiteAssessmentCommand,recordedAt:z.string(),reviewedAt:z.string()}).strict();
+async function handoffSource(tx:Tx,s:Scope,id:string){
+ const b=await assessmentContext(tx,s,id),lead=b.lead,review=b.tail,record=b.chain.at(-2);
+ if(!['converted','linked'].includes(lead.status)||lead.data.disposition!==(lead.status==='converted'?'new_job':'link_existing')||typeof lead.data.jobId!=='string'||!leadFollowupUuid.safeParse(lead.data.jobId).success||!leadFollowupUuid.safeParse(lead.data.conversionRequestId).success||!leadFollowupUuid.safeParse(lead.data.receiptBy).success||typeof lead.data.receiptAt!=='string'||!Number.isFinite(Date.parse(lead.data.receiptAt))||typeof lead.data.conversionDigest!=='string'||!/^[a-f0-9]{64}$/.test(lead.data.conversionDigest)||!record||!review||record.f.command.action!=='record'||review.f.command.action!=='review'||review.f.command.decision!=='reviewed'||review.f.command.previousId!==record.id||record.f.command.expectedVersion!==lead.version-1||record.f.command.sourceSha256!==review.f.command.sourceSha256)return null;
+ const originalSha=digest({leadId:id,version:lead.version-1,title:lead.title,site:lead.data.site,contact:lead.data.contact,targetDate:lead.data.targetDate,scopeNote:lead.data.scopeNote});
+ if(originalSha!==record.f.command.sourceSha256)return null;
+ const [job]=await tx.select().from(items).where(and(scoped(s),eq(items.itemType,jobType),eq(items.id,lead.data.jobId))).limit(1);if(!job)return null;
+ const sameSite=normal(String(job.data.site))===normal(String(lead.data.site));
+ return {lead,job,record,review,sourceSha256:originalSha,sameSite};
+}
+function siteHandoffReceipt(row:Lead,s:Scope,source:NonNullable<Awaited<ReturnType<typeof handoffSource>>>){
+ let raw;try{raw=JSON.parse(String(row.data.payload));}catch{throw conflict('Stored actual site handoff could not be verified.');}
+ const f=handoffFact.safeParse(raw);if(!f.success||row.version!==1||row.status!=='recorded'||row.createdByUserId!==f.data.actorId||row.data.requestId!==f.data.command.requestId||row.data.leadId!==f.data.leadId||row.data.jobId!==f.data.jobId||digest(raw)!==row.data.sha256||row.data.commandSha256!==digest(f.data.command)||f.data.leadId!==source.lead.id||f.data.jobId!==source.job.id||f.data.conversionDigest!==source.lead.data.conversionDigest||f.data.site!==String(source.lead.data.site)||f.data.command.expectedLeadVersion!==source.lead.version||f.data.command.jobId!==source.job.id||f.data.command.sourceSha256!==source.sourceSha256||f.data.command.recordId!==source.record.id||f.data.command.reviewId!==source.review.id||digest(f.data.record)!==digest(source.record.f.command)||digest(f.data.review)!==digest(source.review.f.command)||f.data.recordedAt!==source.record.at||f.data.reviewedAt!==source.review.at||f.data.record.action!=='record'||f.data.review.action!=='review')throw conflict('Stored actual site handoff could not be verified.');
+ const {record,review}=f.data;return {id:row.id,leadId:f.data.leadId,jobId:f.data.jobId,requestId:f.data.command.requestId,own:f.data.actorId===s.userId,leadVersion:f.data.command.expectedLeadVersion,jobVersion:f.data.command.expectedJobVersion,recordId:f.data.command.recordId,reviewId:f.data.command.reviewId,sourceSha256:f.data.command.sourceSha256,site:f.data.site,record:{observedOn:record.observedOn,condition:record.condition,reference:record.reference,actualScope:record.actualScope,constraints:record.constraints,nextStep:record.nextStep,recordedAt:f.data.recordedAt},review:{decision:review.decision,note:review.note,reviewedAt:f.data.reviewedAt},currentJobRevision:source.sameSite&&source.job.version===f.data.command.expectedJobVersion};
+}
+export function readLeadSiteHandoff(s:Scope,id:string){return db.transaction(async tx=>{
+ await locked(tx,s);const source=await handoffSource(tx,s,id);if(!source)return {leadId:id,ready:false,source:null,receipt:null};
+ const rows=await tx.select().from(items).where(siteHandoffRows(s,id)).limit(2);if(rows.length>1)throw conflict('Actual site handoff history invalid.');
+ const receipt=rows.length?siteHandoffReceipt(rows[0],s,source):null;
+ const record=source.record.f.command,review=source.review.f.command;if(record.action!=='record'||review.action!=='review')throw conflict('Exact reviewed site assessment unavailable.');
+ return {leadId:id,ready:!receipt&&source.sameSite&&['active','on_hold'].includes(source.job.status),source:{jobId:source.job.id,jobTitle:source.job.title,jobVersion:source.job.version,leadVersion:source.lead.version,sourceSha256:source.sourceSha256,recordId:source.record.id,reviewId:source.review.id,site:String(source.lead.data.site),record:{observedOn:record.observedOn,condition:record.condition,reference:record.reference,actualScope:record.actualScope,constraints:record.constraints,nextStep:record.nextStep,recordedAt:source.record.at},review:{decision:review.decision,note:review.note,reviewedAt:source.review.at}},receipt};
+});}
+export function writeLeadSiteHandoff(s:Scope,id:string,c:Handoff){return db.transaction(async tx=>{
+ await locked(tx,s);const source=await handoffSource(tx,s,id);if(!source)throw conflict('The exact independently reviewed original lead assessment is unavailable.');
+ const rows=await tx.select().from(items).where(siteHandoffRows(s,id)).limit(2);
+ if(rows.length){if(rows.length!==1||rows[0].createdByUserId!==s.userId||rows[0].data.requestId!==c.requestId||rows[0].data.commandSha256!==digest(c))throw conflict('This actual site assessment was already handed into the native job.');return {receipt:siteHandoffReceipt(rows[0],s,source),replayed:true};}
+ if(!source.sameSite||!['active','on_hold'].includes(source.job.status)||c.expectedLeadVersion!==source.lead.version||c.jobId!==source.job.id||c.expectedJobVersion!==source.job.version||c.recordId!==source.record.id||c.reviewId!==source.review.id||c.sourceSha256!==source.sourceSha256)throw conflict('The exact linked job or reviewed site source changed. Review again.');
+ await verifyDispositionManager(tx,{tenantId:s.tenantId,userId:source.record.f.actorId});await verifyDispositionManager(tx,{tenantId:s.tenantId,userId:source.review.f.actorId});
+ const fact={leadId:id,jobId:source.job.id,actorId:s.userId,command:c,conversionDigest:source.lead.data.conversionDigest,site:String(source.lead.data.site),record:source.record.f.command,review:source.review.f.command,recordedAt:source.record.at,reviewedAt:source.review.at};
+ const [row]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:siteHandoffKind,title:'Reviewed intake site assessment handed into native job',status:'recorded',createdByUserId:s.userId,data:{leadId:id,jobId:source.job.id,requestId:c.requestId,commandSha256:digest(c),payload:JSON.stringify(fact),sha256:digest(fact)}}).returning();
+ await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.userId,entityType:siteHandoffKind,entityId:row.id,action:'permit_lead_site_assessment_handoff',metadata:{leadId:id,jobId:source.job.id}});return {receipt:siteHandoffReceipt(row,s,source),replayed:false};
+});}
+export function readJobSiteAssessmentHandoffs(s:Scope,jobId:string){return db.transaction(async tx=>{
+ await locked(tx,s);await verifyDispositionManager(tx,s);const [job]=await tx.select().from(items).where(and(scoped(s),eq(items.itemType,jobType),eq(items.id,jobId))).limit(1);if(!job)throw unknown();
+ const limit=40,rows=await tx.select().from(items).where(and(scoped(s),eq(items.itemType,siteHandoffKind),sql`${items.data}->>'jobId'=${jobId}`)).orderBy(desc(items.createdAt),items.id).limit(limit+1);
+ const handoffs=[];for(const row of rows.slice(0,limit)){if(typeof row.data.leadId!=='string')throw conflict('Stored actual site handoff could not be verified.');const source=await handoffSource(tx,s,row.data.leadId);if(!source||source.job.id!==jobId)throw conflict('Stored actual site handoff could not be verified.');handoffs.push(siteHandoffReceipt(row,s,source));}
+ return {jobId,handoffs,truncated:rows.length>limit};
+});}
