@@ -4,6 +4,7 @@ import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import ConsignmentPhysicalHandback from './ConsignmentPhysicalHandback';
 import {findHandoffTag} from './consignment-handoff-tag';
+import ConsignmentPickupRetrieval from './ConsignmentPickupRetrieval';
 import ConsignmentPickupWindow from './ConsignmentPickupWindow';
 import ConsignmentPickupFollowupBatch from './ConsignmentPickupFollowupBatch';
 import ConsignmentPickupBatch from './ConsignmentPickupBatch';
@@ -178,6 +179,7 @@ export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen}:{
   }
   return <section aria-label="Internal pickup queue" style={panel}>
     <h2>Internal pickup queue</h2>
+    <ConsignmentPickupRetrieval key={'pickup-retrieval:'+tenantId} tenantId={tenantId} records={ops.records} ready={current&&!ops.working} onOpen={onOpen}/>
     <ConsignmentPickupWindow tenantId={tenantId} canEdit={canEdit}/>
     {canEdit&&<ConsignmentPickupFollowupBatch key={'pickup-followup-batch:'+tenantId} tenantId={tenantId} stock={stock} reviews={ops.records} canEdit={current&&!ops.working} onRecorded={ops.reload}/>}
     {canEdit&&<ConsignmentWithdrawToPickupBin key={'withdraw-to-pickup:'+tenantId} tenantId={tenantId} records={ops.records} canEdit={current&&!ops.working} onReload={ops.reload}/>}

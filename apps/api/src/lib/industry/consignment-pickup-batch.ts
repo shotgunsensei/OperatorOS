@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
-import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
+import {and,asc,eq,inArray,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../tenant-auth.js';
@@ -70,6 +70,43 @@ const actor=(request:unknown)=>{const r=request as {tenantContext:{tenantId:stri
 export function registerConsignmentPickupBatch(app:FastifyInstance,isManager:(r:unknown)=>boolean,lock:(tx:Tx,tenant:string)=>Promise<void>){
  const guards=[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess];
  const fail={error:'The exact pickup evidence changed or could not be verified. No batch was recorded.'};
+ // Real customer-at-counter retrieval: complete, same-consignor current
+ // withdrawn stock, with retained original notice, terms and location proof.
+ app.get('/v1/modules/consignment/industry-operations/pickup-retrieval/:consignorId',{preHandler:[requireTenantMember,requireTenantModuleAccess(slug)]},async(request,reply)=>{
+  reply.header('Cache-Control','private, no-store');if(!isManager(request))return reply.code(403).send({error:'Manager access required.'});
+  const {tenant}=actor(request),{consignorId}=request.params as {consignorId:string},q=(request.query??{}) as Record<string,unknown>;
+  if(!uuid(consignorId)||Object.keys(q).length!==1||typeof q.version!=='string'||!/^\d{1,10}$/.test(q.version)||Number(q.version)<1||Number(q.version)>2147483647)return reply.code(400).send({error:'Choose the exact current consignor reference.'});
+  const result=await db.transaction(async tx=>{
+   const native=scope(tenant,slug),today=new Date().toISOString().slice(0,10),[party]=await tx.select().from(items).where(and(...native,eq(items.itemType,'industry_v1:consignor'),eq(items.id,consignorId),eq(items.version,Number(q.version)))).limit(1);
+   if(!party||party.status!=='active'||!bounded(party.data.reference,80))return null;
+   const stock=await tx.select().from(items).where(and(...native,eq(items.itemType,'industry_v1:stock_item'),eq(items.status,'withdrawn'),sql`${items.data}->>'consignorId'=${consignorId}`)).orderBy(asc(items.id)).limit(51);
+   if(stock.length>50)return null;const lines=[];
+   for(const row of stock){
+    const sku=typeof row.data.sku==='string'?row.data.sku:'',base={id:row.id,version:row.version,title:row.title,sku},facts=custodyQueueFacts(row,row.version,today),tags=sku?await tx.select({id:items.id}).from(items).where(and(...native,inArray(items.itemType,['industry_v1:stock_item','industry_v1:owned_stock_item']),sql`upper(btrim(${items.data}->>'sku'))=${tagKey(sku)}`)).limit(2):[];
+    let state:'ready'|'unassigned'|'unresolved'='unresolved',location:string|null=null;
+    if(facts&&tags.length===1&&tags[0].id===row.id&&uuid(row.data.custodyTermsId)){
+     const [terms]=await tx.select().from(items).where(and(...native,eq(items.itemType,'industry_v1:custody_terms'),eq(items.id,row.data.custodyTermsId),eq(items.status,'recorded'))).limit(1);
+     try{
+      const frozen=readFrozenCustodyTerms(row.data.custodyTermsId,row.data.custodyTermsSnapshot);
+      if(!terms||terms.version!==1||terms.data.consignorId!==consignorId||freezeConsignmentCustodyTerms(terms.id,terms.data,frozen.intakeOn)!==row.data.custodyTermsSnapshot)throw Error('SOURCE');
+      if(row.data.binCode==null&&row.data.binTransferId==null){
+       const [past]=await tx.select({id:items.id}).from(items).where(and(...native,eq(items.itemType,'industry_v1:bin_transfer'),sql`${items.data}->>'stockId'=${row.id}`)).limit(1);
+       if(!past)state='unassigned';
+      }else if(typeof row.data.binCode==='string'&&/^[A-Z0-9][A-Z0-9_-]{0,11}(?:\/[A-Z0-9][A-Z0-9_-]{0,11}){0,3}$/.test(row.data.binCode)&&uuid(row.data.binTransferId)){
+       const [m]=await tx.select().from(items).where(and(...native,eq(items.itemType,'industry_v1:bin_transfer'),eq(items.id,row.data.binTransferId),eq(items.status,'recorded'))).limit(1);
+       if(m&&m.version===1&&m.data.stockId===row.id&&m.data.sku===sku&&m.data.destination===row.data.binCode&&(m.data.stageAtMove==='withdrawn'&&m.data.newVersion===row.version||['received','on_floor'].includes(String(m.data.stageAtMove))&&m.data.newVersion===row.version-1)){state='ready';location=row.data.binCode;}
+      }
+     }catch{/* Withhold unresolved source facts. */}
+    }
+    lines.push({...base,state,bin:location,pickupDueOn:state==='unresolved'?null:facts?.due??null,noticeOn:state==='unresolved'?null:facts?.noticeOn??null});
+   }
+   lines.sort((a,b)=>(a.bin??'~').localeCompare(b.bin??'~')||a.sku.localeCompare(b.sku)||a.id.localeCompare(b.id));
+   const body={consignorId,consignorVersion:party.version,consignorTitle:party.title,consignorReference:party.data.reference,asOf:today,lines};
+   return {...body,digest:hash([tenant,body])};
+  },{isolationLevel:'repeatable read',accessMode:'read only'});
+  return result??reply.code(409).send({error:'Current consignor changed or more than 50 outstanding tags require individual retrieval review. No incomplete checklist was prepared.'});
+ });
+
  app.get(path,{preHandler:guards},async(request,reply)=>{
   reply.header('Cache-Control','private, no-store');if(!isManager(request))return reply.code(403).send({error:'Pickup confirmation requires a manager.'});
   const {tenant,actorId}=actor(request),q=request.query;
