@@ -268,6 +268,25 @@ test('signed actual inspection from an exact overdue review records once, preser
       FROM hoa_preventive_plans p WHERE p.tenant_id=$1 AND p.plan_id=ANY($2::uuid[])`,[tenant,cohortIds]);
     assert.ok(native.rows.every(r=>r.next_due===selected.find(s=>s.planId===r.plan_id)?.dueOn&&!r.completed));
     assert.deepEqual((await call('GET','/missed-exceptions/queue',manager)).json().items,[]);
+    const finishedIds=[randomUUID(),randomUUID()],round='/missed-exceptions/completion-round';
+    const roundRows=finishedIds.map((planId,i)=>({planId,unitId:i===0?unit.id:otherUnit.id,dueOn:days(-3-i),reviewDue:i===0?null:days(0)}));
+    for(const row of roundRows)assert.equal((await call('PUT','/'+row.planId,manager,{...seed,unitId:row.unitId,firstDue:row.dueOn})).statusCode,201);
+    await databasePool.query(`INSERT INTO hoa_preventive_exceptions(tenant_id,plan_id,original_due,review_due,reason,recorded_by) VALUES($1,$2,$3::date,$4::date,$5,$6)`,
+      [tenant,roundRows[1].planId,roundRows[1].dueOn,days(0),'Synthetic retained follow-up now due.',manager.id]);
+    const roundReview={asOf:days(0),rows:roundRows};
+    assert.equal((await call('POST',round+'/review',resident,roundReview)).statusCode,403);
+    const reviewedRound=await call('POST',round+'/review',manager,roundReview);assert.equal(reviewedRound.statusCode,200,reviewedRound.body);
+    const roundCommand={asOf:days(0),eachPerformedConfirmed:true,rows:reviewedRound.json().rows.map((r:any,i:number)=>({planId:r.planId,unitId:r.unitId,dueOn:r.dueOn,reviewDue:r.reviewDue,sourceDigest:r.sourceDigest,observation:'Separate physically performed inspection '+i}))};
+    assert.equal((await call('POST',round+'/recover',manager,roundCommand)).statusCode,409);
+    assert.equal((await call('PUT',round,manager,{...roundCommand,rows:[roundCommand.rows[0],{...roundCommand.rows[1],sourceDigest:'0'.repeat(64)}]})).statusCode,409);
+    for(const row of roundRows)assert.equal((await call('GET','/'+row.planId+'/completions',manager)).json().checks.length,0);
+    const completedRound=await Promise.all([call('PUT',round,manager,roundCommand),call('PUT',round,manager,roundCommand)]);
+    assert.deepEqual(completedRound.map(r=>r.statusCode).sort(),[200,201],completedRound.map(r=>r.body).join('\n'));
+    const firstRound=completedRound.find(r=>r.statusCode===201)!.json(),againRound=completedRound.find(r=>r.statusCode===200)!.json();assert.deepEqual(againRound,{...firstRound,created:false});
+    assert.deepEqual((await call('POST',round+'/recover',manager,roundCommand)).json(),againRound);
+    assert.equal((await call('POST',round+'/recover',reviewer,roundCommand)).statusCode,409);
+    for(const row of roundRows){const check=(await call('GET','/'+row.planId+'/completions',manager)).json().checks;assert.equal(check.length,1);assert.equal(check[0].dueOn,row.dueOn);}
+    const retainedFollowup=(await call('GET','/'+roundRows[1].planId+'/missed-exceptions',manager)).json();assert.equal(retainedFollowup.exceptions[0].reviewDue,days(0));assert.equal(retainedFollowup.currentDue,days(10));
     const work=await databasePool.query<{total:number}>(`SELECT count(*)::int AS total FROM module_workflow_items
       WHERE tenant_id=$1 AND module_slug=$2 AND item_type='industry_v1:maintenance'`,[tenant,slug]);
     assert.equal(work.rows[0]?.total,0);

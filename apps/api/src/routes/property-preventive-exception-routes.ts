@@ -71,6 +71,21 @@ export function registerPropertyPreventiveExceptionRoutes(app:FastifyInstance,en
   try{empty.parse(request.query);return await service.recoverCohort(actor(request),cohortWrite.parse(request.body));}
   catch(error){return sendError(reply,request,error);}
  });
+ const completionRow=cohortRow.extend({reviewDue:dateOnly().nullable()}).strict();
+ const completionReview=z.object({asOf:dateOnly(),rows:z.array(completionRow).min(2).max(8).refine(distinct)}).strict();
+ const completionRound=z.object({asOf:dateOnly(),rows:z.array(completionRow.extend({sourceDigest:z.string().regex(/^[a-f0-9]{64}$/),observation:z.string().trim().min(8).max(1500)}).strict()).min(2).max(8).refine(distinct),eachPerformedConfirmed:z.literal(true)}).strict();
+ app.post(base+'/missed-exceptions/completion-round/review',{...read,bodyLimit:8192},async(request,reply)=>{
+  try{empty.parse(request.query);const p=completionReview.parse(request.body);return await service.reviewCompletionRound(actor(request),p.asOf,p.rows);}
+  catch(error){return sendError(reply,request,error);}
+ });
+ app.put(base+'/missed-exceptions/completion-round',{...write,bodyLimit:65536},async(request,reply)=>{
+  try{empty.parse(request.query);const p=completionRound.parse(request.body);const result=await service.completeRound(actor(request),p.asOf,p.rows);return reply.code(result.created?201:200).send(result);}
+  catch(error){return sendError(reply,request,error);}
+ });
+ app.post(base+'/missed-exceptions/completion-round/recover',{...read,bodyLimit:65536},async(request,reply)=>{
+  try{empty.parse(request.query);const p=completionRound.parse(request.body);return await service.completeRound(actor(request),p.asOf,p.rows,true);}
+  catch(error){return sendError(reply,request,error);}
+ });
  app.get(base+'/:planId/missed-exceptions',read,async(request,reply)=>{
   try{
    const query=empty.safeParse(request.query).success?undefined:reviewBasis.parse(request.query);
