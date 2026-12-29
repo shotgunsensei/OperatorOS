@@ -102,7 +102,14 @@ test('signed current Pet goal progress becomes a reviewed next training plan and
   check(await call('POST',timeline,worker,{...observed,planId:randomUUID()}),409);
   const firstTrial=check(await call('POST',timeline,worker,observed),200);assert.equal(firstTrial.events[1].planId,planned.planId);assert.equal(firstTrial.training.attempts,1);
   assert.deepEqual(check(await call('POST',timeline,worker,observed),200),firstTrial);
-  let last=firstTrial;for(const result of ['training_trial_not_met','training_trial_met','training_trial_not_met'])last=check(await call('POST',timeline,worker,{...observed,commandId:randomUUID(),previousId:last.events.at(-1).id,milestone:result}),200);
+  const trialBatch={...arrivedKey,trialBatchId:randomUUID(),previousId:firstTrial.events.at(-1).id,goal:observed.goal,planId:planned.planId,entries:['training_trial_not_met','training_trial_met','training_trial_not_met'].map(milestone=>({commandId:randomUUID(),milestone})),confirmed:true};
+  check(await call('POST',timeline+'/trials',manager,trialBatch),404);
+  check(await call('POST',timeline+'/trials',worker,{...trialBatch,previousId:randomUUID()}),409);
+  check(await call('POST',timeline+'/trials',worker,{...trialBatch,entries:[trialBatch.entries[0],trialBatch.entries[0]]}),400);
+  const last=check(await call('POST',timeline+'/trials',worker,trialBatch),200);
+  assert.deepEqual(last.events.slice(0,2),firstTrial.events);assert.deepEqual(last.events.slice(2).map((e:any)=>[e.trialBatchId,e.planId,e.milestone]),trialBatch.entries.map(e=>[trialBatch.trialBatchId,trialBatch.planId,e.milestone]));
+  assert.deepEqual(check(await call('POST',timeline+'/trials',worker,trialBatch),200),last);
+  check(await call('POST',timeline+'/trials',worker,{...trialBatch,entries:[...trialBatch.entries].reverse()}),409);
   assert.equal(last.training.attempts,4);assert.equal(last.training.successes,2);
 
   const initialDone=await patch(initialArrived,'completed',{...initialArrived.data,followUp:'PRIVATE follow-up',careOutcome:'as_planned',ownerSummary:'PRIVATE owner report',trainingGoalId:baselineGoal.id,observedAttempts:4,observedSuccesses:2,shareProgress:false},worker);

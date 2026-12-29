@@ -294,13 +294,14 @@ export default function ChurchSmallGroupLeader() {
   const busy=useRef(false);
   const [releasing,setReleasing]=useState(false);
   const [rosterQuery,setRosterQuery]=useState(''),[attendanceFilter,setAttendanceFilter]=useState('all');
+  const [meetingQuery,setMeetingQuery]=useState(''),[meetingFilter,setMeetingFilter]=useState<'all'|'planned'|'closed'|'cancelled'>('all');
   const attendanceSearch=useRef<HTMLInputElement>(null);
   const [rollChoices,setRollChoices]=useState<Record<string,RollCallEntry['state']>>({});
   useEffect(()=>{
     const changed=(event:StorageEvent)=>{
       if(event.key!=='activeTenantId')return;
       setTenant('');setGroups(null);setSelected(null);setMeetings([]);setView(null);setPending(null);setReceipt('');
-      setRosterQuery('');setAttendanceFilter('all');setRollChoices({});
+      setRosterQuery('');setAttendanceFilter('all');setRollChoices({});setMeetingQuery('');setMeetingFilter('all');
       setError('Organization changed. Load your groups again.');
     };
     window.addEventListener('storage',changed);
@@ -321,7 +322,7 @@ export default function ChurchSmallGroupLeader() {
     setTenant(active);setGroups(result.groups);
   }
   async function openGroup(group:Group) {
-    setSelected(null);setView(null);
+    setSelected(null);setView(null);setMeetingQuery('');setMeetingFilter('all');
     const result=await api<{group:Group;meetings:Meeting[]}>(tenant,'/'+group.id);
     setSelected(result.group);setMeetings(result.meetings);
   }
@@ -382,6 +383,13 @@ export default function ChurchSmallGroupLeader() {
   const rosterTerms=rosterQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const displayed=roster.filter(({member,last})=>(attendanceFilter==='all'||(last?.state??'unmarked')===attendanceFilter)&&
     rosterTerms.every(term=>member.name.toLowerCase().includes(term)));
+  const meetingTerms=meetingQuery.trim().normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().split(/\s+/).filter(Boolean);
+  const orderedMeetings=[...meetings].sort((a,b)=>(a.date+' '+a.time).localeCompare(b.date+' '+b.time)||a.id.localeCompare(b.id));
+  const matchedMeetings=orderedMeetings.filter(m=>(meetingFilter==='all'||m.status===meetingFilter)&&meetingTerms.every(term=>[m.title,m.date,m.time,m.status].join(' ').normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().includes(term)));
+  const deviceNow=new Date(),deviceDate=[deviceNow.getFullYear(),String(deviceNow.getMonth()+1).padStart(2,'0'),String(deviceNow.getDate()).padStart(2,'0')].join('-');
+  const nextMeeting=orderedMeetings.find(m=>m.status==='planned'&&m.date>=deviceDate);
+  const meetingActionsDisabled=working||releasing||!!pending||getActiveTenantId()!==tenant;
+
   return <main style={{maxWidth:'42rem',padding:'1rem',margin:'auto'}}>
     <h1>My assigned small groups</h1>
     <p><Link href="/church-small-groups/join">Request to join an adult small group</Link></p>
@@ -395,8 +403,17 @@ export default function ChurchSmallGroupLeader() {
       <ChurchNewMeetingLeader key={tenant+selected.id+':new-meeting'} tenant={tenant} groupId={selected.id} disabled={working||releasing||!!pending} onRefresh={()=>void run(()=>openGroup(selected))}/>
         <ChurchSmallGroupJoinReview key={tenant+'-'+selected.id} tenantId={tenant} groupId={selected.id} disabled={working||releasing||!!pending}/>
       <GroupRosterRelease key={'release:'+tenant+':'+selected.id} tenant={tenant} group={selected} disabled={working||releasing||!!pending} onReleased={resumeAfterRelease} onReleaseBusy={setReleasing}/>
-      {meetings.map(meeting=><button key={meeting.id} type="button" disabled={working||releasing||!!pending}
-        onClick={()=>void run(()=>openMeeting(selected.id,meeting.id))}>{meeting.title} · {meeting.date} at {meeting.time}{meeting.status==='cancelled'?' · Cancelled':''}</button>)}
+      <section aria-label="Find assigned group meetings" style={{display:'grid',gap:8,marginBlock:12,minWidth:0}}>
+        {nextMeeting&&<><p style={{margin:0}}>Next planned: {nextMeeting.date} {nextMeeting.time} · {nextMeeting.title}</p><button type="button" disabled={meetingActionsDisabled} style={{minHeight:44,textAlign:'left'}} onClick={()=>void run(()=>openMeeting(selected.id,nextMeeting.id))}>Open next planned meeting</button></>}
+        <small>Quick selection uses recorded meeting dates on or after your device date. It does not mark attendance or open a meeting automatically.</small>
+        <label style={{display:'grid',gap:4}}>Find a meeting <input type="search" style={{minHeight:44,width:'100%',boxSizing:'border-box'}} value={meetingQuery} maxLength={100} disabled={meetingActionsDisabled} placeholder="Name, date or time" onChange={e=>setMeetingQuery(e.target.value)}/></label>
+        <div aria-label="Meeting status filter" role="group" style={{display:'flex',flexWrap:'wrap',gap:6}}>
+          {(['all','planned','closed','cancelled'] as const).map(status=><button key={status} type="button" style={{minHeight:44}} aria-pressed={meetingFilter===status} disabled={meetingActionsDisabled} onClick={()=>setMeetingFilter(status)}>{status==='all'?'All meetings':status==='planned'?'Planned':status==='closed'?'Closed':'Cancelled'}</button>)}
+        </div>
+        <p role="status">{matchedMeetings.length} matching assigned meeting{matchedMeetings.length===1?'':'s'}.</p>
+        {matchedMeetings.map(meeting=><button key={meeting.id} type="button" aria-pressed={view?.meeting.id===meeting.id} style={{minHeight:44,textAlign:'left',whiteSpace:'normal'}} disabled={meetingActionsDisabled}
+          onClick={()=>void run(()=>openMeeting(selected.id,meeting.id))}>{meeting.title} · {meeting.date} at {meeting.time}{meeting.status==='cancelled'?' · Cancelled':''}</button>)}
+      </section>
     </section>}
     {view&&keys&&<section aria-label="Meeting attendance">
       <h2>{view.meeting.title} attendance</h2><p>{view.meeting.status==='cancelled'?'Meeting cancelled - no attendance can be recorded':view.meeting.status==='closed'?'Meeting closed':'Meeting open'}</p>

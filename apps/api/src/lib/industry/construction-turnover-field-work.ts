@@ -71,7 +71,7 @@ async function context(tx:Tx,s:Scope){
 function view(s:Scope,b:Awaited<ReturnType<typeof context>>){
  // Workers see only their current assignment chain, not prior assignees.
  const entries=s.manager?b.chain:b.chain.slice(b.chain.findIndex(e=>e.id===b.assignment?.id));
- return {projectId:s.projectId,itemId:s.itemId,title:b.item.title,due:b.item.data.due,status:b.item.status,sourceSha256:b.sourceSha256,canAssign:b.canAssign,canSubmit:b.canSubmit,canReview:b.canReview,canWithdraw:b.canWithdraw,accepted:b.accepted,candidates:b.roster,entries:entries.map(e=>({id:e.id,at:e.at,workerName:e.f.workerName,own:e.f.actorId===s.actorId,command:e.f.actorId===s.actorId?e.f.command:{...e.f.command,requestId:null}}))};
+ return {projectId:s.projectId,itemId:s.itemId,title:b.item.title,due:b.item.data.due,status:b.item.status,sourceSha256:b.sourceSha256,canAssign:b.canAssign,canSubmit:b.canSubmit,canReview:b.canReview,canWithdraw:b.canWithdraw,accepted:b.accepted,candidates:b.roster,entries:entries.map(e=>({id:e.id,at:e.at,workerName:e.f.workerName,own:e.f.actorId===s.actorId,nativeVersion:s.manager?e.f.nativeVersion:null,command:e.f.actorId===s.actorId?e.f.command:{...e.f.command,requestId:null}}))};
 }
 async function lock(tx:Tx,s:Scope){await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);}
 export async function readTurnoverFieldWork(s:Scope){return db.transaction(async tx=>{await lock(tx,s);return view(s,await context(tx,s));});}
@@ -195,4 +195,27 @@ export async function applyTurnoverSubmitGroup(s:Scope,c:SubmitGroup){return db.
  }
  const fact={projectId:s.projectId,actorId:s.actorId,command:c,submissions:submitted},[row]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:submitGroupKind,title:'Actual assigned turnover preparation submission group',status:'recorded',createdByUserId:s.actorId,data:{projectId:s.projectId,requestId:c.requestId,commandSha256:hash(c),payload:JSON.stringify(fact),sha256:hash(fact)}}).returning();
  return {receipt:submitGroupReceipt(root,row,c),replayed:false};
+});}
+
+const reviewGroupKind='construction_turnover_field_review_group_v1';
+export const turnoverReviewGroupCommand=z.object({requestId:id,confirmedIndependentReviews:z.literal(true),reviews:z.array(common.extend({itemId:id,decision:z.enum(['accept','return']),note:z.string().trim().min(3).max(200)}).strict()).min(2).max(10)}).strict();
+type ReviewGroup=z.infer<typeof turnoverReviewGroupCommand>;
+const reviewGroupFact=z.object({projectId:id,actorId:id,command:turnoverReviewGroupCommand,reviews:z.array(z.object({itemId:id,title:z.string(),reviewId:id,sourceSha256:sha,requestId:id,previousId:id,decision:z.enum(['accept','return']),note:z.string(),nativeVersion:version.nullable()}).strict()).min(2).max(10)}).strict();
+function reviewGroupReceipt(s:Scope,row:typeof items.$inferSelect,c:ReviewGroup){
+ let raw;try{raw=JSON.parse(String(row.data.payload));}catch{throw conflict('Original independent review group receipt invalid.');}
+ const fact=reviewGroupFact.safeParse(raw);if(!fact.success||row.createdByUserId!==s.actorId||row.version!==1||row.status!=='recorded'||hash(raw)!==row.data.sha256||fact.data.projectId!==s.projectId||fact.data.actorId!==s.actorId||row.data.commandSha256!==hash(c)||hash(fact.data.command)!==hash(c)||fact.data.reviews.length!==c.reviews.length||new Set(fact.data.reviews.map(a=>a.reviewId)).size!==c.reviews.length||c.reviews.some((a,i)=>{const r=fact.data.reviews[i];return r.itemId!==a.itemId||r.requestId!==a.requestId||r.sourceSha256!==a.sourceSha256||r.previousId!==a.previousId||r.decision!==a.decision||r.note!==a.note||(r.decision==='accept'?r.nativeVersion===null:r.nativeVersion!==null);}))throw conflict('Original independent review group receipt invalid.');
+ return {id:row.id,projectId:s.projectId,requestId:c.requestId,reviews:fact.data.reviews};
+}
+export async function applyTurnoverReviewGroup(s:Scope,c:ReviewGroup){return db.transaction(async tx=>{
+ await lock(tx,s);await groupProject(tx,s);
+ if(new Set(c.reviews.map(a=>a.itemId)).size!==c.reviews.length||new Set(c.reviews.map(a=>a.requestId)).size!==c.reviews.length||c.reviews.some(a=>a.requestId===c.requestId||!a.previousId))throw conflict('Choose distinct exact current submissions and original requests.');
+ const prior=await tx.select().from(items).where(and(base(s,reviewGroupKind),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'requestId'=${c.requestId}`)).limit(2);
+ if(prior.length){if(prior.length!==1)throw conflict('Original independent review group receipt invalid.');return {receipt:reviewGroupReceipt(s,prior[0],c),replayed:true};}
+ const reviewed=[];for(const a of c.reviews){const cmd=turnoverFieldCommand.parse({action:'review',requestId:a.requestId,previousId:a.previousId,sourceSha256:a.sourceSha256,decision:a.decision,note:a.note});
+  const v=await saveTurnoverFieldWorkLocked(tx,{...s,itemId:a.itemId},cmd,true),r=v.entries.find(e=>e.own&&e.command.requestId===a.requestId&&e.command.action==='review');
+  if(!r||v.itemId!==a.itemId||v.status!=='open'||v.accepted!==(a.decision==='accept')||(a.decision==='accept'?r.nativeVersion===null||v.sourceSha256===a.sourceSha256:r.nativeVersion!==null||v.sourceSha256!==a.sourceSha256))throw conflict('Exact independent review could not be verified.');
+  reviewed.push({itemId:a.itemId,title:v.title,reviewId:r.id,sourceSha256:a.sourceSha256,requestId:a.requestId,previousId:a.previousId,decision:a.decision,note:a.note,nativeVersion:r.nativeVersion});
+ }
+ const fact={projectId:s.projectId,actorId:s.actorId,command:c,reviews:reviewed},[row]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:reviewGroupKind,title:'Independent actual turnover preparation review group',status:'recorded',createdByUserId:s.actorId,data:{projectId:s.projectId,requestId:c.requestId,commandSha256:hash(c),payload:JSON.stringify(fact),sha256:hash(fact)}}).returning();
+ return {receipt:reviewGroupReceipt(s,row,c),replayed:false};
 });}

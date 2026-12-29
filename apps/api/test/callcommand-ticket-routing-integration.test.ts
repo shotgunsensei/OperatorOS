@@ -25,6 +25,19 @@ test('signed preferred published workflow route and reviewed external ticket que
   const call=(method:'GET'|'POST'|'PUT'|'PATCH',path:string,expected:number,payload?:object,user=owner,target=tenant)=>app.inject({method,url:base+path,payload,headers:{authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),'x-tenant-id':target}}).then(r=>{assert.equal(r.statusCode,expected,r.body);return r.json();});
   const profile=(await call('POST','/profiles',201,{name:'Synthetic ticket receptionist',mode:'receptionist',productMode:'general',greeting:'Synthetic greeting',intakeSchema:[],escalationRules:[]})).profile.id;
   const channel=(await call('POST','/channels',201,{name:'Synthetic ticket line',phone:'+15550007731',profileId:profile,timezone:'UTC',productMode:'general',recordingEnabled:false,businessHours:{always:true}})).channel.id;
+  const newFlowPath=route+'/published-workflows/create';
+  const newFlowInput={requestId:randomUUID(),name:'Reviewed native workflow fixture',description:'Internal follow-up only',template:'receptionist',confirmed:true};
+  await call('POST',newFlowPath,403,newFlowInput,staff);
+  const nativeWorkflowCreated=await call('POST',newFlowPath,200,newFlowInput);
+  assert.equal(nativeWorkflowCreated.assigned,false);assert.equal(nativeWorkflowCreated.status,'active');assert.equal(nativeWorkflowCreated.activeVersion,1);
+  assert.deepEqual(await call('POST',newFlowPath,200,newFlowInput),nativeWorkflowCreated);
+  await call('POST',newFlowPath,409,{...newFlowInput,name:'Altered exact command'});
+  await call('POST',newFlowPath,409,{...newFlowInput,requestId:randomUUID()});
+  assert.equal((await db.execute(sql`SELECT active_flow_id FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${channel}`)).rows[0].active_flow_id,null);
+  const savedNewGraph=(await db.execute(sql`SELECT graph_json FROM callcommand_flow_versions WHERE tenant_id=${tenant} AND flow_id=${nativeWorkflowCreated.flowId} AND version=1`)).rows[0].graph_json as any;
+  assert.equal(savedNewGraph.nodes.length,1);assert.equal(savedNewGraph.nodes[0].config.actionType,'task');
+  assert.equal((await call('GET',route+'/flows/'+nativeWorkflowCreated.flowId+'/1',200)).configuration.destination,'none');
+
   // The ordinary saved receptionist editor stores exact supported modes and
   // cannot overwrite a newer saved revision or edit while a real call is open.
   const setupAgent=(await call('POST','/profiles',201,{name:'Synthetic fallback setup',mode:'receptionist',productMode:'general',greeting:'Synthetic greeting',fallbackBehavior:'callback',intakeSchema:[]})).profile;

@@ -4,7 +4,7 @@ import {quickPickPreview} from './food-quick-pick-preview';
 import FoodTruckTenderCountPad from './FoodTruckTenderCountPad';
 import FoodTruckPreparedChange from './FoodTruckPreparedChange';
 import FoodTruckCashInputPresets from './FoodTruckCashInputPresets';
-import FoodTruckOpeningFloatPlan from './FoodTruckOpeningFloatPlan';
+import FoodTruckOpeningFloatPlan,{type OpeningReserveGuide} from './FoodTruckOpeningFloatPlan';
 import {quickCashTenders,cashTenderEstimate,validCashPresets} from './food-quick-cash-tender';
 import FoodTruckCashSplitPlan from './FoodTruckCashSplitPlan';
 import {advanceCashSplitPlan,cashSplitMatches,type CashSplitPlan} from './food-cash-split-plan';
@@ -534,6 +534,7 @@ function Station({tenant,station,menuEpoch,canManage,closeRecovery,openingRecove
   const [opening,setOpening]=useState(false);
   const openMarker=openingRecovery.marker;
   const [openingCash,setOpeningCash]=useState(openMarker?(openMarker.floatCents/100).toFixed(2):'');
+  const [openingGuide,setOpeningGuide]=useState<OpeningReserveGuide|null>(null);
   const busy=useRef(false);
   useEffect(()=>{
     const controller=new AbortController();
@@ -606,10 +607,10 @@ function Station({tenant,station,menuEpoch,canManage,closeRecovery,openingRecove
     {menuState&&<div><p role="status">{menuState}</p><button style={button} onClick={()=>{
       setMenuState('Loading the current menu…');setMenuRevision(n=>n+1);
     }}>Refresh menu</button></div>}
-    {!drawer&&!marker&&!sealedHere&&!openMarker&&<FoodTruckOpeningFloatPlan key={'opening-guide:'+tenant+':'+station.id} tenant={tenant} station={station.id} manage={false} disabled={opening}/>}
+    {!drawer&&!marker&&!sealedHere&&!openMarker&&<FoodTruckOpeningFloatPlan key={'opening-guide:'+tenant+':'+station.id} tenant={tenant} station={station.id} manage={false} disabled={opening} onGuide={setOpeningGuide}/>}
     {!drawer&&!marker&&!sealedHere&&<form aria-label="Start a physically counted cash drawer" style={{display:'grid',gap:8}} onSubmit={e=>void open(e)}>
       {openMarker&&<p role="status">Original opening {usd(openMarker.floatCents)} is still unconfirmed. Retry only this original request; do not move the cash again.</p>}
-      {!openMarker&&<CashDenominationCounter touchCount purpose="opening" key={tenant+':'+station.id+':opening'} maximumCents={999_999_999} disabled={opening} onUse={setOpeningCash}/>}
+      {!openMarker&&<CashDenominationCounter touchCount purpose="opening" openingGuide={openingGuide} key={tenant+':'+station.id+':opening'} maximumCents={999_999_999} disabled={opening} onUse={setOpeningCash}/>}
       <label>Opening cash<input name="float" style={input} inputMode="decimal" required placeholder="0.00" value={openingCash} onChange={e=>setOpeningCash(e.target.value)} readOnly={opening||!!openMarker}/></label>
       <div><button style={primary} disabled={opening}>{openMarker?'Retry original opening':'Open drawer'}</button>{openMarker&&<button type="button" style={button} disabled={opening} onClick={reloadStation}>Check saved opening</button>}</div>
       {openError&&<p role="alert">{openError}</p>}
