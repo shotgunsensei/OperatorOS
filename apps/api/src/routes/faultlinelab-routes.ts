@@ -467,6 +467,27 @@ export async function registerFaultlineLabRoutes(app: FastifyInstance): Promise<
     },
   );
 
+  app.get('/v1/modules/faultlinelab/authoring/challenges/:id/revisions/:revisionNumber',{preHandler:writeGuards},async(request,reply)=>{
+    reply.header('Cache-Control','no-store');
+    try{
+      const challengeId=param(request);
+      const revisionText=String((request.params as Record<string,unknown>).revisionNumber??'');
+      const basisText=String((request.query as Record<string,unknown>)?.expectedChallengeVersion??'');
+      if(!/^[1-9]\d{0,8}$/.test(revisionText)||! /^[1-9]\d{0,8}$/.test(basisText))
+        throw new FaultlineValidationError('Exact revision and current version are required','FAULTLINE_VERSION_REQUIRED',400);
+      const versionNumber=Number(revisionText),expected=Number(basisText);
+      const challenge=await challengeRow(request,challengeId,true);
+      if(!challenge)return notFound(reply,'Challenge draft');
+      if(Number(challenge.version)!==expected)throw new FaultlineValidationError('Challenge changed; reload the authoring workspace','FAULTLINE_VERSION_CONFLICT',409);
+      if(versionNumber>Number(challenge.currentVersionNumber))return notFound(reply,'Challenge version');
+      const selected=await loadFaultlineVersion({tenantId:tenant(request),challengeId,versionNumber});
+      if(!selected)return notFound(reply,'Challenge version');
+      if(faultlineContentHash(selected.content)!==selected.contentSha256)
+        throw new FaultlineValidationError('Original content could not be verified','FAULTLINE_VERSION_CONFLICT',409);
+      return {challengeId,challengeVersion:expected,revision:selected};
+    }catch(error){if(handleFaultlineError(reply,error))return;throw error;}
+  });
+
   app.post(
     '/v1/modules/faultlinelab/authoring/validate',
     { preHandler: writeGuards },
@@ -594,6 +615,8 @@ export async function registerFaultlineLabRoutes(app: FastifyInstance): Promise<
               409,
             );
           }
+          const identical=await tx.execute(sql`SELECT version_number FROM faultlinelab_challenge_versions WHERE tenant_id=${tenant(request)} AND challenge_id=${id} AND content_sha256=${hash} LIMIT 1`);
+          if(identical.rows.length)throw new FaultlineValidationError('This exact content already exists. Edit the recovered content or create a separate personal draft.','FAULTLINE_VERSION_CONFLICT',409);
           const nextVersion = Number(existing.currentVersionNumber) + 1;
           await tx.execute(sql`
             INSERT INTO faultlinelab_challenge_versions (

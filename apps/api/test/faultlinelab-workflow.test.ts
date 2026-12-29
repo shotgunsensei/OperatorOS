@@ -275,6 +275,25 @@ test('FaultlineLab persists a server-scored investigation with strict tenant and
   );
   assert.equal(staleUpdate.statusCode, 409, staleUpdate.body);
   assert.equal(staleUpdate.json().code, 'FAULTLINE_VERSION_CONFLICT');
+  const authorPath=`/v1/modules/faultlinelab/authoring/challenges/${draft.id}`;
+  const nextContent={...source.content,description:source.content.description+' Reviewed draft revision.'};
+  const revised=await inject('PATCH',authorPath,ownerA,{expectedVersion:draft.version,content:nextContent,changeNote:'Review changed briefing'});
+  assert.equal(revised.statusCode,200,revised.body);
+  const exactPath=authorPath+'/revisions/1?expectedChallengeVersion='+revised.json().challenge.version;
+  const historical=await inject('GET',exactPath,ownerA);assert.equal(historical.statusCode,200,historical.body);assert.equal(historical.headers['cache-control'],'no-store');
+  assert.equal(historical.json().revision.contentSha256,faultlineContentHash(source.content));assert.deepEqual(historical.json().revision.content,source.content);
+  assert.equal((await inject('GET',exactPath,viewer)).statusCode,403);assert.equal((await inject('GET',exactPath,ownerB)).statusCode,404);
+  assert.equal((await inject('GET',authorPath+'/revisions/1?expectedChallengeVersion='+draft.version,ownerA)).statusCode,409);
+  const duplicate=await inject('PATCH',authorPath,ownerA,{expectedVersion:revised.json().challenge.version,content:historical.json().revision.content,changeNote:'Exact existing historical content'});
+  assert.equal(duplicate.statusCode,409,duplicate.body);
+  const restored=await inject('PATCH',authorPath,ownerA,{expectedVersion:revised.json().challenge.version,content:{...historical.json().revision.content,description:source.content.description+' Recovered and clarified.'},changeNote:'Restore and revise historical content'});
+  assert.equal(restored.statusCode,200,restored.body);assert.equal(restored.json().challenge.currentVersionNumber,3);
+  assert.notEqual(restored.json().contentHash,historical.json().revision.contentSha256);assert.equal(restored.json().challenge.status,'draft');
+  const fork=await inject('POST','/v1/modules/faultlinelab/authoring/challenges',ownerA,{slug:'phase10a-recovered-fork',title:'Recovered personal copy',category:source.category,difficulty:source.difficulty,content:historical.json().revision.content,scope:'personal',changeNote:'Exact earlier content recovered into separate draft'});
+  assert.equal(fork.statusCode,201,fork.body);assert.equal(fork.json().contentHash,historical.json().revision.contentSha256);assert.equal(fork.json().challenge.status,'draft');
+  const unchangedPrior=await inject('GET',authorPath+'/revisions/2?expectedChallengeVersion='+restored.json().challenge.version,ownerA);
+  assert.equal(unchangedPrior.statusCode,200,unchangedPrior.body);assert.equal(unchangedPrior.json().revision.content.description,nextContent.description);
+
 
   await assert.rejects(
     db.execute(sql`
