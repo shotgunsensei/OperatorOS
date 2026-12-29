@@ -27,6 +27,7 @@ import FoodTruckStationDayClose from './FoodTruckStationDayClose';
 import FoodTruckSafeDrops from './FoodTruckSafeDrops';
 import FoodTruckShiftJournal from './FoodTruckShiftJournal';
 import FoodTruckStationRefundQueue from './FoodTruckStationRefundQueue';
+import FoodTruckStationDiscountQueue from './FoodTruckStationDiscountQueue';
 import FoodTruckShiftHandoff from './FoodTruckShiftHandoff';
 import FoodTruckShiftDiscrepancy from './FoodTruckShiftDiscrepancy';
 import FoodTruckAvailability from './FoodTruckAvailability';
@@ -189,7 +190,7 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage,initialSt
         </div>}
       {!controlsBlocked&&station.pickupDisplayAvailable===true&&canWrite&&(canManage||station.assignedToYou)&&
         <div id={'pickup-close-desk-'+station.id} tabIndex={-1} style={{...counterPanel,scrollMarginTop:16}}><h3 style={{margin:0}}>Customer pickup and handoff</h3><FoodTruckPickupDisplayPilot key={'pickup:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/></div>}
-      {canManage&&canWrite&&!controlsBlocked&&<div id={'counter-refunds-'+station.id} tabIndex={-1} style={{...counterPanel,scrollMarginTop:16}}><h3 style={{margin:0}}>Manager cash exceptions</h3><FoodTruckStationRefundQueue key={'refund-queue:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/></div>}
+      {canManage&&canWrite&&!controlsBlocked&&<div id={'counter-refunds-'+station.id} tabIndex={-1} style={{...counterPanel,scrollMarginTop:16}}><h3 style={{margin:0}}>Manager cash exceptions</h3><FoodTruckStationDiscountQueue key={'discount-queue:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} onResolved={()=>setMenuEpoch(n=>n+1)}/><FoodTruckStationRefundQueue key={'refund-queue:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/></div>}
       {!controlsBlocked&&<div id={'counter-history-'+station.id} tabIndex={-1} style={{...counterPanel,scrollMarginTop:16}}><h3 style={{margin:0}}>Receipts and shift reports</h3><RegisterHistory key={'history:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} canManage={canManage&&canWrite} offlineActor={canWrite&&station.assignedToYou?station.cashierId:undefined} focusHistory={focusHistory&&station.id===initialStationId}/></div>}
       {canWrite&&canManage&&openingChecked&&!openingBlocked&&!closeUncertain&&<section id={'counter-settings-'+station.id} tabIndex={-1} aria-label="Manager station setup and menu" style={{...counterPanel,scrollMarginTop:16}}>
         <h3 style={{margin:0}}>Manager setup, pricing and stock</h3><p style={{margin:0}}>Set up the actual truck, program number, letter and icon quick picks, review menu pricing and configure station availability. No setup control is a sale.</p>

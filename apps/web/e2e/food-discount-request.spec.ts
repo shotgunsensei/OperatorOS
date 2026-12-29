@@ -200,6 +200,23 @@ test('cashier requests, separate manager declines then approves exact discount, 
     await expect(managerQueue).toContainText('No pending refund requests for this truck.');
     await requester.getByRole('button',{name:'Review cash refund request'}).click();
     await expect(requester).toContainText('Native refund recorded $0.50');
+    // A cashier's unresolved request can become stale when a native ticket is
+    // paid. An independent manager must find and decline it without repricing.
+    const staleOrder=crypto.randomUUID(),stalePath='/api/modules/food-truck-ops/register/drawers/'+second.drawerId+'/orders/'+staleOrder;
+    expect(await put(cashier,stalePath,{expectedMenuId:menu.id,channel:'walk-up',note:'',tipCents:0,lines:[{itemId:'tea',variantId:'regular',quantity:1,modifierIds:[]}]})).toBe(201);
+    await open(cashier);await cashier.getByRole('button',{name:/Resume Synthetic tea/}).click();await cashier.getByText('Request manager discount',{exact:true}).click();request=cashier.getByRole('region',{name:'Cashier discount request'});await request.getByRole('button',{name:'Check for existing request'}).click();
+    const stale=await send('0.50','Later paid unchanged');
+    await cashier.getByLabel('Cash received').fill('2.16');const stalePaid=cashier.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/cash'));await cashier.getByRole('button',{name:'Record cash',exact:true}).click();const paidResponse=await stalePaid;expect(paidResponse.status()).toBe(200);const paid=await paidResponse.json();
+    const queuePath=stationRoot+'/discount-requests';
+    expect(await cashier.evaluate(async({url,tenant})=>(await fetch(url,{headers:{'x-tenant-id':tenant}})).status,{url:queuePath,tenant:fixture.tenant})).toBe(403);
+    await mgr.getByText('Pending cashier discount and comp requests',{exact:true}).click();const staleQueue=mgr.getByRole('region',{name:'Manager station discount request queue'});await staleQueue.getByRole('button',{name:'Load pending discount requests'}).click();
+    const staleRow=staleQueue.getByRole('article').filter({hasText:'Later paid unchanged'});await expect(staleRow).toContainText('Original ticket price, state or cash changed');await staleRow.getByRole('button',{name:/Review decline/}).click();
+    await staleQueue.getByLabel('Manager decline reason').fill('Original ticket settled at unchanged price');await staleQueue.getByRole('checkbox',{name:/I reviewed this exact cashier request/}).check();
+    await mgr.route('**/discount-request/*/decline',async route=>{const res=await route.fetch({url:fixture.url+new URL(route.request().url()).pathname.replace(/^\/api\//,'/v1/'),maxRedirects:0});expect(res.status()).toBe(200);await route.abort();},{times:1});
+    await staleQueue.getByRole('button',{name:'Record exact discount request decline'}).click();await expect(staleQueue.getByRole('button',{name:'Retry original manager discount decline'})).toBeVisible();
+    await open(mgr);await staleQueue.getByRole('button',{name:'Retry original manager discount decline'}).click();await expect(staleQueue).toContainText('No pending cashier discount requests.');
+    const saved=await cashier.evaluate(async({url,tenant})=>(await fetch(url,{headers:{'x-tenant-id':tenant}})).json(),{url:stalePath+'/discount-request',tenant:fixture.tenant});expect(saved.request).toMatchObject({id:stale.id,status:'declined',declineReason:'Original ticket settled at unchanged price'});
+    const unchanged=await cashier.evaluate(async({tenant,drawer,id})=>(await fetch('/api/modules/food-truck-ops/register/drawers/'+drawer+'/receipts/'+id,{headers:{'x-tenant-id':tenant}})).json(),{tenant:fixture.tenant,drawer:second.drawerId,id:paid.receiptId});expect(unchanged.quote.totalCents).toBe(216);expect(unchanged.quote.discountCents??0).toBe(0);expect(unchanged.tenders).toHaveLength(1);
     expect(await cashier.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
     expect(await mgr.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   }finally{
