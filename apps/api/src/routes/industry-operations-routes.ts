@@ -1,3 +1,4 @@
+import {registerPetHouseholdServiceHold} from './pet-household-service-hold-routes.js';
 import {registerPetUnlinkedVisitAssignment} from './pet-unlinked-visit-assignment-routes.js';
 import {registerPetWorkerQualificationRenewal} from './pet-worker-qualification-renewal-routes.js';
 import {registerPetCoverageBackupCohort} from './pet-coverage-backup-cohort-routes.js';
@@ -578,6 +579,9 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           return reply.code(503).send({error:'Worker coverage could not be verified.'});}
       });
       registerPetProactiveRenewal(app,path+'/proactive-renewal',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetHouseholdServiceHold(app,path+'/household-service-hold',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next)=>{try{await enforce(tx,tenantId,slug,'service_eligibility_hold',kinds.service_eligibility_hold,next,actorId,undefined,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});
       registerPetEligibilityRenewal(app,path+'/eligibility-renewal',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetClassScheduleCorrection(app,path+'/class-schedule-correction',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));

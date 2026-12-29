@@ -1,4 +1,6 @@
 'use client';
+import {PetHouseholdServiceHold} from './PetHouseholdServiceHold';
+
 import {PetMyMileageDay} from './PetMyMileageDay';
 
 import {PetUnlinkedVisitAssignment} from './PetUnlinkedVisitAssignment';
@@ -1253,6 +1255,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <PetHomeworkLibrary store={store} canWrite={canWrite} ready={ready}/>
       {store.canManage&&canWrite&&<PetContactManager key={'contact-manager:' + tenantId} tenantId={tenantId} households={households} pets={profiles} ready={ready&&!store.refreshRequired}/>}
       <div id="pet-desk-intake" tabIndex={-1} className="pet-focus-target"><PetHouseholdIntake ref={intakeDesk} key={tenantId+':household-intake'} store={store} households={households} pets={profiles} canWrite={canWrite} ready={ready}/></div>
+      {store.canManage&&canWrite&&<PetHouseholdServiceHold tenantId={tenantId} records={store.records} ready={ready&&!store.refreshRequired&&!store.error} onRecorded={()=>store.reload()}/>}
       <PetEligibilityDesk key={'eligibility:'+tenantId+':'+(selectedEligibility?selectedEligibility.id+':'+selectedEligibility.version+':'+(selectedEligibility.request?.id??'agenda')+':'+(selectedEligibility.request?.version??0):'range')}
         store={store} tenantId={tenantId} defaultDay={day} canWrite={canWrite} ready={ready&&!store.refreshRequired}
         target={selectedEligibility} onClearTarget={()=>setEligibilityTarget(null)}/>
