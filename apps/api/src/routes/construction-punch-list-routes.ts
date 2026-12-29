@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {discoverPunch,readPunchDiscovery,readPunchSchedule,writePunchSchedule,changePunch,createPunch,listPunch,PunchError,reviewPunchBatch,applyPunchBatch,readPunchBatchReceipt,listPunchBatchReceipts,reviewPunchWalkthrough,applyPunchWalkthrough,readPunchWalkthrough,listPunchAgenda,listPunchAgendaProof,submitPunchWorkerBatch,capturePunchAfterWork,readPunchCapture,capturePunchGroup,readPunchCaptureGroup,reviewPunchDailyBatch,applyPunchDailyBatch,reviewPunchDailyHandoff,applyPunchDailyHandoff,readPunchDailyHandoff} from '../lib/industry/construction-punch-list.js';
+import {discoverPunchGroup,readPunchDiscoveryGroup,discoverPunch,readPunchDiscovery,readPunchSchedule,writePunchSchedule,changePunch,createPunch,listPunch,PunchError,reviewPunchBatch,applyPunchBatch,readPunchBatchReceipt,listPunchBatchReceipts,reviewPunchWalkthrough,applyPunchWalkthrough,readPunchWalkthrough,listPunchAgenda,listPunchAgendaProof,submitPunchWorkerBatch,capturePunchAfterWork,readPunchCapture,capturePunchGroup,readPunchCaptureGroup,reviewPunchDailyBatch,applyPunchDailyBatch,reviewPunchDailyHandoff,applyPunchDailyHandoff,readPunchDailyHandoff} from '../lib/industry/construction-punch-list.js';
 
 const base='/v1/modules/permit-warranty/projects/:projectId/punch-list';
 const uuid=z.string().uuid().transform(s=>s.toLowerCase());
@@ -104,6 +104,9 @@ export function registerConstructionPunchRoutes(app:FastifyInstance,hasManager:(
     if(!allowed(r))return reply.code(404).send({error:'Field discovery unavailable.'});const p=project.extend({requestId:uuid}).safeParse(r.params);if(!p.success||!queries.safeParse(r.query).success)return invalid(reply);
     try{return await readPunchDiscovery(scope(r,p.data.projectId),p.data.requestId);}catch(e){return failure(reply,e);}
   });
+  const discoveryGroup=discovery.omit({title:true,trade:true,category:true,reference:true,observation:true,instructions:true,confirmedActualReference:true}).extend({items:z.array(discovery.omit({inspectionId:true,inspectionVersion:true,permitVersion:true,location:true,observed:true,assigneeId:true,confirmedActualReference:true})).min(2).max(8),confirmedActualReferences:z.literal(true)}).strict();
+  app.post(base+'/discover-group',{onRequest:noStore,preHandler:write,bodyLimit:32768},async(r,reply)=>{if(!allowed(r))return reply.code(404).send({error:'Field discovery unavailable.'});const p=project.safeParse(r.params),b=discoveryGroup.safeParse(r.body);if(!p.success||!b.success||!queries.safeParse(r.query).success)return invalid(reply);try{const result=await discoverPunchGroup(scope(r,p.data.projectId),b.data);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}});
+  app.get(base+'/discovery-group-receipts/:requestId',{onRequest:noStore,preHandler:read},async(r,reply)=>{if(!allowed(r))return reply.code(404).send({error:'Field discovery unavailable.'});const p=project.extend({requestId:uuid}).safeParse(r.params);if(!p.success||!queries.safeParse(r.query).success)return invalid(reply);try{return await readPunchDiscoveryGroup(scope(r,p.data.projectId),p.data.requestId);}catch(e){return failure(reply,e);}});
   const walk=z.object({location:z.string().trim().min(1).max(180),items:z.array(create.omit({requestId:true,location:true})).min(2).max(20)}).strict();
   app.post(base+'/walkthrough-review',{onRequest:noStore,preHandler:read,bodyLimit:32768},async(r,reply)=>{
     const p=project.safeParse(r.params),b=walk.safeParse(r.body);if(!p.success||!b.success||!queries.safeParse(r.query).success)return invalid(reply);

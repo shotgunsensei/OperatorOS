@@ -699,8 +699,9 @@ async function discoveryManager(tx:Tx,s:Scope){
  const access=await resolveTenantModuleAccess(s.actorId,s.tenantId,slug,{requireTenantGrants:true});if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw missing();
 }
 export function readPunchDiscovery(s:Scope,requestId:string){return db.transaction(async tx=>{await lock(tx,s);await discoveryManager(tx,s);await project(tx,s);const rows=await tx.select().from(items).where(discoveryScope(s,requestId)).limit(2);if(rows.length!==1)throw missing();return {receipt:discoveryReceipt(rows[0],s,requestId)};});}
-export function discoverPunch(s:Scope,c:Discovery){return db.transaction(async tx=>{
- await lock(tx,s);await discoveryManager(tx,s);await project(tx,s);const binding=hash(c),prior=await tx.select().from(items).where(discoveryScope(s,c.requestId)).limit(2);
+export function discoverPunch(s:Scope,c:Discovery){return db.transaction(async tx=>{await lock(tx,s);await discoveryManager(tx,s);await project(tx,s);return discoverPunchLocked(tx,s,c);});}
+async function discoverPunchLocked(tx:Tx,s:Scope,c:Discovery){
+ const binding=hash(c),prior=await tx.select().from(items).where(discoveryScope(s,c.requestId)).limit(2);
  if(prior.length){if(prior.length!==1)throw blocked('Original discovery could not be verified.');return {receipt:discoveryReceipt(prior[0],s,c.requestId,binding),replayed:true};}
  await assertCaptureWorker(tx,{...s,actorId:c.assigneeId});
  const access=await resolveTenantModuleAccess(c.assigneeId,s.tenantId,slug,{requireTenantGrants:true});if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw blocked('Choose a current native worker.');
@@ -720,6 +721,20 @@ export function discoverPunch(s:Scope,c:Discovery){return db.transaction(async t
  const facts={projectId:s.projectId,actorId:s.actorId,requestId:c.requestId,punchId:saved.id,evidenceId:proof.id,inspectionId:inspection.id,inspectionVersion:inspection.version,permitVersion:permit.version,title:c.title,location:c.location,trade:c.trade,assigneeId:c.assigneeId,reference:c.reference,observed:c.observed,category:c.category,observation:c.observation,instructions:c.instructions,status:'open',version:saved.version},payload=JSON.stringify(facts);
  const [receipt]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:discoveryType,status:'recorded',title:'Actual field discovery and assignment',createdByUserId:s.actorId,data:{projectId:s.projectId,requestId:c.requestId,inputSha256:binding,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();
  return {receipt:discoveryReceipt(receipt,s,c.requestId,binding),replayed:false};
+}
+const discoveryGroupType='construction_punch_discovery_group_v1';
+type DiscoveryGroup={requestId:string;inspectionId:string;inspectionVersion:number;permitVersion:number;location:string;observed:string;assigneeId:string;items:Omit<Discovery,'inspectionId'|'inspectionVersion'|'permitVersion'|'location'|'observed'|'assigneeId'|'confirmedActualReference'>[];confirmedActualReferences:true};
+function discoveryGroupScope(s:Scope,requestId:string){return and(privateRows(s),eq(items.itemType,discoveryGroupType),sql`${items.data}->>'requestId'=${requestId}`);}
+function discoveryGroupReceipt(r:Row,s:Scope,requestId:string,binding?:string){const raw=r.data.payload;if(r.createdByUserId!==s.actorId||r.data.projectId!==s.projectId||r.data.requestId!==requestId||typeof raw!=='string'||createHash('sha256').update(raw).digest('hex')!==r.data.sha256||(binding!==undefined&&r.data.inputSha256!==binding))throw blocked('Original discovery group could not be verified.');const f=JSON.parse(raw);if(f.projectId!==s.projectId||f.actorId!==s.actorId||f.requestId!==requestId||!Array.isArray(f.items)||f.items.length<2||f.items.length>8)throw blocked('Original discovery group could not be verified.');return {id:r.id,...f};}
+export function readPunchDiscoveryGroup(s:Scope,requestId:string){return db.transaction(async tx=>{await lock(tx,s);await discoveryManager(tx,s);await project(tx,s);const rows=await tx.select().from(items).where(discoveryGroupScope(s,requestId)).limit(2);if(rows.length!==1)throw missing();return {receipt:discoveryGroupReceipt(rows[0],s,requestId)};});}
+export function discoverPunchGroup(s:Scope,c:DiscoveryGroup){return db.transaction(async tx=>{
+ await lock(tx,s);await discoveryManager(tx,s);await project(tx,s);const binding=hash(c),prior=await tx.select().from(items).where(discoveryGroupScope(s,c.requestId)).limit(2);
+ if(prior.length){if(prior.length!==1)throw blocked('Original discovery group could not be verified.');return {receipt:discoveryGroupReceipt(prior[0],s,c.requestId,binding),replayed:true};}
+ if(c.items.length<2||c.items.length>8||new Set(c.items.map(i=>i.requestId)).size!==c.items.length||c.items.some(i=>i.requestId===c.requestId)||new Set(c.items.map(i=>i.reference.trim().toLowerCase())).size!==c.items.length)throw blocked('Use distinct actual references and identities for two to eight field discoveries.');
+ const itemsResult=[];for(const item of c.items){const command:Discovery={...item,inspectionId:c.inspectionId,inspectionVersion:c.inspectionVersion,permitVersion:c.permitVersion,location:c.location,observed:c.observed,assigneeId:c.assigneeId,confirmedActualReference:true};const r=await discoverPunchLocked(tx,s,command);if(r.replayed)throw blocked('An individual discovery already exists. Recover it separately before creating a new group.');itemsResult.push(r.receipt);}
+ const f={projectId:s.projectId,actorId:s.actorId,requestId:c.requestId,inspectionId:c.inspectionId,inspectionVersion:c.inspectionVersion,permitVersion:c.permitVersion,location:c.location,observed:c.observed,assigneeId:c.assigneeId,items:itemsResult},payload=JSON.stringify(f);
+ const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:discoveryGroupType,status:'recorded',title:'Actual onsite discovery group',createdByUserId:s.actorId,data:{projectId:s.projectId,requestId:c.requestId,inputSha256:binding,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();
+ return {receipt:discoveryGroupReceipt(saved,s,c.requestId,binding),replayed:false};
 });}
 
 // Cross-job daily desk: same native punch rows, with no unassigned worker visibility.
