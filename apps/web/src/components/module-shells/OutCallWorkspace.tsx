@@ -8,10 +8,8 @@ import { getActiveTenantId,moduleShellApi } from '@/lib/auth';
 import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-tokens';
 import type { OutCallRouteArea } from './OutCallRoute.contract';
 import styles from './OutCallWorkspace.module.css';
-import { OutCallRehearsal } from './VoiceRehearsal';
 import { OutCallWorkQueue } from './OutCallWorkQueue';
 import { OutCallDeliveryOutcome } from './OutCallDeliveryOutcome';
-import { OutCallBusinessReminderPreview } from './OutCallBusinessReminderPreview';
 import {pendingOutCallOwnerKey,readPendingOutCall,savePendingOutCall,clearPendingOutCall,samePendingOutCall,type PendingOutCall} from './outcall-pending-session';
 import {normalizeOutCallPhone,maskedOutCallPhone,exactVerificationReceipt,initialCallbackProfile,validCallbackProfile,outCallScheduleScope,outCallScheduleScopeMatches,outCallScheduleOwnerMatches,exactOutCallScheduleReceipt,callbackQuickMinute,callbackTimeDraft} from './outcall-exact-setup';
 
@@ -73,6 +71,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
   const pendingOwnerKey=useRef<string|null>(null);
   const [scheduleStorageBlocked,setScheduleStorageBlocked]=useState(false);
   const [scheduleUnresolved, setScheduleUnresolved] = useState(false);
+  const [acceptedCallback,setAcceptedCallback]=useState<{id:string;tenantId:string;userId:string;scheduledAt:string;status:string}>();
   const [olderCalls, setOlderCalls] = useState<Row[]>([]);
   const [olderHasMore, setOlderHasMore] = useState<boolean | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -88,7 +87,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
       latestSettings.current=next.settings;
       const ownerKey=pendingOutCallOwnerKey(next.settings,requestedTenant);
       if(ownerKey!==pendingOwnerKey.current){
-        pendingOwnerKey.current=ownerKey;pendingSchedule.current=null;
+        pendingOwnerKey.current=ownerKey;pendingSchedule.current=null;setAcceptedCallback(undefined);
         setOlderCalls([]);setOlderHasMore(null);setUncheckedCancellation(null);confirmedCancellations.current.clear();
         setScheduleUnresolved(false);setScheduleStorageBlocked(false);
         initializedScheduleProfile.current=true;setScheduleProfile(initialCallbackProfile(next.profiles));setRunAt('');setQuickRunAt(null);
@@ -179,12 +178,16 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
     setVerificationCode('');setError('');setNotice('');
   }
   const completedChecks = [accepted, verified, hasProfile, providerReady].filter(Boolean).length;
+  const confirmed=acceptedCallback&&acceptedCallback.tenantId===getActiveTenantId()&&acceptedCallback.tenantId===workspace.settings?.tenantId&&acceptedCallback.userId===workspace.settings?.userId?acceptedCallback:undefined;
+  const guidedSchedule=view==='overview'&&canWrite&&(completedChecks===4||scheduleUnresolved||!!confirmed);
+  const scheduleForm=guidedSchedule||['schedules','reminders'].includes(view);
+  const selectedProfile=workspace.profiles.find(row=>row.id===scheduleProfile);
   const prepareProfile = { href: hrefFor('/contacts'), label: 'Prepare a private profile' };
   const nextAction = !accepted ? { href: '#outcall-readiness', label: 'Review safety acknowledgement' }
     : !providerReady ? (hasProfile ? { href: '#outcall-readiness', label: 'See what is blocking calling' } : prepareProfile)
       : !verified ? { href: hrefFor('/verification'), label: 'Verify my mobile' }
         : !hasProfile ? prepareProfile
-          : { href: hrefFor('/schedules'), label: 'Open verified-self call setup' };
+          : { href: guidedSchedule?'#outcall-schedule':hrefFor('/schedules'), label: 'Open verified-self call setup' };
   const calls = [...workspace.calls, ...olderCalls.filter(row => !workspace.calls.some(current => current.id === row.id))];
   const selectedCall = calls.find(item => item.id === recordId) ?? null;
 
@@ -293,8 +296,6 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
         {providerReady && workspace.provider.name === 'twilio' && <p style={{ color: semantic.textMuted, marginBottom: 0 }}>The configured resource policy permits requests, but this screen has not tested Twilio authentication or delivery. If a verification or callback fails, review the provider connection with support before retrying.</p>}
       </section>
 
-      {view === 'overview' && <OutCallRehearsal nextAction={nextAction} canWrite={canWrite} />}
-
       {view === 'overview' && <details className={styles.moreSteps}>
         <summary>All callback setup pages</summary>
         <nav className={styles.nextSteps} aria-label="Prepare your callback">
@@ -303,8 +304,6 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
         <Link href={hrefFor('/schedules')}><CalendarClock size={20} aria-hidden="true" /><strong>Review call schedules</strong><span>See planned requests and cancel a scheduled callback before submission.</span><small>Open schedules</small></Link>
         </nav>
       </details>}
-
-      {view === 'overview' && canWrite && <OutCallBusinessReminderPreview />}
 
       {['overview','schedules','delivery','history','calls'].includes(view)&&!recordId&&workspace.settings?.tenantId===getActiveTenantId()&&typeof workspace.settings?.userId==='string'&&
         <OutCallWorkQueue tenantId={workspace.settings.tenantId} userId={workspace.settings.userId} openRecord={id=>router.push(hrefFor('/calls/'+encodeURIComponent(id)))}/>}
@@ -411,15 +410,22 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
             actionLabel="Remove trigger" actionEnabled={canWrite} onAction={row => run(`trigger-${row.id}`, () => moduleShellApi.outcall.deleteTrigger(row.id), 'Private trigger removed.')} />
         </section>}
 
-        {['schedules', 'calls', 'reminders', 'history'].includes(view) && <section id="outcall-schedule" tabIndex={-1} style={cardStyle}>
+        {(scheduleForm||['calls','history'].includes(view)) && <section id="outcall-schedule" tabIndex={-1} style={cardStyle}>
           <h2 style={{ marginTop: 0, fontSize: 18 }}>{view === 'history' ? 'Call delivery history' : view === 'calls' ? 'Call requests' : view === 'reminders' ? 'Exit-call reminders' : 'Schedule an exit call'}</h2>
           <p style={{ color: semantic.textMuted }}>Calls can only go to your verified number.</p>
-          {['schedules', 'reminders'].includes(view) && <>
+          {scheduleForm && <>
+          {confirmed&&<section aria-label="Confirmed callback request" style={{...cardStyle,marginBottom:space.md,display:'grid',gap:space.sm,overflowWrap:'anywhere'}}>
+            <strong>Existing callback request accepted</strong>
+            <p style={{margin:0}}>Scheduled for {new Date(confirmed.scheduledAt).toLocaleString()}. This is a saved request, not confirmation of telephone delivery.</p>
+            <Link href={hrefFor('/calls/'+encodeURIComponent(confirmed.id))} style={{color:outCallLink,minHeight:44,display:'inline-flex',alignItems:'center'}}>Open accepted callback and check outcome</Link>
+            <button type="button" style={{...button,background:semantic.bg,color:semantic.text,border:`1px solid ${semantic.border}`}} disabled={!!busy||scheduleUnresolved} onClick={()=>{setAcceptedCallback(undefined);setRunAt('');setQuickRunAt(null);setNotice('');}}>Prepare a separate callback</button>
+          </section>}
+          {!confirmed&&verified&&selectedProfile&&<div style={{...cardStyle,marginBottom:space.sm,overflowWrap:'anywhere'}} aria-label="Current callback selection"><strong>Current selection</strong><p style={{margin:0}}>{workspace.settings?.phoneMasked} / {String(selectedProfile.name??'Named profile')}</p><small>Only this verified destination will be called. The linked profile name is current, not a delivery receipt.</small></div>}
           {scheduleStorageBlocked&&<p role="status">Callback recovery storage is unavailable or inconsistent. No new callback will be requested until this is resolved.</p>}
           {scheduleUnresolved&&pendingSchedule.current&&<p role="status">Original request: {pendingSchedule.current.basis.phoneMasked} · {pendingSchedule.current.request.runAt?new Date(pendingSchedule.current.request.runAt).toLocaleString():'as soon as accepted'}. Check its record before changing the request.</p>}
           {verified&&<p>Verified callback destination: {workspace.settings?.phoneMasked||'Number verified (masked receipt unavailable)'}</p>}
           <label>Rescue profile for callback<select aria-label="Rescue profile for callback" style={{...input,marginBottom:10}} value={scheduleProfile}
-            disabled={!canWrite||!!busy||scheduleUnresolved} onChange={event=>setScheduleProfile(event.target.value)}>
+            disabled={!canWrite||!!busy||scheduleUnresolved||!!confirmed} onChange={event=>setScheduleProfile(event.target.value)}>
             <option value="">Choose a rescue profile</option>
             {scheduleProfile&&!scheduleProfileValid&&<option value={scheduleProfile} disabled>Previously selected profile unavailable</option>}
             {workspace.profiles.map(row=><option key={row.id} value={row.id}>{row.name}</option>)}
@@ -439,6 +445,8 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
                   setScheduleStorageBlocked(true);
                   throw new Error('Original callback exists, but the local recovery marker could not be cleared. No additional call was requested.');
                 }
+                const acceptedRecord=(receipt as {call:{id:string;scheduledAt:string;status:string}}).call;
+                setAcceptedCallback({id:acceptedRecord.id,scheduledAt:acceptedRecord.scheduledAt,status:acceptedRecord.status,tenantId:original.basis.tenantId,userId:original.basis.userId});
                 pendingSchedule.current=null;setScheduleUnresolved(false);setScheduleStorageBlocked(false);
                 setNotice('Original callback request confirmed. No additional call was requested; check delivery history for its current status.');
                 await load();
@@ -448,18 +456,19 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
             }}><Clock3 size={16}/>Check original callback</button>}
           {scheduleUnresolved&&!originalScopeValid&&<p role="status">The original verified account or mobile changed. Do not make a replacement callback request until the original is checked.</p>}
           {scheduleProfile&&!scheduleProfileValid&&<p role="status">The selected profile is no longer available. {scheduleUnresolved?'Only the same uncertain request may be retried.':'Choose another profile before requesting a call.'}</p>}
-          <fieldset className={styles.timeChoices} disabled={!canWrite||scheduleUnresolved||!!busy}>
+          <fieldset className={styles.timeChoices} disabled={!canWrite||scheduleUnresolved||!!busy||!!confirmed}>
             <legend>When to call</legend>
             <div className={styles.quickTimes} aria-label="Quick callback time choices">
               <button type="button" aria-pressed={!runAt} onClick={()=>{setRunAt('');setQuickRunAt(null);}}>Now</button>
               {[5,10,15,30].map(minutes=><button key={minutes} type="button" onClick={()=>{const draft=callbackQuickMinute(minutes);setRunAt(draft.local);setQuickRunAt(draft.iso);}}>In {minutes} min</button>)}
             </div>
             <label>Or choose a date and time<input type="datetime-local" aria-describedby="outcall-time-preview" style={input} value={runAt} onChange={event=>{setRunAt(event.target.value);setQuickRunAt(null);}} /></label>
-            <p id="outcall-time-preview" aria-live="polite">{timeDraft.kind==='invalid'?'Choose a future time within 31 days.':timeDraft.kind==='scheduled'?`Selected: ${new Date(timeDraft.iso).toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'})} (your device time). No call requested yet.`:'As soon as accepted, after you press Call me now.'}</p>
+            <p id="outcall-time-preview" aria-live="polite">{confirmed?'The accepted callback is shown above. Prepare a separate request to change these choices.':timeDraft.kind==='invalid'?'Choose a future time within 31 days.':timeDraft.kind==='scheduled'?`Selected: ${new Date(timeDraft.iso).toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'})} (your device time). No call requested yet.`:'As soon as accepted, after you press Call me now.'}</p>
           </fieldset>
           <button data-testid="button-outcall-schedule" style={button}
-            disabled={!canWrite||!accepted||!verified||!providerReady||scheduleStorageBlocked||(!scheduleUnresolved&&(!scheduleProfileValid||!callbackScope||timeDraft.kind==='invalid'))||(scheduleUnresolved&&!originalScopeValid)||!!busy||uncheckedCancellation!==null}
+            disabled={!!confirmed||!canWrite||!accepted||!verified||!providerReady||scheduleStorageBlocked||(!scheduleUnresolved&&(!scheduleProfileValid||!callbackScope||timeDraft.kind==='invalid'))||(scheduleUnresolved&&!originalScopeValid)||!!busy||uncheckedCancellation!==null}
             onClick={() => run('call', async () => {
+              if(confirmed)throw new Error('Open the accepted callback or explicitly prepare a separate request.');
               const retry = pendingSchedule.current !== null;
               if(!retry&&(!scheduleProfileValid||!callbackScope))throw new Error('Choose the exact rescue profile and verified mobile before requesting a call.');
               const draft=callbackTimeDraft(runAt,quickRunAt);
@@ -477,12 +486,15 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
                 throw new Error('Could not preserve the exact callback request in this tab. No new call was requested.');
               }
               pendingSchedule.current=original;setScheduleUnresolved(true);setScheduleStorageBlocked(false);
+              let acceptedRecord:{id:string;scheduledAt:string;status:string};
               try {
                 const receipt=await moduleShellApi.outcall.schedule({...original.request,expectedPhoneMasked:original.basis.phoneMasked,
                   expectedPhoneVerifiedAt:new Date(original.basis.phoneVerifiedAt).toISOString()});
                 if(pendingSchedule.current!==original||!outCallScheduleScopeMatches(original.basis,latestSettings.current,getActiveTenantId())||
                   !exactOutCallScheduleReceipt(original.basis,original.request,receipt))
                   throw new Error('The exact callback receipt could not be confirmed. Retry the same call request; do not create another.');
+                const c=(receipt as {call:{id:string;scheduledAt:string;status:string}}).call;
+                acceptedRecord={id:c.id,scheduledAt:c.scheduledAt,status:c.status};
               } catch (failure) {
                 const status = (failure as { status?: number }).status;
                 // An initial, definitive rejection permits correcting the
@@ -499,19 +511,20 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
                 setScheduleStorageBlocked(true);
                 throw new Error('The original callback was accepted, but the recovery marker could not be cleared. Check the original record before requesting another.');
               }
+              setAcceptedCallback({...acceptedRecord,tenantId:original.basis.tenantId,userId:original.basis.userId});
               pendingSchedule.current=null;setScheduleUnresolved(false);setScheduleStorageBlocked(false);
             }, 'Durable call request scheduled.')}>
-            {runAt ? <CalendarClock size={16} /> : <PhoneCall size={16} />} {scheduleUnresolved ? 'Retry same call request' : runAt ? 'Schedule call' : 'Call me now'}
+            {runAt ? <CalendarClock size={16} /> : <PhoneCall size={16} />} {confirmed?'Callback request accepted':scheduleUnresolved ? 'Retry same call request' : runAt ? 'Schedule call' : 'Call me now'}
           </button></>}
           {selectedCall && <article data-testid="outcall-call-record" style={{ ...cardStyle, marginTop: 12 }}><strong>{selectedCall.destinationMasked}</strong><p style={{ color: semantic.textMuted }}>{callStatus(selectedCall)} · scheduled {new Date(selectedCall.scheduledAt).toLocaleString()}</p><small>Delivery status: {callStatus(selectedCall)}. A call appears as completed only after the calling service confirms it. Test-adapter records are labeled separately.</small></article>}
-          <ActionList rows={calls} empty="No call requests yet." render={row => `${row.destinationMasked} · ${callStatus(row)} · ${new Date(row.scheduledAt).toLocaleString()}`}
+          {view!=='overview'&&<ActionList rows={calls} empty="No call requests yet." render={row => `${row.destinationMasked} · ${callStatus(row)} · ${new Date(row.scheduledAt).toLocaleString()}`}
             secondaryActionLabel="Open call record" onSecondaryAction={row => router.push(hrefFor(`/calls/${row.id}`))}
             actionLabel="Cancel call" actionWhen={row => row.status === 'scheduled' && row.id !== uncheckedCancellation}
             actionEnabled={canWrite && !busy && uncheckedCancellation === null}
             onAction={row => void cancelOrCheck(row, false)}
-            extra={row => row.id === uncheckedCancellation && <button type="button" style={{ ...button, marginTop: 6 }} disabled={!canWrite || !!busy} onClick={() => void cancelOrCheck(row, true)}>Check cancellation</button>} />
-          {uncheckedCancellation && !calls.some(row => row.id === uncheckedCancellation) && <button type="button" style={{ ...button, marginTop: 6 }} disabled={!canWrite || !!busy} onClick={() => void cancelOrCheck({ id: uncheckedCancellation }, true)}>Check cancellation</button>}
-          {(olderHasMore ?? workspace.callsHasMore) && <button type="button" style={{ ...button, marginTop: 12 }} disabled={loadingOlder} onClick={() => void loadOlderCalls()}>{loadingOlder ? 'Loading older calls…' : 'Load older calls'}</button>}
+            extra={row => row.id === uncheckedCancellation && <button type="button" style={{ ...button, marginTop: 6 }} disabled={!canWrite || !!busy} onClick={() => void cancelOrCheck(row, true)}>Check cancellation</button>} />}
+          {view!=='overview'&&uncheckedCancellation && !calls.some(row => row.id === uncheckedCancellation) && <button type="button" style={{ ...button, marginTop: 6 }} disabled={!canWrite || !!busy} onClick={() => void cancelOrCheck({ id: uncheckedCancellation }, true)}>Check cancellation</button>}
+          {view!=='overview'&&(olderHasMore ?? workspace.callsHasMore) && <button type="button" style={{ ...button, marginTop: 12 }} disabled={loadingOlder} onClick={() => void loadOlderCalls()}>{loadingOlder ? 'Loading older calls…' : 'Load older calls'}</button>}
         </section>}
       </div>
 

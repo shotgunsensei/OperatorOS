@@ -207,7 +207,7 @@ test('a call that already started is not shown as canceled after a conflict', as
   expect(trace).toEqual({ writes: ['call-0'], reads: ['call-0'] });
 });
 
-test('mobile rehearsal points to the next available callback setup step without placing calls', async ({ page }) => {
+test('mobile guided overview points to the next actual callback setup step without placing calls', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const scenarios = [
     { ready: true, overrides: { accepted: false }, next: 'Review safety acknowledgement', href: '#outcall-readiness' },
@@ -215,12 +215,11 @@ test('mobile rehearsal points to the next available callback setup step without 
     { ready: false, overrides: {}, next: 'See what is blocking calling', href: '#outcall-readiness' },
     { ready: true, overrides: { verified: false }, next: 'Verify my mobile', href: '/verification' },
     { ready: true, overrides: { profile: false }, next: 'Prepare a private profile', href: '/contacts' },
-    { ready: true, overrides: {}, next: 'Open verified-self call setup', href: '/schedules' },
+    { ready: true, overrides: {}, next: 'Open verified-self call setup', href: '#outcall-schedule' },
   ];
   for (const { ready, overrides, next, href } of scenarios) {
     await mount(page, 'overview', true, ready, false, overrides);
-    const rehearsal = page.getByRole('region', { name: 'Rehearse a private callback' });
-    await expect(rehearsal.getByRole('link', { name: next, exact: true })).toHaveAttribute('href', href);
+    await expect(page.getByRole('region', { name: 'Rehearse a private callback' })).toHaveCount(0);
     const primary=page.getByRole('region',{name:'Your next callback setup step'}).getByRole('link',{name:next,exact:true});
     await expect(primary).toHaveAttribute('href',href);
     expect((await primary.boundingBox())?.height??0).toBeGreaterThanOrEqual(44);
@@ -233,36 +232,23 @@ test('mobile rehearsal points to the next available callback setup step without 
   expect(await page.evaluate(() => (window as any).scheduleKeys)).toEqual([]);
 });
 
-test('390px business reminder sample revokes stale wording without a send or schedule', async ({page})=>{
-  await page.setViewportSize({width:390,height:844});
-  await mount(page,'overview');
-  const network:string[]=[];
-  page.on('request',request=>network.push(request.url()));
-  await page.getByText('Explore a business appointment reminder',{exact:true}).click();
-  const sample=page.getByRole('region',{name:'Fictional business appointment reminder'});
-  const preview=sample.getByRole('button',{name:'Preview sample reminder'});
-  const wording=sample.getByRole('status',{name:'Sample reminder wording'});
-  await preview.click();
-  await expect(wording).toContainText('Revision 1');
-  await expect(wording).toContainText('15:00 UTC');
-  await expect(wording).toContainText('Demo contact ••42');
-  await preview.click();
-  await expect(wording).toHaveCount(1);
-  await sample.getByRole('button',{name:'Simulate appointment moving'}).click();
-  await expect(wording).toHaveCount(0);
-  await expect(sample.getByText('Preview withheld: the sample appointment changed.')).toBeVisible();
-  await sample.getByRole('button',{name:'Review changed sample appointment'}).click();
-  await expect(wording).toContainText('Revision 2');
-  await expect(wording).toContainText('16:30 UTC');
-  await sample.getByRole('button',{name:'Simulate SMS permission removed'}).click();
-  await expect(wording).toHaveCount(0);
-  await expect(preview).toBeDisabled();
-  await expect(sample.getByText('Preview withheld: this sample no longer has SMS permission.')).toBeVisible();
-  await expect(sample.getByRole('button',{name:/send|schedule/i})).toHaveCount(0);
-  await expect(page.getByText('Readiness and safety',{exact:true})).toBeVisible();
-  expect(await page.evaluate(()=>({scheduled:(window as any).scheduleKeys,canceled:(window as any).cancelWrites}))).toEqual({scheduled:[],canceled:[]});
-  expect(network).toEqual([]);
-  expect(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+test('390px ready overview schedules the exact verified-self callback directly and opens the accepted record',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await mount(page,'overview',true,true,false,{multipleProfiles:true});
+ await expect(page.getByText('Explore a business appointment reminder',{exact:true})).toHaveCount(0);
+ const profile=page.getByLabel('Rescue profile for callback'),submit=page.getByTestId('button-outcall-schedule');
+ await expect(submit).toBeDisabled();await profile.selectOption('profile-2');
+ await expect(page.getByLabel('Current callback selection')).toContainText('Second callback');
+ await page.getByRole('group',{name:'When to call'}).getByRole('button',{name:'In 15 min'}).click();
+ expect(await page.evaluate(()=>(window as any).scheduleKeys)).toEqual([]);
+ await submit.click();
+ const receipt=page.getByRole('region',{name:'Confirmed callback request'});
+ await expect(receipt).toContainText('not confirmation of telephone delivery');
+ await expect(submit).toBeDisabled();await expect(profile).toBeDisabled();
+ await expect(receipt.getByRole('link',{name:'Open accepted callback and check outcome'})).toHaveAttribute('href','/calls/scheduled-once');
+ await receipt.getByRole('button',{name:'Prepare a separate callback'}).click();
+ await expect(receipt).toHaveCount(0);await expect(submit).toBeEnabled();
+ expect(await page.evaluate(()=>({keys:(window as any).scheduleKeys,profiles:(window as any).scheduleProfiles,verification:(window as any).verificationRequests}))).toMatchObject({keys:[expect.any(String)],profiles:['profile-2'],verification:[]});
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 
 test('390px callback choice is explicit and a lost reply cannot switch profile',async({page})=>{
