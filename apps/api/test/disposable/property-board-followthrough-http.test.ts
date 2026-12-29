@@ -146,6 +146,23 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
     assert.equal((await call('GET',progressPath,observer)).statusCode,404);
 
     assert.equal((await call('GET','',manager)).json().current[0].followthrough.dueOn,details.dueOn);
+    const targetPath=progressPath+'/target',targetState=(await call('GET',progressPath,manager)).json();
+    assert.equal(targetState.canReviseTarget,true);assert.equal((await call('GET',progressPath,reviewer)).json().canReviseTarget,false);
+    const targetCommand={sourceDigest:tracked.sourceDigest,checkpointDigest:blockedCheckpoint.history[1].digest,directionDigest:directed[0].json().digest,requestId:randomUUID(),previousDigest:null,priorDueOn:details.dueOn,targetDueOn:'2099-12-31',reason:'Verified parts delay requires a revised internal work target.',confirmed:true};
+    assert.equal((await call('PUT',targetPath,reviewer,targetCommand)).statusCode,404);
+    assert.equal((await call('POST',targetPath+'/recover',manager,targetCommand)).statusCode,409);
+    assert.equal((await call('PUT',targetPath,manager,{...targetCommand,checkpointDigest:step.digest})).statusCode,409);
+    assert.equal((await call('PUT',targetPath,manager,{...targetCommand,directionDigest:'0'.repeat(64)})).statusCode,409);
+    const targetRace=await Promise.all([call('PUT',targetPath,manager,targetCommand),call('PUT',targetPath,manager,targetCommand)]);
+    assert.deepEqual(targetRace.map(r=>r.statusCode).sort(),[200,201],targetRace.map(r=>r.body).join('\n'));assert.deepEqual(targetRace[0].json(),targetRace[1].json());
+    const targetProof=targetRace[0].json();assert.equal(targetProof.priorDueOn,details.dueOn);assert.equal(targetProof.targetDueOn,targetCommand.targetDueOn);
+    assert.deepEqual((await call('POST',targetPath+'/recover',manager,targetCommand)).json(),targetProof);
+    assert.equal((await call('PUT',targetPath,manager,{...targetCommand,requestId:randomUUID()})).statusCode,409);
+    assert.equal((await call('PUT',targetPath,manager,{...targetCommand,reason:'Different reason for the same retained tracking change.'})).statusCode,409);
+    const currentTarget=(await call('GET','',reviewer)).json().current[0];assert.equal(currentTarget.trackingDueOn,targetCommand.targetDueOn);assert.equal(currentTarget.dueTiming,'upcoming');
+    assert.equal(currentTarget.followthrough.dueOn,details.dueOn);assert.equal(currentTarget.sourceDueOn,tracked.sourceDueOn);assert.equal(currentTarget.followthrough.acknowledgment,tracked.followthrough.acknowledgment);
+    assert.deepEqual((await call('GET',progressPath,reviewer)).json().tracking,[targetProof]);
+
     const evidence={sourceDigest:tracked.sourceDigest,acknowledgmentDigest:tracked.completion?.acknowledgmentDigest??'7'.repeat(64),
       reviewerId:manager.id,evidenceReference:'OPS-PRIVATE-248',completionSummary:'Inspected the shared gate and entered internal results.',
       workPerformedConfirmed:true};
@@ -162,6 +179,10 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
     assert.deepEqual(pending.map(r=>r.statusCode).sort(),[200,201],pending.map(r=>r.body).join('\n'));
     assert.deepEqual(pending[0].json(),pending[1].json());
     assert.equal(pending[0].json().status,'submitted');
+    assert.deepEqual((await call('POST',targetPath+'/recover',manager,targetCommand)).json(),targetProof);
+    const targetReviewInbox=(await call('GET','/my-completion-reviews',manager)).json().current.find((a:{followthrough:{id:string}})=>a.followthrough.id===newId);
+    assert.equal(targetReviewInbox.trackingDueOn,targetCommand.targetDueOn);assert.equal(targetReviewInbox.dueTiming,'upcoming');assert.equal(targetReviewInbox.followthrough.dueOn,details.dueOn);
+
     assert.equal((await call('GET',progressPath,reviewer)).json().canRecord,false);
     assert.equal((await call('PUT',progressPath,reviewer,{...nextProgress,requestId:randomUUID()})).statusCode,409);
     assert.equal((await call('PUT',complete,reviewer,{...evidence,completionSummary:'Changed witness result.'})).statusCode,409);
