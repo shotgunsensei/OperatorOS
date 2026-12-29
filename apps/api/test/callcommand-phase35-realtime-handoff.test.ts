@@ -379,6 +379,7 @@ test('signed REFER dials only the preauthorized tenant target and no-answer reco
   assert.equal((await injectSigned(referPath,payload)).body,redirected.body);
   const resultPath=`/v1/modules/callcommand-ai/twilio/voice/transfer-result?call_id=${call.id}&transfer_id=${transfer.id}`;
   const resultPayload={CallSid:sid,DialCallStatus:'no-answer'};
+  await db.execute(sql`UPDATE callcommand_profiles SET fallback_behavior='callback' WHERE tenant_id=${owner.currentTenantId} AND id=${profileId}`);
   const fallback=await injectSigned(resultPath,resultPayload);
   assert.equal(fallback.statusCode,200,fallback.body);assert.match(fallback.body,/unavailable/);assert.match(fallback.body,/<Hangup\/>/);
   assert.equal((await injectSigned(resultPath,resultPayload)).statusCode,200);
@@ -386,6 +387,23 @@ test('signed REFER dials only the preauthorized tenant target and no-answer reco
   assert.equal(saved.status,'completed');assert.equal(saved.disposition,'follow_up_required');assert.equal(saved.transfer_status,'failed');assert.equal(saved.lease_status,'released');
   const fact=(await db.execute(sql`SELECT safe_payload FROM callcommand_events WHERE tenant_id=${owner.currentTenantId} AND call_id=${call.id} AND event_type='provider.twilio.transfer_result'`)).rows[0];
   assert.deepEqual(fact.safe_payload,{carrierConnectionConfirmed:false,humanConnectionConfirmed:false,outcome:'no-answer'});
+  const callbackChoicePath=`/v1/modules/callcommand-ai/twilio/voice/transfer-callback-choice?call_id=${call.id}&transfer_id=${transfer.id}`;
+  assert.match(fallback.body,/<Gather/);assert.match(fallback.body,/Press 1 to record a request/);
+  const countCallback=async()=>Number((await db.execute(sql`SELECT count(*)::int n FROM callcommand_tasks WHERE tenant_id=${owner.currentTenantId} AND call_id=${call.id} AND title='Caller requested human follow-up'`)).rows[0].n);
+  assert.equal(await countCallback(),0);
+  const forgedChoice=await app.inject({method:'POST',url:callbackChoicePath,payload:{CallSid:sid,Digits:'1'}});assert.equal(forgedChoice.statusCode,403);
+  assert.equal(await countCallback(),0);
+  const choice={CallSid:sid,Digits:'1'};
+  const requested=await injectSigned(callbackChoicePath,choice);
+  assert.equal(requested.statusCode,200,requested.body);assert.match(requested.body,/request for human follow-up has been recorded/);
+  assert.equal(await countCallback(),1);
+  assert.equal((await injectSigned(callbackChoicePath,choice)).body,requested.body);assert.equal(await countCallback(),1);
+  assert.equal((await injectSigned(callbackChoicePath,{...choice,Digits:'2'})).statusCode,409);assert.equal(await countCallback(),1);
+  const native=(await db.execute(sql`SELECT task.status,task.assigned_user_id,run.safe_result FROM callcommand_tasks task JOIN callcommand_action_runs run ON run.tenant_id=task.tenant_id AND run.id=task.action_run_id WHERE task.tenant_id=${owner.currentTenantId} AND task.call_id=${call.id} AND task.title='Caller requested human follow-up'`)).rows[0];
+  assert.equal(native.status,'open');assert.equal(native.assigned_user_id,null);assert.equal(native.safe_result.externalDelivery,false);
+  assert.equal(native.safe_result.callerRequestedFollowup,true);
+  await db.execute(sql`UPDATE callcommand_profiles SET fallback_behavior='voicemail' WHERE tenant_id=${owner.currentTenantId} AND id=${profileId}`);
+
   // Actual OpenAI REFER logs retain provider='openai', even though the failed
   // carrier leg is signed by Twilio. Operators must be able to investigate it.
   const followupPath='/v1/modules/callcommand-ai/product/failure-followup/'+call.id;
