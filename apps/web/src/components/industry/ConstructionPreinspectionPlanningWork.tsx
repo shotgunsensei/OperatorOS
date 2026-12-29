@@ -1,5 +1,6 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
+import {ConstructionPreinspectionPreparationWork} from './ConstructionPreinspectionPreparationWork';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Work={projectId:string;projectTitle:string;inspectionId:string;title:string;scheduledDate:string;inspectionVersion:number;permitId:string;permitVersion:number;previousPlanId:string|null};
@@ -38,7 +39,8 @@ export function ConstructionPreinspectionPlanningWork({tenantId,canWrite,openJob
   setPending(undefined);setRows(undefined);setChoices({});setConfirmed(false);setNotice('Confirmed '+result.plans.length+' native inspection plans. Evidence and independent review remain required; no authority result or booking was changed.');
  });}
  return <section aria-label="Scheduled inspection planning work" style={{...cardStyle,...stack,padding:space.md}}>
-  <h3>Scheduled inspection planning work</h3><p>Find scheduled inspections without a current readiness plan, choose exact trade checklist editions for one or more inspections and create their individual native plans together. Actual evidence and independent manager review are still separate.</p>
+  <h3>Scheduled inspection planning work</h3>
+  <ConstructionPreinspectionPreparationWork key={tenantId} tenantId={tenantId} canWrite={canWrite} openJob={openJob}/><p>Find scheduled inspections without a current readiness plan, choose exact trade checklist editions for one or more inspections and create their individual native plans together. Actual evidence and independent manager review are still separate.</p>
   <button type="button" style={buttonStyles.secondary} disabled={busy||!!pending} onClick={refresh}>Load inspections needing readiness plans</button>
   {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}{rows&&<p>{rows.length} verified inspections need a plan.{truncated?' First 200 candidates checked.':''}{withheld?' '+withheld+' unverified withheld.':''}</p>}
   {rows?.length===0&&<p>No verified unplanned scheduled inspections.</p>}
