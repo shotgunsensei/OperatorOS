@@ -1,15 +1,17 @@
 'use client';
-import {useRef,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {eligibleReturnLines} from './consignment-exact-return-evidence';
 import {matchConsignmentTag} from './consignment-label';
+import type {ReturnBatchStart} from './ConsignmentReturnCounter';
 import type {IndustryRecord} from './useIndustryRecords';
 const path='/api/modules/consignment/industry-operations/checkout-line-return-batch',panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
 const cents=(s:string)=>{const v=s.trim();return /^\d{1,6}(?:\.\d{1,2})?$/.test(v)?Number(v.split('.')[0])*100+Number((v.split('.')[1]??'').padEnd(2,'0')):-1;};
 type Pin={stockId:string;expectedVersion:number;sku:string;proceedsCents:number;scanned?:true};type Move={checkoutId:string;stockId:string;expectedVersion:number;originalReference:string;refundReference:string;returnDate:string;refundedItemCents:number;disposition:'quarantine';reason:string;reviewed:true};type Command={commandId:string;moves:Move[]};
-export default function ConsignmentCheckoutReturnBatch({receipt,stock,canEdit,today,onRecorded,onBusy}:{receipt:IndustryRecord;stock:IndustryRecord[];canEdit:boolean;today:string;onRecorded:()=>void;onBusy:(b:boolean)=>void}){
+export default function ConsignmentCheckoutReturnBatch({receipt,stock,canEdit,today,onRecorded,onBusy,initialBatchStart}:{receipt:IndustryRecord;stock:IndustryRecord[];canEdit:boolean;today:string;onRecorded:()=>void;onBusy:(b:boolean)=>void;initialBatchStart?:ReturnBatchStart}){
  const tenantId=receipt.tenantId,[pins,setPins]=useState<Pin[]>([]),[date,setDate]=useState(''),[reason,setReason]=useState(''),[refs,setRefs]=useState<Record<string,string>>({}),[amounts,setAmounts]=useState<Record<string,string>>({}),[confirmed,setConfirmed]=useState(false),[enabled,setEnabled]=useState(false),[pending,setPending]=useState<Command|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');const gate=useRef(false),scanInput=useRef<HTMLInputElement>(null);
+ const details=useRef<HTMLDetailsElement>(null),carried=useRef<ReturnBatchStart|undefined>(undefined);
  const [scan,setScan]=useState(''),[scanNotice,setScanNotice]=useState('');
  const eligible=eligibleReturnLines(receipt,stock),locked=!canEdit||busy||!!pending||getActiveTenantId()!==tenantId,originalReference=String(receipt.data.tenderReference??''),originalDate=String(receipt.data.recordedOn??''),ref=(id:string)=>(refs[id]??'').trim();const available=receipt.data.externalTaxCents===0&&typeof receipt.data.drawerShiftId!=='string';
  const current=available&&pins.every(p=>eligible.some(l=>l.id===p.stockId&&l.sku===p.sku&&l.proceedsCents===p.proceedsCents)&&stock.some(r=>r.id===p.stockId&&r.tenantId===tenantId&&r.version===p.expectedVersion&&r.status==='sold')&&(!p.scanned||exactTag(p.sku)?.id===p.stockId));
@@ -19,6 +21,21 @@ export default function ConsignmentCheckoutReturnBatch({receipt,stock,canEdit,to
   if(matches.length!==1)return null;const row=matches[0];
   return row.kind==='stock_item'&&row.status==='sold'&&row.data.checkoutReceiptId===receipt.id&&eligible.some(l=>l.id===row.id&&l.sku===row.data.sku)?row:null;
  }
+ useEffect(()=>{
+  if(!initialBatchStart||carried.current===initialBatchStart)return;
+  if(locked||gate.current)return;
+  carried.current=initialBatchStart;
+  if(pins.length||Object.keys(refs).length||Object.keys(amounts).length||date||reason||scan.trim()){
+   setScanNotice('An existing batch draft is open. The newly located item did not replace it.');return;
+  }
+  const p=initialBatchStart,row=exactTag(p.sku),line=row&&eligible.find(l=>l.id===row.id);
+  if(!available||eligible.length<2||receipt.version!==p.receiptVersion||!row||row.id!==p.stockId||row.version!==p.stockVersion||!line||line.proceedsCents!==p.proceedsCents){
+   setScanNotice('The original counter tag changed. No return line was staged.');return;
+  }
+  setPins([{stockId:p.stockId,expectedVersion:p.stockVersion,sku:p.sku,proceedsCents:p.proceedsCents,scanned:true}]);setConfirmed(false);
+  setScanNotice(p.sku+' carried from exact original counter lookup. Add any other physical tags and record only verified completed outside refund evidence.');
+  if(details.current){details.current.open=true;details.current.scrollIntoView({block:'nearest'});scanInput.current?.focus();}
+ },[initialBatchStart,locked,receipt.version,stock]);
  function addScannedTag(){
   if(locked||gate.current||!available||!scan.trim())return;const row=exactTag(scan),line=row&&eligible.find(l=>l.id===row.id);
   setConfirmed(false);
@@ -39,7 +56,7 @@ export default function ConsignmentCheckoutReturnBatch({receipt,stock,canEdit,to
   catch{if(getActiveTenantId()===tenantId)setError(action==='readiness'?'Return batch readiness unavailable.':'Original return batch not confirmed. Check exact saved receipt before recording any return again.');}finally{gate.current=false;setBusy(false);}
  }
  if((eligible.length<2||!available)&&!pending&&!message)return null;
- return <details style={panel}><summary>Record multiple completed outside refunds on this receipt</summary><p>Manager only. Select two or more original untaxed, drawer-unlinked sold items, enter each actual completed full refund and its distinct line reference, and confirm each item is physically quarantined. This does not refund money or change the original sale receipt.</p><button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>void run('readiness')}>Check return batch readiness</button><p>Original checkout {originalReference}</p><section style={panel} aria-label="Scan physical items into return batch"><strong>Scan the actual returned tags</strong><small>Scan and match each original native receipt item; this only prepares the draft. Confirm the completed outside refunds and observed quarantine below.</small><label>Physical return batch tag<input ref={scanInput} maxLength={48} autoComplete="off" disabled={locked} value={scan} onChange={e=>{setScan(e.target.value);setConfirmed(false);setScanNotice('');}} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();addScannedTag();}}}/></label><button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={locked||!scan.trim()} onClick={addScannedTag}>Match returned tag to this receipt</button>{scanNotice&&<p role="status">{scanNotice}</p>}<span>{pins.length} exact items selected; {pins.filter(p=>p.scanned).length} physical tag matches</span></section>
+ return <details ref={details} style={panel}><summary>Record multiple completed outside refunds on this receipt</summary><p>Manager only. Select two or more original untaxed, drawer-unlinked sold items, enter each actual completed full refund and its distinct line reference, and confirm each item is physically quarantined. This does not refund money or change the original sale receipt.</p><button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>void run('readiness')}>Check return batch readiness</button><p>Original checkout {originalReference}</p><section style={panel} aria-label="Scan physical items into return batch"><strong>Scan the actual returned tags</strong><small>Scan and match each original native receipt item; this only prepares the draft. Confirm the completed outside refunds and observed quarantine below.</small><label>Physical return batch tag<input ref={scanInput} maxLength={48} autoComplete="off" disabled={locked} value={scan} onChange={e=>{setScan(e.target.value);setConfirmed(false);setScanNotice('');}} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();addScannedTag();}}}/></label><button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={locked||!scan.trim()} onClick={addScannedTag}>Match returned tag to this receipt</button>{scanNotice&&<p role="status">{scanNotice}</p>}<span>{pins.length} exact items selected; {pins.filter(p=>p.scanned).length} physical tag matches</span></section>
  {eligible.map(l=><label key={l.id}><input type="checkbox" checked={pins.some(p=>p.stockId===l.id)} disabled={locked} onChange={e=>{setConfirmed(false);const row=stock.find(r=>r.id===l.id&&r.tenantId===tenantId);if(e.target.checked&&row)setPins(p=>p.some(x=>x.stockId===l.id)?p:[...p,{stockId:l.id,expectedVersion:row.version,sku:l.sku,proceedsCents:l.proceedsCents}]);else removePin(l.id);}}/> {l.sku} - {l.title} - ${(l.proceedsCents/100).toFixed(2)} original net</label>)}
  {pins.map(p=><section key={p.stockId} style={panel}><strong>{p.sku}</strong>{p.scanned&&<small>Physical tag matched to this receipt</small>}<label>Completed outside refund reference for {p.sku}<input value={refs[p.stockId]??''} maxLength={90} disabled={locked} onChange={e=>{setConfirmed(false);setRefs(r=>({...r,[p.stockId]:e.target.value}));}}/></label><label>Actual outside refund USD for {p.sku}<input inputMode="decimal" maxLength={10} value={amounts[p.stockId]??''} disabled={locked} onChange={e=>{setConfirmed(false);setAmounts(a=>({...a,[p.stockId]:e.target.value}));}}/></label></section>)}
  <label>Actual external refund UTC date<input type="date" min={originalDate} max={today} value={date} disabled={locked} onChange={e=>{setConfirmed(false);setDate(e.target.value);}}/></label><label>Completed refund evidence note<textarea value={reason} maxLength={180} disabled={locked} onChange={e=>{setConfirmed(false);setReason(e.target.value);}}/></label>{!current&&<p role="alert">Original return eligibility changed. Reload before proceeding.</p>}

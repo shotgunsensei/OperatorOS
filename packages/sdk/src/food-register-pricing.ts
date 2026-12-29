@@ -167,3 +167,5 @@ export function quoteRegisterMenuSelection(menu:RegisterMenuDefinition,input:Sel
     ...(details[i].item.prepLane?{prepLane:details[i].item.prepLane}:{}),
   }))};
 }
+
+export {foodBusinessDayWindow} from './food-business-day.js';

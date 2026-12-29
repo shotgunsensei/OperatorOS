@@ -3,6 +3,7 @@ import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId,industryOperationsApi,type IndustryData} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
+import type {ReturnBatchStart} from './ConsignmentReturnCounter';
 import ConsignmentCheckoutReturnBatch from './ConsignmentCheckoutReturnBatch';
 import ConsignmentReturnQuarantine from './ConsignmentReturnQuarantine';
 import ConsignmentReturnMediumReview from './ConsignmentReturnMediumReview';
@@ -15,8 +16,8 @@ const cents=(value:string)=>{
   const [major,small='']=value.trim().split('.');
   return Number(major)*100+Number(small.padEnd(2,'0'));
 };
-export default function ConsignmentCheckoutLineReturn({receipt,ops,canEdit,today,onReturned,initialStockId,initialReturnPin}:{
-  receipt:IndustryRecord;ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;today:string;onReturned:()=>void;initialStockId?:string;initialReturnPin?:{id:string;version:number;stockId:string;stockVersion:number};
+export default function ConsignmentCheckoutLineReturn({receipt,ops,canEdit,today,onReturned,initialStockId,initialReturnPin,initialBatchStart}:{
+  receipt:IndustryRecord;ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;today:string;onReturned:()=>void;initialStockId?:string;initialBatchStart?:ReturnBatchStart;initialReturnPin?:{id:string;version:number;stockId:string;stockVersion:number};
 }){
   const [selected,setSelected]=useState(initialStockId??''),[error,setError]=useState(''),[batchBusy,setBatchBusy]=useState(false);
   const [pending,setPending]=useState<{tenantId:string;data:IndustryData}|null>(null);
@@ -133,7 +134,7 @@ export default function ConsignmentCheckoutLineReturn({receipt,ops,canEdit,today
           <button type="submit" disabled={!canEdit||!selectedLine||locked}>Record original item return</button>
         </form>
       </details>}
-    <ConsignmentCheckoutReturnBatch key={receipt.id} receipt={receipt} stock={ops.records} today={today} canEdit={canEdit&&!singleBusy} onRecorded={onReturned} onBusy={setBatchBusy}/>
+    <ConsignmentCheckoutReturnBatch initialBatchStart={initialBatchStart} key={receipt.id} receipt={receipt} stock={ops.records} today={today} canEdit={canEdit&&!singleBusy} onRecorded={onReturned} onBusy={setBatchBusy}/>
     {history.map(item=><details key={item.id} ref={focusId===item.id?targetHistory:undefined} style={panel}>
       <summary>{String(item.data.sku)} · {usd.format(Number(item.data.refundedItemCents)/100)} outside refund · {String(item.data.refundReference)}</summary>
       <p>Original checkout {receipt.id} · Return {item.id}</p>

@@ -20,7 +20,7 @@ import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-token
 import type { CallCommandRouteArea } from './CallCommandRoute.contract';
 import CoreSuiteWorkdayBrief from './CoreSuiteWorkdayBrief';
 import CallCommandSetup from './CallCommandSetup';
-import CallCommandFailureFollowup,{CallCommandInvestigationWorkday,CallCommandCallerRequests,CallCommandCallerWorkday} from './CallCommandFailureFollowup';
+import CallCommandFailureFollowup,{CallCommandInvestigationWorkday,CallCommandCallerRequests,CallCommandCallerWorkday,CallCommandManualNativeIntake} from './CallCommandFailureFollowup';
 import CallCommandHistorySearch from './CallCommandHistorySearch';
 import CallCommandExistingLine from './CallCommandExistingLine';
 import TransferTargetAvailability from './CallCommandTransferTargetAvailability';
@@ -1110,6 +1110,7 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
 
           <div style={{ borderTop: '1px solid rgba(94,234,212,.14)', marginTop: 18, paddingTop: 18 }}>
             <Heading icon={<ArrowRight/>} title="Put this call to work" subtitle="Choose the ticket destination. Every native or external action requires explicit review before anything is created or sent."/>
+            {canWrite&&call.direction==='inbound'&&hasRecordedCarrierTerminal(call)&&call.providerOutcome==='completed'&&(!analyzed||rows(detail.actions).some(action=>action.safeResult?.operatorReviewedNativeIntake===true))&&<CallCommandManualNativeIntake key={'operator-intake:'+callId} callId={callId} disabled={!!busy||!historyVerified} onRecorded={onRefresh}/>}
             <TicketRouteChoice key={callId} callId={callId} canWrite={handoffReady} canAdmin={canAdmin} summary={String(call.summary??'')} onChoice={choose}/>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,310px),1fr))', gap: 12 }}>
               {(choice==='all'||choice==='lead')&&<OutcomeWorkflowAction

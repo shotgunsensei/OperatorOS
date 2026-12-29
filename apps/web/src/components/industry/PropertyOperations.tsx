@@ -6,6 +6,7 @@ import PropertyInternalMaintenance from './PropertyInternalMaintenance';
 import PropertyReleasedStaffWork from './PropertyReleasedStaffWork';
 import PropertyInternalMaintenanceStaffBatch from './PropertyInternalMaintenanceStaffBatch';
 import PropertyStaffRescheduleBatch from './PropertyStaffRescheduleBatch';
+import PropertyMaintenanceIntakeBatch from './PropertyMaintenanceIntakeBatch';
 import PropertyNativeVendorCloseout from './PropertyNativeVendorCloseout';
 import PropertyAssetRegister from './PropertyAssetRegister';
 import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent } from 'react';
@@ -302,6 +303,7 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder,in
             key={tenantId+':'+record.id+':'+record.version} tenantId={tenantId} unitId={record.data.unitId} workId={record.id} workOptions={open.filter(r=>r.tenantId===tenantId&&['reported','assigned','scheduled','awaiting_acceptance'].includes(r.status)&&activeUnits.some(u=>u.id===r.data.unitId)).map(r=>({unitId:String(r.data.unitId),workId:r.id,workVersion:r.version,label:r.title+' | '+unitLabel(r.data.unitId)}))}/>}
           <button type="button" style={buttonStyles.secondary} onClick={()=>setSelected('')}>Close work order</button>
         </section>}
+        {canWrite&&ops.canManage&&<PropertyMaintenanceIntakeBatch tenantId={tenantId} units={activeUnits} disabled={!canEdit} onChanged={()=>ops.reload()}/>}
         {canWrite&&<form style={panel} aria-label="Report an issue" onReset={event=>{
           const category=event.currentTarget.elements.namedItem('category');
           if(category instanceof HTMLSelectElement)delete category.dataset.chosen;

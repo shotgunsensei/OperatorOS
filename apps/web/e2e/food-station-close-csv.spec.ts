@@ -28,6 +28,7 @@ test('390px manager downloads exact sealed cash then changed evidence withholds 
       expect(req.method()).toBe('GET');
       expect(req.headers()['x-tenant-id']).toBe(tenant);
       checks++;
+      if(url.searchParams.get('timezone')==='America/New_York')return route.fulfill({json:{...report,localDay:day,timezone:'America/New_York',start:day+'T05:00:00.000Z',end:'2027-01-03T05:00:00.000Z'}});
       return route.fulfill({json:checks===1?report:{...report,totals:{...amounts,variance:'0'}}});
     }
     return route.abort();
@@ -52,6 +53,15 @@ test('390px manager downloads exact sealed cash then changed evidence withholds 
   await expect(desk.getByRole('region',{name:'Drawer discrepancies'})).toHaveCount(0);
   await expect(desk.getByText('Blind-close discrepancy',{exact:true})).toHaveCount(0);
   expect(checks).toBe(2);
+  await desk.getByLabel('Close calendar basis').selectOption('local');
+  await desk.getByRole('button',{name:'New York',exact:true}).click();
+  await desk.getByLabel('Close date (business time zone)').fill(day);
+  await expect(desk).toContainText('Reviewed UTC window: 2027-01-02 05:00:00 UTC to 2027-01-03 05:00:00 UTC');
+  await desk.getByRole('button',{name:'Compare sealed drawers'}).click();
+  await expect(desk).toContainText('Business day 2027-01-02 · America/New_York');
+  const pendingLocal=page.waitForEvent('download');await download.click();const localFile=await pendingLocal;
+  expect(localFile.suggestedFilename()).toBe('station-cash-close-'+day+'-America_New_York.csv');
+  expect(await readFile((await localFile.path())!,'utf8')).toContain('2027-01-02T05:00:00.000Z,2027-01-03T05:00:00.000Z');
 });
 
 test('390px manager documents an offsetting sealed shortage without changing the station close',async({page})=>{
