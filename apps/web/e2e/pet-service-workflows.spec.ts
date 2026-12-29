@@ -4408,3 +4408,19 @@ test('mobile manager starts intake from exact selected pet and adds household si
  expect(writes).toHaveLength(1);expect(writes[0]).toMatchObject({kind:'household_intake',status:'pending',data:{householdId:'house',waiverId:'waiver',petIds:JSON.stringify(['birch','moss']),contactName:'Current contact'}});
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+test('mobile front desk books from exact current pet profile without re-entering identity or copying private care',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await page.clock.setFixedTime(new Date('2027-12-10T12:00:00Z'));
+ const house='house',pet='moss',records=[row(house,'household','Current household','active',{handoff:'Private old contact notes'}),row(pet,'pet_profile','Moss','active',{householdId:house,species:'Dog',handling:'Private handling instructions'}),row('birch','pet_profile','Birch','active',{householdId:house,species:'Dog'})];
+ await openFixture(page,'pet',records,{userId:'manager',manager:true});const writes:unknown[]=[];page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/industry-operations'))writes.push(r.postDataJSON());});
+ const profile=page.getByRole('region',{name:'Households and pets'});await profile.getByRole('button',{name:'Moss',exact:true}).click();
+ await profile.getByRole('button',{name:'Book new service for Moss'}).click();
+ const form=page.getByRole('form',{name:'Book service',exact:true}),draft=form.getByRole('region',{name:'Exact current pet booking draft'});
+ await expect(draft).toContainText('Moss');await expect(form.locator('input[name=pet]')).toHaveValue(pet);await expect(form.getByLabel('Pet and household')).toHaveCount(0);
+ await expect(form.getByLabel('Service',{exact:true})).toBeFocused();await expect(form.getByLabel('Service location')).toHaveValue('');await expect(form.getByLabel('Service handoff (optional)')).toHaveValue('');await expect(form.locator('input[name=packageId]')).toHaveValue('');
+ expect(writes).toEqual([]);await form.getByLabel('Visit service category').selectOption('walking');await form.getByLabel('Service',{exact:true}).fill('New walking visit');
+ await form.getByLabel('Visit date').fill('2027-12-11');await form.getByLabel('Local start time').fill('14:00');await form.getByLabel('Duration in minutes').fill('30');
+ await form.getByLabel('Assigned staff member').fill('New worker');await form.getByLabel('Service location').fill('Studio');
+ await form.getByRole('button',{name:'Save appointment'}).click();await expect(form).toHaveCount(0);
+ expect(writes).toEqual([{kind:'service_booking',title:'New walking visit',status:'booked',data:{petId:pet,serviceType:'walking',packageId:null,date:'2027-12-11',startTime:'14:00',duration:30,staff:'New worker',location:'Studio',instruction:'',followUp:''}}]);
+ expect(records.find(r=>r.id===pet)?.data.handling).toBe('Private handling instructions');expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
