@@ -72,6 +72,7 @@ import {readPetClassReadiness} from '../lib/industry/pet-class-readiness.js';
 import { enforceChurchCampusSchedule } from '../lib/industry/church-campus-schedule.js';
 import { registerChurchCampusScheduleRoutes } from './church-campus-schedule-routes.js';
 import { enforceChurchProducerCueFence } from '../lib/industry/church-producer-integrity.js';
+import {registerFoodPrepItemBatchRoutes} from './food-prep-item-batch-routes.js';
 import {registerChurchBlockerBatchRoutes} from './church-readiness-create-batch-routes.js';
 import {registerChurchCueBatchRoutes} from './church-cue-batch-routes.js';
 import { registerChurchProducerRoutes } from './church-producer-routes.js';
@@ -453,6 +454,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchProducerRoutes(app,hasManagerAccess);
   registerChurchCueBatchRoutes(app,hasManagerAccess);
   registerChurchBlockerBatchRoutes(app,hasManagerAccess);
+  registerFoodPrepItemBatchRoutes(app,hasManagerAccess);
   for (const [slug, kinds] of Object.entries(contracts)) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];

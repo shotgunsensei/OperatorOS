@@ -280,7 +280,7 @@ export default function FoodTruckStock({tenant,station,onAvailabilityReview}:{te
   function copyCarry(){if(disabled||!carried||!carryReviewed||!sourceAvailable||draft.length)return;setBatchYield(String(carried.batchYield));setDraft(carried.ingredients.map(i=>({ingredientId:i.ingredientId,quantity:i.quantity*carried.batchYield})));setCarryReviewed(false);setNotice('Verified prior recipe copied into an unsaved draft. Review current portions and explicitly publish the new menu recipe when correct.');}
   const siblingOptions=menu?.definition.items.find(item=>item.id===itemId)?.variants.filter(variant=>variant.id!==variantId)??[];
   const siblingAmounts=siblingSource&&/^\d{1,3}$/.test(ratioNumerator)&&/^\d{1,3}$/.test(ratioDenominator)&&Number(ratioNumerator)>0&&Number(ratioDenominator)>0?
-    siblingSource.ingredients.map(i=>({ingredientId:i.ingredientId,name:i.name,unit:i.unit,perItem:i.quantity*Number(ratioNumerator)/Number(ratioDenominator}))):null;
+    siblingSource.ingredients.map(i=>({ingredientId:i.ingredientId,name:i.name,unit:i.unit,perItem:i.quantity*Number(ratioNumerator)/Number(ratioDenominator)})):null;
   const siblingValid=!!siblingAmounts&&siblingAmounts.length>0&&siblingAmounts.every(i=>Number.isSafeInteger(i.perItem)&&i.perItem>0&&i.perItem*(siblingSource?.batchYield??1)<=999999999&&
     ingredientIndex.get(i.ingredientId)?.name===i.name&&ingredientIndex.get(i.ingredientId)?.unit===i.unit);
   function readSibling(){if(disabled||!menu||!itemId||!variantId||!siblingOptions.some(v=>v.id===siblingId)||draft.length)return;

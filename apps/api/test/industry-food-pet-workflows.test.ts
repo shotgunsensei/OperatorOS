@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../src/db.js';
@@ -94,6 +95,27 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     assert.equal(saved.find((r: { id: string }) => r.id === closed.id)?.data.ordersServed, 46);
     assert.equal(saved.find((r: { id: string }) => r.id === ready.id)?.status, 'ready');
     assert.deepEqual(check(await list(food, other), 200).records, []);
+
+    const batchStop=check(await post(food,{kind:'service_event',title:'Prep batch stop',data:{date:'2027-04-10',startTime:'11:30',location:'Fictional market',lead:'Ash',brief:'',ordersServed:null,closeout:''}}),201);
+    const batchPath=endpoint(food)+'/prep-item-batch/'+batchStop.id;
+    const readBatch=(suffix='',u=owner)=>app.inject({method:'GET',url:batchPath+suffix,headers:headers(u)});
+    const writeBatch=(payload:Record<string,unknown>,u=owner)=>app.inject({method:'POST',url:batchPath,headers:headers(u),payload});
+    const basis=check(await readBatch(),200);
+    check(await readBatch('',staff),404);check(await readBatch('',other),404);
+    const tasks=[{title:'Shells',quantity:40,unit:'portions',assignedTo:'Lee',handoff:'Use clean tray'},{title:'Ice',quantity:2,unit:'bags',assignedTo:'Ash',handoff:''}];
+    const command={requestId:randomUUID(),serviceVersion:basis.serviceVersion,sheetSha256:basis.sheetSha256,confirmed:true,lines:tasks};
+    check(await writeBatch({...command,lines:[tasks[0],tasks[0]]}),409);
+    assert.equal(check(await readBatch(),200).taskCount,0);
+    const prepReceipt=check(await writeBatch(command),201);
+    assert.deepEqual(prepReceipt.lines.map(({id,version,status,...data}:{id:string;version:number;status:string}&typeof tasks[number])=>({version,status,...data})),tasks.map(task=>({version:1,status:'pending',...task})));
+    assert.deepEqual(check(await writeBatch(command),200),prepReceipt);
+    check(await writeBatch({...command,requestId:randomUUID()}),409);
+    assert.deepEqual(check(await readBatch('/receipts/'+command.requestId),200),prepReceipt);
+    check(await readBatch('/receipts/'+command.requestId,staff),404);
+    const batchRecords=check(await list(food),200).records.filter((r:{kind:string;data:{eventId:string}})=>r.kind==='prep_item'&&r.data.eventId===batchStop.id);
+    assert.equal(batchRecords.length,2);assert.ok(batchRecords.every((r:{status:string})=>r.status==='pending'));
+    const preppedBatchStop=check(await patch(food,batchStop,{status:'prepping'}),200);
+    check(await patch(food,preppedBatchStop,{status:'serving'}),409);
 
     const house = check(await post(pet, { kind: 'household', title: 'Fictional Willow Household', data: { handoff: '' } }), 201);
     const profile = check(await post(pet, { kind: 'pet_profile', title: 'Moss', data: { householdId: house.id, species: 'Dog', handling: 'Use the quiet entrance.' } }), 201);
