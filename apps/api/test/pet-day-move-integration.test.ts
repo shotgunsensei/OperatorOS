@@ -127,6 +127,29 @@ test('signed manager moves exact standalone uncredited appointments atomically u
     assert.deepEqual(check(await req('POST',endpoint,manager,replacementCommand),200).receipt,coverageReceipt);
     const afterReplacement=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[coverageOne.id,coverageTwo.id,coverageCredit.id]));
     for(const r of afterReplacement){const original=beforeReplacement.find(v=>v.id===r.id)!;if(r.id===coverageCredit.id){assert.deepEqual(r,original);continue;}assert.equal(r.version,2);assert.deepEqual(r.data,{...original.data,workerQualificationId:backup.id,staff:backupName});}
+    // Relocate exact selected uncredited visits while preserving original workers, pets and time.
+    const roomOne=await booking(pet,day(11),'09:00'),roomTwo=await booking(pet2,day(11),'09:45'),roomCredit=await booking(pet,day(11),'11:00',pack.id);
+    const destination=await post('pet_room','Replacement room',{roomLabel:'Replacement room',capacity:1,turnaroundMinutes:30});
+    let relocation={from:day(11),to:day(11),timeZone:range.timeZone,sourceRoomId:room.id,sourceRoomVersion:room.version,replacementRoomId:destination.id,replacementRoomVersion:destination.version};
+    const roomQuery=()=>'?'+new URLSearchParams(Object.entries(relocation).map(([k,v])=>[k,String(v)]));
+    const available=check(await req('GET',endpoint+roomQuery()),200);assert.equal(available.entries.length,2);assert.equal(available.excluded,1);assert.ok(available.entries.every((r:any)=>r.originalRoomId===room.id&&r.replacementRoomId===destination.id&&r.targetTurnaround===30));
+    const roomCommand={...relocation,commandId:randomUUID(),selected:choose(available),confirmed:true};
+    check(await req('POST',endpoint,assigned,roomCommand),404);
+    check(await req('POST',endpoint,manager,roomCommand),409); // combined destination turnaround conflict
+    const originalRooms=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[roomOne.id,roomTwo.id,roomCredit.id]));
+    assert.ok(originalRooms.every(r=>r.version===1&&r.data.roomId===room.id));
+    const changedRoom=await patch(destination,{data:{...destination.data,turnaroundMinutes:5}});
+    check(await req('POST',endpoint,manager,{...roomCommand,commandId:randomUUID()}),409);
+    relocation={...relocation,replacementRoomVersion:changedRoom.version};
+    const freshRooms=check(await req('GET',endpoint+roomQuery()),200);assert.equal(freshRooms.entries.length,2);
+    const roomMove={...relocation,commandId:randomUUID(),selected:choose(freshRooms),confirmed:true};
+    const roomReceipt=check(await req('POST',endpoint,manager,roomMove),200).receipt;
+    assert.equal(roomReceipt.replacementRoomId,destination.id);assert.equal(roomReceipt.replacementRoomVersion,changedRoom.version);
+    assert.deepEqual(check(await req('POST',endpoint,manager,roomMove),200).receipt,roomReceipt);
+    assert.deepEqual(check(await req('GET',endpoint+'/receipt?commandId='+roomMove.commandId),200).receipt,roomReceipt);
+    const relocated=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[roomOne.id,roomTwo.id,roomCredit.id]));
+    for(const r of relocated){const original=originalRooms.find(v=>v.id===r.id)!;if(r.id===roomCredit.id){assert.deepEqual(r,original);continue;}assert.equal(r.version,2);assert.deepEqual(r.data,{...original.data,roomId:destination.id,location:'Replacement room'});}
+
 
   }finally{
     await app.close();
