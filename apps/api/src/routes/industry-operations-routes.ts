@@ -480,7 +480,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         async(tx,tenantId,actorId,next,current)=>{
           try{
             const contract=kinds.package_renewal;
-            if(!contract.transitions[current.status]?.includes(next.status)||!['paused','voided'].includes(next.status))throw badState('Exact non-issuing renewal disposition changed.');
+            if(!contract.transitions[current.status]?.includes(next.status)||!['draft','paused','voided'].includes(next.status))throw badState('Exact non-issuing renewal disposition changed.');
             contract.validateState?.(next,current);
             await enforce(tx,tenantId,slug,'package_renewal',contract,next,actorId,current,true);
           }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}

@@ -10,7 +10,7 @@ import {signToken} from '../src/lib/auth.js';
 import {registerIndustryOperationsRoutes} from '../src/routes/industry-operations-routes.js';
 import {cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady} from './_setup.js';
 
-test('signed manager atomically pauses or voids exact unissued native renewal drafts without touching package credits or visits',async()=>{
+test('signed manager atomically pauses, resumes or voids exact unissued native renewal drafts without touching package credits or visits',async()=>{
   await ensureSchemaReady();
   const app=fastify();
   const people:Awaited<ReturnType<typeof createTestUser>>[]=[];
@@ -33,7 +33,6 @@ test('signed manager atomically pauses or voids exact unissued native renewal dr
       assert.equal(r.statusCode,status,r.body);return r.json();
     };
     const post=async(kind:string,title:string,data:Record<string,unknown>)=>check(await req('POST',ops,manager,{kind,title,data}),201);
-    const patch=async(row:any,payload:Record<string,unknown>)=>check(await req('PATCH',ops+'/'+row.id,manager,{expectedVersion:row.version,...payload}),200);
 
     const house=await post('household','Synthetic home',{handoff:'PRIVATE contact'});
     const pet=await post('pet_profile','Synthetic Moss',{householdId:house.id,species:'Dog',handling:'PRIVATE handling'});
@@ -62,16 +61,36 @@ test('signed manager atomically pauses or voids exact unissued native renewal dr
     assert.deepEqual(check(await req('GET',endpoint+'/receipt?commandId='+cmd.commandId),200).receipt,paused);
     const [nativeDraft]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,draft.id));
     assert.equal(nativeDraft.status,'paused');assert.deepEqual(nativeDraft.data,draft.data);
-    const resumed=await patch(nativeDraft,{status:'draft'});assert.equal(resumed.status,'draft');
+    const ready=await read();assert.ok(ready.entries.every((r:any)=>r.resumeEligible===true));
+    const resumeCmd={...p,commandId:randomUUID(),action:'resume',reason:'review_ready',selected:chosen(ready),confirmed:true};
+    check(await req('POST',endpoint,assigned,resumeCmd),404);
+    check(await req('POST',endpoint,manager,{...resumeCmd,selected:[resumeCmd.selected[0],{...resumeCmd.selected[1],renewalVersion:1}]}),409);
+    assert.ok((await read()).entries.every((r:any)=>r.renewalStatus==='paused'));
+    const resumedBoth=await Promise.all([req('POST',endpoint,manager,resumeCmd),req('POST',endpoint,manager,resumeCmd)]);
+    const resumed=check(resumedBoth[0],200).receipt;assert.deepEqual(check(resumedBoth[1],200).receipt,resumed);
+    assert.ok(resumed.entries.every((r:any)=>r.newStatus==='draft'&&r.oldStatus==='paused'&&r.newVersion===3));
+    assert.deepEqual(check(await req('GET',endpoint+'/receipt?commandId='+resumeCmd.commandId),200).receipt,resumed);
     const reopened=check(await req('GET',endpoint+'/receipt?commandId='+cmd.commandId),200).receipt;
     assert.equal(reopened.entries.find((r:any)=>r.renewalId===draft.id).currentStatus,'draft');
     const second=await read(),voidCmd={...p,commandId:randomUUID(),action:'void',reason:'renewal_not_requested',selected:chosen(second),confirmed:true};
     const voided=check(await req('POST',endpoint,manager,voidCmd),200).receipt;assert.equal(voided.entries.length,2);assert.ok(voided.entries.every((r:any)=>r.currentStatus==='voided'));
     assert.deepEqual(await source(),original);
     const all=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,tenantId));
-    assert.equal(all.filter(r=>r.itemType==='industry_v1:visit_package').length,2);assert.equal(all.filter(r=>r.itemType==='industry_v1:private_renewal_batch_disposition').length,2);
+    assert.equal(all.filter(r=>r.itemType==='industry_v1:visit_package').length,2);assert.equal(all.filter(r=>r.itemType==='industry_v1:private_renewal_batch_disposition').length,3);
     assert.deepEqual(all.find(r=>r.id===draft2.id)?.data,draft2.data);
     assert.equal((await read()).entries.length,0);assert.doesNotMatch(JSON.stringify(check(await req('GET',ops),200)),/private_renewal_batch_disposition/);
+    const next=await post('package_renewal','Another proposal',{packageId:pack.id,successorLabel:'Proposed six visits',credits:6,validFrom:day(31),validThrough:day(60)});
+    const pending=await read();
+    check(await req('POST',endpoint,manager,{...cmd,commandId:randomUUID(),selected:chosen(pending)}),200);
+    const beforeConflict=await read();assert.equal(beforeConflict.entries[0].resumeEligible,true);
+    // A separate issued package now makes the exact proposed dates overlap.
+    const overlapping=await post('visit_package','Separately issued visits',{petId:pet.id,credits:2,noShowPolicy:'release',serviceType:'walking',validFrom:day(35),validThrough:day(40)});
+    const blocked=await read();assert.equal(blocked.entries[0].resumeEligible,false);
+    check(await req('POST',endpoint,manager,{...resumeCmd,commandId:randomUUID(),selected:chosen(beforeConflict)}),409);
+    check(await req('POST',endpoint,manager,{...resumeCmd,commandId:randomUUID(),selected:chosen(blocked)}),409);
+    const [stillPaused]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,next.id));assert.equal(stillPaused.status,'paused');assert.deepEqual(stillPaused.data,next.data);
+    const [intact]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,overlapping.id));assert.deepEqual(intact.data,overlapping.data);assert.deepEqual(await source(),original);
+
   }finally{
     await app.close();
     const ids=people.map(person=>person.currentTenantId);
