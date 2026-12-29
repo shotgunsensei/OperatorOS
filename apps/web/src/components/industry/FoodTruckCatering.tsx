@@ -8,6 +8,7 @@ import FoodTruckCateringDepositPlan from './FoodTruckCateringDepositPlan';
 import FoodTruckCateringCostPlan from './FoodTruckCateringCostPlan';
 import FoodTruckCateringReadiness from './FoodTruckCateringReadiness';
 import FoodTruckCateringQuoteDocument from './FoodTruckCateringQuoteDocument';
+import FoodTruckCateringMenuDraft from './FoodTruckCateringMenuDraft';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 
 const panel={...cardStyle,display:'grid',gap:10,padding:'clamp(10px,3vw,20px)',minWidth:0,overflowWrap:'anywhere'} satisfies CSSProperties;
@@ -30,12 +31,16 @@ const whole=(raw:string,min:number,max:number)=>{
 const money=(cents:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(cents/100);
 const time=(value:string)=><time dateTime={value}>{value.slice(0,16).replace('T',' ')} UTC</time>;
 type Save=()=>Promise<void>;
+type QuoteDraft={item:string;lane:FoodCateringLine['lane'];quantity:string;unitCents:string};
+const blankQuote=():QuoteDraft=>({item:'',lane:'hot',quantity:'',unitCents:''});
 const closeReasons={customer_withdrew:'Customer withdrew',capacity_unavailable:'Capacity unavailable',outside_service_area:'Outside service area',duplicate_inquiry:'Duplicate inquiry',not_proceeding:'Not proceeding'} as const;
 
 export default function FoodTruckCatering({tenant}:{tenant:string}){
   const [page,setPage]=useState<Awaited<ReturnType<typeof api.cateringInquiries>>|null>(null);
   const [selected,setSelected]=useState<FoodCateringCase|null>(null);
-  const [rowCount,setRowCount]=useState(1);
+  const [rows,setRows]=useState<QuoteDraft[]>([blankQuote()]),[approved,setApproved]=useState(false);
+  const rowCount=rows.length;
+  function editRow(index:number,changes:Partial<QuoteDraft>){setRows(old=>old.map((row,i)=>i===index?{...row,...changes}:row));setApproved(false);}
   const [pending,setPending]=useState<Save|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -46,7 +51,7 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
     const next=await api.cateringInquiries(tenant,after);
     setPage(old=>({...next,entries:after?[...(old?.entries??[]),...next.entries]:next.entries}));
   };
-  const open=async(id:string)=>{const next=await api.cateringInquiry(tenant,id);setSelected(next);setRowCount(1);};
+  const open=async(id:string)=>{const next=await api.cateringInquiry(tenant,id);setSelected(next);setRows([blankQuote()]);setApproved(false);};
   const run=async(task:Save)=>{
     if(lock.current)return;
     lock.current=true;setBusy(true);setError('');
@@ -159,17 +164,23 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
         <button style={button} disabled={disabled}>Record closed inquiry</button>
       </form></details>}
       {!selected.quote&&!selected.closure&&<form aria-label="Approve catering quote" style={panel} onSubmit={approve}>
-        <label style={label}>Prep deadline (UTC)<input style={field} name="prepDueAt" type="datetime-local" required disabled={disabled}/></label>
+        <FoodTruckCateringMenuDraft key={selected.inquiry.id} tenant={tenant} headcount={selected.inquiry.headcount} disabled={disabled} addLines={lines=>{
+          if(disabled||lock.current)return false;
+          const onlyBlank=rows.length===1&&!rows[0].item&&!rows[0].quantity&&!rows[0].unitCents;
+          const current=onlyBlank?[]:rows;if(current.length+lines.length>20)return false;
+          setRows([...current,...lines.map(l=>({...l,quantity:String(l.quantity),unitCents:String(l.unitCents)}))]);setApproved(false);return true;
+        }}/>
+        <label style={label}>Prep deadline (UTC)<input style={field} name="prepDueAt" type="datetime-local" required disabled={disabled} onChange={()=>setApproved(false)}/></label>
         {Array.from({length:rowCount},(_,i)=><fieldset key={i} style={{...panel,margin:0}}>
           <legend>Quote line {i+1}</legend>
-          <label style={label}>Prep item<input style={field} name={'item'+i} maxLength={60} required disabled={disabled}/></label>
-          <label style={label}>Prep lane<select style={field} name={'lane'+i} required disabled={disabled}>{Object.entries(laneName).map(([value,name])=><option key={value} value={value}>{name}</option>)}</select></label>
-          <label style={label}>Quantity<input style={field} name={'quantity'+i} inputMode="numeric" required disabled={disabled}/></label>
-          <label style={label}>Price each (cents)<input style={field} name={'unitCents'+i} inputMode="numeric" required disabled={disabled}/></label>
+          <label style={label}>Prep item<input style={field} name={'item'+i} value={rows[i].item} onChange={e=>editRow(i,{item:e.target.value})} maxLength={60} required disabled={disabled}/></label>
+          <label style={label}>Prep lane<select style={field} name={'lane'+i} value={rows[i].lane} onChange={e=>editRow(i,{lane:e.target.value as FoodCateringLine['lane']})} required disabled={disabled}>{Object.entries(laneName).map(([value,name])=><option key={value} value={value}>{name}</option>)}</select></label>
+          <label style={label}>Quantity<input style={field} name={'quantity'+i} value={rows[i].quantity} onChange={e=>editRow(i,{quantity:e.target.value})} inputMode="numeric" required disabled={disabled}/></label>
+          <label style={label}>Price each (cents)<input style={field} name={'unitCents'+i} value={rows[i].unitCents} onChange={e=>editRow(i,{unitCents:e.target.value})} inputMode="numeric" required disabled={disabled}/></label>
         </fieldset>)}
-        <button type="button" style={button} disabled={disabled||rowCount>=20} onClick={()=>setRowCount(n=>n+1)}>Add quote line</button>
-        {rowCount>1&&<button type="button" style={button} disabled={disabled} onClick={()=>setRowCount(n=>n-1)}>Remove last line</button>}
-        <label><input name="approve" type="checkbox" required disabled={disabled}/> Confirm internal approval. The quote cannot be edited after saving.</label>
+        <button type="button" style={button} disabled={disabled||rowCount>=20} onClick={()=>{setRows(old=>[...old,blankQuote()]);setApproved(false);}}>Add quote line</button>
+        {rowCount>1&&<button type="button" style={button} disabled={disabled} onClick={()=>{setRows(old=>old.slice(0,-1));setApproved(false);}}>Remove last line</button>}
+        <label><input name="approve" type="checkbox" checked={approved} onChange={e=>setApproved(e.target.checked)} required disabled={disabled}/> Confirm internal approval. The quote cannot be edited after saving.</label>
         <button style={button} disabled={disabled}>Approve quote and freeze prep brief</button>
       </form>}
       {selected.quote&&selected.withdrawal&&<section aria-label="Withdrawn catering quote" style={panel}><h4>Quote withdrawn internally</h4>
