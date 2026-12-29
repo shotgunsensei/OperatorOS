@@ -18,11 +18,11 @@ test.beforeAll(async () => {
       import {createRoot} from 'react-dom/client';
       import Field from './src/components/module-shells/SnapProofFieldWorkspace';
       function Example() {
-        const [tab, setTab] = useState(location.hash.startsWith('#report-') ? 'reports' : ['#unavailable','#guided-capture'].includes(location.hash) ? 'capture' : 'templates');
-        const [job, setJob] = useState(location.hash.startsWith('#report-') ? 'boiler' : location.hash === '#unavailable' ? 'unavailable' : location.hash==='#guided-capture'?'boiler':null);
+        const [tab, setTab] = useState(location.hash.startsWith('#report-') ? 'reports' : location.hash==='#guide-closeout'?'jobs':['#unavailable','#guided-capture'].includes(location.hash) ? 'capture' : 'templates');
+        const [job, setJob] = useState(location.hash.startsWith('#report-')||location.hash==='#guide-closeout' ? 'boiler' : location.hash === '#unavailable' ? 'unavailable' : location.hash==='#guided-capture'?'boiler':null);
         return <>
           <button onClick={() => setTab('capture')}>Open Mobile Capture</button>
-          <Field tab={tab} selectedJobId={job} onSelectJob={setJob} onOpenCapture={id=>{setJob(id);setTab('capture')}} canWrite={location.hash !== '#viewer'} canManage={['#custom-guide','#edit-guide'].includes(location.hash)}/>
+          <Field tab={tab} selectedJobId={job} onSelectJob={setJob} onOpenCapture={id=>{setJob(id);setTab('capture')}} canWrite={location.hash !== '#viewer'} canManage={['#custom-guide','#edit-guide','#guide-closeout'].includes(location.hash)}/>
         </>;
       }
       createRoot(document.querySelector('main')).render(<Example/>);
@@ -51,6 +51,7 @@ test.beforeAll(async () => {
             {id:'wrong',title:'Demo outlet inspection',reference:'SP-DEMO-02',status:'draft',proofStatus:'draft',version:2},
             {id:'boiler',title:'Demo boiler repair',reference:'SP-DEMO-01',status:'draft',proofStatus:'draft',version:7,
               ...(location.hash==='#replacement'?{templateId:'builtin-sp-install-1',jobType:'installation'}:{}),
+              ...(location.hash==='#guide-closeout'?{templateId:'builtin-sp-install-1',jobType:'installation',status:'in_progress',sourceContext:{templateVersion:1,templateSections:templates.find(t=>t.id==='builtin-sp-install-1').sections}}:{}),
               ...(location.hash==='#guided-capture'?{templateId:'builtin-sp-install-1',jobType:'installation',sourceContext:{templateVersion:1,templateSections:templates.find(t=>t.id==='builtin-sp-install-1').sections}}:{}),
               ...(location.hash==='#edit-guide'?{templateId:templates.at(-1).id,jobType:'field_service',sourceContext:{templateVersion:1,templateName:templates.at(-1).name,templateSections:templates.at(-1).sections}}:{}),
               ...(location.hash.startsWith('#report-handoff-')?{sourceContext:{sourceModule:'tradeflowkit',jobId:'b9000000-0000-4000-8000-000000000001'}}:{})},
@@ -59,7 +60,11 @@ test.beforeAll(async () => {
             templates:async()=>({templates}),
             createTemplate:async payload=>{window.customGuideWrites=(window.customGuideWrites??0)+1;const existing=templates.find(t=>t.id===payload.templateId);if(!existing)templates.push({...payload,id:payload.templateId,isSystem:false,version:1});throw Error('Synthetic lost response');},
             updateTemplate:async(id,payload)=>{window.guideEdits=(window.guideEdits??0)+1;const guide=templates.find(t=>t.id===id);if(!guide||guide.version!==payload.expectedVersion)throw Error('Wrong guide revision');Object.assign(guide,{name:payload.name,description:payload.description,defaultJobType:payload.defaultJobType,sections:payload.sections,version:guide.version+1});throw Error('Synthetic lost edit response');},
+            customers:async()=>({customers:[]}),team:async()=>({members:[]}),
             jobs:async()=>({jobs}),
+            guideReadiness:async id=>{const job=jobs.find(j=>j.id===id);window.guideChecks=(window.guideChecks??0)+1;const clean=window.guideChecks>1;return {jobId:id,version:job.version,jobStatus:job.status,proofStatus:job.proofStatus,templateId:job.templateId,templateVersion:1,templateName:'Installation handoff',steps:[{stepKey:'before',label:'Before the install',cleanCount:clean?1:0,otherCount:clean?0:1}],missing:clean?0:1,reviewDigest:(clean?'a':'b').repeat(64),canComplete:clean};},
+            completeReviewedGuide:async (id,p)=>{window.guideCompletions=(window.guideCompletions??0)+1;if(id!=='boiler'||p.expectedVersion!==7||p.reviewDigest!=='a'.repeat(64)||!p.confirmed||p.expectedActorId!=='fixture-user'||p.expectedTenantId!=='fixture-tenant')throw Error('Wrong completion pin');jobs=jobs.map(j=>j.id===id?{...j,status:'completed',version:8}:j);return {jobId:id,receiptId:'receipt',commandId:p.commandId,expectedVersion:7,completedVersion:8,reviewDigest:p.reviewDigest,currentStatus:'completed'};},
+
             job:async id=>({job:jobs.find(job=>job.id===id),files:[],reports:location.hash.startsWith('#report-')?
               [{id:'approved-boiler',title:'Synthetic approved boiler report',status:'approved',version:3}]:[]}),
             listExports:async()=>{
@@ -126,7 +131,7 @@ async function mount(page: Page, hash = '') {
   await page.goto(origin+'/'+hash);
   if (css) await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: script });
-  if (!['#unavailable','#guided-capture'].includes(hash) && !hash.startsWith('#report-')) await expect(page.getByRole('button',{name:/Warranty repair/})).toBeVisible();
+  if (!['#unavailable','#guided-capture','#guide-closeout'].includes(hash) && !hash.startsWith('#report-')) await expect(page.getByRole('button',{name:/Warranty repair/})).toBeVisible();
   return imageRequests;
 }
 
@@ -419,5 +424,20 @@ test('phone capture selects a real attached guide step and creates exact offline
  const queued=await page.evaluate(()=>(window as any).guidedQueued);
  expect(queued.jobId).toBe('boiler');expect(queued.payload.guideStep).toMatchObject({templateId:'builtin-sp-install-1',templateVersion:1,stepKey:'before',stepDigest:expect.stringMatching(/^[a-f0-9]{64}$/)});
  await expect(steps).toContainText('No linked file for this exact step');
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('phone manager reviews actual guided coverage, missing files are not completion, then explicitly closes field work without approving proof',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await mount(page,'#guide-closeout');
+ const desk=page.getByRole('region',{name:'Reviewed guide closeout'});
+ const read=desk.getByRole('button',{name:'Review current capture coverage'});await read.click();
+ await expect(desk.getByText(/1 of 1 steps have no linked clean-scanned file/)).toBeVisible();
+ await expect(desk.getByRole('button',{name:'Mark reviewed field work complete'})).toHaveCount(0);
+ await expect(desk.getByRole('button',{name:'Open exact job in Mobile Capture'})).toBeVisible();
+ await read.click();await expect(desk.getByText(/0 of 1 steps/)).toBeVisible();
+ await expect(desk.getByRole('button',{name:'Mark reviewed field work complete'})).toBeDisabled();
+ await desk.getByLabel(/I personally reviewed/).check();await desk.getByRole('button',{name:'Mark reviewed field work complete'}).click();
+ await expect.poll(()=>page.evaluate(()=>Number((window as any).guideCompletions))).toBe(1);
+ await expect(page.getByRole('button',{name:'Submit proof for review'})).toBeVisible();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

@@ -489,6 +489,28 @@ test('explicit held guided capture recovery preserves same bytes and original st
  const replay=await upload(recovery);assert.equal(replay.statusCode,200,replay.body);assert.equal(replay.json().file.id,saved.json().file.id);
  const result=await app.inject({method:'GET',url:base+'/jobs/'+id,headers:h});assert.equal(result.statusCode,200,result.body);assert.equal(result.json().files.length,2);
 });
+test('manager guided field closeout checks current linked clean evidence and records native completion separately from proof approval',async()=>{
+ const base='/v1/modules/snapproofos',h=headers(ownerA,ownerA.currentTenantId),templateId='8d711e9d-1101-405d-8b0b-098c174a0003',step={key:'before',label:'Before',guidance:'Observe exact baseline'};
+ const template=await app.inject({method:'POST',url:base+'/templates',headers:h,payload:{templateId,name:'Closeout guide',sections:[step],defaultJobType:'field_service'}});assert.equal(template.statusCode,201,template.body);
+ const made=await app.inject({method:'POST',url:base+'/jobs',headers:h,payload:{title:'Synthetic reviewed field completion'}});assert.equal(made.statusCode,201,made.body);
+ const id=made.json().job.id,url=base+'/jobs/'+id,attached=await app.inject({method:'POST',url:url+'/apply-template',headers:h,payload:{templateId,expectedVersion:made.json().job.version,expectedTemplateVersion:1}});assert.equal(attached.statusCode,200,attached.body);
+ const started=await app.inject({method:'PATCH',url,headers:h,payload:{status:'in_progress'}});assert.equal(started.statusCode,200,started.body);
+ const read=(headers=h)=>app.inject({method:'GET',url:url+'/guide-readiness',headers});
+ const initial=await read();assert.equal(initial.statusCode,200,initial.body);assert.equal(initial.json().missing,1);assert.equal(initial.json().canComplete,false);
+ assert.equal((await read(headers(viewer,ownerA.currentTenantId))).statusCode,403);
+ assert.equal((await read(headers(ownerB,ownerB.currentTenantId))).statusCode,404);
+ const {sha256Json}=await import('../src/lib/snapproofos.js'),guideStep={templateId,templateVersion:1,stepKey:step.key,stepDigest:sha256Json([step.key,step.label,step.guidance])};
+ const captured=await app.inject({method:'POST',url:url+'/files',headers:h,payload:{title:'Synthetic actual baseline file',fileType:'document',originalName:'baseline.pdf',declaredMimeType:'application/pdf',contentBase64:Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n').toString('base64'),sourceType:'mobile_capture',capturedAt:new Date().toISOString(),expectedCaptureIdentity:{userId:ownerA.id,tenantId:ownerA.currentTenantId},clientMutationId:'guided-closeout-file',guideStep}});assert.equal(captured.statusCode,201,captured.body);
+ const pending=await read();assert.equal(pending.json().canComplete,false);assert.equal(pending.json().steps[0].otherCount,1);
+ // Synthetic scanner outcome fixture only; no real malware scanner/provider is claimed.
+ await db.execute(sql`UPDATE shared_attachments SET scan_status='clean',version=version+1 WHERE id=${captured.json().file.attachmentId} AND tenant_id=${ownerA.currentTenantId}`);
+ const clean=await read();assert.equal(clean.statusCode,200,clean.body);assert.equal(clean.json().canComplete,true);assert.equal(clean.json().steps[0].cleanCount,1);
+ const complete=(v:Record<string,any>)=>app.inject({method:'POST',url:url+'/guide-readiness',headers:h,payload:{commandId:'8d711e9d-1101-405d-8b0b-098c174a0004',expectedVersion:v.version,reviewDigest:v.reviewDigest,expectedActorId:ownerA.id,expectedTenantId:ownerA.currentTenantId,confirmed:true}});
+ assert.equal((await complete(pending.json())).statusCode,409);
+ const saved=await complete(clean.json());assert.equal(saved.statusCode,200,saved.body);assert.equal(saved.json().currentStatus,'completed');assert.equal(saved.json().completedVersion,clean.json().version+1);
+ const replay=await complete(clean.json());assert.equal(replay.statusCode,200,replay.body);assert.deepEqual(replay.json(),saved.json());
+ const reopened=await app.inject({method:'GET',url,headers:h});assert.equal(reopened.statusCode,200,reopened.body);assert.equal(reopened.json().job.status,'completed');assert.equal(reopened.json().job.proofStatus,started.json().job.proofStatus);assert.equal(reopened.json().files.length,1);
+});
 test('Phase 32 persists the customer to approved branded export and revocable share journey across restart', async () => {
   const customer = await app.inject({
     method: 'POST',

@@ -403,6 +403,10 @@ export default function SnapProofFieldWorkspace({
           saving={saving}
           mutate={mutate}
           canWrite={canWrite}
+          canManage={canManage}
+          bindCapture={bindCapture}
+          onOpenCapture={onOpenCapture}
+          onGuideComplete={async()=>{await load({keepWorkspace:true});await loadDetail();}}
         />
       )}{' '}
       {tab === 'capture' && (
@@ -724,7 +728,7 @@ function Jobs({
   onSelect,
   saving,
   mutate,
-  canWrite,
+  canWrite,canManage,bindCapture,onOpenCapture,onGuideComplete,
 }: {
   customers: Row[];
   jobs: Row[];
@@ -735,6 +739,7 @@ function Jobs({
   saving: boolean;
   mutate: (task: () => Promise<unknown>) => void;
   canWrite: boolean;
+  canManage:boolean;bindCapture:()=>CaptureBinding|null;onOpenCapture?:(id:string)=>void;onGuideComplete:()=>Promise<void>;
 }) {
   const [title, setTitle] = useState('');
   const [customerId, setCustomer] = useState('');
@@ -824,7 +829,7 @@ function Jobs({
             </button>
           ))}
         </div>
-        {selected ? (
+        {selected&&selected.id===selectedJobId ? (
           <article style={card}>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
               <div>
@@ -856,6 +861,7 @@ function Jobs({
                 <Status value={selected.proofStatus} />
               </span>
             </div>
+            {canManage&&canWrite&&selected.templateId&&['draft','in_progress','completed'].includes(selected.status)&&<GuideCloseout key={selected.id} job={selected} saving={saving} bindCapture={bindCapture} onOpenCapture={onOpenCapture} onComplete={onGuideComplete}/>}
             {canWrite && <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 15 }}>
               {selected.status === 'draft' && (
                 <button
@@ -878,7 +884,7 @@ function Jobs({
                     )
                   }
                 >
-                  Mark field work complete
+                  {canManage&&selected.templateId?'Mark work complete without guide review':'Mark field work complete'}
                 </button>
               )}
               {selected.status === 'completed' && (
@@ -913,6 +919,46 @@ function Jobs({
   );
 }
 
+type GuideReadinessView={jobId:string;version:number;jobStatus:string;proofStatus:string;templateId:string;templateVersion:number;templateName:string;steps:{stepKey:string;label:string;cleanCount:number;otherCount:number}[];missing:number;reviewDigest:string;canComplete:boolean};
+type GuideCompletionIntent={commandId:string;expectedVersion:number;reviewDigest:string;confirmed:true;expectedActorId:string;expectedTenantId:string};
+function GuideCloseout({job,saving,bindCapture,onOpenCapture,onComplete}:{job:Row;saving:boolean;bindCapture:()=>CaptureBinding|null;onOpenCapture?:(id:string)=>void;onComplete:()=>Promise<void>}){
+ const {user,captureIdentity}=useAuth(),[review,setReview]=useState<GuideReadinessView|null>(null),[checked,setChecked]=useState(false),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
+ const scope=JSON.stringify([job.id,job.version,job.templateId,user?.id,getActiveTenantId()]),latest=useRef(scope);latest.current=scope;
+ const intent=useRef<GuideCompletionIntent|null>(null),mounted=useRef(true);
+ useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
+ useEffect(()=>{const clear=()=>{setReview(null);setChecked(false);setNotice('');intent.current=null;};clear();const hide=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('offline',clear);window.addEventListener('storage',clear);document.addEventListener('visibilitychange',hide);return()=>{window.removeEventListener('offline',clear);window.removeEventListener('storage',clear);document.removeEventListener('visibilitychange',hide);};},[scope]);
+ const visible=(binding:CaptureBinding,identity:()=>boolean)=>mounted.current&&binding.current()&&identity()&&latest.current===scope&&document.visibilityState==='visible'&&navigator.onLine;
+ async function open(){
+  const binding=bindCapture();if(!user||!binding?.current()||busy||saving||intent.current||!navigator.onLine)return;
+  const identity=captureIdentity(user);setBusy(true);setReview(null);setChecked(false);setNotice('');
+  try{const v=await moduleShellApi.snapproofos.guideReadiness(job.id) as GuideReadinessView;
+   if(!visible(binding,identity))return;
+   if(v.jobId!==job.id||v.version!==job.version||v.templateId!==job.templateId||!Number.isSafeInteger(v.templateVersion)||!Array.isArray(v.steps)||v.steps.length<1||v.steps.length>40||new Set(v.steps.map(x=>x.stepKey)).size!==v.steps.length||v.steps.some(x=>typeof x.label!=='string'||!Number.isSafeInteger(x.cleanCount)||x.cleanCount<0||!Number.isSafeInteger(x.otherCount)||x.otherCount<0)||v.missing!==v.steps.filter(x=>x.cleanCount===0).length||!/^[a-f0-9]{64}$/.test(v.reviewDigest)||typeof v.canComplete!=='boolean'||v.canComplete&&(v.missing!==0||v.jobStatus!=='in_progress'||!['draft','collecting'].includes(v.proofStatus)))throw Error();
+   setReview(v);
+  }catch{if(visible(binding,identity))setNotice('Current guide review unavailable. Reload the exact job before completing work.');}finally{if(mounted.current)setBusy(false);}
+ }
+ async function complete(recover=false){
+  const binding=bindCapture();if(!user||!binding?.current()||busy||saving||!navigator.onLine)return;
+  if(!recover){if(!review?.canComplete||!checked||intent.current)return;intent.current={commandId:crypto.randomUUID(),expectedVersion:review.version,reviewDigest:review.reviewDigest,confirmed:true,expectedActorId:binding.scope.userId,expectedTenantId:binding.scope.tenantId};}
+  const p=intent.current;if(!p||p.expectedActorId!==binding.scope.userId||p.expectedTenantId!==binding.scope.tenantId)return;
+  const identity=captureIdentity(user);setBusy(true);setNotice('');setChecked(false);
+  try{const r=await moduleShellApi.snapproofos.completeReviewedGuide(job.id,p);
+   if(!visible(binding,identity))return;
+   if(r.jobId!==job.id||r.commandId!==p.commandId||r.expectedVersion!==p.expectedVersion||r.completedVersion!==p.expectedVersion+1||r.reviewDigest!==p.reviewDigest||typeof r.receiptId!=='string'||r.currentStatus!=='completed')throw Error();
+   intent.current=null;setReview(null);setNotice('Reviewed field work marked complete. Proof review and approval remain separate.');await onComplete();
+  }catch(reason){if(visible(binding,identity)){if((reason as Row)?.code==='SNAPPROOF_GUIDE_REVIEW_CHANGED'){intent.current=null;setReview(null);setNotice('Current job or evidence changed. Reopen guide review before completing.');}else setNotice('Completion not confirmed. Recover the same reviewed command before another action.');}}finally{if(mounted.current)setBusy(false);}
+ }
+ return <section aria-label="Reviewed guide closeout" style={{...card,display:'grid',gap:8,marginTop:12,minWidth:0,overflowWrap:'anywhere'}}>
+  <h4 style={{margin:0}}>Reviewed guide closeout</h4><p>Check captured files for this exact attached guide. Clean scanning is not verification of the work itself. Only mark field work complete after personally reviewing the actual work and evidence.</p>
+  <button type="button" style={{...quiet,minHeight:44}} disabled={busy||saving||!!intent.current} onClick={()=>void open()}>Review current capture coverage</button>
+  {review&&<><strong>{review.templateName} · revision {review.templateVersion}</strong><p>{review.missing} of {review.steps.length} steps have no linked clean-scanned file. No proof approval is inferred.</p>
+   {review.steps.map(x=><div key={x.stepKey} style={{...card,padding:8}}><strong>{x.label}</strong><div>{x.cleanCount} clean-scanned linked files · {x.otherCount} other linked files</div></div>)}
+   {review.missing>0&&onOpenCapture&&<button type="button" style={{...quiet,minHeight:44}} disabled={busy||saving} onClick={()=>{if(bindCapture()?.current())onOpenCapture(job.id);}}>Open exact job in Mobile Capture</button>}
+   {review.canComplete&&<><label><input type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/> I personally reviewed the actual work and recorded evidence for all listed steps.</label><button type="button" style={{...button,minHeight:44}} disabled={!checked||busy||saving||!!intent.current} onClick={()=>void complete()}>Mark reviewed field work complete</button></>}
+  </>}
+  {intent.current&&!busy&&<button type="button" style={quiet} disabled={saving} onClick={()=>void complete(true)}>Recover exact guide completion</button>}{notice&&<p role="status">{notice}</p>}
+ </section>;
+}
 type CaptureStep={key:string;label:string;guidance:string};
 type CaptureGuidePin={templateId:string;templateVersion:number;stepKey:string;stepDigest:string};
 const captureStepDigest=async(step:CaptureStep)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([step.key,step.label,step.guidance])))),x=>x.toString(16).padStart(2,'0')).join('');

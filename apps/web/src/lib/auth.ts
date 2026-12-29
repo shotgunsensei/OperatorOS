@@ -1914,6 +1914,8 @@ export const moduleShellApi = {
     templates: (): Promise<{ templates: Array<Record<string, any>> }> => apiFetch('/modules/snapproofos/templates') as Promise<any>,
     createTemplate: (input: Record<string, unknown>): Promise<Record<string, any>> =>
       apiFetch('/modules/snapproofos/templates', { method: 'POST', body: JSON.stringify(input) }) as Promise<any>,
+    guideReadiness:(id:string):Promise<Record<string,any>>=>apiFetch(`/modules/snapproofos/jobs/${encodeURIComponent(id)}/guide-readiness`,{cache:'no-store'}) as Promise<any>,
+    completeReviewedGuide:(id:string,input:Record<string,unknown>):Promise<Record<string,any>>=>apiFetch(`/modules/snapproofos/jobs/${encodeURIComponent(id)}/guide-readiness`,{method:'POST',cache:'no-store',body:JSON.stringify(input)}) as Promise<any>,
     updateTemplate: (id:string,input:Record<string,unknown>):Promise<Record<string,any>> =>
       apiFetch(`/modules/snapproofos/templates/${encodeURIComponent(id)}`,{method:'PATCH',body:JSON.stringify(input)}) as Promise<any>,
     applyTemplate: (id: string, templateId: string, expectedVersion?: number,expectedTemplateVersion?:number): Promise<Record<string, any>> =>
