@@ -3,6 +3,8 @@
 import {quickPickPreview} from './food-quick-pick-preview';
 import FoodTruckTenderCountPad from './FoodTruckTenderCountPad';
 import {quickCashTenders,cashTenderEstimate} from './food-quick-cash-tender';
+import FoodTruckCashSplitPlan from './FoodTruckCashSplitPlan';
+import {advanceCashSplitPlan,cashSplitMatches,type CashSplitPlan} from './food-cash-split-plan';
 import {foodDraftEntry,changeFoodDraftQuantity,reviseFoodDraftEntry,type FoodDraftEntry} from './food-draft-line';
 import {quoteRegisterMenuSelection,quoteOrder} from '@operatoros/sdk/food-register-pricing';
 import {exactHeldQuote,type HeldAttempt} from './food-exact-held-quote';
@@ -731,6 +733,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const shortCodeCounts=new Map<string,number>();
   for(const order of orders){const short=heldTicketCode(order.id);if(short)shortCodeCounts.set(short,(shortCodeCounts.get(short)??0)+1);}
   const [ticket,setTicket]=useState<FoodRegisterOrder|null>(null);
+  const [cashSplitPlan,setCashSplitPlan]=useState<CashSplitPlan|null>(null);
   const [cart,setCart]=useState<FoodDraftEntry[]>([]);
   const [draftMenuId,setDraftMenuId]=useState<string|null>(null);
   const [stopContext,setStopContext]=useState<FoodRegisterReviewedStop|null>(null);
@@ -1157,6 +1160,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         return resumed?current(resumed):null;
       });
     }
+    setCashSplitPlan(plan=>advanceCashSplitPlan(plan,result));
     setChange(result.changeCents);setCashValue('');
     sessionStorage.removeItem(cashStorage(tenant,drawer.id));
     setRecovery({command:null,unreadable:false});setRetryCashReference(null);
@@ -1533,6 +1537,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
             {pick.kind==='exact'?'Exact cash '+usd(pick.cents):usd(pick.cents)}
           </button>)}
         </div>
+        {!cashFullOnly&&<FoodTruckCashSplitPlan key={'split:'+ticket.id} ticket={ticket} plan={cashSplitPlan} disabled={busy} onPlan={plan=>{if(!operation.current&&getActiveTenantId()===tenant&&(!plan||cashSplitMatches(plan,ticket)))setCashSplitPlan(plan);}} onUse={value=>{if(!operation.current&&getActiveTenantId()===tenant&&cashSplitPlan&&cashSplitMatches(cashSplitPlan,ticket))setCashValue(value);}}/>}
         <FoodTruckTenderCountPad key={'tender:'+ticket.id+':'+ticket.version} balance={ticket.remainingCents} fullOnly={cashFullOnly} disabled={busy} onUse={value=>{if(!operation.current&&getActiveTenantId()===tenant)setCashValue(value);}}/>
         {cashEstimate&&<p aria-live="polite" style={{margin:0}}>{cashEstimate.kind==='remaining'?'Estimated remaining balance '+usd(cashEstimate.cents):
           cashEstimate.kind==='change'?'Estimated change '+usd(cashEstimate.cents):'Exact tender — no change'}. Cash is not recorded yet.</p>}

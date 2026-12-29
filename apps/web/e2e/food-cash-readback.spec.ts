@@ -105,6 +105,21 @@ test('assigned cashier recovers committed installments read-only and retries onl
     const retry=await get(writes[3].path+'/'+writes[3].body.operationId,fixture.session,fixture.tenant);
     expect(retry.wire).toMatchObject({state:'recorded',result:{version:2,remainingCents:0,receiptId}});
     expect(reads.length).toBeGreaterThanOrEqual(6);
+    // Same native cashier action, with an exact-cent plan that advances only
+    // after a verified installment and retires when actual cash differs.
+    await createTicket();await page.getByText('Split remaining cash balance',{exact:true}).click();
+    const split=page.getByRole('region',{name:'Cash share planning'});
+    await split.getByLabel('Number of remaining shares').selectOption('5');
+    await expect(split.getByText('Proposed installments: $0.44 + $0.43 + $0.43 + $0.43 + $0.43 = $2.16. Extra cents go to the first shares.')).toBeVisible();
+    await split.getByRole('button',{name:'Plan exact cash shares'}).click();await split.getByRole('button',{name:'Use next planned cash amount'}).click();
+    await expect(page.getByLabel('Cash received')).toHaveValue('0.44');expect(writes).toHaveLength(4);
+    await page.getByRole('button',{name:'Record cash',exact:true}).click();
+    await expect(page.getByRole('heading',{name:'Balance due $1.72'})).toBeVisible();await expect(split.getByText('Next planned installment 2 of 5: $0.43')).toBeVisible();
+    await cash('0.50');await expect(page.getByRole('heading',{name:'Balance due $1.22'})).toBeVisible();await expect(split.getByText(/verified ticket balance or actual installment changed/)).toBeVisible();
+    await split.getByLabel('Number of remaining shares').selectOption('2');await split.getByRole('button',{name:'Plan exact cash shares'}).click();await split.getByRole('button',{name:'Use next planned cash amount'}).click();await page.getByRole('button',{name:'Record cash',exact:true}).click();
+    await expect(page.getByRole('heading',{name:'Balance due $0.61'})).toBeVisible();await expect(split.getByText('Next planned installment 2 of 2: $0.61')).toBeVisible();
+    await split.getByRole('button',{name:'Use next planned cash amount'}).click();await page.getByRole('button',{name:'Record cash',exact:true}).click();await expect.poll(()=>writes.length).toBe(8);await expect(page.getByRole('article',{name:'Receipt'})).toContainText(receiptId);
+    expect(writes.slice(4).map(w=>w.body.receivedCents)).toEqual([44,50,61,61]);expect(writes.slice(4).every(w=>w.committed)).toBe(true);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   }finally{
     if(server.exitCode===null){const exited=once(server,'exit');server.kill('SIGTERM');await exited;}
