@@ -1227,7 +1227,7 @@ function Work({
   selectedJobId: string | null;
   onSelect: (id: string) => void;
   saving: boolean;
-  mutate: (task: () => Promise<unknown>) => void;
+  mutate: (task: () => Promise<unknown>,options?:{keepWorkspace?:boolean}) => void;
   canWrite: boolean;canManage:boolean;bindCapture:()=>CaptureBinding|null;
 }) {
   const [evidenceId,setEvidenceId]=useState(''),[findingIntent,setFindingIntent]=useState<Record<string,unknown>|null>(null);
@@ -1241,6 +1241,15 @@ function Work({
   const [note, setNote] = useState('');
   const [visibility, setVisibility] = useState('internal');
   const [voice, setVoice] = useState<File | null>(null);
+  const [noteGuide,setNoteGuide]=useState(''),[noteObserved,setNoteObserved]=useState(''),[noteAction,setNoteAction]=useState(''),[noteNext,setNoteNext]=useState('');
+  const [noteUnknown,setNoteUnknown]=useState(false),[noteReceipt,setNoteReceipt]=useState(''),[noteConfirmed,setNoteConfirmed]=useState(false);
+  const noteLock=useRef(false),noteFile=useRef<HTMLInputElement>(null);
+  const noteGuides:Record<string,[string,string,string]>={arrival:['Actual site condition','Actual arrival/access action','Next step or person to contact'],progress:['Work actually observed','Action actually completed','Remaining task or handoff'],blocker:['Actual blocker','Action already attempted','Next safe step or owner'],closeout:['Actual completed work','Evidence reference or check performed','Remaining limitation or handoff']};
+  function composeNote(){const labels=noteGuides[noteGuide];if(!labels||!noteObserved.trim()||!noteAction.trim()||note.trim()||noteUnknown||saving)return;
+   const body=[labels[0]+': '+noteObserved.trim(),labels[1]+': '+noteAction.trim(),...(noteNext.trim()?[labels[2]+': '+noteNext.trim()]:[])].join('\n');
+   if(body.length>5000)return;setNote(body);setVisibility('internal');setNoteConfirmed(false);setNoteReceipt('');setNoteGuide('');setNoteObserved('');setNoteAction('');setNoteNext('');
+  }
+
   const finding = (event: FormEvent) => {
     event.preventDefault();
     const binding=bindCapture();if (!canWrite || !selectedJobId||!exactJob||!binding?.current()||evidenceId&&!selectedEvidence) return;
@@ -1259,18 +1268,23 @@ function Work({
   };
   const addNote = async (event: FormEvent) => {
     event.preventDefault();
-    if (!canWrite || !selectedJobId) return;
+    const binding=bindCapture(),jobId=selectedJobId,body=note.trim(),type=voice?'voice_transcript':visibility,file=voice;
+    if (!canWrite||!jobId||!exactJob||!binding?.current()||saving||noteLock.current||noteUnknown||!noteConfirmed||!body||body.length>5000) return;
+    noteLock.current=true;setNoteReceipt('');
     void mutate(async () => {
-      await moduleShellApi.snapproofos.createJobNote(selectedJobId, {
-        body: note,
-        noteType: voice ? 'voice_transcript' : visibility,
-        audioName: voice?.name,
-        declaredMimeType: voice?.type,
-        contentBase64: voice ? await base64(voice) : undefined,
-      });
-      setNote('');
-      setVoice(null);
-    });
+      try {
+       const content=file?await base64(file):undefined;
+       if(!binding.current())throw Error('Current workspace changed. No note was sent.');
+       setNoteUnknown(true);
+       const result=await moduleShellApi.snapproofos.createJobNote(jobId,{body,noteType:type,audioName:file?.name,declaredMimeType:file?.type,contentBase64:content});
+       if(!binding.current())return;
+       const row=result.note;
+       if(!row?.id||row.caseId!==jobId||row.createdByUserId!==binding.scope.userId||row.tenantId!==binding.scope.tenantId||row.body!==body||row.noteType!==type||row.customerVisible!==(type==='customer_facing')||Boolean(row.audioAttachmentId)!==Boolean(file))
+        throw Error('Saved note not confirmed. Review current job notes before preparing another note.');
+       setNoteReceipt('Exact note saved: '+row.id+'. '+(type==='customer_facing'?'Marked customer-facing for future report generation; nothing was sent.':'Private team note; nothing was sent.'));
+       setNoteUnknown(false);setNoteConfirmed(false);setNote('');setVoice(null);if(noteFile.current)noteFile.current.value='';
+      }finally{noteLock.current=false;}
+    },{keepWorkspace:true});
   };
   return (
     <Section
@@ -1280,7 +1294,7 @@ function Work({
       <Select
         name="Job"
         value={selectedJobId || ''}
-        set={id=>{if(findingIntent||issue.trim()||cause.trim()||resolution.trim()||note.trim()||voice)return;setEvidenceId('');onSelect(id);}}
+        set={id=>{if(findingIntent||issue.trim()||cause.trim()||resolution.trim()||note.trim()||voice||noteGuide||noteUnknown||noteLock.current)return;setEvidenceId('');onSelect(id);}}
         required
         rows={jobs.map((item) => [item.id, `${item.reference} · ${item.title}`])}
       />
@@ -1304,11 +1318,19 @@ function Work({
         {findingIntent&&<button type="button" style={quiet} disabled={saving} onClick={()=>{setFindingIntent(null);setEvidenceId('');setIssue('');setCause('');setResolution('');}}>Clear uncertain draft and review current findings</button>}
       </Form>
       <Form onSubmit={addNote}>
-        <Text name="Note" value={note} set={setNote} required />
+        <div style={{...card,display:'grid',gap:8,minWidth:0}} aria-label="Guided field note" role="region">
+          <strong>Capture a field update</strong><p style={{margin:0,color:colors.muted}}>Build an internal note from actual observations. No follow-up, customer message, or job completion is sent automatically.</p>
+          <fieldset disabled={saving||noteUnknown} style={{border:0,padding:0,minWidth:0,display:'grid',gap:8}}><Select name="Field note quick pick" value={noteGuide} set={v=>{setNoteGuide(v);setNoteObserved('');setNoteAction('');setNoteNext('');}} rows={ [['arrival','Arrival / access'],['progress','Work progress'],['blocker','Field blocker'],['closeout','Work closeout']] }/>
+          {noteGuide&&noteGuides[noteGuide]&&<><Text name={noteGuides[noteGuide][0]} value={noteObserved} set={setNoteObserved}/>
+           <Text name={noteGuides[noteGuide][1]} value={noteAction} set={setNoteAction}/><Text name={noteGuides[noteGuide][2]} value={noteNext} set={setNoteNext}/>
+           <button type="button" style={quiet} disabled={saving||noteUnknown||!!note.trim()||!noteObserved.trim()||!noteAction.trim()||noteObserved.length+noteAction.length+noteNext.length>4700} onClick={composeNote}>Build editable internal note</button>{noteObserved.length+noteAction.length+noteNext.length>4700&&<p>Shorten the combined observations to 4,700 characters before composing.</p>}</>}</fieldset>
+        </div>
+        <fieldset disabled={saving||noteUnknown} style={{border:0,padding:0,minWidth:0,display:'grid',gap:8}}>
+        <Label name="Note"><textarea aria-label="Note" style={{...input,minHeight:100,resize:'vertical'}} maxLength={5000} value={note} required onChange={e=>{setNote(e.target.value);setNoteConfirmed(false);setNoteReceipt('');}}/></Label>
         <Select
           name="Audience"
           value={visibility}
-          set={setVisibility}
+          set={v=>{setVisibility(v);setNoteConfirmed(false);}}
           required
           rows={[
             ['internal', 'Internal team'],
@@ -1317,14 +1339,22 @@ function Work({
         />
         <Label name="Optional voice note">
           <input
+            ref={noteFile}
             aria-label="Optional voice note"
             type="file"
             accept="audio/wav,audio/mpeg,audio/mp4"
-            onChange={(event) => setVoice(event.target.files?.[0] || null)}
+            onChange={(event) => {setVoice(event.target.files?.[0] || null);setNoteConfirmed(false);}}
             style={input}
           />
         </Label>
-        <Submit saving={saving} label="Add note" />
+        <p>{voice?'Voice transcript is internal and will not be included as a customer-facing note.':visibility==='customer_facing'?'This note may be included in future customer report snapshots.':'This note stays internal to the team.'}</p>
+        <label><input type="checkbox" checked={noteConfirmed} onChange={e=>setNoteConfirmed(e.target.checked)}/> I reviewed this exact note and its audience.</label>
+        </fieldset>
+        <Submit saving={saving} disabled={noteUnknown||!note.trim()||!noteConfirmed} label="Add note" />
+        {noteReceipt&&<p role="status">{noteReceipt}</p>}
+        {noteUnknown&&<><p role="alert">Note submission is unconfirmed. Refresh and inspect current job notes before creating any separate note. No automatic retry.</p>
+          <button type="button" style={quiet} disabled={saving} onClick={()=>void mutate(async()=>{},{keepWorkspace:true})}>Refresh current saved notes</button>
+          <button type="button" style={quiet} disabled={saving} onClick={()=>{setNoteUnknown(false);setNoteConfirmed(false);setNote('');setVoice(null);if(noteFile.current)noteFile.current.value='';}}>I checked the saved notes; discard this uncertain draft</button></>}
       </Form></>}
       <div style={grid}>
         {exactJob&&detail?.findings?.map((item: Row) => (
