@@ -3063,7 +3063,12 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       const review=check(await call('GET',reviewPath,cashier),200);
       assert.deepEqual(Object.keys(review).sort(),['basis','drawerId','heldTickets','offlinePending','ready'].sort());
       assert.equal(review.ready,true);assert.equal(review.heldTickets,0);
-      check(await call('PUT',base+'/movements/'+randomUUID(),cashier,{kind:'pay-in',amountCents:200,reason:'Actual added change'}),201);
+      const cashMovement=base+'/movements/'+randomUUID(),cashMovementInput={kind:'pay-in',amountCents:200,reason:'Actual added change'};
+      check(await call('GET',cashMovement,cashier),404);
+      const cashMovementSaved=check(await call('PUT',cashMovement,cashier,cashMovementInput),201);
+      assert.deepEqual(check(await call('GET',cashMovement,cashier),200),cashMovementSaved);
+      check(await call('GET',cashMovement,manager),404);check(await call('GET',cashMovement,coworker),404);check(await call('GET',cashMovement,outsider,undefined,outsider.currentTenantId),404);
+
       const stale=check(await call('PUT',base+'/close',cashier,{countedCents:1000,reviewBasis:review.basis}),409);
       assert.equal(stale.code,'REGISTER_DRAWER_CLOSE_REVIEW_CHANGED');check(await call('GET',base+'/close',cashier),404);
       const refreshed=check(await call('GET',reviewPath,cashier),200);assert.notEqual(refreshed.basis,review.basis);
