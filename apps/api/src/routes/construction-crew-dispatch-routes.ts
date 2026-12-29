@@ -49,6 +49,7 @@ const allocation=z.object({requestId:uuid,resourceId:uuid,expectedResourceVersio
 const resourceCommand=z.discriminatedUnion('action',[
  z.object({action:z.literal('register'),requestId:uuid,code:z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$/).transform(v=>v.toUpperCase()),name:z.string().trim().min(2).max(120),category:z.enum(['equipment','vehicle','shared_space'])}).strict(),
  allocation.extend({action:z.literal('reserve')}),allocation.extend({action:z.literal('replace'),previousSlotId:uuid,expectedSlotVersion:version,reason}),
+ z.object({action:z.literal('maintenance_after_return'),requestId:uuid,slotId:uuid,expectedSlotVersion:version,resourceId:uuid,expectedResourceVersion:version,startsAt:instant,endsAt:instant,reason}).strict(),
  z.object({action:z.literal('unavailable'),requestId:uuid,resourceId:uuid,expectedResourceVersion:version,startsAt:instant,endsAt:instant,reason}).strict(),
  z.object({action:z.literal('release'),requestId:uuid,slotId:uuid,expectedSlotVersion:version,reason}).strict(),
  z.object({action:z.literal('retire'),requestId:uuid,resourceId:uuid,expectedResourceVersion:version,reason}).strict(),
