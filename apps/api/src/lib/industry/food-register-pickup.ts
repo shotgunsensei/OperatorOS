@@ -225,6 +225,16 @@ export const reviewedPickupRemovalInput=z.object({expectedActorId:z.string().uui
 type RemovalInput=z.infer<typeof reviewedPickupRemovalInput>;
 const removalRecord=z.object({commandId:z.string().uuid(),stationId:z.string().uuid(),actorId:z.string().uuid(),code:z.string().regex(/^[2-9A-HJKMNP-Z]{6}$/),
  input:reviewedPickupRemovalInput,action:z.literal('dismissed'),recordedAt:z.string().datetime()}).strict();
+/** Recover exact reviewed removal evidence without repeating the physical disposition. */
+export async function readReviewedPickupRemoval(s:Scope,code:string,commandId:string,input:{expectedActorId:string;expectedState:'ready'|'preparing'}){return db.transaction(async tx=>{
+ await authorize(tx,s,false);if(input.expectedActorId!==s.actor)throw notFound();
+ const prior=(await tx.execute<{data:unknown;actorId:string;status:string;version:number}>(sql`SELECT data,created_by_user_id AS "actorId",status,version FROM module_workflow_items WHERE tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${reviewedRemovalKind} AND deleted_at IS NULL AND id=${commandId}`)).rows[0];
+ const base={tenantId:s.tenant,stationId:s.station,actorId:s.actor,code,commandId};
+ if(prior){const saved=removalRecord.safeParse(prior.data);if(!saved.success||prior.actorId!==s.actor||prior.status!=='recorded'||prior.version!==1||saved.data.actorId!==s.actor||saved.data.stationId!==s.station||saved.data.code!==code||saved.data.commandId!==commandId||saved.data.input.expectedState!==input.expectedState)throw notFound();
+   const disposition=(await tx.execute(sql`SELECT 1 FROM food_register_pickup_display e WHERE ${entriesScope(s)} AND e.code=${code} AND terminal_action='dismissed' AND terminal_command=${commandId}::uuid AND terminal_by=${s.actor}`)).rows[0];if(!disposition)throw notFound();return {...base,state:'recorded' as const,retryAllowed:false,receipt:saved.data};}
+ const entry=(await tx.execute<{terminal:string|null;retryAllowed:boolean}>(sql`SELECT e.terminal_action AS terminal,COALESCE((${live}) AND (${eligible}) AND (CASE WHEN ${ready} THEN 'ready' ELSE 'preparing' END)=${input.expectedState},false) AS "retryAllowed" ${entryJoin} WHERE ${entriesScope(s)} AND e.code=${code}`)).rows[0];
+ if(!entry||entry.terminal)throw notFound();return {...base,state:'not_recorded' as const,retryAllowed:entry.retryAllowed,receipt:null};
+});}
 /** Reviewed terminal disposition of a currently eligible paid pickup, with an immutable reason.
  * Never alter tender, refunds, stock or prep tickets; no customer messaging. */
 export async function removeReviewedPickup(s:Scope,code:string,commandId:string,input:RemovalInput){return db.transaction(async tx=>{

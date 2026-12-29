@@ -2648,10 +2648,15 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       const display=spot+'/pickup-display',code=check(await call('PUT',display+'/receipts/'+paid,cashier,{}),201).code;
       const command=randomUUID(),path=display+'/entries/'+code+'/reviewed-removal/'+command;
       const input={expectedActorId:cashier.id,expectedState:'ready',reason:'customer_no_show',confirmedNotHandedOff:true};
+      const verifyPath=path+'?'+new URLSearchParams({expectedActorId:cashier.id,expectedState:'ready'});
+      const notReady=check(await call('GET',verifyPath,cashier),200);assert.equal(notReady.state,'not_recorded');assert.equal(notReady.retryAllowed,false);assert.equal(notReady.receipt,null);
+      check(await call('GET',verifyPath,manager),404);check(await call('GET',verifyPath,coworker),404);
       check(await call('PUT',path,cashier,input),409);check(await call('PUT',path,coworker,{...input,expectedActorId:coworker.id}),404);
       for(const lane of ['hot','cold'])check(await call('PUT',spot+'/kitchen/'+lane+'/tickets/'+rd+'/'+ro+'/action',manager,{action:'ready',revision:0,commandId:randomUUID()}),200);
       const before=check(await call('GET',display+'/board',cashier),200);assert.deepEqual(before.ready,[code]);
+      const readyToRetry=check(await call('GET',verifyPath,cashier),200);assert.equal(readyToRetry.state,'not_recorded');assert.equal(readyToRetry.retryAllowed,true);
       const saved=check(await call('PUT',path,cashier,input),201);assert.equal(saved.action,'dismissed');assert.equal(saved.input.reason,'customer_no_show');
+      const recovered=check(await call('GET',verifyPath,cashier),200);assert.equal(recovered.state,'recorded');assert.equal(recovered.retryAllowed,false);assert.deepEqual(recovered.receipt,saved);check(await call('GET',verifyPath,manager),404);
       assert.deepEqual(check(await call('PUT',path,cashier,input),200),saved);
       check(await call('PUT',path,cashier,{...input,reason:'customer_declined'}),409);
       check(await call('PUT',display+'/entries/'+code,cashier,{action:'collected',commandId:randomUUID()}),409);
