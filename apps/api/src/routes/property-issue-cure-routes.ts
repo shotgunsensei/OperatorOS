@@ -80,6 +80,9 @@ export function registerPropertyIssueCureRoutes(app:FastifyInstance,service=prop
     }catch(error){return sendError(reply,request,error);}
   });
   const followUp=z.object({revision,digest:z.string().regex(/^[a-f0-9]{64}$/),oldDueOn:dateOnly(),newDueOn:dateOnly(),reason:z.string().trim().min(8).max(500),internalOnlyConfirmed:z.literal(true)}).strict();
+  const followRound=z.object({entries:z.array(followUp.extend({issueId:uuid,unitId:uuid})).min(2).max(8)}).strict();
+  app.put(base+'/internal-follow-up-round',{...write,bodyLimit:16384},async(request,reply)=>{try{empty.parse(request.query);return await service.rescheduleFollowUpRound(actor(request),followRound.parse(request.body).entries);}catch(error){return sendError(reply,request,error);}});
+  app.post(base+'/internal-follow-up-round/recover',{...write,bodyLimit:16384},async(request,reply)=>{try{empty.parse(request.query);return await service.rescheduleFollowUpRound(actor(request),followRound.parse(request.body).entries,true);}catch(error){return sendError(reply,request,error);}});
   app.put(base+'/:issueId/internal-follow-up',write,async(request,reply)=>{
     try{empty.parse(request.query);return await service.rescheduleFollowUp(actor(request),issuePath.parse(request.params).issueId,followUp.parse(request.body));}
     catch(error){return sendError(reply,request,error);}

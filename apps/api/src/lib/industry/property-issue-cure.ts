@@ -273,6 +273,45 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
       !selected||selected.kind!=='appeal_record'||p.appealEvidenceDigest!==appealEvidenceDigest(selected))return null;
     return p;
   }
+  type FollowInput={revision:number;digest:string;oldDueOn:string;newDueOn:string;reason:string};
+  async function inspectFollowUp(db:Query,actor:PropertyActor,id:string,input:FollowInput,recover=false,expectedUnit?:string){
+        const r=await issue(db,actor.tenantId,id,'write');
+        if(!r||r.author_id!==actor.userId||!r.unit_id||expectedUnit&&r.unit_id!==expectedUnit)throw missing();
+        if(r.resolved_at)throw conflict();
+        await unit(db,actor.tenantId,r.unit_id);
+        const records=await history(db,actor.tenantId,id),entries=await followUps(db,actor.tenantId,r);
+        const receipt:FollowUp={issueId:id,unitId:r.unit_id,fromRevision:input.revision,revision:input.revision+1,oldDueOn:input.oldDueOn,newDueOn:input.newDueOn,sourceDigest:input.digest,reason:input.reason};
+        const prior=entries.find(d=>d.fromRevision===input.revision);
+        if(prior){
+          if(hash([prior])!==hash([receipt])||r.revision!==receipt.revision||r.due_on!==receipt.newDueOn||
+            digest({...r,due_on:receipt.oldDueOn,revision:receipt.fromRevision},records)!==receipt.sourceDigest)throw conflict();
+          return {r,receipt:prior,replayed:true as const};
+        }
+        if(recover||entries.length>=50||r.revision!==input.revision||r.due_on!==input.oldDueOn||input.oldDueOn===input.newDueOn||
+          input.newDueOn<await utcToday(db)||digest(r,records)!==input.digest)throw conflict();
+        return {r,receipt,replayed:false as const};
+  }
+  async function writeFollowUp(db:Query,actor:PropertyActor,receipt:FollowUp){
+    const id=receipt.issueId;
+        const updated=await db.query<Row>(`UPDATE hoa_internal_issues SET due_on=$3::date,revision=revision+1 WHERE tenant_id=$1 AND issue_id=$2 RETURNING ${fields}`,[actor.tenantId,id,receipt.newDueOn]);
+        const stored=await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+          VALUES($1,$2,$3,$4,$5,'Private issue internal follow-up revision','recorded',$6::jsonb) ON CONFLICT(id) DO NOTHING RETURNING id`,
+          [followUpKey(actor.tenantId,id,receipt.fromRevision),actor.tenantId,actor.userId,propertyModuleSlug,followUpKind,JSON.stringify(receipt)]);
+        if(stored.rowCount!==1)throw conflict();
+        return {issue:small(updated.rows[0]),followUp:receipt};
+  }
+  async function followUpRound(db:Query,actor:PropertyActor,entries:(FollowInput&{issueId:string;unitId:string})[],recover:boolean){
+    if(entries.length<2||entries.length>8||new Set(entries.map(e=>e.issueId)).size!==entries.length)throw conflict();
+    const checked=new Map<string,Awaited<ReturnType<typeof inspectFollowUp>>>();
+    for(const e of [...entries].sort((a,b)=>a.issueId.localeCompare(b.issueId,'en')))checked.set(e.issueId,await inspectFollowUp(db,actor,e.issueId,e,recover,e.unitId));
+    if(recover||[...checked.values()].some(x=>x.replayed)){
+      if(![...checked.values()].every(x=>x.replayed))throw conflict();
+      return {receipts:entries.map(e=>{const x=checked.get(e.issueId)!;return {issue:small(x.r),followUp:x.receipt};}),written:false};
+    }
+    const saved=new Map<string,Awaited<ReturnType<typeof writeFollowUp>>>();
+    for(const [id,x] of checked)saved.set(id,await writeFollowUp(db,actor,x.receipt));
+    return {receipts:entries.map(e=>saved.get(e.issueId)!),written:true};
+  }
   return{
     options(actor:PropertyActor){
       return managed(actor,async db=>{
@@ -414,29 +453,12 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
         return small(result.rows[0]);
       });
     },
-    rescheduleFollowUp(actor:PropertyActor,id:string,input:{revision:number;digest:string;oldDueOn:string;newDueOn:string;reason:string},recover=false){
-      return managed(actor,async db=>{
-        const r=await issue(db,actor.tenantId,id,'write');
-        if(!r||r.author_id!==actor.userId||!r.unit_id)throw missing();
-        if(r.resolved_at)throw conflict();
-        await unit(db,actor.tenantId,r.unit_id);
-        const records=await history(db,actor.tenantId,id),entries=await followUps(db,actor.tenantId,r);
-        const receipt:FollowUp={issueId:id,unitId:r.unit_id,fromRevision:input.revision,revision:input.revision+1,oldDueOn:input.oldDueOn,newDueOn:input.newDueOn,sourceDigest:input.digest,reason:input.reason};
-        const prior=entries.find(d=>d.fromRevision===input.revision);
-        if(prior){
-          if(hash([prior])!==hash([receipt])||r.revision!==receipt.revision||r.due_on!==receipt.newDueOn||
-            digest({...r,due_on:receipt.oldDueOn,revision:receipt.fromRevision},records)!==receipt.sourceDigest)throw conflict();
-          return {issue:small(r),followUp:prior};
-        }
-        if(recover||entries.length>=50||r.revision!==input.revision||r.due_on!==input.oldDueOn||input.oldDueOn===input.newDueOn||
-          input.newDueOn<await utcToday(db)||digest(r,records)!==input.digest)throw conflict();
-        const updated=await db.query<Row>(`UPDATE hoa_internal_issues SET due_on=$3::date,revision=revision+1 WHERE tenant_id=$1 AND issue_id=$2 RETURNING ${fields}`,[actor.tenantId,id,input.newDueOn]);
-        const stored=await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
-          VALUES($1,$2,$3,$4,$5,'Private issue internal follow-up revision','recorded',$6::jsonb) ON CONFLICT(id) DO NOTHING RETURNING id`,
-          [followUpKey(actor.tenantId,id,input.revision),actor.tenantId,actor.userId,propertyModuleSlug,followUpKind,JSON.stringify(receipt)]);
-        if(stored.rowCount!==1)throw conflict();
-        return {issue:small(updated.rows[0]),followUp:receipt};
-      });
+    rescheduleFollowUp(actor:PropertyActor,id:string,input:FollowInput,recover=false){
+      return managed(actor,async db=>{const x=await inspectFollowUp(db,actor,id,input,recover);
+        return x.replayed?{issue:small(x.r),followUp:x.receipt}:writeFollowUp(db,actor,x.receipt);});
+    },
+    rescheduleFollowUpRound(actor:PropertyActor,entries:(FollowInput&{issueId:string;unitId:string})[],recover=false){
+      return managed(actor,db=>followUpRound(db,actor,entries,recover));
     },
     replaceInvestigator(actor:PropertyActor,id:string,input:{revision:number;digest:string;oldInvestigatorId:string;newInvestigatorId:string;reason:string}){
       return managed(actor,async db=>{

@@ -333,6 +333,23 @@ test('HOA insufficient evidence leads to one exact new internal reinspection and
     assert.equal((await call('PUT',followRoute,manager,followNext)).statusCode,200);
     assert.equal((await call('POST',followRoute+'/recover',manager,followCommand)).statusCode,409);
     assert.equal((await call('GET',followPath,manager)).json().followUpHistory.length,2);
+    const secondFollow='/'+randomUUID();
+    assert.equal((await call('PUT',secondFollow,manager,body)).statusCode,201);
+    assert.equal((await call('PUT',secondFollow+'/route',manager,route)).statusCode,200);
+    const bothBasis=[(await call('GET',followPath,manager)).json().current,(await call('GET',secondFollow,manager)).json().current];
+    const cohortEntries=bothBasis.map((r,i)=>({issueId:r.id,unitId:r.unitId,revision:r.revision,digest:r.digest,oldDueOn:r.dueOn,newDueOn:i===0?'2098-01-15':'2098-01-16',reason:'Separate staff capacity follow-up review '+i,internalOnlyConfirmed:true}));
+    const followRound='/internal-follow-up-round',followBatch={entries:cohortEntries};
+    assert.equal((await call('PUT',followRound,reviewer,followBatch)).statusCode,404);
+    assert.equal((await call('POST',followRound+'/recover',manager,followBatch)).statusCode,409);
+    assert.equal((await call('PUT',followRound,manager,{entries:[cohortEntries[0],{...cohortEntries[1],digest:'0'.repeat(64)}]})).statusCode,409);
+    assert.equal((await call('GET',followPath,manager)).json().current.revision,bothBasis[0].revision);
+    const batchResults=await Promise.all([call('PUT',followRound,manager,followBatch),call('PUT',followRound,manager,followBatch)]);
+    assert.ok(batchResults.every(r=>r.statusCode===200));assert.deepEqual(batchResults.map(r=>r.json().written).sort(),[false,true]);assert.deepEqual(batchResults[0].json().receipts,batchResults[1].json().receipts);
+    assert.equal((await call('POST',followRound+'/recover',manager,followBatch)).json().written,false);
+    assert.equal((await call('POST',followRound+'/recover',reviewer,followBatch)).statusCode,404);
+    assert.equal((await call('PUT',followRound,manager,{entries:[cohortEntries[0],{...cohortEntries[1],reason:'Different retained scheduling reason'}]})).statusCode,409);
+    for(const [i,path] of [followPath,secondFollow].entries()){const current=(await call('GET',path,manager)).json().current;assert.equal(current.dueOn,cohortEntries[i].newDueOn);assert.equal(current.revision,bothBasis[i].revision+1);assert.equal(current.reviewerId,bothBasis[i].reviewerId);assert.equal(current.investigatorId,bothBasis[i].investigatorId);assert.deepEqual(current.evidence,bothBasis[i].evidence);}
+
     const privateFollow=await api.inject({method:'GET',url:'/v1/modules/'+slug+'/industry-operations',headers:signed(manager)});
     assert.ok(!privateFollow.body.includes(followCommand.reason));
     const newRound='/'+randomUUID();

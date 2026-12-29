@@ -17,6 +17,7 @@ type AppealDisposition={issueId:string;unitId:string;revision:number;appealEvide
   resolutionHash:string;outcome:'cure_recorded'|'insufficient_evidence'};
 type AppealCommand={revision:number;digest:string;appealEvidenceId:string;outcome:AppealDisposition['outcome'];reason:string;internalOnlyConfirmed:true};
 type InvestigatorReplacement={issueId:string;unitId:string;oldInvestigatorId:string;newInvestigatorId:string;reviewerId:string;fromRevision:number;revision:number;reason:string;sourceDigest?:string};
+type FollowRound={entries:{issueId:string;unitId:string;revision:number;digest:string;oldDueOn:string;newDueOn:string;reason:string;internalOnlyConfirmed:true}[]};
 type FollowUp={issueId:string;unitId:string;fromRevision:number;revision:number;oldDueOn:string;newDueOn:string;sourceDigest:string;reason:string};
 type Detail={current:Row;canRescheduleFollowUp?:true;followUpHistory?:FollowUp[];canFieldRound?:true;canRoute:boolean;canAdd:boolean;canResolve:boolean;canRecuse?:true;canReplaceInvestigator?:true;investigatorReplacements?:InvestigatorReplacement[];recusals?:{reviewerId:string;reason:string;returnedRevision:number}[];appealDisposition?:AppealDisposition;
   reinspection?:{canOpen:boolean;earliestDue:string;successor:{id:string;dueOn:string}|null};
@@ -65,6 +66,7 @@ function Desk({tenantId}:{tenantId:string}){
   const [fieldSelection,setFieldSelection]=useState<Row[]>([]);
   const [pendingRound,setPendingRound]=useState<FieldRound|null>(null);
   const [reviewSelection,setReviewSelection]=useState<Row[]>([]);
+  const [followSelection,setFollowSelection]=useState<Row[]>([]),[pendingFollow,setPendingFollow]=useState<FollowRound|null>(null);
   const [pendingReviews,setPendingReviews]=useState<ReviewRound|null>(null);
   const [creating,setCreating]=useState(false);
   const [unitId,setUnitId]=useState('');
@@ -85,7 +87,7 @@ function Desk({tenantId}:{tenantId:string}){
     catch(cause){
       if(!controller.signal.aborted){
         if(cause instanceof IssueError&&[401,403].includes(cause.status)){
-          setChoices(null);setList([]);setDetails(null);setCreating(false);setPin(null);setRetry(null);setFieldSelection([]);setPendingRound(null);setReviewSelection([]);setPendingReviews(null);setReloadEvidenceIssueId(null);pending.current=null;
+          setChoices(null);setList([]);setDetails(null);setCreating(false);setPin(null);setRetry(null);setFieldSelection([]);setPendingRound(null);setReviewSelection([]);setPendingReviews(null);setFollowSelection([]);setPendingFollow(null);setReloadEvidenceIssueId(null);pending.current=null;
         }
         setError(cause instanceof IssueError?cause.message:'Could not confirm the operation. Retry the same request.');
       }
@@ -94,7 +96,7 @@ function Desk({tenantId}:{tenantId:string}){
   const refresh=useCallback(()=>void run(async signal=>{
     const [opts,index]=await Promise.all([request<{units:Choice[];officers:Choice[]}>(tenantId,'/routing-options',signal),
       request<{issues:Row[]}>(tenantId,'',signal)]);
-    if(!signal.aborted){setChoices(opts);setList(index.issues);setFieldSelection(prev=>prev.filter(r=>index.issues.some(i=>i.id===r.id&&i.revision===r.revision&&i.unitId===r.unitId&&i.status==='routed')));setReviewSelection(prev=>prev.filter(r=>index.issues.some(i=>i.id===r.id&&i.revision===r.revision&&i.unitId===r.unitId&&i.status==='routed')));}
+    if(!signal.aborted){setChoices(opts);setList(index.issues);setFieldSelection(prev=>prev.filter(r=>index.issues.some(i=>i.id===r.id&&i.revision===r.revision&&i.unitId===r.unitId&&i.status==='routed')));setReviewSelection(prev=>prev.filter(r=>index.issues.some(i=>i.id===r.id&&i.revision===r.revision&&i.unitId===r.unitId&&i.status==='routed')));setFollowSelection(prev=>prev.filter(r=>index.issues.some(i=>i.id===r.id&&i.revision===r.revision&&i.unitId===r.unitId&&i.status!=='reviewed')));}
   }),[run,tenantId]);
   useEffect(()=>{refresh();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
   async function read(id:string,signal:AbortSignal,basis?:TimelineBasis){
@@ -132,6 +134,15 @@ function Desk({tenantId}:{tenantId:string}){
       }
       if(signal.aborted)return;setPendingReviews(null);setReviewSelection([]);setDetails(null);const index=await request<{issues:Row[]}>(tenantId,'',signal);if(!signal.aborted){setList(index.issues);setNote('Separate internal review outcomes recorded. No notice, enforcement or financial action was created.');}
     }catch(e){if(e instanceof IssueError&&[401,403,404].includes(e.status)||!recover&&e instanceof IssueError&&[400,409].includes(e.status)){setPendingReviews(null);setReviewSelection([]);setDetails(null);}throw e;}});
+  }
+  function submitFollowRound(command:FollowRound,recover=false){
+    if(active.current||pending.current||pendingRound||pendingReviews||!recover&&pendingFollow)return;if(!recover)setPendingFollow(command);
+    void run(async signal=>{try{
+      const result=await request<{receipts:{issue:Row;followUp:FollowUp}[];written:boolean}>(tenantId,'/internal-follow-up-round'+(recover?'/recover':''),signal,command,recover?'POST':'PUT');
+      if(signal.aborted)return;
+      if(!Array.isArray(result?.receipts)||result.receipts.length!==command.entries.length||typeof result.written!=='boolean'||recover&&result.written||command.entries.some((e,i)=>{const r=result.receipts[i],f=r?.followUp,issue=r?.issue;return !f||!issue||issue.id!==e.issueId||issue.unitId!==e.unitId||issue.revision!==e.revision+1||issue.dueOn!==e.newDueOn||f.issueId!==e.issueId||f.unitId!==e.unitId||f.fromRevision!==e.revision||f.revision!==e.revision+1||f.oldDueOn!==e.oldDueOn||f.newDueOn!==e.newDueOn||f.sourceDigest!==e.digest||f.reason!==e.reason;}))throw Error('Unconfirmed exact internal follow-up round');
+      setPendingFollow(null);setFollowSelection([]);setDetails(null);const index=await request<{issues:Row[]}>(tenantId,'',signal);if(!signal.aborted){setList(index.issues);setNote('Separate internal follow-up dates revised. Evidence, independent reviewers and notices remain unchanged.');}
+    }catch(e){if(e instanceof IssueError&&[401,403,404].includes(e.status)||!recover&&e instanceof IssueError&&[400,409].includes(e.status)){setPendingFollow(null);setFollowSelection([]);setDetails(null);}throw e;}});
   }
   function loadPin(){
     if(!unitId||!asOf)return;
@@ -235,7 +246,7 @@ function Desk({tenantId}:{tenantId:string}){
       setNote('Immutable evidence reference recorded.');
     });
   }
-  const locked=busy||Boolean(retry)||Boolean(pendingRound)||Boolean(pendingReviews);
+  const locked=busy||Boolean(retry)||Boolean(pendingRound)||Boolean(pendingReviews)||Boolean(pendingFollow);
   const current=details?.current;
   const query=issueQuery.trim().toLowerCase();
   const unitLabels=new Map(choices?.units.map(unit=>[unit.id,unit.name]));
@@ -350,6 +361,16 @@ function Desk({tenantId}:{tenantId:string}){
       {outside&&<option value={outside.id}>{issueLabel(outside)} (currently open)</option>}
       {matching.map(row=><option key={row.id} value={row.id}>{issueLabel(row)}</option>)}
     </select></label>
+    {pendingFollow&&<section aria-label="Unconfirmed internal follow-up round" style={card}><p>Check the exact original individual date revisions without another write.</p><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>submitFollowRound(pendingFollow,true)}>Check saved internal follow-up round</button><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>{setPendingFollow(null);setFollowSelection([]);setDetails(null);refresh();}}>Discard local recovery and reopen current issue queue</button></section>}
+    {!pendingFollow&&followSelection.length>0&&<form aria-label="Separate internal follow-up date revisions" style={card} onSubmit={event=>{event.preventDefault();const data=new FormData(event.currentTarget);if(followSelection.length<2||data.get('allConfirmed')!=='on'||followSelection.some(r=>data.get('confirmed-'+r.id)!=='on'||!list.some(x=>x.id===r.id&&x.revision===r.revision&&x.unitId===r.unitId&&x.dueOn===r.dueOn)))return;
+      submitFollowRound({entries:followSelection.map(r=>({issueId:r.id,unitId:r.unitId!,revision:r.revision,digest:r.digest!,oldDueOn:r.dueOn,newDueOn:String(data.get('date-'+r.id)),reason:String(data.get('reason-'+r.id)??'').trim(),internalOnlyConfirmed:true}))});}}>
+      <h3>Revise separate internal follow-up dates ({followSelection.length})</h3><p>Each current issue keeps its evidence and independent reviewer. Follow-up dates are internal scheduling only, not a legal deadline or resident notification.</p>
+      {followSelection.map(r=><fieldset key={r.id+':'+r.revision} style={{...field,margin:0,padding:8,border:'1px solid #64748b',overflowWrap:'anywhere'}}><legend>{r.title}</legend><small>Current {r.dueOn} | version {r.revision} | {choices?.units.find(u=>u.id===r.unitId)?.name??r.unitId}</small>
+      <label style={field}>New internal follow-up date<input name={'date-'+r.id} type="date" required disabled={locked}/></label>
+      <label style={field}>Separate internal scheduling reason<textarea name={'reason-'+r.id} required minLength={8} maxLength={500} disabled={locked} rows={2} style={{width:'100%',boxSizing:'border-box'}}/></label>
+      <label><input type="checkbox" name={'confirmed-'+r.id} required disabled={locked}/> I reviewed this exact current issue and revised internal date.</label>
+      <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>setFollowSelection(old=>old.filter(x=>x.id!==r.id))}>Remove issue from follow-up round</button></fieldset>)}
+      <label><input name="allConfirmed" type="checkbox" required disabled={locked}/> Confirm each separate date revision.</label><button style={buttonStyles.primary} disabled={locked||followSelection.length<2}>Record separate internal follow-up revisions</button></form>}
     {pendingReviews&&<section aria-label="Unconfirmed independent review round" style={card}><p>Check the original separate reviewed outcomes without issuing another decision.</p><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>submitReviewRound(pendingReviews,true)}>Check saved independent review round</button><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>submitReviewRound(pendingReviews)}>Retry exact independent review round</button></section>}
     {!pendingReviews&&reviewSelection.length>0&&<form aria-label="Separate independent internal issue reviews" style={card} onSubmit={event=>{event.preventDefault();const data=new FormData(event.currentTarget);if(reviewSelection.length<2||data.get('allReviewed')!=='on'||reviewSelection.some(r=>data.get('reviewed-'+r.id)!=='on'))return;
       submitReviewRound({eachIndependentlyReviewed:true,entries:reviewSelection.map(r=>({issueId:r.id,unitId:r.unitId!,revision:r.revision,digest:r.digest!,outcome:String(data.get('outcome-'+r.id)) as ReviewEntry['outcome'],reason:String(data.get('reason-'+r.id)??'').trim()}))});}}>
@@ -403,6 +424,7 @@ function Desk({tenantId}:{tenantId:string}){
       {details.recusals?.map(r=><p key={r.returnedRevision} style={wrap}>Prior reviewer recusal: {r.reason}</p>)}
       {details.investigatorReplacements?.map(r=><p key={r.revision} style={wrap}>Prior investigator replacement at revision {r.revision}: {r.reason}</p>)}
       {details.followUpHistory?.map(r=><p key={r.revision} style={wrap}>Prior internal follow-up revision {r.revision}: {r.oldDueOn} to {r.newDueOn}. {r.reason}</p>)}
+      {details.canRescheduleFollowUp&&current.unitId&&current.digest&&<button type="button" style={buttonStyles.secondary} disabled={locked||(!followSelection.some(r=>r.id===current.id)&&followSelection.length>=8)} onClick={()=>setFollowSelection(old=>old.some(r=>r.id===current.id)?old.filter(r=>r.id!==current.id):[...old,current])}>{followSelection.some(r=>r.id===current.id)?'Remove exact issue from follow-up round':'Add exact issue to follow-up round'}</button>}
       {details.canRescheduleFollowUp&&<form style={field} key={current.id+':'+current.revision} aria-label="Revise internal follow-up date" onSubmit={rescheduleFollowUp}>
         <p>Change only the team's internal follow-up date. Original observation, independent reviewer, owner designation and any external or legal deadline stay unchanged.</p>
         <label style={field}>New internal follow-up date<input name="newDueOn" type="date" required defaultValue={current.dueOn} disabled={locked}/></label>
