@@ -46,6 +46,11 @@ test('signed manager confirms exact same-consignor same-bin pickups atomically a
   for(const row of await stock()){const old=before.find(x=>x.id===row.id)!;const changed=[a.id,b.id].includes(row.id);assert.equal(row.status,changed?'picked_up':'withdrawn');assert.equal(row.version,old.version+(changed?1:0));assert.deepEqual(row.data,changed?{...old.data,handoffOn:today,handoffReference:command.handoffReference,handoffRecipient:command.handoffRecipient}:old.data);}
   assert.equal((await call('POST',path,{...save,command:{...command,requestId:randomUUID()}})).statusCode,409);
   assert.equal((await call('GET',read,undefined,staff)).statusCode,403);assert.equal((await call('GET',read,undefined,foreign,foreign.currentTenantId)).statusCode,404);assert.deepEqual((await call('GET',read)).json(),receipt);assert.equal(await count(),1);
+  const byTag=(line:{id:string;version:number},resultVersion=line.version+1)=>path+'?stockId='+line.id+'&stockVersion='+resultVersion;
+  const completedStock=await stock();assert.deepEqual((await call('GET',byTag(a))).json(),receipt);assert.deepEqual((await call('GET',byTag(b))).json(),receipt);
+  assert.equal((await call('GET',byTag(a,a.version))).statusCode,404);assert.equal((await call('GET',byTag(c,c.version))).statusCode,404);
+  assert.equal((await call('GET',byTag(a),undefined,staff)).statusCode,403);assert.equal((await call('GET',byTag(a),undefined,foreign,foreign.currentTenantId)).statusCode,404);
+  assert.deepEqual(await stock(),completedStock);assert.equal(await count(),1);
   const stocked=[];for(const n of [9,10]){const sku='WITHDRAW-'+n,s=await create('stock_item',{consignorId:party.id,sku,askingPriceCents:2000,consignorShareBps:6000,saleCents:null,saleDate:null,settledDate:null,settlementReference:null});const move=await create('bin_transfer',{stockId:s.id,expectedVersion:s.version,expectedFrom:null,destination:'SHOP/A1',sku,reference:'SYN-WD-BIN-'+n,reason:'Verified floor bin',reviewed:true});const floor=await call('PATCH','/'+s.id,{expectedVersion:s.version+1,status:'on_floor'});assert.equal(floor.statusCode,200,floor.body);stocked.push({id:s.id,version:floor.json().version,sku,from:'SHOP/A1',movementId:move.id});}
   const wdPath='/withdraw-to-pickup-bin',wd={requestId:randomUUID(),consignorId:party.id,destination:'BACK/A9',cause:'consignor_request',noticeOn:today,noticeReference:'SYN-WD-NOTICE',pickupDueOn:today,selection:stocked,reviewed:true};const wdRows=()=>db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,stocked.map(p=>p.id))).orderBy(moduleWorkflowItems.id),wdBefore=await wdRows();
   assert.equal((await call('POST',wdPath,wd,staff)).statusCode,403);assert.equal((await call('POST',wdPath,wd,foreign,foreign.currentTenantId)).statusCode,409);assert.equal((await call('POST',wdPath,{...wd,selection:[stocked[0],{...stocked[1],version:99}]})).statusCode,409);assert.deepEqual(await wdRows(),wdBefore);
@@ -76,7 +81,7 @@ test('signed manager confirms exact same-consignor same-bin pickups atomically a
   const newRows=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[e.id,f.id])).orderBy(moduleWorkflowItems.id);
   for(const [i,row] of newRows.entries()){assert.equal(row.status,'donated');assert.equal(row.version,original[i].version+1);assert.deepEqual(row.data,{...original[i].data,handoffOn:due,handoffReference:donation.handoffReference,handoffRecipient:donation.handoffRecipient,donationAuthorization:donation.donationAuthorization});}
   delete process.env.OPERATOROS_CONSIGNMENT_DONATION_BATCH;
-  assert.deepEqual((await call('GET',path+'?requestId='+donation.requestId)).json(),savedDonation.json());
+  assert.deepEqual((await call('GET',path+'?requestId='+donation.requestId)).json(),savedDonation.json()); assert.deepEqual((await call('GET',byTag(e))).json(),savedDonation.json());
   assert.deepEqual((await call('POST',path,donationSave)).json(),savedDonation.json());
   assert.equal(await count(),2);
 

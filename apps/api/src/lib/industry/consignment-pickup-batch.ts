@@ -72,7 +72,23 @@ export function registerConsignmentPickupBatch(app:FastifyInstance,isManager:(r:
  const fail={error:'The exact pickup evidence changed or could not be verified. No batch was recorded.'};
  app.get(path,{preHandler:guards},async(request,reply)=>{
   reply.header('Cache-Control','private, no-store');if(!isManager(request))return reply.code(403).send({error:'Pickup confirmation requires a manager.'});
-  const {tenant,actorId}=actor(request),q=request.query;if(!object(q,['requestId'])||!uuid(q.requestId))return reply.code(400).send({error:'Enter the exact original request.'});
+  const {tenant,actorId}=actor(request),q=request.query;
+  if(object(q,['stockId','stockVersion'])){
+   const stockId=q.stockId,stockVersion=typeof q.stockVersion==='string'&&/^\d{1,10}$/.test(q.stockVersion)?Number(q.stockVersion):0;
+   if(!uuid(stockId)||!Number.isSafeInteger(stockVersion)||stockVersion<2||stockVersion>2147483647)return reply.code(400).send({error:'Scan the exact recorded custody item.'});
+   const found=await db.transaction(async tx=>{
+    const [stock]=await tx.select().from(items).where(and(...scope(tenant,slug),eq(items.itemType,'industry_v1:stock_item'),eq(items.id,stockId),eq(items.version,stockVersion),inArray(items.status,['picked_up','donated']))).limit(1);
+    if(!stock)return null;
+    const events=await tx.select({metadata:activityFeed.metadata}).from(activityFeed).where(and(eq(activityFeed.tenantId,tenant),eq(activityFeed.userId,actorId),eq(activityFeed.entityType,'industry_v1:stock_item'),eq(activityFeed.entityId,stockId),eq(activityFeed.action,'consignment_industry_updated'),sql`${activityFeed.metadata}->>'version'=${String(stockVersion)}`,sql`${activityFeed.metadata}->>'status'=${stock.status}`,sql`${activityFeed.metadata}->>'pickupBatchReceiptId' IS NOT NULL`)).limit(2);
+    const receiptId=events.length===1?events[0].metadata?.pickupBatchReceiptId:null;
+    if(!uuid(receiptId))return null;
+    const [row]=await tx.select().from(items).where(and(...scope(tenant,lane),eq(items.id,receiptId),inArray(items.itemType,[kind,donationKind]))).limit(1);
+    const view=row?receiptView(row,tenant,actorId):null;
+    return view&&view.consignorId===stock.data.consignorId&&view.bin===stock.data.binCode&&view.handoffOn===stock.data.handoffOn&&((view.disposition==='donated')===(stock.status==='donated'))&&view.lines.filter(line=>line.id===stockId&&line.sku===stock.data.sku&&line.resultingVersion===stockVersion).length===1?view:null;
+   },{isolationLevel:'repeatable read',accessMode:'read only'});
+   return found??reply.code(404).send({error:'Exact receipt not available. This check did not change stock.'});
+  }
+  if(!object(q,['requestId'])||!uuid(q.requestId))return reply.code(400).send({error:'Enter the exact original request.'});
   const rows=await db.select().from(items).where(and(...scope(tenant,lane),inArray(items.itemType,[kind,donationKind]),sql`${items.data}->>'requestId'=${q.requestId}`)).limit(2);
   const view=rows.length===1?receiptView(rows[0],tenant,actorId):null;return view??reply.code(404).send({error:'Exact receipt not available. This check did not change stock.'});
  });
