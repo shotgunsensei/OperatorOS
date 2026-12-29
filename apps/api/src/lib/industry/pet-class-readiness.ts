@@ -3,7 +3,7 @@ import type {db} from '../../db.js';
 import {moduleWorkflowItems as rows} from '../../schema.js';
 import {petEligibleOnDate} from './pet-eligibility.js';
 import {petHasClassPrerequisite} from './pet-class-prerequisite.js';
-import {normalizePetClassZone} from './pet-class-calendar.js';
+import {normalizePetClassZone,petClassAttendanceWindow} from './pet-class-calendar.js';
 import {petRoomInterval} from './pet-room-capacity.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -20,7 +20,8 @@ function timing(data:Record<string,unknown>){
   if(data.timeZone===undefined&&data.startsAtUtc===undefined&&data.seriesId===undefined)
     return {date:data.date,localTime:data.startTime,timeZone:null};
   if(typeof data.timeZone!=='string'||typeof data.startsAtUtc!=='string'||
-    typeof data.seriesId!=='string'||!uuid.test(data.seriesId))return null;
+    data.seriesId!==undefined&&(typeof data.seriesId!=='string'||!uuid.test(data.seriesId)))return null;
+  if(!petClassAttendanceWindow(data))return null;
   try{
     const ms=Date.parse(data.startsAtUtc),zone=normalizePetClassZone(data.timeZone);
     if(!Number.isFinite(ms)||new Date(ms).toISOString()!==data.startsAtUtc)return null;

@@ -47,10 +47,10 @@ export async function enforcePetGroupClass({tx,tenantId,kind,next,current,actorI
   if(kind==='group_class'&&!current){
     await checkPetClassPrerequisite(tx,tenantId,next.data.prerequisiteId,String(next.data.date),badState,notFound);
     const [seriesCollision]=await tx.select({id:items.id}).from(items).where(and(scope('group_class'),
-      sql`${items.status}<>'cancelled' and ${items.data}->>'seriesId' is not null`,
+      sql`${items.status}<>'cancelled' and (${items.data}->>'seriesId' is not null or ${typeof next.data.timeZone==='string'})`,
       sql`lower(${items.data}->>'classLabel')=lower(${next.data.classLabel})`,
       sql`${items.data}->>'date'=${next.data.date} and ${items.data}->>'startTime'=${next.data.startTime}`)).limit(1);
-    if(seriesCollision)throw badState('This class slot is already scheduled by a series.');
+    if(seriesCollision)throw badState(typeof next.data.timeZone==='string'?'This class slot is already scheduled.':'This class slot is already scheduled by a series.');
   }
   const checkAttendanceClock=async(data:Data,outcome:string)=>{
     const window=petClassAttendanceWindow(data);

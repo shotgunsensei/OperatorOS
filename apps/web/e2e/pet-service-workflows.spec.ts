@@ -139,6 +139,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
        const visit=rows.find(row=>row.id===body.data.visitId)!;
        Object.assign(saved.data,{originalDate:visit.data.date,originalTime:visit.data.startTime});
      }
+     if(body.kind==='group_class'&&body.data.timeZone==='UTC')saved.data.startsAtUtc=body.data.date+'T'+body.data.startTime+':00.000Z';
      if(body.kind==='class_drop_in'){
        rows.push(row('new-seat-'+rows.length,'class_enrollment','Same-day drop-in','attended',{classId:body.data.classId,petId:body.data.petId}));
      }
@@ -4486,5 +4487,20 @@ test('mobile manager reserves and waitlists exact selected pet from current hous
  await expect(full.getByRole('form',{name:'Reserve class seat'})).toHaveCount(0);const queue=full.getByRole('form',{name:'Join class waitlist'});await expect(queue.locator('input[name=pet]')).toHaveValue('moss');
  await queue.getByRole('button',{name:'Add to waitlist'}).click();await expect(desk).toContainText('Exact class waitlist entry recorded');
  expect(writes).toEqual([{kind:'class_enrollment',title:'Class reservation',status:'reserved',data:{classId:'open',petId:'moss'}},{kind:'class_waitlist',title:'Waitlist entry',status:'queued',data:{classId:'full',petId:'moss'}}]);expect(records.find(r=>r.id==='existing')).toEqual(other);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('mobile manager schedules standalone zoned group class and records actual drop-in through native workflow',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await page.clock.setFixedTime(new Date('2027-06-10T12:00:00Z'));
+ const records=[row('house','household','Current household','active',{}),row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),row('worker','worker_qualification','Morgan','qualified',{workerId:'manager',effectiveFrom:'2027-06-01',validThrough:'2027-06-30'})];
+ await openFixture(page,'pet',records,{userId:'manager',manager:true});const writes:unknown[]=[];page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/industry-operations'))writes.push(r.postDataJSON());});
+ const desk=page.getByRole('region',{name:'Group class desk'});await desk.getByRole('button',{name:'Schedule class'}).click();
+ const form=desk.getByRole('form',{name:'Schedule group class'});await form.getByLabel('Class name').fill('Standalone zoned lesson');await form.getByLabel('Class date').fill('2027-06-10');await form.getByLabel('Local class time').fill('11:45');await form.getByLabel('Class time zone (IANA)').fill('UTC');
+ await form.getByRole('button',{name:'Open class roster'}).click();
+ const roster=desk.getByRole('article',{name:'Standalone zoned lesson'});await expect(roster).toContainText('11:45 UTC');
+ const drop=roster.getByRole('form',{name:'Record same-day class drop-in'});await expect(drop).toBeVisible();
+ await drop.getByLabel('Drop-in pet').selectOption('pet');await drop.getByLabel('Qualified worker').selectOption('worker');await drop.getByRole('checkbox').check();await drop.getByRole('button',{name:'Record attendance'}).click();
+ await expect(roster).toContainText('Moss');await expect(roster).toContainText('Attended');
+ expect(writes).toHaveLength(2);expect(writes[0]).toMatchObject({kind:'group_class',data:{date:'2027-06-10',startTime:'11:45',timeZone:'UTC'}});expect(writes[1]).toMatchObject({kind:'class_drop_in',data:{petId:'pet',qualificationId:'worker',date:'2027-06-10'}});
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

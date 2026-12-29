@@ -1,7 +1,7 @@
 import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as rows} from '../../schema.js';
-import {exactStaffingClass} from './pet-class-staffing.js';
+import {isDefinitelyUpcomingPetClass} from './pet-class-calendar.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Data=Record<string,string|number|boolean|null>;
@@ -10,16 +10,7 @@ const slug='pet-service-manager',prefix='industry_v1:';
 const scope=(tenantId:string,kind:string)=>and(eq(rows.tenantId,tenantId),eq(rows.moduleSlug,slug),
   eq(rows.itemType,prefix+kind),isNull(rows.deletedAt));
 const kinds=['class_makeup','class_enrollment','group_class','class_makeup_cancel'] as const;
-function definitelyFuture(session:Item,now:number){
-  const exact=exactStaffingClass(session.data);
-  if(exact)return exact.start>now;
-  // Standalone schedules lack an authoritative zone. Only accept dates at
-  // least two UTC calendar days ahead; never infer a near-term start instant.
-  if(session.data.seriesId||session.data.timeZone||session.data.startsAtUtc)return false;
-  const date=String(session.data.date),civil=Date.parse(date+'T00:00:00Z');
-  return /^\d{4}-\d{2}-\d{2}$/.test(date)&&Number.isFinite(civil)&&
-    new Date(civil).toISOString().slice(0,10)===date&&civil>=Math.floor(now/86400000)*86400000+2*86400000;
-}
+function definitelyFuture(session:Item,now:number){return isDefinitelyUpcomingPetClass(session.data,now);}
 
 export async function forbidOrdinaryMakeupCancellation(tx:Tx,tenantId:string,seat:Item,badState:(text:string)=>Error){
   const [issued]=await tx.select({id:rows.id}).from(rows).where(and(scope(tenantId,'class_makeup'),eq(rows.status,'approved'),

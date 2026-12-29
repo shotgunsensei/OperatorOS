@@ -117,10 +117,20 @@ export const PetGroupClasses=forwardRef<PetGroupClassesHandle,{store:Store;pets:
     event.preventDefault();
     const f=new FormData(event.currentTarget),classLabel=text(f,'label');
     try {
-      const session=await store.create({kind:'group_class',title:classLabel,status:'open',data:{
+      const zone=text(f,'timeZone'),data={
         ...(text(f,'prerequisite')?{prerequisiteId:text(f,'prerequisite')}:{}),
+        ...(zone?{timeZone:zone}:{}),
         classLabel,date:text(f,'date'),startTime:text(f,'start'),duration:Number(text(f,'duration')),capacity:Number(text(f,'capacity')),
-      }});
+      };
+      const session=await store.create({kind:'group_class',title:classLabel,status:'open',data},zone?saved=>{
+        if(saved.tenantId!==tenantId||saved.kind!=='group_class'||saved.status!=='open'||saved.version!==1||saved.data.seriesId!==undefined||Object.entries(data).some(([k,v])=>k!=='timeZone'&&saved.data[k]!==v)||typeof saved.data.timeZone!=='string'||typeof saved.data.startsAtUtc!=='string')return false;
+        try{
+          const fmt=new Intl.DateTimeFormat('en-US',{timeZone:saved.data.timeZone,calendar:'gregory',numberingSystem:'latn',year:'numeric',month:'2-digit',day:'2-digit',hourCycle:'h23',hour:'2-digit',minute:'2-digit'});
+          if(fmt.resolvedOptions().timeZone!==new Intl.DateTimeFormat('en-US',{timeZone:zone}).resolvedOptions().timeZone)return false;
+          const dt=new Date(saved.data.startsAtUtc),parts=Object.fromEntries(fmt.formatToParts(dt).map(p=>[p.type,p.value]));
+          return dt.toISOString()===saved.data.startsAtUtc&&parts.year+'-'+parts.month+'-'+parts.day===data.date&&parts.hour+':'+parts.minute===data.startTime;
+        }catch{return false;}
+      }:undefined);
       setAdding(false);setSelected(session.id);
     } catch { /* Keep an unconfirmed draft. */ }
   }
@@ -166,6 +176,8 @@ export const PetGroupClasses=forwardRef<PetGroupClassesHandle,{store:Store;pets:
         <label style={css.field}>Class name<input style={css.input} name="label" required minLength={2} maxLength={100}/></label>
         <label style={css.field}>Class date<input style={css.input} name="date" type="date" required/></label>
         <label style={css.field}>Local class time<input style={css.input} name="start" type="time" required/></label>
+        <label style={css.field}>Class time zone (IANA)<input style={css.input} name="timeZone" maxLength={100} placeholder="America/New_York" /></label>
+        <p style={css.help}>Enter the actual IANA time zone for verified start/end, attendance and same-day drop-in eligibility. Leave blank only for legacy class scheduling without verified same-day drop-ins.</p>
         <label style={css.field}>Class minutes<input style={css.input} name="duration" type="number" required defaultValue={45} min={5} max={480}/></label>
         <label style={css.field}>Required prior class<select name="prerequisite" style={css.input} defaultValue="">
           <option value="">No prerequisite</option>{sessions.filter(row=>row.status==='completed').map(row=>
