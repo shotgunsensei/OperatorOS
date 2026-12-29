@@ -511,7 +511,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
           {canWrite&&canManage&&selected.status==='completed'&&<ChurchStaffingCloseout key={tenantId+':'+selected.id+':'+selected.version}
             tenantId={tenantId} service={selected} disabled={disabled||!!error}/>}
           {canWrite&&canManage&&<ChurchServiceFollowupCoordinator key={selected.id} tenantId={tenantId} service={selected}
-            records={records} disabled={disabled||!!error} create={create} run={handle}/>}</div>
+            records={records} disabled={disabled||!!error} create={create} run={handle} onChanged={reload}/>}</div>
           <div id={serviceDayTarget(selected.id,'cues')} tabIndex={-1} style={{scrollMarginTop:16}}>
           {canWrite&&canManage&&selected.status==='planned'&&<ChurchProducerResourceManager key={tenantId+':'+selected.id+':'+selected.version} tenantId={tenantId} serviceId={selected.id} serviceVersion={selected.version} disabled={disabled||!!error} reload={reload}/>}
           {canWrite&&canManage&&<ChurchProducerCoordinator key={selected.id} tenantId={tenantId}

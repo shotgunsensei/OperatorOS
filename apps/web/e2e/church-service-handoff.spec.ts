@@ -98,3 +98,47 @@ test('Phone locked after-action download includes exact blockers, not private de
   expect(text).toContain('blocker-a v4 | Due: 2027-12-04 | Manager exception (not resolved)');
   expect(text).not.toMatch(/PRIVATE|other-tenant/);
 });
+
+
+test('Phone manager independently reviews an exact completed operational handoff and recovers its original receipt',async({page})=>{
+ const origin='http://127.0.0.1:41998',tenant='synthetic-operational-review',path='/api/modules/church-ops/industry-operations/service-followups';
+ const stamp='2027-12-05T14:20:00Z',service={id:'service',tenantId:tenant,kind:'service',status:'completed',version:2,title:'Held service',data:{},updatedAt:stamp};
+ const task={id:'task',tenantId:tenant,kind:'church_service_followup',status:'completed',version:3,title:'Review sound setup',data:{serviceId:'service',ownerUserId:'staff',team:'Sound',due:'2027-12-06',task:'Verify operational setup',acknowledgedAt:stamp,completedAt:stamp},updatedAt:stamp};
+ const archive={id:'archive',title:'Held service',serviceVersion:2,date:'2027-12-05',time:'09:00',closedAt:stamp,cueArchiveTruncated:false,cues:[]};
+ const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';
+    import {ChurchServiceFollowupCoordinator} from './src/components/industry/ChurchServiceFollowup';
+    localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
+    createRoot(document.getElementById('root')!).render(<ChurchServiceFollowupCoordinator tenantId={${JSON.stringify(tenant)}} service={${JSON.stringify(service)}}
+       records={${JSON.stringify([task])}} disabled={false} create={async()=>{throw Error('unexpected create')}} run={async action=>action()}/>);
+ `},bundle:true,write:false,outfile:'church-operational-review-fixture.js',format:'iife',platform:'browser',jsx:'automatic',
+ define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+ alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+ let saved:any=null,writes=0;
+ await page.route('**/*',async route=>{
+  const url=new URL(route.request().url());
+  if(url.origin!==origin)return route.abort();
+  if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
+  if(url.pathname===path+'/manager/service/archive')return route.fulfill({json:{archive}});
+  if(url.pathname===path+'/manager/task/task/operational-review'){
+   if(route.request().method()==='POST'){
+    const cmd=route.request().postDataJSON();writes++;
+    expect(cmd).toMatchObject({expectedVersion:3,expectedCompletedAt:stamp,archiveId:archive.id,ownerId:'staff',sourceReviewed:true,decision:'verify',outcomeVerified:true});
+    saved={id:'receipt',taskId:'task',requestId:cmd.requestId,archiveId:archive.id,ownerId:'staff',decision:'verify',completedAt:stamp,completionVersion:3,resultVersion:4,reason:null};
+    return route.abort('failed');
+   }
+   expect(url.searchParams.get('requestId')).toBe(saved.requestId);return route.fulfill({json:{receipt:saved}});
+  }
+  return route.abort();
+ });
+ await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles.find(f=>f.path.endsWith('.js'))!.text});
+ await page.getByText('Team handoff and after-action tasks',{exact:true}).click();
+ await page.getByRole('button',{name:'Load original archived run sheet'}).click();
+ await page.getByRole('button',{name:'Review operational completion of Review sound setup'}).click();
+ const review=page.getByRole('form',{name:'Review exact operational task completion'});
+ await review.getByLabel('I reviewed the exact task and archived operational source.').check();
+ await review.getByLabel('I independently verified the operational task was completed.').check();
+ expect(writes).toBe(0);await review.getByRole('button',{name:'Verify operational completion'}).click();
+ await expect(page.getByText('Operational completion independently verified. Receipt receipt')).toBeVisible();
+ expect(writes).toBe(1);
+});

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import { and, inArray } from 'drizzle-orm';
 import { db } from '../src/db.js';
@@ -85,6 +86,35 @@ test('Archived service handoff stays unaltered and only the exact owner acknowle
     const managerRows=check(await list(),200).records as Array<{kind:string;id:string;status:string}>;
     assert.equal(managerRows.some(row=>row.kind==='church_service_archive'),false);
     assert.equal(managerRows.find(row=>row.id===task.id)?.status,'completed');
+    const reviewPath='/manager/task/'+task.id+'/operational-review';
+    const returning={expectedVersion:complete.version,expectedCompletedAt:complete.completedAt,archiveId:reference.id,
+      ownerId:assignee.id,requestId:randomUUID(),sourceReviewed:true,decision:'return',reason:'required-step-unverified'};
+    assert.notEqual((await api(assignee,reviewPath,returning)).statusCode,201);
+    assert.notEqual((await api(outsider,reviewPath,returning)).statusCode,201);
+    check(await api(owner,reviewPath,{...returning,archiveId:randomUUID()}),409);
+    const returned=check(await api(owner,reviewPath,returning),201).receipt;
+    assert.equal(returned.decision,'return');assert.equal(returned.completedAt,complete.completedAt);
+    assert.deepEqual(check(await api(owner,reviewPath+'?requestId='+returning.requestId),200).receipt,returned);
+    assert.deepEqual(check(await api(owner,reviewPath,returning),200).receipt,returned);
+    const reopened=check(await api(assignee),200).tasks.find((r:any)=>r.id===task.id);
+    assert.equal(reopened.status,'assigned');assert.equal(reopened.acknowledgedAt,null);assert.equal(reopened.completedAt,null);
+    assert.equal(reopened.returned.receiptId,returned.id);assert.equal(reopened.returned.priorCompletedAt,complete.completedAt);
+    assert.equal(reopened.due,complete.due);assert.equal(reopened.task,complete.task);
+    const nextAck=check(await api(assignee,'/'+task.id+'/action',{action:'acknowledge',expectedVersion:reopened.version}),200).task;
+    const nextComplete=check(await api(assignee,'/'+task.id+'/action',{action:'complete',expectedVersion:nextAck.version}),200).task;
+    const verify={expectedVersion:nextComplete.version,expectedCompletedAt:nextComplete.completedAt,archiveId:reference.id,ownerId:assignee.id,
+      requestId:randomUUID(),sourceReviewed:true,decision:'verify',outcomeVerified:true};
+    check(await api(owner,reviewPath,{...returning,requestId:randomUUID(),expectedVersion:nextComplete.version,expectedCompletedAt:nextComplete.completedAt}),409);
+    const verified=check(await api(owner,reviewPath,verify),201).receipt;
+    assert.equal(verified.decision,'verify');assert.deepEqual(check(await api(owner,reviewPath+'?requestId='+verify.requestId),200).receipt,verified);
+    const after=check(await api(assignee),200).tasks.find((r:any)=>r.id===task.id);
+    assert.equal(after.status,'completed');assert.equal(after.completedAt,nextComplete.completedAt);assert.equal(after.verifiedReceiptId,verified.id);
+    assert.deepEqual(check(await api(assignee,'/'+task.id+'/archive'),200).archive,reference);
+    const ownTask=check(await assign({...details,ownerUserId:owner.id}),201);
+    const ownAck=check(await api(owner,'/'+ownTask.id+'/action',{action:'acknowledge',expectedVersion:ownTask.version}),200).task;
+    const ownDone=check(await api(owner,'/'+ownTask.id+'/action',{action:'complete',expectedVersion:ownAck.version}),200).task;
+    check(await api(owner,'/manager/task/'+ownTask.id+'/operational-review',{...verify,expectedVersion:ownDone.version,expectedCompletedAt:ownDone.completedAt,ownerId:owner.id,requestId:randomUUID()}),409);
+
   } finally {
     await app.close();
     const ids=actors.map(user=>user.currentTenantId);
