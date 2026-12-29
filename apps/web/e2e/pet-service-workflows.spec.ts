@@ -1484,7 +1484,7 @@ test('pet visit utilization counts only complete nonoverlapping actual evidence'
   await desk.getByLabel('Review from').fill('2027-06-09');
   await desk.getByLabel('Review through').fill('2027-06-09');
   await expect(desk.getByText('Observed total: 1h 30m 0s')).toBeVisible();
-  await expect(desk.getByText('3 verified · 7 need review')).toBeVisible();
+  await expect(desk.getByText('3 locally complete · 7 need review')).toBeVisible();
   const issues=desk.getByRole('region',{name:'Visit evidence needing review'});
   await expect(issues.getByRole("list").getByText(/Missing verified check-in/)).toBeVisible();
   await expect(issues.getByRole("list").getByText(/Finish not recorded/)).toBeVisible();
@@ -1497,7 +1497,7 @@ test('pet visit utilization counts only complete nonoverlapping actual evidence'
   await expect(issues.getByText('2027-06-09T10:20:00.000Z to 2027-06-09T10:50:00.000Z')).toBeVisible();
   await expect(issues.getByText('Compare these intervals with the other recorded visits for this worker before using any of them as time evidence.')).toBeVisible();
   await expect(issues.getByText('Private note')).toHaveCount(0);
-  await expect(desk.getByText('3 verified · 7 need review')).toBeVisible();
+  await expect(desk.getByText('3 locally complete · 7 need review')).toBeVisible();
   await reason.selectOption('Finish not recorded');
   await expect(issues.getByRole('listitem')).toHaveCount(1);
   await expect(issues.getByRole('listitem')).toContainText('Still checked in');
@@ -1506,7 +1506,7 @@ test('pet visit utilization counts only complete nonoverlapping actual evidence'
 
   await desk.getByLabel('Review worker').selectOption('account');
   await expect(desk.getByText('Observed total: 1h 15m 0s')).toBeVisible();
-  await expect(desk.getByText('2 verified · 7 need review')).toBeVisible();
+  await expect(desk.getByText('2 locally complete · 7 need review')).toBeVisible();
 });
 
 test('pet reminder review books no sends and records channel opt-out evidence',async({page})=>{

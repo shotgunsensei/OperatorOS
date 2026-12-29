@@ -95,6 +95,25 @@ test('signed exact worker business odometer attestations and independent reviews
   assert.deepEqual(both.map(r=>r.statusCode).sort(),[200,201]);const receipt=both[0].json().receipt;assert.deepEqual(receipt,both[1].json().receipt);assert.equal(receipt.totalMileageTenths,50);assert.equal(receipt.totalMilliseconds,clean.verifiedTime);
   const url=endpoint+'/receipt?commandId='+cmd.commandId;assert.deepEqual(check(await call('GET',url),200).receipt,receipt);check(await call('GET',url,secondManager),409);
   check(await call('GET',url,foreign,undefined,foreign.currentTenantId),404);check(await call('POST',endpoint+'/seal',manager,{...cmd,from:through}),409);
+  // PET-15 operational clock question changes *new* verified evidence, never recorded timestamps or sealed historical snapshots.
+  const dispute=ops+'/visit-time-dispute',disputeUrl=(row:any)=>dispute+'?'+new URLSearchParams({visitId:row.id,visitVersion:String(row.version)});
+  check(await call('GET',disputeUrl(first),other),404);
+  const flag={...key(first),action:'flag',commandId:randomUUID(),reason:'arrival_clock_question',confirmed:true};
+  check(await call('POST',dispute,manager,flag),404);
+  const disputed=check(await call('POST',dispute,worker,flag),200);assert.equal(disputed.excludedFromCurrentTimeReview,true);
+  assert.deepEqual(check(await call('POST',dispute,worker,flag),200),disputed);
+  const flagged=await period();assert.equal(flagged.canSeal,false);assert.equal(flagged.rows.find((r:any)=>r.visitId===first.id).state,'time_excluded');assert.notEqual(flagged.reviewDigest,clean.reviewDigest);
+  check(await call('POST',endpoint+'/seal',manager,{...previewPin,commandId:randomUUID(),reviewDigest:flagged.reviewDigest,confirmed:true}),409);
+  assert.deepEqual(check(await call('GET',url),200).receipt,receipt); // exact historical snapshot immutable
+  const retain={...key(first),action:'review',commandId:randomUUID(),disputeId:disputed.dispute.id,decision:'retain_original_evidence',confirmed:true};
+  check(await call('POST',dispute,worker,retain),404);const retained=check(await call('POST',dispute,manager,retain),200);assert.equal(retained.excludedFromCurrentTimeReview,false);assert.deepEqual(check(await call('POST',dispute,manager,retain),200),retained);
+  const afterReview=await period();assert.equal(afterReview.canSeal,true);assert.notEqual(afterReview.reviewDigest,clean.reviewDigest);assert.equal(afterReview.verifiedTime,clean.verifiedTime);
+  const nextFlag={...key(second),action:'flag',commandId:randomUUID(),reason:'completion_clock_question',confirmed:true},secondQuestion=check(await call('POST',dispute,worker,nextFlag),200);
+  const exclude={...key(second),action:'review',commandId:randomUUID(),disputeId:secondQuestion.dispute.id,decision:'exclude_unverified_interval',confirmed:true};
+  assert.equal(check(await call('POST',dispute,manager,exclude),200).excludedFromCurrentTimeReview,true);assert.equal((await period()).canSeal,false);
+  check(await call('POST',dispute,manager,{...exclude,decision:'retain_original_evidence'}),409);
+  const [unchangedClock]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,second.id));assert.equal(unchangedClock.version,second.version);assert.equal(unchangedClock.data.actualArrivedAt,second.data.actualArrivedAt);assert.equal(unchangedClock.data.actualCompletedAt,second.data.actualCompletedAt);
+
   const after=await ordinary();assert.equal(after.length,before.length);for(const row of before){const current=after.find(r=>r.id===row.id);if(row.id!==third.id)assert.deepEqual(current,row);}
   assert.equal(after.some(r=>r.kind.startsWith('private_worker_period')||r.kind.startsWith('private_visit_mileage')),false);
  }finally{
