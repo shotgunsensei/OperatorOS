@@ -17,14 +17,16 @@ const id=z.string().uuid(),ver=z.number().int().min(1).max(2147483646),digest=z.
 const day=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s=>Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s);
 const time=z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),zone=z.string().trim().min(1).max(100);
 const offset=z.number().int().min(-180).max(180).refine(n=>n!==0&&n%5===0);
-const dates=z.object({from:day,to:day,timeZone:zone,minutes:offset.optional(),packageId:id.optional(),packageVersion:ver.optional(),sourceQualificationId:id.optional(),replacementQualificationId:id.optional(),replacementQualificationVersion:ver.optional(),sourceRoomId:id.optional(),sourceRoomVersion:ver.optional(),replacementRoomId:id.optional(),replacementRoomVersion:ver.optional()}).strict(),pin=z.object({visitId:id,visitVersion:ver,reviewDigest:digest}).strict();
+const closureReason=z.enum(['maintenance','cleaning','operational_unavailability']);
+const dates=z.object({from:day,to:day,timeZone:zone,minutes:offset.optional(),packageId:id.optional(),packageVersion:ver.optional(),sourceQualificationId:id.optional(),replacementQualificationId:id.optional(),replacementQualificationVersion:ver.optional(),sourceRoomId:id.optional(),sourceRoomVersion:ver.optional(),replacementRoomId:id.optional(),replacementRoomVersion:ver.optional(),closureReason:closureReason.optional()}).strict(),pin=z.object({visitId:id,visitVersion:ver,reviewDigest:digest}).strict();
 const command=dates.extend({commandId:id,selected:z.array(pin).min(1).max(12),confirmed:z.literal(true)}).strict();
 const fact=pin.extend({date:day,startTime:time,originalStartTime:time.optional(),duration:z.number().int().min(5).max(480),movedVersion:ver,sourceDataDigest:digest,targetDataDigest:digest,originalQualificationId:id.optional(),replacementQualificationId:id.optional(),originalRoomId:id.optional(),replacementRoomId:id.optional()}).strict();
 const balanceSchema=z.object({issued:z.number().int().min(1),unallocated:z.number().int().min(0),reserved:z.number().int().min(0),consumed:z.number().int().min(0),released:z.number().int().min(0)}).strict();
-const receiptSchema=dates.extend({packageBalanceJson:z.string().max(500).optional(),commandId:id,entriesJson:z.string().max(10000),recordedAt:z.string().datetime()}).strict();
+const receiptSchema=dates.extend({packageBalanceJson:z.string().max(500).optional(),closureId:id.optional(),commandId:id,entriesJson:z.string().max(10000),recordedAt:z.string().datetime()}).strict();
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];type Row=typeof items.$inferSelect;type Data=Record<string,string|number|boolean|null>;
 type Actor={tenantId:string;userId:string};type Dates=z.infer<typeof dates>;type Command=z.infer<typeof command>;
 type Guard=(tx:Tx,t:string,a:string,next:{status:string;data:Data},current:Row)=>Promise<void>;
+type ClosureGuard=(tx:Tx,t:string,a:string,next:{status:string;data:Data})=>Promise<void>;
 const scope=(t:string,k:string)=>and(eq(items.tenantId,t),eq(items.moduleSlug,slug),eq(items.itemType,prefix+k),isNull(items.deletedAt));
 const hash=(x:unknown)=>createHash('sha256').update(JSON.stringify(x)).digest('hex'),sorted=(data:Data)=>Object.entries(data).sort(([a],[b])=>a.localeCompare(b));
 const stable=(r:Row)=>[r.id,r.version,r.status,sorted(r.data)];
@@ -35,6 +37,7 @@ function validateDates(p:Dates,now:number){
  if(!!p.packageId!==!!p.packageVersion)throw changed('Select an exact package with its current version, or choose uncredited visits.');
  const reassignment=!!p.replacementQualificationId,relocation=!!p.replacementRoomId;
  if(relocation!==!!p.sourceRoomId||relocation!==!!p.sourceRoomVersion||relocation!==!!p.replacementRoomVersion||relocation&&(p.sourceRoomId===p.replacementRoomId||p.from!==p.to||!!p.minutes||!!p.packageId||reassignment))throw changed('Choose two distinct exact managed rooms for one unchanged uncredited service day.');
+ if(p.closureReason&&(!relocation||p.from<=new Date(now).toISOString().slice(0,10)))throw changed('Atomic room closure requires a future full room date and exact replacement room.');
  if(reassignment!==!!p.sourceQualificationId||reassignment!==!!p.replacementQualificationVersion||reassignment&&(p.sourceQualificationId===p.replacementQualificationId||p.from!==p.to||!!p.packageId))throw changed('Choose different exact source and replacement qualifications for one uncredited service day.');
  if(!reassignment&&!relocation&&((p.from===p.to&&!p.minutes)||!isDefinitelyUpcomingPetClass({date:p.from},now)||!isDefinitelyUpcomingPetClass({date:p.to},now)||Math.abs(Date.parse(p.from)-Date.parse(p.to))>90*86400000))
   throw changed('Choose future dates at least two UTC dates ahead, within 90 days, with distinct dates or an explicit time adjustment.');
@@ -108,17 +111,20 @@ async function receipt(tx:Tx,a:Actor,commandId:string,expected?:Command){
  const entries=z.array(fact).min(1).max(12).parse(JSON.parse(d.data.entriesJson));
  const absolute=(t:string)=>{const [h,m]=t.split(':').map(Number);return h*60+m;};
  if(new Set(entries.map(x=>x.visitId)).size!==entries.length||entries.some(x=>x.movedVersion!==x.visitVersion+1||x.date!==d.data.to||x.originalQualificationId!==d.data.sourceQualificationId||x.replacementQualificationId!==d.data.replacementQualificationId||x.originalRoomId!==d.data.sourceRoomId||x.replacementRoomId!==d.data.replacementRoomId||(d.data.minutes?(x.originalStartTime===undefined||absolute(x.startTime)-absolute(x.originalStartTime)!==d.data.minutes):x.originalStartTime!==undefined))||
-  expected&&(expected.from!==d.data.from||expected.to!==d.data.to||expected.timeZone!==d.data.timeZone||expected.minutes!==d.data.minutes||expected.packageId!==d.data.packageId||expected.packageVersion!==d.data.packageVersion||expected.sourceQualificationId!==d.data.sourceQualificationId||expected.replacementQualificationId!==d.data.replacementQualificationId||expected.replacementQualificationVersion!==d.data.replacementQualificationVersion||expected.sourceRoomId!==d.data.sourceRoomId||expected.sourceRoomVersion!==d.data.sourceRoomVersion||expected.replacementRoomId!==d.data.replacementRoomId||expected.replacementRoomVersion!==d.data.replacementRoomVersion||expected.selected.length!==entries.length||
+  expected&&(expected.from!==d.data.from||expected.to!==d.data.to||expected.timeZone!==d.data.timeZone||expected.minutes!==d.data.minutes||expected.packageId!==d.data.packageId||expected.packageVersion!==d.data.packageVersion||expected.sourceQualificationId!==d.data.sourceQualificationId||expected.replacementQualificationId!==d.data.replacementQualificationId||expected.replacementQualificationVersion!==d.data.replacementQualificationVersion||expected.sourceRoomId!==d.data.sourceRoomId||expected.sourceRoomVersion!==d.data.sourceRoomVersion||expected.replacementRoomId!==d.data.replacementRoomId||expected.replacementRoomVersion!==d.data.replacementRoomVersion||expected.closureReason!==d.data.closureReason||expected.selected.length!==entries.length||
    expected.selected.some((x,i)=>Object.keys(x).some(k=>x[k as keyof typeof x]!==entries[i][k as keyof typeof x]))))throw changed();
  const balance=d.data.packageBalanceJson?balanceSchema.parse(JSON.parse(d.data.packageBalanceJson)):null;
  if(!!balance!==!!d.data.packageId||!!d.data.packageId!==!!d.data.packageVersion)throw changed();
+ if(!!d.data.closureId!==!!d.data.closureReason)throw changed();
+ const closure=d.data.closureId?await native(tx,a.tenantId,'pet_room_closure',d.data.closureId):null;
+ if(closure&&(closure.createdByUserId!==a.userId||closure.data.roomId!==d.data.sourceRoomId||closure.data.roomVersion!==d.data.sourceRoomVersion||closure.data.fromDate!==d.data.from||closure.data.throughDate!==d.data.from||closure.data.reason!==d.data.closureReason||!(closure.version===1&&closure.status==='closed_for_booking'||closure.version===2&&closure.status==='released')))throw changed();
  const current=[];
  for(const e of entries){const v=await native(tx,a.tenantId,'service_booking',e.visitId);
   if((v.data.packageId??null)!==(d.data.packageId??null)||v.version<e.movedVersion||v.version===e.movedVersion&&(v.status!=='booked'||hash(sorted(v.data))!==e.targetDataDigest))throw changed();
   current.push({...e,currentDate:v.data.date,currentStartTime:v.data.startTime,currentStatus:v.status,currentVersion:v.version});}
- return {receiptId:r.id,commandId,from:d.data.from,to:d.data.to,timeZone:d.data.timeZone,...(d.data.minutes?{minutes:d.data.minutes}:{}),...(d.data.packageId?{packageId:d.data.packageId,packageVersion:d.data.packageVersion,packageBalance:balance}:{}),...(d.data.replacementQualificationId?{sourceQualificationId:d.data.sourceQualificationId,replacementQualificationId:d.data.replacementQualificationId,replacementQualificationVersion:d.data.replacementQualificationVersion}:{}),...(d.data.replacementRoomId?{sourceRoomId:d.data.sourceRoomId,sourceRoomVersion:d.data.sourceRoomVersion,replacementRoomId:d.data.replacementRoomId,replacementRoomVersion:d.data.replacementRoomVersion}:{}),recordedAt:d.data.recordedAt,entries:current};
+ return {receiptId:r.id,commandId,from:d.data.from,to:d.data.to,timeZone:d.data.timeZone,...(d.data.minutes?{minutes:d.data.minutes}:{}),...(d.data.packageId?{packageId:d.data.packageId,packageVersion:d.data.packageVersion,packageBalance:balance}:{}),...(d.data.replacementQualificationId?{sourceQualificationId:d.data.sourceQualificationId,replacementQualificationId:d.data.replacementQualificationId,replacementQualificationVersion:d.data.replacementQualificationVersion}:{}),...(d.data.replacementRoomId?{sourceRoomId:d.data.sourceRoomId,sourceRoomVersion:d.data.sourceRoomVersion,replacementRoomId:d.data.replacementRoomId,replacementRoomVersion:d.data.replacementRoomVersion}:{}),...(closure?{closureReason:d.data.closureReason,closureId:closure.id,closureStatus:closure.status,closureVersion:closure.version}:{}),recordedAt:d.data.recordedAt,entries:current};
 }
-export function registerPetDayMove(app:FastifyInstance,path:string,guards:preHandlerHookHandler[],canManage:(r:unknown)=>boolean,lock:(tx:Tx,t:string)=>Promise<void>,guard:Guard){
+export function registerPetDayMove(app:FastifyInstance,path:string,guards:preHandlerHookHandler[],canManage:(r:unknown)=>boolean,lock:(tx:Tx,t:string)=>Promise<void>,guard:Guard,closureGuard:ClosureGuard){
  const opts={preHandler:guards,bodyLimit:12000,onRequest:async(_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');}};
  function actor(request:FastifyRequest):Actor{
   const r=request as FastifyRequest&{tenantContext?:TenantContext;user?:{id:string};authTokenFingerprint?:string;authSession?:{sessionType:string;moduleId?:string}};
@@ -131,14 +137,18 @@ export function registerPetDayMove(app:FastifyInstance,path:string,guards:preHan
   const now=await authorize(tx,a);validateDates(p,now);const cal=await calendar(tx,a.tenantId,p),pack=await packageEvidence(tx,a,p);
   const rows=await tx.select().from(items).where(and(scope(a.tenantId,'service_booking'),eq(items.status,'booked'),sql`${items.data}->>'date'=${p.from}`)).orderBy(sql`${items.data}->>'startTime'`,items.id).limit(81).for('share');
   if(rows.length>80)throw changed('More than 80 appointments today. Use individual rescheduling.');
-  const entries=[];let excluded=0;
+  const entries:Awaited<ReturnType<typeof evidence>>['view'][]=[];let excluded=0;
   for(const r of rows){try{entries.push((await evidence(tx,a,r,p,now,cal,guard,pack)).view);}catch(e){if(e instanceof Refusal||e instanceof z.ZodError)excluded++;else throw e;}}
+  if(p.closureReason){
+   const occupied=await tx.select({id:items.id}).from(items).where(and(scope(a.tenantId,'service_booking'),inArray(items.status,['booked','arrived']),sql`${items.data}->>'roomId'=${p.sourceRoomId} and ${items.data}->>'date'=${p.from}`)).limit(13).for('share');
+   if(occupied.length<1||occupied.length>12||occupied.length!==entries.length||occupied.some(r=>!entries.some(e=>e.visitId===r.id)))throw changed('Every open source room visit must be an eligible ordinary future relocation (1–12 visits). Resolve linked or arrived visits separately before closing.');
+  }
   return {tenantId:a.tenantId,...p,...(pack?{packageBalance:pack.balance}:{}),entries,excluded};
  });}catch(e){return fail(reply,e);}});
  app.get(path+'/receipt',opts,async(req,reply)=>{try{const a=actor(req),p=z.object({commandId:id}).strict().parse(req.query);return await db.transaction(async tx=>{await authorize(tx,a);return {tenantId:a.tenantId,receipt:await receipt(tx,a,p.commandId)};});}catch(e){return fail(reply,e);}});
  app.post(path,opts,async(req,reply)=>{try{const a=actor(req),p=command.parse(req.body);if(new Set(p.selected.map(x=>x.visitId)).size!==p.selected.length)throw changed();
   return await db.transaction(async tx=>{const now=await authorize(tx,a),old=await receipt(tx,a,p.commandId,p);if(old)return {tenantId:a.tenantId,receipt:old};
-   validateDates(p,now);const exactDates={from:p.from,to:p.to,timeZone:p.timeZone,...(p.minutes?{minutes:p.minutes}:{}),...(p.packageId?{packageId:p.packageId,packageVersion:p.packageVersion}:{}),...(p.replacementQualificationId?{sourceQualificationId:p.sourceQualificationId,replacementQualificationId:p.replacementQualificationId,replacementQualificationVersion:p.replacementQualificationVersion}:{}),...(p.replacementRoomId?{sourceRoomId:p.sourceRoomId,sourceRoomVersion:p.sourceRoomVersion,replacementRoomId:p.replacementRoomId,replacementRoomVersion:p.replacementRoomVersion}:{})},cal=await calendar(tx,a.tenantId,exactDates),pack=await packageEvidence(tx,a,exactDates),reviewed=[];
+   validateDates(p,now);const exactDates={from:p.from,to:p.to,timeZone:p.timeZone,...(p.minutes?{minutes:p.minutes}:{}),...(p.packageId?{packageId:p.packageId,packageVersion:p.packageVersion}:{}),...(p.replacementQualificationId?{sourceQualificationId:p.sourceQualificationId,replacementQualificationId:p.replacementQualificationId,replacementQualificationVersion:p.replacementQualificationVersion}:{}),...(p.replacementRoomId?{sourceRoomId:p.sourceRoomId,sourceRoomVersion:p.sourceRoomVersion,replacementRoomId:p.replacementRoomId,replacementRoomVersion:p.replacementRoomVersion}:{}),...(p.closureReason?{closureReason:p.closureReason}:{})},cal=await calendar(tx,a.tenantId,exactDates),pack=await packageEvidence(tx,a,exactDates),reviewed=[];
    for(const x of p.selected){const r=await native(tx,a.tenantId,'service_booking',x.visitId),e=await evidence(tx,a,r,exactDates,now,cal,guard,pack);
     if(r.version!==x.visitVersion||e.view.reviewDigest!==x.reviewDigest)throw changed();reviewed.push({r,e,x});}
    const entries=[];
@@ -150,9 +160,20 @@ export function registerPetDayMove(app:FastifyInstance,path:string,guards:preHan
     if(!moved)throw changed();entries.push(fact.parse({...x.x,date:p.to,startTime:x.e.view.targetStartTime??x.e.view.startTime,...(p.minutes?{originalStartTime:x.e.view.startTime}:{}),duration:x.e.view.duration,movedVersion:moved.version,sourceDataDigest:hash(sorted(x.r.data)),targetDataDigest:hash(sorted(moved.data)),...(p.replacementQualificationId?{originalQualificationId:p.sourceQualificationId,replacementQualificationId:p.replacementQualificationId}:{}),...(p.replacementRoomId?{originalRoomId:p.sourceRoomId,replacementRoomId:p.replacementRoomId}:{})}));
     await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:slug+'_industry_updated',entityType:x.r.itemType,entityId:x.r.id,metadata:{moduleSlug:slug,from:'booked',status:'booked',version:moved.version,source:p.replacementRoomId?'single_day_room_relocation':p.replacementQualificationId?'single_day_reassignment':'single_day_move'}});
    }
+   let closureId:string|undefined;
+   if(p.closureReason){
+    // No new service can appear between relocation and closure: the same native
+    // tenant lock encloses both guards and writes. Any open/arrived/unmovable
+    // original-room visit causes the native closure guard to roll back all moves.
+    const data=petContract.pet_room_closure.parse({roomId:p.sourceRoomId,roomVersion:p.sourceRoomVersion,fromDate:p.from,throughDate:p.from,reason:p.closureReason});
+    await closureGuard(tx,a.tenantId,a.userId,{status:'closed_for_booking',data});
+    const [closed]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:prefix+'pet_room_closure',status:'closed_for_booking',title:'Room booking closure after relocation',createdByUserId:a.userId,data}).returning();
+    if(!closed)throw changed();closureId=closed.id;
+    await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:slug+'_industry_created',entityType:closed.itemType,entityId:closed.id,metadata:{moduleSlug:slug,status:'closed_for_booking',source:'single_day_room_relocation'}});
+   }
    if(pack){const after=await packageEvidence(tx,a,exactDates);if(!after||hash(after.balance)!==hash(pack.balance))throw changed('The package ledger changed unexpectedly. All appointment moves were rolled back.');}
    await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:prefix+receiptType,status:'recorded',title:'Private exact day move receipt',createdByUserId:a.userId,
-    data:receiptSchema.parse({...exactDates,...(pack?{packageBalanceJson:JSON.stringify(pack.balance)}:{}),commandId:p.commandId,entriesJson:JSON.stringify(entries),recordedAt:new Date().toISOString()})});
+    data:receiptSchema.parse({...exactDates,...(closureId?{closureId}:{}),...(pack?{packageBalanceJson:JSON.stringify(pack.balance)}:{}),commandId:p.commandId,entriesJson:JSON.stringify(entries),recordedAt:new Date().toISOString()})});
    return {tenantId:a.tenantId,receipt:await receipt(tx,a,p.commandId,p)};
   });
  }catch(e){return fail(reply,e);}});

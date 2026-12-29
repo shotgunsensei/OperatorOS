@@ -164,6 +164,29 @@ test('signed manager moves exact standalone uncredited appointments atomically u
     assert.deepEqual(check(await req('GET',endpoint+'/receipt?commandId='+roomMove.commandId),200).receipt,roomReceipt);
     const relocated=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[roomOne.id,roomTwo.id,roomCredit.id]));
     for(const r of relocated){const original=originalRooms.find(v=>v.id===r.id)!;if(r.id===roomCredit.id){assert.deepEqual(r,original);continue;}assert.equal(r.version,2);assert.deepEqual(r.data,{...original.data,roomId:destination.id,location:'Replacement room'});}
+    // A room closure with any untouched linked/credited visit cannot proceed.
+    const blockedClosure={...relocation,closureReason:'maintenance'};
+    check(await req('GET',endpoint+'?'+new URLSearchParams(Object.entries(blockedClosure).map(([k,v])=>[k,String(v)]))),409);
+    const closeA=await booking(pet,day(18),'09:00'),closeB=await booking(pet2,day(18),'10:00');
+    const closeInput={...relocation,from:day(18),to:day(18),closureReason:'maintenance'};
+    const closeQuery='?'+new URLSearchParams(Object.entries(closeInput).map(([k,v])=>[k,String(v)]));
+    const closePreview=check(await req('GET',endpoint+closeQuery),200);assert.equal(closePreview.entries.length,2);
+    const closeCmd={...closeInput,commandId:randomUUID(),selected:choose(closePreview),confirmed:true};
+    check(await req('POST',endpoint,assigned,closeCmd),404);
+    check(await req('POST',endpoint,manager,{...closeCmd,selected:closeCmd.selected.slice(0,1)}),409);
+    const beforeClosure=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[closeA.id,closeB.id]));
+    assert.ok(beforeClosure.every(r=>r.version===1&&r.data.roomId===room.id));
+    const closureReceipt=check(await req('POST',endpoint,manager,closeCmd),200).receipt;
+    assert.equal(closureReceipt.closureStatus,'closed_for_booking');assert.equal(closureReceipt.closureVersion,1);
+    assert.deepEqual(check(await req('POST',endpoint,manager,closeCmd),200).receipt,closureReceipt);
+    const [newClosure]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,closureReceipt.closureId));
+    assert.equal(newClosure.data.roomId,room.id);assert.equal(newClosure.data.fromDate,day(18));assert.equal(newClosure.data.throughDate,day(18));
+    const relocatedClosure=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[closeA.id,closeB.id]));
+    assert.ok(relocatedClosure.every(r=>r.version===2&&r.data.roomId===destination.id));
+    check(await req('POST',ops,manager,{kind:'service_booking',title:'Blocked room appointment',data:{...closeA.data,startTime:'13:00'}}),409);
+    await patch(newClosure,{status:'released'});
+    const historicalClosure=check(await req('GET',endpoint+'/receipt?commandId='+closeCmd.commandId),200).receipt;
+    assert.equal(historicalClosure.closureStatus,'released');assert.equal(historicalClosure.closureVersion,2);assert.equal(historicalClosure.closureId,closureReceipt.closureId);
     // Two exact same-day slots can exchange even when a sequential move would conflict.
     const slotBooking=(p:any,startTime:string,duration:number)=>post('service_booking','Synthetic slot exchange',{petId:p.id,date:day(12),startTime,duration,staff:assigned.name,workerQualificationId:worker.id,serviceType:'walking',location:'Synthetic location',instruction:'PRIVATE operational note',followUp:''});
     const swapA=await slotBooking(pet,'09:00',30),swapB=await slotBooking(pet2,'10:00',60),swapConflict=await slotBooking(thirdPet,'09:45',10);

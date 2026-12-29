@@ -627,6 +627,9 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             if(current.status!=='booked'||next.status!=='booked'||(current.data.packageId??null)!==(next.data.packageId??null))throw badState('Only current booked appointments retaining the exact original package may move.');
             await enforce(tx,tenantId,slug,'service_booking',contract,next,actorId,current,true);
           }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
+        },async(tx,tenantId,actorId,next)=>{
+          try{await enforce(tx,tenantId,slug,'pet_room_closure',kinds.pet_room_closure,next,actorId,undefined,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetHouseholdCancellation(app,path+'/household-cancellation',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,current)=>{
