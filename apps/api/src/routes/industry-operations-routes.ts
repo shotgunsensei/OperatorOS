@@ -20,6 +20,7 @@ import {registerConsignmentPickupFollowupBatch} from '../lib/industry/consignmen
 import {registerConsignmentBinBatch} from '../lib/industry/consignment-bin-batch.js';
 import {registerConsignmentAgreementBatch} from '../lib/industry/consignment-agreement-batch.js';
 import {registerPetSlotSwap} from './pet-slot-swap-routes.js';
+import {registerPetIrregularVisits} from './pet-irregular-visits-routes.js';
 import {registerPetDayMove} from './pet-day-move-routes.js';
 import {registerPetTerminalRebook} from './pet-terminal-rebook-routes.js';
 import {registerPetReadinessVisitRelease} from './pet-readiness-visit-release-routes.js';
@@ -603,6 +604,9 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           try{await enforce(tx,tenantId,slug,'service_booking',kinds.service_booking,next,actorId,current,true);}
           catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
+      registerPetIrregularVisits(app,path+'/irregular-visits',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next)=>{try{await enforce(tx,tenantId,slug,'service_booking',kinds.service_booking,next,actorId,undefined,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});
       registerPetDayMove(app,path+'/day-move',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next,current)=>{
           try{
