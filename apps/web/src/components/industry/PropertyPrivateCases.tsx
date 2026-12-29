@@ -1,5 +1,6 @@
 'use client';
 import PropertyCaseClarification from './PropertyCaseClarification';
+import PropertyCaseMaintenance from './PropertyCaseMaintenance';
 import PropertyCaseDuplicateReview, {PropertyCaseClosedDuplicate} from './PropertyCaseDuplicateReview';
 
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
@@ -31,7 +32,7 @@ import PropertyAssessmentReviewDesk from './PropertyAssessmentReviewDesk';
 
 type Status='received'|'under_review'|'closed';
 type Receipt={id:string;status:Status;version:number;update:string|null};
-type Review=Receipt & {description:string;internalNote:string|null;canReturnToRouting?:true};
+type Review=Receipt & {description:string;internalNote:string|null;canReturnToRouting?:true;canCreateMaintenance?:true;maintenanceLink?:{workId:string|null;workStatus:string}};
 type RouteItem=Receipt & {reviewerId:string|null;receivedAt?:string};
 type RoutingBatch={requestId:string;reviewerId:string;entries:{id:string;expectedVersion:number;expectedReviewerId?:string|null}[]};
 type RoutingBatchReceipt={requestId:string;reviewerId:string;assignments:{id:string;version:number}[]};
@@ -708,6 +709,8 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
               <p>Reopen this assigned report to refresh its exact follow-ups before closing.</p>)}
             <button style={buttonStyles.primary} disabled={busy||Boolean(closingWithNotes&&(!mayConfirm||!threadConfirmed))}>Save review</button>
           </form>}
+        {selected.maintenanceLink&&<p style={wrap}>Linked native maintenance: {selected.maintenanceLink.workId??'Original work unavailable'} · {selected.maintenanceLink.workStatus.replaceAll('_',' ')}. This state does not close the report.</p>}
+        {selected.canCreateMaintenance&&<PropertyCaseMaintenance key={'maintenance:'+selected.id+':'+selected.version} tenantId={tenantId} item={selected} disabled={busy||Boolean(returnRetry)}/>}
         {followups&&<PropertyCaseClarification key={'clarify:'+selected.id+':'+selected.version} tenantId={tenantId} item={selected} mode="reviewer" disabled={busy||Boolean(returnRetry)} onChanged={refresh}/>}
         {selected.status!=='closed'&&selected.canReturnToRouting&&<form style={label} onSubmit={event=>{
           event.preventDefault();if(returnConfirmed)returnReview({id:selected.id,version:selected.version});
