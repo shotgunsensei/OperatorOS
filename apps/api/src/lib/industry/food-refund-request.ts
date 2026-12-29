@@ -98,3 +98,21 @@ export async function decideCashRefundRequest(s:Scope,receipt:string,command:str
     WHERE ${scope(s)} AND id=${command} AND status='pending' AND version=1 RETURNING ${fields}`)).rows[0];
   if(!updated)throw conflict();return {created:true,value:view(parse(updated),s,current)};
 });}
+
+
+// Independent managers can find the actual queued requests without guessing
+// receipt references. Current receipt/role decisions remain the native route.
+export async function listStationCashRefundRequests(s:Omit<Scope,'drawer'>,station:string){return db.transaction(async tx=>{
+ if(!s.manager)throw fail('REGISTER_REFUND_MANAGER_REQUIRED');
+ const membership=(await tx.execute<{role:string}>(sql`SELECT m.role FROM food_register_stations st JOIN tenant_users m ON m.tenant_id=st.tenant_id AND m.user_id=${s.actor} JOIN users u ON u.id=m.user_id AND u.status='active' AND u.deleted_at IS NULL WHERE st.tenant_id=${s.tenant} AND st.id=${station} AND m.role IN ('owner','admin','member') FOR SHARE OF st,m,u`)).rows[0];if(!membership)throw missing();
+ if(!['owner','admin'].includes(membership.role)&&!(await tx.execute(sql`SELECT a.id FROM tenant_user_module_access a JOIN modules mod ON mod.id=a.module_id AND mod.slug='food-truck-ops' AND mod.archived_at IS NULL WHERE a.tenant_id=${s.tenant} AND a.user_id=${s.actor} AND a.access_level IN ('manager','module_admin') FOR SHARE OF a`)).rows.length)throw missing();
+ const rows=(await tx.execute<Row>(sql`SELECT id,created_by_user_id AS "actorId",status,version,data,created_at AS "createdAt" FROM module_workflow_items WHERE tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${refundRequestKind} AND deleted_at IS NULL AND status='pending' AND data->>'stationId'=${station} ORDER BY created_at,id LIMIT 51`)).rows;
+ const requests=[];
+ for(const raw of rows.slice(0,50)){const r=parse(raw),exact={...s,drawer:r.data.drawerId};if(r.data.stationId!==station)throw conflict();
+  try{const d=await auth(tx,exact,false);if(d.stationId!==station)throw conflict();const current=await original(tx,exact,d,r.data.receiptId);
+   const actual=await latest(tx,exact,r.data.receiptId);if(!actual||actual.id!==r.id||actual.version!==r.version||actual.status!=='pending')continue;
+   const decision=view(r,exact,current);requests.push({...decision,canRecord:decision.canRecord&&d.cashierId!==s.actor,canDecline:decision.canDecline&&d.cashierId!==s.actor,sourceState:current.open?(current.basis===r.data.basis?'current':'changed'):'drawer-closed-or-held'});
+  }catch(e){if(e instanceof RegisterRefundError&&e.code==='REGISTER_REFUND_NOT_FOUND')requests.push({...r.data,id:r.id,requesterId:r.actorId,requestedAt:new Date(r.createdAt).toISOString(),status:'pending',canRecord:false,canDecline:false,sourceState:'unavailable'});else throw e;}
+ }
+ return {stationId:station,requests,truncated:rows.length>50};
+});}
