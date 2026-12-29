@@ -459,6 +459,7 @@ try {
       'e2e/brandforge-creative-handoff-component.spec.ts',
       'e2e/snapproofos-phase32.spec.ts',
       'e2e/tradeflowkit-field-start.spec.ts',
+      'e2e/tradeflowkit-field-blocker.spec.ts',
       'e2e/torqueshed-build-workbench-component.spec.ts',
       'e2e/pulsedesk-facility-work.spec.ts',
       'e2e/brandforge-landing-draft-component.spec.ts',
