@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {assignWarrantyService,listDailyWarrantyResolution,listDailyWarrantyReview,reviewDailyWarrantyResponses,applyDailyWarrantyResponses,readDailyWarrantyResponses,listMyWarrantyService,reviewDailyWarrantyResolution,applyDailyWarrantyResolution,handbackReasons,listWarrantyService,resolveWarrantyFromVisit,reviewWarrantyHandbackHold,updateWarrantyService,acceptAndCloseWarrantyService,readWarrantyAcceptanceClose,warrantyServiceHistory,WarrantyServiceError,warrantyProofReturnCommand,returnWarrantyProof,readWarrantyProofReturn} from '../lib/industry/construction-warranty-assigned-service.js';
+import {readWarrantyParts,writeWarrantyParts,warrantyPartsCommand,assignWarrantyService,listDailyWarrantyResolution,listDailyWarrantyReview,reviewDailyWarrantyResponses,applyDailyWarrantyResponses,readDailyWarrantyResponses,listMyWarrantyService,reviewDailyWarrantyResolution,applyDailyWarrantyResolution,handbackReasons,listWarrantyService,resolveWarrantyFromVisit,reviewWarrantyHandbackHold,updateWarrantyService,acceptAndCloseWarrantyService,readWarrantyAcceptanceClose,warrantyServiceHistory,WarrantyServiceError,warrantyProofReturnCommand,returnWarrantyProof,readWarrantyProofReturn} from '../lib/industry/construction-warranty-assigned-service.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/warranty/:claimId/service-dispatch';
@@ -138,6 +138,10 @@ export function registerConstructionWarrantyAssignedServiceRoutes(app:FastifyIns
    if(!manager(r)||dailyScope(r).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Independent repair proof return unavailable.'});const p=visit.extend({requestId:uuid}).safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
    try{const {id,requestId,...parent}=p.data;return await readWarrantyProofReturn(scope(r,parent),id,requestId);}catch(e){return failure(reply,e);}
   });
+  for(const method of ['GET','POST'] as const)app.route({method,url:base+'/:id/parts-preparation',onRequest:noStore,preHandler:method==='GET'?read:write,...(method==='POST'?{bodyLimit:12288}:{}),handler:async(r,reply)=>{
+   if(!manager(r)||dailyScope(r).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Current parts preparation unavailable.'});const p=visit.safeParse(r.params),c=method==='POST'?warrantyPartsCommand.safeParse(r.body):undefined;if(!p.success||!query.safeParse(r.query).success||c?.success===false)return invalid(reply);
+   const {id,...parent}=p.data;try{return c?.success?await writeWarrantyParts(scope(r,parent),id,c.data):await readWarrantyParts(scope(r,parent),id);}catch(e){return failure(reply,e);}
+  }});
   app.post(base+'/:id/handback-review',{onRequest:noStore,preHandler:write,bodyLimit:2048},async(r,reply)=>{
     const p=visit.safeParse(r.params),c=holdCommand.safeParse(r.body);
     if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
