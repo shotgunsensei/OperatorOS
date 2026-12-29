@@ -1148,6 +1148,10 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='recorded_cart')throw badState('A recorded checkout receipt cannot be rewritten.');
           if(slug==='consignment'&&(kind==='markdown_batch_application'||kind==='markdown_batch_plan'||kind==='markdown_plan'||kind==='markdown_application'||kind==='markdown_withdrawal'))
             throw badState('Markdown plans, withdrawals and applications cannot be rewritten.');
+          if(slug==='consignment'&&kind==='stock_item'&&current.status==='received'&&
+            ((input.title!==undefined&&input.title!==current.title)||
+             (input.data?.askingPriceCents!==undefined&&input.data.askingPriceCents!==current.data.askingPriceCents)))
+            throw badState('Use the reviewed manager receiving catalog correction to change the original title or asking price.');
           if(slug==='consignment'&&kind==='stock_item'&&current.status==='on_floor'&&
             input.data?.askingPriceCents!==undefined&&input.data.askingPriceCents!==current.data.askingPriceCents)
             throw badState('Use a reviewed markdown to lower an on-floor asking price.');
@@ -1198,6 +1202,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&
             ['returnConsignorCents','returnShopCents'].some(key=>Object.hasOwn(input.data!,key)))
             throw invalid('The workspace calculates the accounting reversal.');
+          if(slug==='consignment'&&kind==='stock_item'&&status==='settled'&&!hasManagerAccess(request))
+            throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can record an already completed settlement.');
           if(slug==='consignment'&&kind==='stock_item'&&status==='sale_returned'&&!hasManagerAccess(request))
             throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can record sale returns.');
           if(slug==='consignment'&&kind==='stock_item'&&(isConsignmentCustodyStage(status)||isConsignmentCustodyStage(current.status))
