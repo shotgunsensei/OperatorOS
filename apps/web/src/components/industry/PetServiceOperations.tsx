@@ -47,7 +47,7 @@ import { PetCareChecklist,careChecklistSubmission,careChecklistText,type CareObs
 import { PetMigrationPreview } from './PetMigrationPreview';
 import PetNativeImport from './PetNativeImport';
 import PetCreditReviewDesk from './PetCreditReviewDesk';
-import { PetReminderReview } from './PetReminderReview';
+import { PetReminderReview,type PetReminderReviewHandle } from './PetReminderReview';
 import { PetRoomUsageReport } from './PetRoomUsageReport';
 import { PetVisitTimeReview } from './PetVisitTimeReview';
 import {PetVisitMileage} from './PetWorkerPeriod';
@@ -312,6 +312,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const dispatchDesk=useRef<PetDispatchHandle>(null);
   const intakeDesk=useRef<PetIntakeHandle>(null);
   const staffRequestDesk=useRef<PetStaffRequestIntakeHandle>(null);
+  const reminderDesk=useRef<PetReminderReviewHandle>(null);
   const agendaDateInput=useRef<HTMLInputElement>(null);
   const [exceptionRevision,setExceptionRevision]=useState(0);
   const [workdayTarget,setWorkdayTarget]=useState<{tenantId:string;id:string;version:number;action:WorkdayAction}|null>(null);
@@ -960,6 +961,10 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                   if(!ready||editingVisible||adding||guide||editingProfile||!store.canManage||getActiveTenantId()!==tenantId)return;
                   staffRequestDesk.current?.openVisitRequest({tenantId,visitId:row.id,visitVersion:row.version,petId:profile.id,petVersion:profile.version,householdId:parent.id,householdVersion:parent.version});
                 }}>Record verified request for this visit</button>}
+                {store.canManage&&profile?.status==='active'&&parent?.status==='active'&&profile.tenantId===tenantId&&parent.tenantId===tenantId&&row.tenantId===tenantId&&store.records.some(record=>record.tenantId===tenantId&&record.kind==='reminder_template'&&record.status==='approved')&&<button type="button" disabled={!ready||editingVisible||!!adding||!!guide||!!editingProfile||store.refreshRequired||!!store.error} style={buttonStyles.secondary} onClick={()=>{
+                  if(!ready||editingVisible||adding||guide||editingProfile||!store.canManage||getActiveTenantId()!==tenantId)return;
+                  reminderDesk.current?.openVisitReview({tenantId,visitId:row.id,visitVersion:row.version,petId:profile.id,petVersion:profile.version,householdId:parent.id,householdVersion:parent.version});
+                }}>Review no-send reminder for this visit</button>}
                 {(!row.data.workerQualificationId||store.canManage)&&<>
                 <button type="button" disabled={!ready||editingVisible||store.refreshRequired||!!store.error} style={buttonStyles.secondary} onClick={() => setEditing({ id: row.id, kind: 'move',tenantId,version:row.version })}>Reschedule</button>
                 <button type="button" disabled={!ready||editingVisible||store.refreshRequired||!!store.error} style={buttonStyles.secondary} onClick={() => { if (window.confirm('Record this visit as a no-show?' + (row.data.packageId ? (packages.find(p=>p.id===row.data.packageId)?.data.noShowPolicy==='consume'?' This uses one package credit.':' This releases the reserved credit.') : ''))) void changeVisit(row, 'no_show'); }}>No-show</button>
@@ -1189,7 +1194,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       {store.canManage&&canWrite&&<PetImportCorrection key={'import-correction:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired} records={store.records} reload={store.reload}/>}
       <PetNativeImport key={'native-import:'+tenantId} tenantId={tenantId} canManage={store.canManage&&canWrite} ready={ready&&!store.refreshRequired} records={store.records} reload={store.reload}/>
       {store.canManage&&canWrite&&<PetRenewalBatch key={'renewal-batch:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired} defaultDay={day} reload={store.reload}/>}
-      <PetReminderReview store={store} canWrite={canWrite} ready={ready}/>
+      <PetReminderReview ref={reminderDesk} key={tenantId+':reminder-review'} tenantId={tenantId} store={store} canWrite={canWrite} ready={ready}/>
       <PetRoomUsageReport key={'room-usage:'+tenantId} store={store} defaultDay={day} onInspect={editingVisible?undefined:inspectRoomBooking}/>
       <PetVisitTimeReview key={'visit-time-review:'+tenantId} tenantId={tenantId} store={store} defaultDay={day} canWrite={canWrite}/>
       <PetVisitInvoiceDesk store={store} ready={ready} canWrite={canWrite}/>
