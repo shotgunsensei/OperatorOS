@@ -95,6 +95,15 @@ test('completed class attendance is released independently to the exact househol
   assert.equal(stored.find(r=>r.id===g1)?.status,'revoked');
   assert.equal(stored.some(r=>r.itemType==='industry_v1:private_owner_class_grant'),false);
   assert.equal(stored.some(r=>r.itemType==='industry_v1:private_owner_class_request'),false);
+  const standalone=await post('group_class','Standalone completed workshop',{classLabel:'Standalone completed workshop',date,startTime:'14:00',duration:45,capacity:2,timeZone:'UTC'});
+  const standaloneSeat=await post('class_enrollment','Standalone reservation',{classId:standalone.id,petId:pet.id});
+  const standaloneOutcome=await patch(standaloneSeat,{status:'attended'}),standaloneComplete=await patch(standalone,{status:'completed'});
+  const standalonePair=pair(standaloneComplete,pet,standaloneOutcome),standaloneRelease=await release(standalonePair);
+  assert.equal((await mine()).reports.find((r:any)=>r.grantId===standaloneRelease).preview.outcome,'attended');
+  assert.deepEqual((await mine(neighbor)).reports,[]);
+  await db.update(moduleWorkflowItems).set({version:standaloneComplete.version+1}).where(eq(moduleWorkflowItems.id,standaloneComplete.id));
+  assert.deepEqual((await mine()).reports,[]);
+
  }finally{
   delete process.env.OPERATOROS_PET_OWNER_CLASS_ENABLED;delete process.env.OPERATOROS_PET_OWNER_CLASS_PILOT_TENANT_ID;
   await app.close();const ids=people.map(p=>p.currentTenantId);

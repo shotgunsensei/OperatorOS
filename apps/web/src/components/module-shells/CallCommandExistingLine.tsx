@@ -348,9 +348,9 @@ type WeeklySchedule={always:boolean;timezone:string;weekly:Record<string,{open:s
 const blankSchedule=(timezone:string):WeeklySchedule=>({always:false,timezone,weekly:Object.fromEntries(scheduleDays.map(([day])=>[day,[]]))});
 type AnsweringView={lineId:string;lineVersion:number;profileId:string;profileVersion:number;flowId:string;flowVersion:number;timezone:string;
  liveBehavior:string;afterHoursBehavior:string;fallbackBehavior:string;digest:string;alwaysOpen:boolean;businessHoursOpen:boolean;
- schedule?:WeeklySchedule|null;directForward?:{configured:boolean;usedBy:string[];canClear:boolean;targetLabel:string|null;verifiedMatch:boolean};voicemailSetupState?:'ready'|'line-recording-disabled'|'profile-permission-unavailable'|'processing-policy-unavailable'|'explicit-consent-required';recordingEnabled:boolean;recordingConsentRequired:boolean;checkedAt?:string;verifiedTargets:{id:string;label:string;verifiedAt:string;updatedAt:string;scheduleOpen?:boolean}[]};
-const liveChoices=[['ai_receptionist','AI receptionist answers'],['ai_screen_then_transfer','AI screens and can transfer to verified human help']] as const;
-const afterChoices=[['voicemail','Take voicemail'],['ai_intake','Use saved after-hours intake'],['hangup','End after the greeting']] as const;
+ schedule?:WeeklySchedule|null;directForward?:{configured:boolean;usedBy:string[];canClear:boolean;targetLabel:string|null;verifiedMatch:boolean;targetId?:string|null};directForwardSetupAvailable?:boolean;voicemailSetupState?:'ready'|'line-recording-disabled'|'profile-permission-unavailable'|'processing-policy-unavailable'|'explicit-consent-required';recordingEnabled:boolean;recordingConsentRequired:boolean;checkedAt?:string;verifiedTargets:{id:string;label:string;verifiedAt:string;updatedAt:string;scheduleOpen?:boolean;directEligible?:boolean}[]};
+const liveChoices=[['ai_receptionist','AI receptionist answers'],['ai_screen_then_transfer','AI screens and can transfer to verified human help'],['forward_only','Forward directly to verified human help']] as const;
+const afterChoices=[['voicemail','Take voicemail'],['ai_intake','Use saved after-hours intake'],['hangup','End after the greeting'],['forward','Forward directly to verified human help']] as const;
 type NativeRouteReview={flowId:string;flowVersion:number;configuration:{revision:number;destination:string};lineReview:{reviewDigest:string;affectedLines:{id:string;name:string;lifecycleState:string}[]}};
 function CopyNativeTicketPreference({tenant,lineId,flowId,flowVersion,choices,disabled}:{tenant:string;lineId:string;flowId:string;flowVersion:number;choices:{id:string;version:number;name:string;lineId:string}[];disabled:boolean}){
  const [source,setSource]=useState<NativeRouteReview|null>(null),[selected,setSelected]=useState<string[]>([]),[reviewed,setReviewed]=useState<NativeRouteReview[]>([]),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
@@ -430,7 +430,8 @@ function LineAnsweringPolicy({tenant,line,profileId,flowId,flowVersion,disabled,
 }){
  const [view,setView]=useState<AnsweringView|null>(null),[live,setLive]=useState(''),[after,setAfter]=useState(''),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[note,setNote]=useState('');
  const [hours,setHours]=useState<WeeklySchedule|null>(null),[hoursReviewed,setHoursReviewed]=useState(false);
- const [forwardReviewed,setForwardReviewed]=useState(false);
+ const [forwardReviewed,setForwardReviewed]=useState(false),[directTarget,setDirectTarget]=useState('');
+ const direct=live==='forward_only'||after==='forward';
  const active=useRef<AbortController|null>(null);useEffect(()=>()=>active.current?.abort(),[]);
  const path='/api/modules/callcommand-ai/product/ticket-routing/lines/'+encodeURIComponent(String(line.id))+'/answering-policy';
  function valid(v:AnsweringView,expected:number){return !!v&&v.lineId===line.id&&v.lineVersion===expected&&v.profileId===profileId&&v.flowId===flowId&&v.flowVersion===flowVersion&&Number.isSafeInteger(v.profileVersion)&&
@@ -442,13 +443,13 @@ function LineAnsweringPolicy({tenant,line,profileId,flowId,flowVersion,disabled,
   const c=new AbortController();active.current=c;setBusy(true);setNote('');const prior=view;
   try{
    const r=await fetch(saveHours?path.replace(/answering-policy$/,'business-hours'):path,{method:save?'PATCH':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant,...(save?{'Content-Type':'application/json'}:{})},
-     ...(save?{body:JSON.stringify(saveHours?{digest:prior!.digest,schedule:hours,confirmed:true}:{digest:prior!.digest,liveBehavior:live,afterHoursBehavior:after,confirmed:true})}:{})});
+     ...(save?{body:JSON.stringify(saveHours?{digest:prior!.digest,schedule:hours,confirmed:true}:{digest:prior!.digest,liveBehavior:live,afterHoursBehavior:after,confirmed:true,...(direct?{directTargetId:directTarget}:{})})}:{})});
    if(c.signal.aborted||getActiveTenantId()!==tenant)return;
    const v=await r.json();
    if(!r.ok||!r.headers.get('cache-control')?.includes('no-store'))throw Error(typeof v.error==='string'?v.error:'Exact saved answering policy unavailable.');
-   if(!valid(v,save?prior!.lineVersion+1:Number(line.version))||save&&((saveHours?(JSON.stringify(v.schedule)!==JSON.stringify(hours)||v.liveBehavior!==prior!.liveBehavior||v.afterHoursBehavior!==prior!.afterHoursBehavior):(v.liveBehavior!==live||v.afterHoursBehavior!==after))||v.profileVersion!==prior!.profileVersion||
+   if(!valid(v,save?prior!.lineVersion+1:Number(line.version))||save&&((saveHours?(JSON.stringify(v.schedule)!==JSON.stringify(hours)||v.liveBehavior!==prior!.liveBehavior||v.afterHoursBehavior!==prior!.afterHoursBehavior):(v.liveBehavior!==live||v.afterHoursBehavior!==after||direct&&v.directForward?.targetId!==directTarget))||v.profileVersion!==prior!.profileVersion||
       v.recordingEnabled!==prior!.recordingEnabled||v.recordingConsentRequired!==prior!.recordingConsentRequired))throw Error('Exact saved line change could not be verified. Refresh before another change.');
-   setView(v);setLive(v.liveBehavior);setAfter(v.afterHoursBehavior);setConfirmed(false);setHours(null);setHoursReviewed(false);setForwardReviewed(false);
+   setView(v);setLive(v.liveBehavior);setAfter(v.afterHoursBehavior);setDirectTarget(v.directForward?.targetId??'');setConfirmed(false);setHours(null);setHoursReviewed(false);setForwardReviewed(false);
    if(save){setNote(saveHours?'Saved exact weekly business hours. No call, activation, or message was performed.':'Saved exact answering policy. No call, activation, or message was performed.');await onRefresh?.();}
   }catch(e){if(!c.signal.aborted){setView(null);setConfirmed(false);setNote(e instanceof Error?e.message:'Answering policy unconfirmed.');}}
   finally{if(active.current===c)active.current=null;if(!c.signal.aborted)setBusy(false);}
@@ -461,7 +462,7 @@ function LineAnsweringPolicy({tenant,line,profileId,flowId,flowVersion,disabled,
     if(c.signal.aborted||getActiveTenantId()!==tenant)return;
     const v=await r.json();if(!r.ok||!r.headers.get('cache-control')?.includes('no-store'))throw Error(v.error??'Unused forwarding binding cleanup unconfirmed.');
     if(!valid(v,prior.lineVersion+1)||v.directForward?.configured!==false||v.liveBehavior!==prior.liveBehavior||v.afterHoursBehavior!==prior.afterHoursBehavior||v.profileVersion!==prior.profileVersion||v.recordingEnabled!==prior.recordingEnabled||v.recordingConsentRequired!==prior.recordingConsentRequired||JSON.stringify(v.schedule)!==JSON.stringify(prior.schedule))throw Error('Exact saved line cleanup unconfirmed; refresh before another change.');
-    setView(v);setLive(v.liveBehavior);setAfter(v.afterHoursBehavior);setConfirmed(false);setHours(null);setHoursReviewed(false);setForwardReviewed(false);
+    setView(v);setLive(v.liveBehavior);setAfter(v.afterHoursBehavior);setDirectTarget(v.directForward?.targetId??'');setConfirmed(false);setHours(null);setHoursReviewed(false);setForwardReviewed(false);
     setNote('Cleared the unused saved direct-forwarding binding. All answering, recording and ticket policies remain unchanged.');await onRefresh?.();
   }catch(e){if(!c.signal.aborted){setView(null);setForwardReviewed(false);setNote(e instanceof Error?e.message:'Unused forwarding binding cleanup unconfirmed.');}}
   finally{if(active.current===c)active.current=null;if(!c.signal.aborted)setBusy(false);}
@@ -472,40 +473,36 @@ function LineAnsweringPolicy({tenant,line,profileId,flowId,flowVersion,disabled,
  const voicemailChangeBlocked=!!view&&after==='voicemail'&&view.afterHoursBehavior!=='voicemail'&&!voicemailReady;
  const voicemailReason=({ready:'Saved recording and processing settings permit this voicemail path; it is not a legal or live-provider verification.','line-recording-disabled':'Recording is disabled for this number.','profile-permission-unavailable':'The assigned receptionist does not have recognized recording permission.','processing-policy-unavailable':'The saved processing policy does not support the existing voicemail callback.','explicit-consent-required':'The saved policy requires explicit caller consent; the closed-hours voicemail path does not yet provide that consent step.'})[view?.voicemailSetupState??'profile-permission-unavailable'];
  const displayedVoicemailReason=view?.voicemailSetupState?voicemailReason:'Current voicemail readiness is unconfirmed. Refresh the exact settings before relying on voicemail.';
- const eligible=!!view&&liveChoices.some(([id])=>id===live)&&afterChoices.some(([id])=>id===after)&&(live!=='ai_screen_then_transfer'||view.verifiedTargets.length>0)&&!voicemailChangeBlocked;
+ const eligible=!!view&&liveChoices.some(([id])=>id===live)&&afterChoices.some(([id])=>id===after)&&(live!=='ai_screen_then_transfer'||view.verifiedTargets.length>0)&&!voicemailChangeBlocked&&(!direct||view.directForwardSetupAvailable===true&&view.verifiedTargets.some(t=>t.id===directTarget&&t.directEligible===true));
  return <section aria-label="Selected number answering policy" style={{display:'grid',gap:8,minWidth:0}}>
   <p style={{margin:0}}>Configure what the selected number does during and outside its saved business hours. This does not activate the line or change recording, consent or any provider settings. Weekly business hours have a separate reviewed save.</p>
   <button type="button" style={button} disabled={disabled||busy} onClick={()=>void act()}>Load exact answering policy</button>
   {view&&<>
-   <strong>Saved line v{view.lineVersion} / workflow revision {view.flowVersion}</strong>
+   <div style={{display:'flex',gap:10,alignItems:'center',minWidth:0}}><PhoneCall size={22} color="#5eead4" aria-hidden="true"/><div><small style={{color:'#99f6e4',fontWeight:700}}>CURRENT SAVED HANDLING</small><strong style={{display:'block'}}>Saved line v{view.lineVersion} / workflow revision {view.flowVersion}</strong></div></div>
+   <div aria-label="Current saved handling, before edits" style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,190px),1fr))',gap:8}}>
+    <div style={{border:'1px solid #39716d',borderRadius:10,padding:10,minWidth:0}}><small>During business hours</small><strong style={{display:'block'}}>{liveChoices.find(([id])=>id===view.liveBehavior)?.[1]??view.liveBehavior.replaceAll('_',' ')}</strong>{view.liveBehavior==='forward_only'&&<span >{view.directForward?.targetId?view.directForward.targetLabel:'No unique verified destination confirmed'}</span>}</div>
+    <div style={{border:'1px solid #39716d',borderRadius:10,padding:10,minWidth:0}}><small>Outside business hours</small><strong style={{display:'block'}}>{afterChoices.find(([id])=>id===view.afterHoursBehavior)?.[1]??view.afterHoursBehavior.replaceAll('_',' ')}</strong>{view.afterHoursBehavior==='forward'&&<span >{view.directForward?.targetId?view.directForward.targetLabel:'No unique verified destination confirmed'}</span>}</div>
+   </div>
    <p>{view.alwaysOpen?'Always-open schedule':'Business hours '+(view.businessHoursOpen?'open':'closed')+' at last check'} ({view.schedule?.timezone??view.timezone}). Existing receptionist fallback: {view.fallbackBehavior.replaceAll('_',' ')}.</p>
-   {view.schedule!==undefined&&<fieldset style={{display:'grid',gap:8,minWidth:0}}><legend>Weekly business hours for this number</legend>
-    {view.schedule&&!view.schedule.always&&<ul style={{margin:0,paddingInlineStart:20}}>{scheduleDays.map(([day,label])=><li key={day}>{label}: {view.schedule!.weekly[day].map(r=>r.open+' - '+r.close).join(', ')||'Closed'}</li>)}</ul>}
-    {view.schedule===null&&<p>Existing schedule cannot be edited in place. Review and explicitly replace it instead.</p>}
-    <button type="button" style={button} disabled={busy||disabled} onClick={()=>updateHours(view.schedule?JSON.parse(JSON.stringify(view.schedule)) as WeeklySchedule:blankSchedule(view.timezone))}>{view.schedule===null?'Review replacement business hours':'Edit weekly business hours'}</button>
-    {hours&&<>
-    <label>Schedule timezone (IANA name)<input style={field} value={hours.timezone} onChange={e=>updateHours({...hours,timezone:e.target.value})} disabled={busy||disabled} placeholder="America/New_York"/></label>
-    <label><input type="checkbox" checked={hours.always} disabled={busy||disabled} onChange={e=>updateHours({...blankSchedule(hours.timezone),always:e.target.checked})}/> Open 24 hours every day (clears weekly intervals)</label>
-    {!hours.always&&<><p>Enter up to four separate same-day shifts per day, in time order. Empty days are closed; overnight intervals cannot be entered here.</p>
-    {scheduleDays.map(([day,label])=><section key={day} style={{display:'grid',gap:4}}><strong>{label}</strong>{hours.weekly[day].map((interval,i)=><div key={i} style={{display:'grid',gridTemplateColumns:'repeat(2,minmax(0,1fr))',gap:4}}>
-     {(['open','close'] as const).map(type=><label key={type}>{label} {type} {i+1}<input type="time" style={field} value={interval[type]} disabled={busy||disabled} onChange={e=>updateHours({...hours,weekly:{...hours.weekly,[day]:hours.weekly[day].map((r,j)=>j===i?{...r,[type]:e.target.value}:r)}})}/></label>)}
-     <button type="button" style={button} disabled={busy||disabled} onClick={()=>updateHours({...hours,weekly:{...hours.weekly,[day]:hours.weekly[day].filter((_,j)=>j!==i)}})}>Remove {label} shift {i+1}</button></div>)}
-     <button type="button" style={button} disabled={busy||disabled||hours.weekly[day].length>=4} onClick={()=>updateHours({...hours,weekly:{...hours.weekly,[day]:[...hours.weekly[day],{open:'09:00',close:'17:00'}]}})}>Add {label} shift</button></section>)}</>}
-    <label><input type="checkbox" checked={hoursReviewed} disabled={busy||disabled} onChange={e=>setHoursReviewed(e.target.checked)}/> I reviewed all days and the timezone for this selected number. Outside these hours its saved after-hours policy applies.</label>
-    <button type="button" style={button} disabled={busy||disabled||!hoursReviewed||!validHours||JSON.stringify(hours)===JSON.stringify(view.schedule)} onClick={()=>void act(true,true)}>Save reviewed weekly business hours</button>
-    <button type="button" style={button} disabled={busy||disabled} onClick={()=>{setHours(null);setHoursReviewed(false);}}>Cancel schedule edit</button>
-    </>}
-   </fieldset>}
-   {view.schedule&&otherLines.length>0&&<CopySavedBusinessHours key={view.digest} tenant={tenant} source={view} lines={otherLines} disabled={busy||disabled||!!hours} onSaved={async()=>{await act();await onRefresh?.();}}/>}
    <p>Recording {view.recordingEnabled?'enabled':'disabled'}; recording consent {view.recordingConsentRequired?'required':'not required'} (unchanged). Security Confirmation is a separate optional caller-routing step, not account authentication.</p>
+   <strong>Make a reviewed change</strong><p style={{margin:0,color:semantic.textMuted}}>Set the two answering modes first. Detailed destination availability and weekly hours are below.</p>
    <label>During business hours<select style={field} value={live} disabled={busy||disabled} onChange={e=>{setLive(e.target.value);setConfirmed(false);}}>
     {!liveChoices.some(([id])=>id===live)&&<option value={live}>Current saved mode: {live.replaceAll('_',' ')}</option>}
-    {liveChoices.map(([id,label])=><option key={id} value={id}>{label}</option>)}
+    {liveChoices.map(([id,label])=><option key={id} value={id} disabled={id==='forward_only'&&view.directForwardSetupAvailable!==true&&view.liveBehavior!==id}>{label}</option>)}
    </select></label>
    <label>Outside business hours<select style={field} value={after} disabled={busy||disabled} onChange={e=>{setAfter(e.target.value);setConfirmed(false);}}>
     {!afterChoices.some(([id])=>id===after)&&<option value={after}>Current saved mode: {after.replaceAll('_',' ')}</option>}
-    {afterChoices.map(([id,label])=><option key={id} value={id} disabled={id==='voicemail'&&!voicemailReady&&view.afterHoursBehavior!=='voicemail'}>{label}{id==='voicemail'&&!voicemailReady?' (currently unavailable)':''}</option>)}
+    {afterChoices.map(([id,label])=><option key={id} value={id} disabled={id==='voicemail'&&!voicemailReady&&view.afterHoursBehavior!=='voicemail'||id==='forward'&&view.directForwardSetupAvailable!==true&&view.afterHoursBehavior!==id}>{label}{id==='voicemail'&&!voicemailReady?' (currently unavailable)':''}</option>)}
    </select></label>
+   {direct&&<fieldset style={{display:'grid',gap:8,minWidth:0}}><legend>Direct forwarding destination</legend>
+     <p>Choose one currently verified external human-help destination for both selected direct-forward periods. The AI receptionist is not used in those periods; any enabled caller Security Confirmation still applies. The saved destination's availability is checked at call time. This save never places a call or activates a number.</p>
+     {view.directForwardSetupAvailable!==true?<p role="status">A new direct-forwarding policy is available only when recording is already disabled. This form never changes recording or consent settings. Choose another answering mode or separately review recording policy.</p>:<label>Verified direct forwarding destination<select style={field} value={directTarget} disabled={busy||disabled} onChange={e=>{setDirectTarget(e.target.value);setConfirmed(false);}}><option value="">Choose destination</option>{view.verifiedTargets.filter(t=>t.directEligible===true).map(t=><option key={t.id} value={t.id}>{t.label} ({t.scheduleOpen===true?'scheduled open':t.scheduleOpen===false?'outside scheduled hours':'hours unconfirmed'})</option>)}</select></label>}
+     {!view.verifiedTargets.some(t=>t.directEligible===true)&&<p>No unique verified external destination is available. Review human-help verification first; saved business lines cannot forward to themselves or one another here.</p>}
+   </fieldset>}
+   <div style={{border:"1px solid #39716d",borderRadius:10,padding:12,display:"grid",gap:8,minWidth:0}}>
+   <label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact line's answering and after-hours behavior. This changes saved future call handling only.</label>
+   <button type="button" style={button} disabled={busy||disabled||!confirmed||!eligible||live===view.liveBehavior&&after===view.afterHoursBehavior&&(!direct||directTarget===view.directForward?.targetId)} onClick={()=>void act(true)}>Save reviewed answering policy</button>
+   </div>
    <div style={{...cardStyle,padding:10}} aria-label="After-hours voicemail readiness"><strong>{voicemailReady?'Voicemail settings available':view.voicemailSetupState?'Voicemail is not available with the saved settings':'Voicemail readiness unconfirmed'}</strong><p>{displayedVoicemailReason}</p>
     {!voicemailReady&&<><p>Choose a supported closed-hours path instead. If voicemail remains saved, callers receive an honest unavailable message and no recording. No recording or consent permissions are altered here.</p>
     <div style={{display:'flex',flexWrap:'wrap',gap:6}}><button type="button" style={button} disabled={busy||disabled} onClick={()=>{setAfter('ai_intake');setConfirmed(false);}}>Use after-hours AI intake</button><button type="button" style={button} disabled={busy||disabled} onClick={()=>{setAfter('hangup');setConfirmed(false);}}>End after closed-hours greeting</button></div></>}
@@ -524,10 +521,26 @@ function LineAnsweringPolicy({tenant,line,profileId,flowId,flowVersion,disabled,
      <label><input type="checkbox" checked={forwardReviewed} disabled={busy||disabled} onChange={e=>setForwardReviewed(e.target.checked)}/> I reviewed this number's saved answering modes and no longer need this unused forwarding binding.</label>
      <button type="button" style={button} disabled={busy||disabled||!forwardReviewed} onClick={()=>void clearUnusedForward()}>Clear unused direct forwarding binding</button></>}
    </details>}
+   {view.schedule!==undefined&&<fieldset style={{display:'grid',gap:8,minWidth:0}}><legend>Weekly business hours for this number</legend>
+    {view.schedule&&!view.schedule.always&&<ul style={{margin:0,paddingInlineStart:20}}>{scheduleDays.map(([day,label])=><li key={day}>{label}: {view.schedule!.weekly[day].map(r=>r.open+' - '+r.close).join(', ')||'Closed'}</li>)}</ul>}
+    {view.schedule===null&&<p>Existing schedule cannot be edited in place. Review and explicitly replace it instead.</p>}
+    <button type="button" style={button} disabled={busy||disabled} onClick={()=>updateHours(view.schedule?JSON.parse(JSON.stringify(view.schedule)) as WeeklySchedule:blankSchedule(view.timezone))}>{view.schedule===null?'Review replacement business hours':'Edit weekly business hours'}</button>
+    {hours&&<>
+    <label>Schedule timezone (IANA name)<input style={field} value={hours.timezone} onChange={e=>updateHours({...hours,timezone:e.target.value})} disabled={busy||disabled} placeholder="America/New_York"/></label>
+    <label><input type="checkbox" checked={hours.always} disabled={busy||disabled} onChange={e=>updateHours({...blankSchedule(hours.timezone),always:e.target.checked})}/> Open 24 hours every day (clears weekly intervals)</label>
+    {!hours.always&&<><p>Enter up to four separate same-day shifts per day, in time order. Empty days are closed; overnight intervals cannot be entered here.</p>
+    {scheduleDays.map(([day,label])=><section key={day} style={{display:'grid',gap:4}}><strong>{label}</strong>{hours.weekly[day].map((interval,i)=><div key={i} style={{display:'grid',gridTemplateColumns:'repeat(2,minmax(0,1fr))',gap:4}}>
+     {(['open','close'] as const).map(type=><label key={type}>{label} {type} {i+1}<input type="time" style={field} value={interval[type]} disabled={busy||disabled} onChange={e=>updateHours({...hours,weekly:{...hours.weekly,[day]:hours.weekly[day].map((r,j)=>j===i?{...r,[type]:e.target.value}:r)}})}/></label>)}
+     <button type="button" style={button} disabled={busy||disabled} onClick={()=>updateHours({...hours,weekly:{...hours.weekly,[day]:hours.weekly[day].filter((_,j)=>j!==i)}})}>Remove {label} shift {i+1}</button></div>)}
+     <button type="button" style={button} disabled={busy||disabled||hours.weekly[day].length>=4} onClick={()=>updateHours({...hours,weekly:{...hours.weekly,[day]:[...hours.weekly[day],{open:'09:00',close:'17:00'}]}})}>Add {label} shift</button></section>)}</>}
+    <label><input type="checkbox" checked={hoursReviewed} disabled={busy||disabled} onChange={e=>setHoursReviewed(e.target.checked)}/> I reviewed all days and the timezone for this selected number. Outside these hours its saved after-hours policy applies.</label>
+    <button type="button" style={button} disabled={busy||disabled||!hoursReviewed||!validHours||JSON.stringify(hours)===JSON.stringify(view.schedule)} onClick={()=>void act(true,true)}>Save reviewed weekly business hours</button>
+    <button type="button" style={button} disabled={busy||disabled} onClick={()=>{setHours(null);setHoursReviewed(false);}}>Cancel schedule edit</button>
+    </>}
+   </fieldset>}
+   {view.schedule&&otherLines.length>0&&<CopySavedBusinessHours key={view.digest} tenant={tenant} source={view} lines={otherLines} disabled={busy||disabled||!!hours} onSaved={async()=>{await act();await onRefresh?.();}}/>}
    <p>Human-help verification is managed under Advanced setup, human help and alerts. An AI receptionist may still offer human help if its separate fallback is set to transfer.</p>
    <button type="button" style={button} disabled={busy||disabled} onClick={onHumanHelp}>Review receptionist fallback behavior</button>
-   <label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact line's answering and after-hours behavior. This changes saved future call handling only.</label>
-   <button type="button" style={button} disabled={busy||disabled||!confirmed||!eligible||live===view.liveBehavior&&after===view.afterHoursBehavior} onClick={()=>void act(true)}>Save reviewed answering policy</button>
   </>}{note&&<p role="status">{note}</p>}
  </section>;
 }

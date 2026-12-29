@@ -66,3 +66,24 @@
  .dayTask{padding:10px}
 }
 @media(forced-colors:active){.controlDesk,.deskGroup,.dayDesk,.dayTask,.daySourceCard,.progressCard{border:1px solid CanvasText}.primaryActions button:first-child,.dayLoad{background:ButtonFace!important;color:ButtonText!important}}
+
+/* Keep the existing live workday desks mounted even when their native
+   disclosures are closed. No review draft or pending receipt is discarded. */
+.workdayRail{display:grid;gap:10px;min-width:0;padding:clamp(10px,1.6vw,16px);background:#182a2e;border:1px solid #506867;border-radius:12px;overflow-wrap:anywhere}
+.workdayHeader{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:10px}
+.workdayHeader h3{margin:2px 0;color:#f3eee2;font-size:1.1rem;line-height:1.2}
+.workdayHeader p{margin:4px 0 0;font-size:.79rem;color:#bdcdce;line-height:1.4}
+.workdayGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:start;gap:8px;min-width:0}
+.workdayLane{display:grid;gap:5px;min-width:0}
+.workdayStage{font:750 .68rem/1.2 ui-monospace,monospace;letter-spacing:.045em;text-transform:uppercase;color:#e9bd7b}
+.workdayLane details{min-width:0;border:1px solid #506867!important;background:#16262b!important}
+.workdayLane details summary{display:list-item;min-height:44px;padding:8px 5px;font-weight:730;font-size:.87rem;line-height:1.3;cursor:pointer;color:#ecf1ed}
+.workdayLane details[open]{border-color:#d6aa72!important;box-shadow:inset 3px 0 #e7ac6b}
+.workdayLane summary:focus-visible{outline:2px solid #e7ac6b;outline-offset:2px}
+.workdayLane details p{font-size:.83rem;line-height:1.4;color:#d0dddd}
+.workdayLane details fieldset{min-width:0;padding:10px;border:1px solid #506867;border-radius:8px}
+.workdayLane details legend{font-size:.83rem;font-weight:700;max-width:100%;overflow-wrap:anywhere;color:#f3eee2}
+.workdayLane details button{min-height:44px;white-space:normal!important;overflow-wrap:anywhere}
+@media(min-width:901px){.workdayLane:has(details[open]){grid-column:1/-1}.workdayLane details[open]{padding:14px!important}}
+@media(max-width:900px){.workdayGrid{grid-template-columns:minmax(0,1fr)}.workdayRail{padding:10px}.workdayHeader h3{font-size:1rem}}
+@media(forced-colors:active){.workdayRail,.workdayLane details,.workdayLane details fieldset{border:1px solid CanvasText!important;background:Canvas!important}.workdayLane details summary,.workdayHeader h3,.workdayStage,.workdayLane details p,.workdayLane details legend{color:CanvasText!important}}

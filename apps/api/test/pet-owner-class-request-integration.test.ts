@@ -171,6 +171,15 @@ test('exact separately released class request remains pending until native manag
    .where(eq(moduleWorkflowItems.id,expiring));
   assert.equal((await mine()).grants.some((x:any)=>x.grantId===expiring),false);
   check(await call('POST',path,viewer,{grantId:expiring,confirmed:true}),404);
+  const standalone=await post('group_class','Standalone workshop',{classLabel:'Standalone workshop',date,startTime:'17:00',duration:45,capacity:2,timeZone:'America/New_York'});
+  const legacy=await post('group_class','Unzoned workshop',{classLabel:'Unzoned workshop',date,startTime:'18:00',duration:45,capacity:2});
+  check(await call('GET',q(pair(filler,legacy))),409);
+  const standalonePair=pair(filler,standalone),standaloneGrant=await release(standalonePair),standaloneRequest=await submit(standaloneGrant);
+  assert.equal((await ordinary()).some(r=>r.kind==='class_enrollment'&&r.data.classId===standalone.id),false);
+  check(await call('POST',path+'/admin',manager,action(standaloneGrant,standaloneRequest,'seat')),200);
+  assert.equal((await ordinary()).filter(r=>r.kind==='class_enrollment'&&r.data.classId===standalone.id&&r.data.petId===filler.id&&r.status==='reserved').length,1);
+  assert.deepEqual((await mine(neighbor)).grants,[]);
+
  }finally{
   delete process.env.OPERATOROS_PET_OWNER_CLASS_ENABLED;delete process.env.OPERATOROS_PET_OWNER_OFFER_ENABLED;delete process.env.OPERATOROS_PET_OWNER_CLASS_PILOT_TENANT_ID;
   await app.close();const ids=people.map(p=>p.currentTenantId);

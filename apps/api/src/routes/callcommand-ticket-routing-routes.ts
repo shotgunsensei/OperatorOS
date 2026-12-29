@@ -756,8 +756,8 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
  });
  // Exact existing-line answering path; editing it is not provider activation.
  // No new forwarding number, recording preference, SMS, or billing is changed.
- const editableLive=['ai_receptionist','ai_screen_then_transfer'] as const;
- const editableAfter=['voicemail','ai_intake','hangup'] as const;
+ const editableLive=['ai_receptionist','ai_screen_then_transfer','forward_only'] as const;
+ const editableAfter=['voicemail','ai_intake','hangup','forward'] as const;
  const days=['mon','tue','wed','thu','fri','sat','sun'] as const;
  type Schedule={always:boolean;timezone:string;weekly:Record<string,{open:string;close:string}[]>};
  function schedule(value:unknown):Schedule|null{
@@ -796,25 +796,31 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
     !CALLCOMMAND_LIVE_BEHAVIORS.includes(line.live_behavior as typeof CALLCOMMAND_LIVE_BEHAVIORS[number])||
     !CALLCOMMAND_AFTER_HOURS.includes(line.after_hours_behavior as typeof CALLCOMMAND_AFTER_HOURS[number])||
     !await flow(tx,tenant,String(line.active_flow_id),Number(line.flow_version)))return null;
-  const targets=await tx.execute(sql`SELECT id,label,verified_at,updated_at,business_hours,phone_e164 FROM callcommand_transfer_targets WHERE tenant_id=${tenant} AND kind='external'
-    AND status='active' AND verified_at IS NOT NULL AND phone_e164 IS NOT NULL AND deleted_at IS NULL ORDER BY created_at,id LIMIT 20 ${write?sql`FOR SHARE`:sql``}`);
+  const targets=await tx.execute(sql`SELECT t.id,t.label,t.verified_at,t.updated_at,t.business_hours,t.phone_e164,
+    NOT EXISTS(SELECT 1 FROM callcommand_channels other WHERE other.tenant_id=t.tenant_id AND other.phone_e164=t.phone_e164 AND other.deleted_at IS NULL AND other.status<>'archived' AND other.lifecycle_state<>'RELEASED')
+    AND NOT EXISTS(SELECT 1 FROM callcommand_transfer_targets duplicate WHERE duplicate.tenant_id=t.tenant_id AND duplicate.phone_e164=t.phone_e164 AND duplicate.id<>t.id AND duplicate.kind='external' AND duplicate.status='active' AND duplicate.verified_at IS NOT NULL AND duplicate.deleted_at IS NULL) AS direct_eligible
+    FROM callcommand_transfer_targets t WHERE t.tenant_id=${tenant} AND t.kind='external'
+    AND t.status='active' AND t.verified_at IS NOT NULL AND t.phone_e164 IS NOT NULL AND t.deleted_at IS NULL ORDER BY t.created_at,t.id LIMIT 20 ${write?sql`FOR SHARE OF t`:sql``}`);
   const hours=line.business_hours as Record<string,unknown>|null;
   const savedForward=typeof line.forward_phone_e164==='string'&&line.forward_phone_e164.length>0;
   const forwardUses=[...(line.live_behavior==='forward_only'?['business-hours']:[]),...(line.after_hours_behavior==='forward'?['after-hours']:[])];
   const matches=savedForward?targets.rows.filter(t=>t.phone_e164===line.forward_phone_e164):[];
+  const directChoices=targets.rows.filter(t=>t.direct_eligible===true&&typeof t.phone_e164==='string'&&/^\+[1-9]\d{7,14}$/.test(t.phone_e164));
   const directForward={configured:savedForward,usedBy:forwardUses,canClear:savedForward&&!forwardUses.length,
-    targetLabel:matches.length===1?String(matches[0].label):null,verifiedMatch:matches.length===1};
+    targetLabel:matches.length===1?String(matches[0].label):null,verifiedMatch:matches.length===1,
+    targetId:matches.length===1&&directChoices.some(t=>t.id===matches[0].id)?String(matches[0].id):null};
   const basis={lineId,lineVersion:Number(line.version),profileId:String(line.profile_id),profileVersion:Number(line.profile_version),
     flowId:String(line.active_flow_id),flowVersion:Number(line.flow_version),timezone:String(line.timezone),businessHours:hours,
     liveBehavior:String(line.live_behavior),afterHoursBehavior:String(line.after_hours_behavior),fallbackBehavior:String(line.fallback_behavior),
     recordingEnabled:line.recording_enabled===true,recordingConsentRequired:line.require_recording_consent===true,voicemailSetupState:legacyVoicemailSetupState(line),directForward,
-    verifiedTargets:targets.rows.map(t=>({id:String(t.id),label:String(t.label),verifiedAt:new Date(String(t.verified_at)).toISOString(),updatedAt:new Date(String(t.updated_at)).toISOString()}))};
+    directForwardSetupAvailable:line.recording_enabled===false,
+    verifiedTargets:targets.rows.map(t=>({id:String(t.id),label:String(t.label),directEligible:directChoices.some(candidate=>candidate.id===t.id),verifiedAt:new Date(String(t.verified_at)).toISOString(),updatedAt:new Date(String(t.updated_at)).toISOString()}))};
   const {businessHours:_ordinaryHours,...visible}=basis;
   const checkedAt=new Date();
   const verifiedTargets=basis.verifiedTargets.map((target,i)=>({...target,scheduleOpen:isWithinBusinessHours(targets.rows[i].business_hours,checkedAt,basis.timezone)}));
   // These observations are time-relative and never change the exact configuration
   // digest or promise anyone will answer. Runtime rechecks before offering a transfer.
-  return {...visible,verifiedTargets,checkedAt:checkedAt.toISOString(),digest:digest([basis,line.forward_phone_e164??null]),alwaysOpen:hours?.always===true,businessHoursOpen:isWithinBusinessHours(hours,checkedAt,basis.timezone),schedule:savedSchedule(hours,basis.timezone)};
+  return {...visible,verifiedTargets,checkedAt:checkedAt.toISOString(),digest:digest([basis,line.forward_phone_e164??null,targets.rows.map(t=>[t.id,t.phone_e164,t.business_hours])]),alwaysOpen:hours?.always===true,businessHoursOpen:isWithinBusinessHours(hours,checkedAt,basis.timezone),schedule:savedSchedule(hours,basis.timezone)};
  }
  app.get(root+'/lines/:id/answering-policy',{preHandler:admin},async(req,reply)=>{
   reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req);if(!uuid(params.id))return reply.code(404).send({error:'Exact saved line policy unavailable.'});
@@ -823,23 +829,33 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
  });
  app.patch(root+'/lines/:id/answering-policy',{preHandler:admin,bodyLimit:2000},async(req,reply)=>{
   reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
-  if(!uuid(params.id)||!exact(raw,['digest','liveBehavior','afterHoursBehavior','confirmed'])||raw.confirmed!==true||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||
-    !editableLive.includes(raw.liveBehavior as typeof editableLive[number])||!editableAfter.includes(raw.afterHoursBehavior as typeof editableAfter[number]))
+  if(!uuid(params.id)||!exact(raw,['digest','liveBehavior','afterHoursBehavior','confirmed',...(raw&&typeof raw==='object'&&Object.hasOwn(raw,'directTargetId')?['directTargetId']:[])])||raw.confirmed!==true||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||
+    !editableLive.includes(raw.liveBehavior as typeof editableLive[number])||!editableAfter.includes(raw.afterHoursBehavior as typeof editableAfter[number])||
+    ((raw.liveBehavior==='forward_only'||raw.afterHoursBehavior==='forward')?!uuid(raw.directTargetId):Object.hasOwn(raw,'directTargetId')))
     return reply.code(400).send({error:'Review an exact supported answering and after-hours policy.'});
   try{const saved=await withCallCommandRoutingLock(tenant,async tx=>{
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-capacity:'+tenant},0))`);
     const before=await answeringPolicy(tx,tenant,params.id,true);
     if(!before||before.digest!==raw.digest||raw.liveBehavior==='ai_screen_then_transfer'&&!before.verifiedTargets.length)return null;
     if(raw.afterHoursBehavior==='voicemail'&&before.afterHoursBehavior!=='voicemail'&&before.voicemailSetupState!=='ready')return null;
-    if(before.liveBehavior===raw.liveBehavior&&before.afterHoursBehavior===raw.afterHoursBehavior)return null;
-    const open=await tx.execute(sql`SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant} AND channel_id=${params.id}
-      AND provider='twilio' AND status IN ('queued','ringing','in_progress') LIMIT 1`);
+    const direct=raw.liveBehavior==='forward_only'||raw.afterHoursBehavior==='forward';
+    // Only the explicitly non-recording case has a complete direct-dial path.
+    // Never silently modify a recording/consent policy or accept a raw number.
+    if(direct&&(!before.directForwardSetupAvailable||!before.verifiedTargets.some(t=>t.id===raw.directTargetId&&t.directEligible)))return null;
+    if(before.liveBehavior===raw.liveBehavior&&before.afterHoursBehavior===raw.afterHoursBehavior&&(!direct||before.directForward.targetId===raw.directTargetId))return null;
+    const open=await tx.execute(sql`SELECT 1 FROM callcommand_calls c WHERE c.tenant_id=${tenant} AND c.channel_id=${params.id}
+      AND c.provider='twilio' AND (c.status IN ('queued','ringing','in_progress','answered','connected') OR EXISTS(SELECT 1 FROM callcommand_lane_leases l WHERE l.tenant_id=c.tenant_id AND l.call_id=c.id AND l.status='active')) LIMIT 1`);
     if(open.rows[0])return null;
+    const target=direct?(await tx.execute(sql`SELECT t.phone_e164 FROM callcommand_transfer_targets t WHERE t.tenant_id=${tenant} AND t.id=${String(raw.directTargetId)} AND t.kind='external' AND t.status='active' AND t.verified_at IS NOT NULL AND t.deleted_at IS NULL FOR SHARE`)).rows[0]:null;
+    if(direct&&(!target||typeof target.phone_e164!=='string'))return null;
     const changed=await tx.execute(sql`UPDATE callcommand_channels SET live_behavior=${String(raw.liveBehavior)},after_hours_behavior=${String(raw.afterHoursBehavior)},
-      version=version+1,updated_at=NOW() WHERE tenant_id=${tenant} AND id=${params.id} AND version=${before.lineVersion} RETURNING id`);
+      ${direct?sql`forward_phone_e164=${target!.phone_e164},`:sql``} version=version+1,updated_at=NOW() WHERE tenant_id=${tenant} AND id=${params.id} AND version=${before.lineVersion} RETURNING id`);
     if(!changed.rows[0])return null;
     await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.line.answering_policy.updated',entityType:'channel',entityId:params.id,
-      metadata:{lineVersion:before.lineVersion+1,liveBehavior:raw.liveBehavior,afterHoursBehavior:raw.afterHoursBehavior}});
-    return answeringPolicy(tx,tenant,params.id);
+      metadata:{lineVersion:before.lineVersion+1,liveBehavior:raw.liveBehavior,afterHoursBehavior:raw.afterHoursBehavior,...(direct?{directTargetId:String(raw.directTargetId)}:{})}});
+    const saved=await answeringPolicy(tx,tenant,params.id);
+    if(!saved||direct&&saved.directForward.targetId!==raw.directTargetId)throw Error('Exact saved destination unconfirmed.');
+    return saved;
   });return saved??reply.code(409).send({error:'Line, workflow, verified targets, voicemail readiness or unfinished call changed. A verified transfer target and the saved recording/consent policy must support the selected options. Refresh and review.'});}
   catch{return reply.code(409).send({error:'The exact saved answering policy could not be confirmed. Refresh before retrying.'});}
  });

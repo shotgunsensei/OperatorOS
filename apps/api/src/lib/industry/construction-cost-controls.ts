@@ -1,6 +1,7 @@
 import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
 import {applyWrittenCrewShiftLocked,DispatchError,reviewWrittenCrewShiftLocked,inspectScheduleMove,applyCrewScheduleMoveLocked,plannedDependencyRootsLocked} from './construction-crew-dispatch.js';
 import {createHash} from 'node:crypto';
+import {z} from 'zod';
 import {compareTradeBids,type TradeBid} from './construction-trade-bids.js';
 import {and,desc,eq,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
@@ -813,4 +814,38 @@ export function applyApprovedMilestoneGroup(s:Scope,id:string,c:ApprovedMileston
  const r={...scopes(s),approvalId:id,requestId:c.requestId,moveRequestId:c.moveRequestId,targetRequestId:c.targetRequestId,binding,expectedSha256:c.expectedSha256,reason:c.reason,move:move.receipt,target:target.receipt,costChanged:false,authorityBooking:false},payload=JSON.stringify(r);
  const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:approvedMilestoneType,title:'Reviewed written target and planned dependency group movement',status:'recorded',createdByUserId:s.actorId,data:{...scopes(s),approvalId:id,binding,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning({id:items.id});
  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:approvedMilestoneType,entityId:saved.id,action:'permit_approved_milestone_group_applied',metadata:{projectId:s.projectId,approvalId:id,moved:review.move.moves.length}});return {receipt:{...r,id:saved.id},replayed:false};
+});}
+
+const receivingFollowupType='construction_receiving_discrepancy_task_v1';
+const receivingFollowupId=z.string().uuid(),receivingFollowupSha=z.string().regex(/^[a-f0-9]{64}$/),receivingFollowupDay=z.string().refine(receivingDate);
+export const receivingDiscrepancyCommand=z.object({requestId:receivingFollowupId,receiptId:receivingFollowupId,expectedSha256:receivingFollowupSha,title:z.string().trim().min(2).max(150),crew:z.string().trim().min(2).max(120),workArea:z.string().trim().min(2).max(180),start:receivingFollowupDay,due:receivingFollowupDay,instructions:z.string().trim().min(6).max(400),confirmedInternalWork:z.literal(true)}).strict();
+type ReceivingDiscrepancy=z.infer<typeof receivingDiscrepancyCommand>;
+const discrepancyScope=(s:Scope,id:string)=>and(base(s),eq(items.itemType,receivingFollowupType),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'estimateId'=${s.estimateId}`,sql`${items.data}->>'commitmentId'=${id}`);
+const followupFact=z.object({projectId:receivingFollowupId,estimateId:receivingFollowupId,commitmentId:receivingFollowupId,actorId:receivingFollowupId,shipmentId:receivingFollowupId,receiptId:receivingFollowupId,milestoneId:receivingFollowupId,command:receivingDiscrepancyCommand,sourceSha256:receivingFollowupSha}).strict();
+async function discrepancyHistory(tx:Tx,s:Scope,id:string){
+ const cap=80,rows=await tx.select().from(items).where(discrepancyScope(s,id)).limit(cap+1);if(rows.length>cap)throw blocked('Physical receiving follow-up history exceeds capacity.');
+ const found=[];for(const r of rows){let f;try{f=followupFact.parse(JSON.parse(String(r.data.payload)));}catch{throw blocked('Stored receiving discrepancy task invalid.');}if(r.version!==1||r.status!=='recorded'||digest(f)!==r.data.sha256||f.actorId!==r.createdByUserId||f.projectId!==s.projectId||f.estimateId!==s.estimateId||f.commitmentId!==id||f.command.requestId!==r.data.requestId||f.shipmentId!==r.data.shipmentId||f.receiptId!==f.command.receiptId||f.sourceSha256!==f.command.expectedSha256)throw blocked('Stored receiving discrepancy task invalid.');
+ const [m]=await tx.select().from(items).where(and(base(s),eq(items.itemType,'industry_v1:crew_milestone'),eq(items.id,f.milestoneId),sql`${items.data}->>'projectId'=${s.projectId}`)).limit(1);if(!m)throw blocked('Linked internal receiving task unavailable.');found.push({id:r.id,f,milestone:{id:m.id,title:m.title,status:m.status,version:m.version,start:String(m.data.start),due:String(m.data.due)}});}
+ if(new Set(found.map(r=>r.f.shipmentId)).size!==found.length||new Set(found.map(r=>r.f.command.requestId)).size!==found.length)throw blocked('Duplicate receiving follow-up history.');return found;
+}
+async function discrepancyContext(tx:Tx,s:Scope,id:string){
+ const b=await receivingContext(tx,s,id),history=await discrepancyHistory(tx,s,id),tail=b.chain.at(-1),c=tail?.fact.command;
+ const [project]=await tx.select().from(items).where(and(base(s),eq(items.itemType,'industry_v1:project'),eq(items.id,s.projectId))).limit(1);if(!project)throw missing();
+ const shipmentId=c?.action==='receive'?tail?.id:c?.action==='correct_receipt'?c.receiptId:null;
+ const lines=c?.action==='receive'||c?.action==='correct_receipt'?c.lines.filter(l=>l.rejected>0&&b.state.lines[l.index]&&b.state.lines[l.index].accepted<b.state.lines[l.index].expected).map(l=>({index:l.index,label:b.state.lines[l.index].label,unit:b.state.lines[l.index].unit,rejected:l.rejected,outstanding:b.state.lines[l.index].expected-b.state.lines[l.index].accepted,note:l.note})):[];
+ const current=tail&&shipmentId&&lines.length?{shipmentId,receiptId:tail.id,reference:(c?.action==='receive'||c?.action==='correct_receipt')?c.reference:'',lines,projectVersion:project.version,targetDate:String(project.data.targetDate)}:null;
+ const basis=current?{...current,sourceSha256:b.sourceSha256,chainTail:tail?.id,projectStatus:project.status}:null;
+ return {b,history,current,expectedSha256:basis?digest(basis):null,canCreate:!!current&&project.status==='active'&&!b.released&&!b.state.withdrawn&&!b.state.complete&&!history.some(e=>e.f.shipmentId===shipmentId)};
+}
+function discrepancyView(s:Scope,id:string,b:Awaited<ReturnType<typeof discrepancyContext>>){return {...scopes(s),commitmentId:id,current:b.current,expectedSha256:b.expectedSha256,canCreate:b.canCreate,history:b.history.map(e=>({id:e.id,shipmentId:e.f.shipmentId,receiptId:e.f.receiptId,own:e.f.actorId===s.actorId,command:{...e.f.command,requestId:e.f.actorId===s.actorId?e.f.command.requestId:null},milestone:e.milestone}))};}
+export function readReceivingDiscrepancy(s:Scope,id:string){return db.transaction(async tx=>{await lock(tx,s);return discrepancyView(s,id,await discrepancyContext(tx,s,id));});}
+export function createReceivingDiscrepancy(s:Scope,id:string,c:ReceivingDiscrepancy){return db.transaction(async tx=>{
+ await lock(tx,s);const b=await discrepancyContext(tx,s,id),prior=b.history.find(e=>e.f.command.requestId===c.requestId);
+ if(prior){if(prior.f.actorId!==s.actorId||digest(prior.f.command)!==digest(c))throw blocked('Original receiving follow-up request changed.');return {receipt:discrepancyView(s,id,b).history.find(e=>e.id===prior.id),replayed:true};}
+ if(!b.canCreate||!b.current||b.current.receiptId!==c.receiptId||b.expectedSha256!==c.expectedSha256||c.start<new Date().toISOString().slice(0,10)||c.due<c.start||c.due>b.current.targetDate)throw blocked('Review the exact current actual receiving discrepancy and active project target.');
+ const contract=constructionContract.crew_milestone;let data:ReturnType<typeof contract.parse>;try{data=contract.parse({projectId:s.projectId,crew:c.crew,workArea:c.workArea,start:c.start,due:c.due,blocker:'',completed:'',completionNote:'',proofRef:''});contract.validateState({status:'scheduled',data},undefined);}catch{throw blocked('Check the actual internal receiving work.');}
+ const [made]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:'industry_v1:crew_milestone',status:'scheduled',title:c.title,createdByUserId:s.actorId,data}).returning();
+ const f={...scopes(s),commitmentId:id,actorId:s.actorId,shipmentId:b.current.shipmentId,receiptId:b.current.receiptId,milestoneId:made.id,command:c,sourceSha256:c.expectedSha256},[saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:receivingFollowupType,title:'Internal corrective work for actual receiving discrepancy',status:'recorded',createdByUserId:s.actorId,data:{...scopes(s),commitmentId:id,shipmentId:b.current.shipmentId,requestId:c.requestId,payload:JSON.stringify(f),sha256:digest(f)}}).returning();
+ await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:made.itemType,entityId:made.id,action:'permit-warranty_industry_created',metadata:{moduleSlug:slug,status:'scheduled'}});
+ return {receipt:discrepancyView(s,id,await discrepancyContext(tx,s,id)).history.find(e=>e.id===saved.id),replayed:false};
 });}

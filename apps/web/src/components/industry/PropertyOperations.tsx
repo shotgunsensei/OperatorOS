@@ -347,36 +347,37 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder,in
     </div>}
     {mode==='Visit agenda'&&reviewTarget&&<p role="status">Checking the current work order and managed unit…</p>}
     {mode==='Visit agenda'&&reviewUnavailable&&<p role="alert">This exact work order changed, its unit is unavailable, or it is no longer awaiting manager acceptance. Review the refreshed agenda.</p>}
+    {!ops.loading&&!ops.error&&mode==='Visit agenda'&&<section style={panel} aria-label="Maintenance visit agenda">
+      <header><h2 style={{margin:0}}>Maintenance visit agenda</h2><p style={{marginBottom:0,color:semantic.textMuted}}>See scheduled visits by work date, then review completed work. A visit date is separate from the deadline.</p></header>
+      <div style={split}>
+        {([
+          ['Scheduled today',visits.filter(r=>r.data.scheduledDate===today),'No visits scheduled today.'],
+          ['Ready for acceptance',reviews,'No completed work waiting for review.'],
+          ['Past scheduled date',visits.filter(r=>String(r.data.scheduledDate)<today),'No earlier visits still open.'],
+          ['Upcoming visits',visits.filter(r=>String(r.data.scheduledDate)>today),'No upcoming visits scheduled.'],
+        ] as const).map(([label,items,empty])=><section key={label} aria-label={label} style={{...panel,borderBlockStart:'3px solid '+(label==='Past scheduled date'?'#d97706':label==='Scheduled today'?'#0f766e':label==='Ready for acceptance'?'#64748b':'#94a3b8')}}>
+          <h3 style={{margin:0}}>{label} ({items.length})</h3>
+          {!items.length?<p style={{margin:0,color:semantic.textMuted}}>{empty}</p>:<ul style={{display:'grid',gap:space.sm,margin:0,padding:0,listStyle:'none'}}>
+            {items.map(r=><li key={r.id} style={{...panel,borderInlineStart:'3px solid '+(label==='Past scheduled date'?'#d97706':'#0f766e')}}>
+              <strong style={{overflowWrap:'anywhere'}}>{r.title}</strong>
+              <span style={{overflowWrap:'anywhere'}}>{unitLabel(r.data.unitId)}</span>
+              {r.status!=='awaiting_acceptance'&&<span>Owner: {String(r.data.assignee??'Unassigned')}</span>}
+              <small>Scheduled: {String(r.data.scheduledDate)} · Due: {String(r.data.dueDate)}</small>
+              <button type="button" style={{...buttonStyles.secondary,minHeight:44,whiteSpace:'normal'}} disabled={r.status==='awaiting_acceptance'&&(!ops.canManage||ops.working||ops.refreshRequired||!!reviewTarget)} onClick={()=>r.status==='awaiting_acceptance'?reviewCurrent(r):openOrder(r.id)}>{r.status==='awaiting_acceptance'?'Review work':'Open visit'}<span className="sr-only">: {r.title}</span></button>
+            </li>)}
+          </ul>}
+        </section>)}
+      </div>
+      {ops.canManage&&<PropertyScheduledHandoff key={'scheduled-handoff:'+tenantId} tenantId={tenantId} today={today}
+        records={ops.records} disabled={ops.working||ops.refreshRequired||Boolean(reviewTarget)}/>}
+    </section>}
+    {!ops.loading&&!ops.error&&mode==='Visit agenda'&&canWrite&&<header style={{...panel,paddingBlock:12}}><h2 style={{margin:0}}>Visit work tools</h2><p style={{margin:0,color:semantic.textMuted}}>Record staff acknowledgments and progress, then handle exceptions and group actions.</p></header>}
     {!ops.loading&&!ops.error&&mode==='Visit agenda'&&canWrite&&<><PropertyInternalMaintenanceStaffBatch tenantId={tenantId} disabled={!canEdit} onChanged={()=>ops.reload()} acknowledge/><PropertyInternalMaintenanceStaffBatch tenantId={tenantId} disabled={!canEdit} onChanged={()=>ops.reload()}/><PropertyStaffCheckpointDesk tenantId={tenantId} disabled={!canEdit} onChanged={()=>ops.reload()} staff/></>}
     {!ops.loading&&!ops.error&&mode==='Visit agenda'&&ops.canManage&&canWrite&&<PropertyReleasedStaffWork tenantId={tenantId} records={ops.records} disabled={!canEdit} onOpen={openOrder}/>}
     {!ops.loading&&!ops.error&&mode==='Visit agenda'&&ops.canManage&&canWrite&&<PropertyStaffCheckpointDesk tenantId={tenantId} disabled={!canEdit} onChanged={()=>ops.reload()}/>}
     {!ops.loading&&!ops.error&&mode==='Visit agenda'&&ops.canManage&&canWrite&&<PropertyStaffRescheduleBatch tenantId={tenantId} disabled={!canEdit} onChanged={()=>ops.reload()}/>}
     {!ops.loading&&!ops.error&&mode==='Visit agenda'&&ops.canManage&&canWrite&&<PropertyInternalMaintenanceBatch tenantId={tenantId} visits={open.filter(row=>['reported','assigned','scheduled'].includes(row.status))} units={activeUnits} disabled={!canEdit} onChanged={()=>ops.reload()}/>}
     {!ops.loading&&!ops.error&&mode==='Visit agenda'&&ops.canManage&&canWrite&&<PropertyInternalMaintenanceAcceptanceBatch tenantId={tenantId} reviews={reviews} units={activeUnits} disabled={!canEdit} onChanged={()=>ops.reload()}/>}
-    {!ops.loading&&!ops.error&&mode==='Visit agenda'&&<section style={panel} aria-label="Maintenance visit agenda">
-      <header><h2 style={{margin:0}}>Maintenance visit agenda</h2><p style={{marginBottom:0,color:semantic.textMuted}}>See scheduled visits by work date, then review completed work. A visit date is separate from the deadline.</p></header>
-      {ops.canManage&&<PropertyScheduledHandoff key={'scheduled-handoff:'+tenantId} tenantId={tenantId} today={today}
-        records={ops.records} disabled={ops.working||ops.refreshRequired||Boolean(reviewTarget)}/>}
-      <div style={split}>
-        {([
-          ['Past scheduled date',visits.filter(r=>String(r.data.scheduledDate)<today),'No earlier visits still open.'],
-          ['Scheduled today',visits.filter(r=>r.data.scheduledDate===today),'No visits scheduled today.'],
-          ['Upcoming visits',visits.filter(r=>String(r.data.scheduledDate)>today),'No upcoming visits scheduled.'],
-          ['Ready for acceptance',reviews,'No completed work waiting for review.'],
-        ] as const).map(([label,items,empty])=><section key={label} aria-label={label} style={panel}>
-          <h3 style={{margin:0}}>{label} ({items.length})</h3>
-          {!items.length?<p style={{margin:0,color:semantic.textMuted}}>{empty}</p>:<ul style={{display:'grid',gap:space.sm,margin:0,padding:0,listStyle:'none'}}>
-            {items.map(r=><li key={r.id} style={{...panel,borderInlineStart:'3px solid '+(label==='Past scheduled date'?'#d97706':'#0f766e')}}>
-              <strong>{r.title}</strong>
-              <span>{unitLabel(r.data.unitId)}</span>
-              {r.status!=='awaiting_acceptance'&&<span>Owner: {String(r.data.assignee??'Unassigned')}</span>}
-              <small>Scheduled: {String(r.data.scheduledDate)} · Due: {String(r.data.dueDate)}</small>
-              <button type="button" style={buttonStyles.secondary} disabled={r.status==='awaiting_acceptance'&&(!ops.canManage||ops.working||ops.refreshRequired||!!reviewTarget)} onClick={()=>r.status==='awaiting_acceptance'?reviewCurrent(r):openOrder(r.id)}>{r.status==='awaiting_acceptance'?'Review work':'Open visit'}<span className="sr-only">: {r.title}</span></button>
-            </li>)}
-          </ul>}
-        </section>)}
-      </div>
-    </section>}
     {!ops.loading&&!ops.error&&mode==='Units'&&<div style={split}>
       <section style={panel} aria-label="Unit directory"><h2 style={{margin:0}}>Unit directory</h2>
         {!units.length&&<p>No units in this organization's workspace.</p>}{units.map(u=><article key={u.id} style={panel}><strong>{unitLabel(u.id)}</strong><span>{open.filter(r=>r.data.unitId===u.id).length} open orders</span><button type="button" style={buttonStyles.secondary} onClick={()=>{setUnitFilter(u.id);setFilter('all');setMode('Work orders')}}>View unit queue</button></article>)}
