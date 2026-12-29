@@ -1440,7 +1440,7 @@ async function updateSupplyRequest(request: FastifyRequest, reply: FastifyReply)
     if(body.status==='cancelled')throw new PulseDeskServiceDeskError('Use exact supply cancellation','PULSEDESK_VERSION_CONFLICT','status',409);
     const status=body.status===undefined?null:pulseDeskEnum(body.status,'status',['requested','approved','ordered','received'] as const);
     const previous=status==='approved'?'requested':status==='ordered'?'approved':status==='received'?'ordered':null;
-    const allowed=status?(previous?[status,previous]:[status]):['requested','approved','ordered'];
+    const allowed:Array<'requested'|'approved'|'ordered'|'received'>=status?(previous?[status,previous]:[status]):['requested','approved','ordered'];
 
     const [row] = await db.update(pulsedeskSupplyRequests).set({
       ...(status ? { status } : {}),
