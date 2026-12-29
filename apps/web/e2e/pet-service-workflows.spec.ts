@@ -2804,7 +2804,11 @@ test('Pet manager checks exact room capacity while moving a visit without reserv
   await form.getByLabel('Replace with qualified worker').selectOption('q1');
   await expect(form.getByRole('status')).toContainText('room is at recorded capacity',{timeout:1800});
   expect(checked).toEqual(['10:00']);
-  await form.getByLabel('New local time').fill('10:45');
+  const quick=form.getByRole('group',{name:'Quick same-day reschedule'});
+  await quick.getByRole('button',{name:'30 min later'}).click();
+  await quick.getByRole('button',{name:'15 min later'}).click();
+  await expect(form.getByLabel('New local time')).toHaveValue('10:45');
+  await expect(quick.getByLabel('Proposed appointment time')).toContainText('10:45');
   await expect(form.getByRole('status')).toHaveCount(0);
   await form.getByRole('button',{name:'Check selected room capacity'}).click();
   await expect(form.getByRole('status')).toContainText('This is not a reservation');
@@ -2812,6 +2816,27 @@ test('Pet manager checks exact room capacity while moving a visit without reserv
   expect(writes).toEqual([]);
   expect(records[2]).toMatchObject({version:1,status:'booked',data:{startTime:'10:00'}});
   expect(await form.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+});
+
+test('Pet front desk shifts exact same-day appointment and saves only reviewed native time on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const date='2027-06-10',records=[row('house','household','Willow household','active',{}),row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
+    row('target','service_booking','Morning walking appointment','booked',{petId:'pet',date,startTime:'10:00',duration:30,serviceType:'walking',location:'Original location',instruction:'Private instructions',followUp:'Private memo'}),
+    row('unrelated','service_booking','Other appointment','booked',{petId:'pet',date,startTime:'13:00',duration:30,serviceType:'walking'})];
+  const original=structuredClone(records[2]),other=structuredClone(records[3]);
+  await openFixture(page,'pet',records,{userId:'manager',manager:true});
+  const writes:unknown[]=[];page.on('request',request=>{if(request.method()!=='GET')writes.push(request.postDataJSON());});
+  await page.getByLabel('Agenda date').fill(date);
+  const target=page.getByRole('article',{name:'Morning walking appointment'});await target.getByRole('button',{name:'Reschedule'}).click();
+  const form=target.getByRole('form',{name:'Reschedule visit'}),quick=form.getByRole('group',{name:'Quick same-day reschedule'});
+  await form.getByLabel('New local time').fill('00:10');await expect(quick.getByRole('button',{name:'15 min earlier'})).toBeDisabled();
+  await form.getByLabel('New local time').fill('10:00');await quick.getByRole('button',{name:'30 min later'}).click();
+  await expect(form.getByLabel('New local time')).toHaveValue('10:30');await expect(quick.getByLabel('Proposed appointment time')).toContainText('10:30');
+  expect(writes).toEqual([]);expect(records[2]).toEqual(original);
+  await form.getByRole('button',{name:'Save new time'}).click();
+  await expect(target).toContainText('10:30');expect(records[2]).toMatchObject({version:2,status:'booked',data:{...original.data,startTime:'10:30'}});
+  expect(records[3]).toEqual(other);expect(writes).toHaveLength(1);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
 test('Pet manager opens an exact agenda dispatch incident without changing the visit on a phone',async({page})=>{
