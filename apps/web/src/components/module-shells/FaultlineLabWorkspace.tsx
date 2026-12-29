@@ -39,6 +39,7 @@ import {
 } from '@/lib/auth';
 import type { FaultlineLabRouteArea } from './FaultlineLabRoute.contract';
 import FaultlineGuidedAuthoring from './FaultlineGuidedAuthoring';
+import FaultlineRevisionDesk from './FaultlineRevisionDesk';
 import workspaceStyles from './FaultlineWorkspace.module.css';
 
 type WorkspaceView = Exclude<FaultlineLabRouteArea, 'settings'>;
@@ -845,6 +846,7 @@ function FaultlineLabWorkspaceContent({
             <form key={draft?.challenge?.id ?? 'new'} className="fl-card fl-form fl-main" onSubmit={saveDraft}>
               <div className="fl-section-head"><div><span>CHALLENGE EDITOR</span><h2>{draft ? `Edit ${draft.challenge.title}` : 'New challenge draft'}</h2></div>{draft && <strong>revision {draft.challenge.currentVersionNumber}</strong>}</div>
               <div className="fl-two"><label>Web address <small>Lowercase letters, numbers, and dashes only</small><input name="slug" required pattern="[a-z0-9][a-z0-9-]{0,119}" defaultValue={draft?.challenge?.slug ?? ''} placeholder="afternoon-network-outage" /></label><label>Challenge title<input name="title" required minLength={2} maxLength={200} defaultValue={draft?.challenge?.title ?? ''} /></label><label>Skill area<select name="category" defaultValue={draft?.challenge?.category ?? 'mixed'}>{['windows-ad','networking','automotive','electronics','servers','mixed','healthcare-imaging'].map((value) => <option key={value}>{value}</option>)}</select></label><label>Learner level<select name="difficulty" defaultValue={draft?.challenge?.difficulty ?? 'intermediate'}>{['beginner','intermediate','advanced','expert'].map((value) => <option key={value}>{value}</option>)}</select></label><label>Who can use this draft<select name="scope" defaultValue={draft?.challenge?.scope ?? 'personal'}><option value="personal">Only me while drafting</option>{canManage && <option value="tenant">My organization after publication</option>}</select></label><label>Revision note<input name="changeNote" maxLength={500} placeholder="Summarize what improved in this revision" /></label></div>
+              {draft&&debriefTenant&&<FaultlineRevisionDesk key={draft.challenge.id+':'+draft.challenge.version+':'+debriefTenant} tenantId={debriefTenant} challengeId={draft.challenge.id} challengeVersion={draft.challenge.version} currentRevision={draft.challenge.currentVersionNumber} versions={draft.versions??[]} rawContent={authorContent} disabled={!!busy} onRestore={(value,revision)=>{setAuthorContent(value);setAuthorValidation(null);setNotice('Revision '+revision+' loaded into the unsaved working copy. Make a distinct content edit before saving a new revision.');}} onFork={(value,revision)=>{lifetime.current.draft+=1;resetChallengeAttachments();setDraft(null);setAuthorContent(value);setAuthorValidation(null);setNotice('Exact content from revision '+revision+' loaded into a separate unsaved draft. Enter a new title and unique web address to save it.');}}/>}
               <FaultlineGuidedAuthoring
                 rawContent={authorContent}
                 onChange={(value) => { setAuthorContent(value); setAuthorValidation(null); }}
