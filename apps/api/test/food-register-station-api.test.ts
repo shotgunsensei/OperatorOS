@@ -3258,6 +3258,36 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       const carried=check(await call('PUT',current+'/'+randomUUID(),manager,recipe),201);assert.equal(carried.menuId,newMenu);assert.equal(carried.revision,1);assert.equal(carried.ingredients[0].quantity,25);assert.equal(check(await call('GET',ingredient+'/movements',manager),200).movements.length,1);assert.equal(check(await call('GET',ingredient+'/movements',manager),200).movements[0].onHand,1000);
     }
 
+    {
+      const st=randomUUID(),spot='/stations/'+st,swap=spot+'/kitchen-staff-swap',hot=spot+'/kitchen/hot',cold=spot+'/kitchen/cold';
+      check(await call('PUT',spot,manager,{...setup,label:'Two-lane crew swap fixture'}),201);
+      check(await call('PUT',hot+'/assignment',manager,staff(cashier.id,0)),200);
+      assert.equal(check(await call('GET',swap,manager),200).canSwap,false);
+      check(await call('PUT',cold+'/assignment',manager,staff(coworker.id,0)),200);
+      const before=check(await call('GET',swap,manager),200);assert.equal(before.canSwap,true);
+      const menu=randomUUID(),drawer=randomUUID(),order='/drawers/'+drawer+'/orders/'+randomUUID();
+      check(await call('PUT',spot+'/menus/'+menu,manager,definition),201);check(await call('PUT',spot+'/drawers/'+drawer,cashier,{floatCents:1000}),201);
+      const held=check(await call('PUT',order,cashier,{...orderInput,expectedMenuId:menu}),201);
+      check(await call('POST',order+'/cash',cashier,{operationId:'staff-swap-fixture-cash',expectedVersion:1,receivedCents:held.quote.totalCents}),200);
+      const hotBefore=check(await call('GET',hot,cashier),200),coldBefore=check(await call('GET',cold,coworker),200);
+      const input={expectedActorId:manager.id,hot:{staffId:cashier.id,revision:1},cold:{staffId:coworker.id,revision:1},reason:'Reviewed crew coverage switch',reviewed:true};
+      const command=swap+'/'+randomUUID();
+      check(await call('PUT',command,cashier,{...input,expectedActorId:cashier.id}),403);
+      check(await call('PUT',command,outsider,{...input,expectedActorId:outsider.id},outsider.currentTenantId),404);
+      check(await call('PUT',command,manager,{...input,expectedActorId:cashier.id}),404);
+      check(await call('PUT',command,manager,{...input,cold:{...input.cold,revision:2}}),409);
+      assert.equal(check(await call('GET',hot+'/assignment',manager),200).staffId,cashier.id);
+      assert.equal(check(await call('GET',cold+'/assignment',manager),200).staffId,coworker.id);
+      const r=check(await call('PUT',command,manager,input),201);
+      assert.deepEqual(r.hot,{staffId:coworker.id,revision:2});assert.deepEqual(r.cold,{staffId:cashier.id,revision:2});
+      assert.deepEqual(check(await call('PUT',command,manager,input),200),r);
+      check(await call('PUT',command,manager,{...input,reason:'Changed decision'}),409);
+      assert.deepEqual(check(await call('GET',hot,coworker),200),hotBefore);
+      assert.deepEqual(check(await call('GET',cold,cashier),200),coldBefore);
+      check(await call('GET',hot,cashier),404);check(await call('GET',cold,coworker),404);
+      assert.equal(check(await call('GET',spot+'/cashier-assignment',manager),200).cashierId,cashier.id);
+    }
+
   } finally {
     await app.close();
     if (tenantId) {

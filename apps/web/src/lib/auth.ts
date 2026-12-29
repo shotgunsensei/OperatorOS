@@ -3610,6 +3610,9 @@ export type FoodRecipe=Omit<FoodRecipeInput,'ingredients'|'batchYield'> & {id:st
 export type FoodKitchenLane = {stationId:string;label:string;lane:FoodRegisterPrepLane};
 export type FoodKitchenCursor = {drawerId:string;orderId:string};
 export type FoodKitchenAssignment = {staffId:string|null;revision:number};
+export type FoodKitchenStaffSwapReview={stationId:string;actorId:string;hot:FoodKitchenAssignment&{name:string|null};cold:FoodKitchenAssignment&{name:string|null};canSwap:boolean};
+export type FoodKitchenStaffSwapInput={expectedActorId:string;hot:{staffId:string;revision:number};cold:{staffId:string;revision:number};reason:string;reviewed:true};
+export type FoodKitchenStaffSwapReceipt={stationId:string;actorId:string;commandId:string;input:FoodKitchenStaffSwapInput;hot:{staffId:string;revision:number};cold:{staffId:string;revision:number};recordedAt:string};
 export type FoodKitchenState = 'active'|'ready'|'offline-review';
 export type FoodKitchenCommand = {action:'ready'|'recall'|'send-offline-to-prep'|'mark-offline-fulfilled';revision:number;commandId:string;expectedActorId?:string};
 export type FoodExpoLine={name:string;variantName:string;quantity:number;allergyNotes:string;modifiers:string[]};
@@ -3778,6 +3781,8 @@ export const foodRegisterApi = {
   actOnKitchenTicket:(tenant:string,station:string,lane:FoodRegisterPrepLane,ticket:FoodKitchenCursor,command:FoodKitchenCommand)=>
     foodRegisterFetch<FoodKitchenActionReceipt>(tenant,kitchenPath(station,lane)+'/tickets/'+
       encodeURIComponent(ticket.drawerId)+'/'+encodeURIComponent(ticket.orderId)+'/action','PUT',command),
+  kitchenStaffSwapReview:(tenant:string,station:string)=>foodRegisterFetch<FoodKitchenStaffSwapReview>(tenant,'/stations/'+encodeURIComponent(station)+'/kitchen-staff-swap'),
+  swapKitchenStaff:(tenant:string,station:string,command:string,input:FoodKitchenStaffSwapInput)=>foodRegisterFetch<FoodKitchenStaffSwapReceipt>(tenant,'/stations/'+encodeURIComponent(station)+'/kitchen-staff-swap/'+encodeURIComponent(command),'PUT',input),
   kitchenAssignment:(tenant:string,station:string,lane:FoodRegisterPrepLane,signal?:AbortSignal)=>
     foodRegisterFetch<FoodKitchenAssignment>(tenant,kitchenPath(station,lane)+'/assignment','GET',undefined,signal),
   assignKitchen:(tenant:string,station:string,lane:FoodRegisterPrepLane,command:FoodKitchenAssignment & {commandId:string})=>

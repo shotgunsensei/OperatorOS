@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm';
+import {z} from 'zod';
 import type { Pool } from 'pg';
 import { databasePool, db } from '../../db.js';
 import {kitchenDelayJoin,kitchenDelayReviewJoin,projectKitchenDelay,projectKitchenDelayReview} from './food-kitchen-delay.js';
@@ -157,4 +158,71 @@ export async function updateKitchenAssignment(tenant:string,station:string,lane:
       member_id=excluded.member_id,revision=excluded.revision,last_command=excluded.last_command`);
     return {staffId:input.staffId,revision:next};
   });
+}
+
+// Swap the two existing staffed lanes without leaving a temporary uncovered
+// lane. The station row is the same lock used by ordinary assignment writes.
+const swapKind='private_food_kitchen_staff_swap_v1';
+const swapUuid=z.string().uuid().transform(v=>v.toLowerCase());
+const swapBasis=z.object({staffId:swapUuid,revision:z.number().int().min(1).max(2147483646)}).strict();
+export const kitchenStaffSwapInput=z.object({expectedActorId:swapUuid,hot:swapBasis,cold:swapBasis,reason:z.string().trim().min(3).max(200),reviewed:z.literal(true)}).strict()
+ .refine(v=>v.hot.staffId!==v.cold.staffId);
+const swapReceipt=z.object({stationId:swapUuid,actorId:swapUuid,commandId:swapUuid,input:kitchenStaffSwapInput,
+ hot:swapBasis.extend({revision:z.number().int().min(2).max(2147483647)}),cold:swapBasis.extend({revision:z.number().int().min(2).max(2147483647)}),recordedAt:z.string().datetime()}).strict();
+type SwapTx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+type PairRow={lane:PrepLane;staffId:string|null;memberId:string|null;name:string|null;revision:number};
+async function swapManager(tx:SwapTx,s:KitchenScope,station:string,write:boolean){
+ if(!s.manager||!(await tx.execute(sql`SELECT 1 FROM food_register_stations WHERE tenant_id=${s.tenantId} AND id=${station} ${write?sql`FOR UPDATE`:sql`FOR SHARE`}`)).rows.length)throw new KitchenAccessError('KITCHEN_LANE_NOT_FOUND');
+ const member=(await tx.execute<{role:string}>(sql`SELECT m.role FROM tenant_users m JOIN users u ON u.id=m.user_id AND u.status='active' AND u.deleted_at IS NULL
+  WHERE m.tenant_id=${s.tenantId} AND m.user_id=${s.actorId} AND m.role IN ('owner','admin','member') FOR SHARE OF m,u`)).rows[0];
+ if(!member||member.role==='member'&&!(await tx.execute(sql`SELECT 1 FROM tenant_user_module_access a JOIN modules mod ON mod.id=a.module_id
+   WHERE a.tenant_id=${s.tenantId} AND a.user_id=${s.actorId} AND mod.slug='food-truck-ops' AND mod.archived_at IS NULL AND a.access_level IN ('manager','module_admin') FOR SHARE OF a,mod`)).rows.length)throw new KitchenAccessError('KITCHEN_LANE_NOT_FOUND');
+}
+async function swapPair(tx:SwapTx,s:KitchenScope,station:string){
+ const rows=(await tx.execute<PairRow>(sql`SELECT lane.lane,m.user_id AS "staffId",m.id AS "memberId",u.name,coalesce(a.revision,0)::int AS revision
+ FROM (VALUES ('hot'),('cold')) lane(lane) LEFT JOIN food_register_kitchen_staff a ON a.tenant_id=${s.tenantId} AND a.station_id=${station} AND a.lane=lane.lane
+ LEFT JOIN tenant_users m ON m.id=a.member_id AND m.tenant_id=a.tenant_id AND m.role IN ('owner','admin','member')
+ LEFT JOIN users u ON u.id=m.user_id AND u.status='active' AND u.deleted_at IS NULL`)).rows;
+ const hot=rows.find(r=>r.lane==='hot'),cold=rows.find(r=>r.lane==='cold');
+ if(!hot||!cold)throw new KitchenAccessError('KITCHEN_LANE_NOT_FOUND');
+ return {hot,cold};
+}
+export async function reviewKitchenStaffSwap(s:KitchenScope,station:string){
+ return db.transaction(async tx=>{
+  await swapManager(tx,s,station,false);const {hot,cold}=await swapPair(tx,s,station);
+  const eligible=!!hot.staffId&&!!cold.staffId&&hot.staffId!==cold.staffId&&!!hot.name&&!!cold.name&&hot.revision>0&&cold.revision>0&&hot.revision<=2147483646&&cold.revision<=2147483646;
+  const grants=eligible?await Promise.all([hot.staffId!,cold.staffId!].map(id=>resolveTenantModuleAccess(id,s.tenantId,'food-truck-ops'))):[];
+  const canSwap=eligible&&grants.every(a=>a.hasAccess&&['user','manager'].includes(a.accessLevel??''));
+  return {stationId:station,actorId:s.actorId,hot:{staffId:hot.staffId,name:hot.name,revision:hot.revision},cold:{staffId:cold.staffId,name:cold.name,revision:cold.revision},canSwap};
+ });
+}
+export async function swapKitchenStaff(s:KitchenScope,station:string,commandId:string,input:z.infer<typeof kitchenStaffSwapInput>){
+ const conflict=()=>new KitchenAccessError('KITCHEN_ASSIGNMENT_CHANGED');
+ return db.transaction(async tx=>{
+  await swapManager(tx,s,station,true);
+  if(input.expectedActorId!==s.actorId)throw new KitchenAccessError('KITCHEN_LANE_NOT_FOUND');
+  const prior=(await tx.execute<{data:unknown;actorId:string;status:string;version:number}>(sql`SELECT data,created_by_user_id AS "actorId",status,version FROM module_workflow_items
+   WHERE tenant_id=${s.tenantId} AND module_slug='food-truck-ops' AND item_type=${swapKind} AND id=${commandId} AND deleted_at IS NULL`)).rows[0];
+  if(prior){const r=swapReceipt.safeParse(prior.data);
+   if(!r.success||prior.actorId!==s.actorId||prior.status!=='recorded'||prior.version!==1||r.data.actorId!==s.actorId||r.data.stationId!==station||r.data.commandId!==commandId||
+    JSON.stringify(r.data.input)!==JSON.stringify(input)||r.data.hot.staffId!==input.cold.staffId||r.data.cold.staffId!==input.hot.staffId||r.data.hot.revision!==input.hot.revision+1||r.data.cold.revision!==input.cold.revision+1)throw conflict();
+   return {created:false,value:r.data};}
+  const {hot,cold}=await swapPair(tx,s,station);
+  if(hot.staffId!==input.hot.staffId||cold.staffId!==input.cold.staffId||hot.revision!==input.hot.revision||cold.revision!==input.cold.revision||!hot.memberId||!cold.memberId)throw conflict();
+  for(const worker of [hot,cold]){
+    const m=await tx.execute(sql`SELECT 1 FROM tenant_users m JOIN users u ON u.id=m.user_id AND u.status='active' AND u.deleted_at IS NULL
+     WHERE m.tenant_id=${s.tenantId} AND m.id=${worker.memberId} AND m.user_id=${worker.staffId} AND m.role IN ('owner','admin','member') FOR SHARE OF m,u`);
+    const access=await resolveTenantModuleAccess(worker.staffId!,s.tenantId,'food-truck-ops');
+    if(!m.rows.length||!access.hasAccess||!['user','manager'].includes(access.accessLevel??''))throw new KitchenAccessError('KITCHEN_STAFF_NOT_AVAILABLE');
+  }
+  const changed=await tx.execute(sql`UPDATE food_register_kitchen_staff SET member_id=CASE WHEN lane='hot' THEN ${cold.memberId} ELSE ${hot.memberId} END,
+    revision=revision+1,last_command=${commandId}::uuid WHERE tenant_id=${s.tenantId} AND station_id=${station} AND lane IN ('hot','cold') RETURNING lane`);
+  if(changed.rows.length!==2)throw conflict();
+  const data=swapReceipt.parse({stationId:station,actorId:s.actorId,commandId,input,hot:{staffId:cold.staffId,revision:hot.revision+1},cold:{staffId:hot.staffId,revision:cold.revision+1},recordedAt:new Date().toISOString()});
+  const audit=await tx.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+   VALUES(${commandId},${s.tenantId},${s.actorId},'food-truck-ops',${swapKind},'Reviewed hot and cold lane staffing swap','recorded',${JSON.stringify(data)}::jsonb,1)
+   ON CONFLICT DO NOTHING RETURNING id`);
+  if(audit.rows.length!==1)throw conflict();
+  return {created:true,value:data};
+ });
 }
