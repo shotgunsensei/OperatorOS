@@ -985,12 +985,36 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(taskRow).toContainText('2 tubs');
   await expect(taskRow).toContainText('Keep actual packing note');
 
-  page.once('dialog',dialog=>void dialog.accept());
-  await capacitySection.getByRole('button',{name:'Cancel stop',exact:true}).click();
+  // Deliberately delay the actual signed cancellation request until the
+  // operator has navigated to the original stop; no fabricated response.
+  const cancelPath=/^https:\/\/app\.operatoros\.net\/api\/modules\/food-truck-ops\/industry-operations\/[a-f0-9-]+$/i;
+  let releaseCancel:()=>void=()=>{};
+  const holdCancel=new Promise<void>(resolve=>{releaseCancel=resolve;});
+  let cancellationWaiting=false;
+  const interceptCancel=async(route:import('@playwright/test').Route)=>{
+    const req=route.request();
+    if(req.method()!=='PATCH'||req.postDataJSON()?.status!=='cancelled')return route.fallback();
+    cancellationWaiting=true;
+    await holdCancel;
+    return route.continue();
+  };
   const stopSchedule=page.getByRole('region',{name:'Stop schedule'});
-  await stopSchedule.getByLabel('Show stops').selectOption('active');
-  await stopSchedule.getByRole('button',{name:/Exact phone pickup stop/}).click();
-  await expect(capacitySection.getByRole('heading',{name:'Exact phone pickup stop'})).toBeVisible();
+  await page.route(cancelPath,interceptCancel);
+  try{
+    page.once('dialog',dialog=>void dialog.accept());
+    await capacitySection.getByRole('button',{name:'Cancel stop',exact:true}).click();
+    await expect.poll(()=>cancellationWaiting,{timeout:12_000}).toBe(true);
+    await stopSchedule.getByLabel('Show stops').selectOption('active');
+    await stopSchedule.getByRole('button',{name:/Exact phone pickup stop/}).click();
+    await expect(capacitySection.getByRole('heading',{name:'Exact phone pickup stop'})).toBeVisible();
+    const cancelled=page.waitForResponse(response=>cancelPath.test(response.url())&&response.request().method()==='PATCH'&&response.request().postDataJSON()?.status==='cancelled');
+    releaseCancel();
+    expect((await cancelled).status()).toBe(200);
+    await expect(page.getByRole('region',{name:'Food Truck Operations'}).locator(':scope > header').getByRole('button',{name:'Refresh',exact:true})).toBeEnabled();
+    await expect(stopSchedule.getByLabel('Show stops')).toHaveValue('active');
+    await expect(stopSchedule.getByRole('button',{name:/Exact return pickup stop/})).toHaveCount(0);
+    await expect(capacitySection.getByRole('heading',{name:'Exact phone pickup stop'})).toBeVisible();
+  }finally{releaseCancel();await page.unroute(cancelPath,interceptCancel);}
 
   await capacitySection.getByText('Private pickup slot plan',{exact:true}).click();
   const capacityDesk=capacitySection.getByRole('region',{name:'Private pickup slot plan'});

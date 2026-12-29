@@ -58,6 +58,9 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
   const [kitchenFocus,setKitchenFocus]=useState<FoodKitchenLane|undefined>();
   const registerOpen=desk==='register',kitchenOpen=desk==='kitchen';
   const [eventId, setEventId] = useState('');
+  // A confirmed stop outcome may select its history row, but never discard
+  // a newer explicit filter or stop choice made while that write was pending.
+  const stopNavigation=useRef(0);
   const [newStop, setNewStop] = useState(false);
   const [returnSource,setReturnSource]=useState<{id:string;title:string;date:string;start:string;location:string}|null>(null);
   const [planError,setPlanError]=useState('');
@@ -197,9 +200,10 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
   }
   async function progress(status: string) {
     if (!selected) return;
+    const navigation=stopNavigation.current;
     try {
       await store.update(selected, { status });
-      if (status === 'cancelled') { setEventId(selected.id); setStopView('history'); }
+      if (status === 'cancelled' && navigation===stopNavigation.current) { setEventId(selected.id); setStopView('history'); }
     } catch { /* Shared record operation reports error. */ }
   }
   async function quickPrepOutcome(row:Row,status:'ready'|'pending'){
@@ -230,10 +234,10 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
   async function closeService(event: FormEvent<HTMLFormElement>) {
     const f = stop(event);
     if (!selected) return;
+    const navigation=stopNavigation.current;
     try {
       await store.update(selected, { status: 'closed', data: { ...selected.data, ordersServed: Number(text(f, 'orders')), closeout: text(f, 'notes') } });
-      setEventId(selected.id);
-      setStopView('history');
+      if(navigation===stopNavigation.current){setEventId(selected.id);setStopView('history');}
     } catch { /* Do not clear unconfirmed closeout. */ }
   }
 
@@ -299,12 +303,13 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
         <header style={css.pills}><h2 style={{ margin: 0, flexGrow: 1 }}>Stop schedule</h2>
           <label style={css.label}>Show stops<select style={css.input} value={view} onChange={event => {
             const next=event.target.value;
+            stopNavigation.current++;
             setStopView(next==='history'||next==='blocked'||next==='missingActuals'?next:'active');
             setAddPrep(false);setPrepTemplate(null);setPrepTemplateId('');setPrepError(''); setEdit(''); setEditingStop(false);
           }}><option value="active">Active · today first</option><option value="blocked">Blocked prep</option><option value="history">All stops and history</option>{store.canManage&&<option value="missingActuals">Closed stops needing actuals</option>}</select></label>
         </header>
         {!loading && visible.length === 0 && <p style={css.small}>{view==='history' ? 'No service stops recorded.' : view==='missingActuals' ? 'No closed stops are missing manager actuals.' : view==='blocked' ? 'No blocked prep recorded for active stops in this view.' : 'No active stops. Plan a stop or open history.'}</p>}
-        {visible.map(row => <button type="button" key={row.id} aria-pressed={row.id === selected?.id} style={{ ...buttonStyles.secondary, textAlign: 'left', display: 'grid', gap: 4, padding: 12, borderColor: row.id === selected?.id ? '#db8f49' : semantic.border }} onClick={() => { setEventId(row.id); setAddPrep(false);setPrepTemplate(null);setPrepTemplateId('');setPrepError(''); setEdit(''); setEditingStop(false); }}>
+        {visible.map(row => <button type="button" key={row.id} aria-pressed={row.id === selected?.id} style={{ ...buttonStyles.secondary, textAlign: 'left', display: 'grid', gap: 4, padding: 12, borderColor: row.id === selected?.id ? '#db8f49' : semantic.border }} onClick={() => { stopNavigation.current++;setEventId(row.id); setAddPrep(false);setPrepTemplate(null);setPrepTemplateId('');setPrepError(''); setEdit(''); setEditingStop(false); }}>
           <strong>{row.title}</strong><span>{str(row, 'date')} · {str(row, 'startTime')} local · {eventName[row.status]}</span>
           <span style={css.small}>{str(row, 'location')}</span>
           {store.canManage&&needsActuals(row)&&<span style={css.chip}>{actualsByStop.has(row.id)?'Manager actuals incomplete':'Manager actuals missing'}</span>}
