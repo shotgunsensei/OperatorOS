@@ -18,14 +18,18 @@ const windowValid=(p:z.infer<z.ZodObject<typeof windowFields>>)=>p.from<=p.throu
 const submit=z.object({action:z.literal('submit'),commandId:id,...windowFields,confirmed:z.literal(true)}).strict();
 const decide=z.object({action:z.enum(['withdraw','decline','prepare']),requestId:id,expectedVersion:ver,confirmed:z.literal(true)}).strict();
 const acknowledge=z.object({action:z.literal('acknowledge'),requestId:id,expectedVersion:ver,nativeVersion:ver,confirmed:z.literal(true)}).strict();
-const command=z.union([submit,decide,acknowledge]);
+const releaseSubmit=z.object({action:z.literal('request_release'),requestId:id,expectedVersion:ver,nativeVersion:ver,confirmed:z.literal(true)}).strict();
+const releaseDecide=z.object({action:z.enum(['approve_release','decline_release']),requestId:id,expectedVersion:ver,nativeVersion:ver,releaseId:id,confirmed:z.literal(true)}).strict();
+const command=z.union([submit,decide,acknowledge,releaseSubmit,releaseDecide]);
+const releaseKind='private_worker_absence_release';
+const releaseSchema=z.object({requestId:id,requestVersion:ver,nativeId:id,nativeVersion:ver,workerId:id,membershipId:id,qualificationId:id,qualificationVersion:ver,recordedAt:z.string().datetime(),decidedBy:id.nullable(),decidedAt:z.string().datetime().nullable()}).strict();
 const acknowledgmentKind='private_worker_absence_acknowledgment';
 const acknowledgmentSchema=z.object({requestId:id,requestVersion:ver,nativeDraftId:id,nativeVersion:ver,workerId:id,recordedAt:z.string().datetime()}).strict();
 const stored=z.object({commandId:id,...windowFields,workerId:id,membershipId:id,qualificationId:id,qualificationVersion:ver,recordedAt:z.string().datetime(),
  nativeDraftId:id.nullable(),decidedBy:id.nullable(),decidedAt:z.string().datetime().nullable()}).strict();
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];type Item=typeof items.$inferSelect;type Data=Record<string,string|number|boolean|null>;
 type Actor={tenantId:string;userId:string;manager:boolean};
-type Guard=(tx:Tx,t:string,a:string,next:{status:string;data:Data})=>Promise<void>;
+type Guard=(tx:Tx,t:string,a:string,next:{status:string;data:Data},current?:Item)=>Promise<void>;
 const scope=(t:string,k:string)=>and(eq(items.tenantId,t),eq(items.moduleSlug,slug),eq(items.itemType,prefix+k),isNull(items.deletedAt));
 const missing=()=>new Refusal(404,'Current worker or manager authorization unavailable.');
 const changed=(s='The exact worker scheduling request changed. Reopen it before retrying.')=>new Refusal(409,s);
@@ -60,15 +64,27 @@ async function readAcknowledgment(tx:Tx,t:string,row:Item,p:z.infer<typeof store
   !p.decidedAt||d.data.recordedAt<p.decidedAt)throw changed('Exact worker acknowledgment evidence unavailable.');
  return d.data;
 }
+async function readRelease(tx:Tx,t:string,row:Item,p:z.infer<typeof stored>){
+ const entries=await tx.select().from(items).where(and(eq(items.tenantId,t),eq(items.moduleSlug,slug),eq(items.itemType,prefix+releaseKind),sql`${items.data}->>'requestId'=${row.id}`)).limit(2).for('share');
+ if(!entries.length)return null;
+ const [entry]=entries,d=releaseSchema.safeParse(entry.data);
+ if(entries.length!==1||entry.deletedAt||!d.success||!['pending','approved','declined'].includes(entry.status)||entry.version!==(entry.status==='pending'?1:2)||row.status!=='prepared'||entry.createdByUserId!==p.workerId||d.data.requestVersion!==row.version||d.data.nativeId!==p.nativeDraftId||d.data.workerId!==p.workerId||d.data.membershipId!==p.membershipId||d.data.qualificationId!==p.qualificationId||d.data.qualificationVersion!==p.qualificationVersion||!p.decidedAt||d.data.recordedAt<p.decidedAt||(entry.status==='pending'?(d.data.decidedAt!==null||d.data.decidedBy!==null):(!d.data.decidedAt||!d.data.decidedBy||d.data.decidedAt<d.data.recordedAt||d.data.decidedBy===p.workerId)))throw changed('Exact worker time-off release evidence unavailable.');
+ return {row:entry,data:d.data};
+}
 async function view(tx:Tx,a:Actor,row:Item){
  const p=checked(row);
  if(!a.manager&&p.workerId!==a.userId)throw missing();
- const native=await nativeState(tx,a.tenantId,p),ack=await readAcknowledgment(tx,a.tenantId,row,p);
- const own=p.workerId===a.userId&&native?.status==='active'&&!ack?await worker(tx,a.tenantId,a.userId):null;
+ const native=await nativeState(tx,a.tenantId,p),ack=await readAcknowledgment(tx,a.tenantId,row,p),release=await readRelease(tx,a.tenantId,row,p);
+ const own=p.workerId===a.userId&&(native?.status==='active'&&!ack||!release&&['draft','active'].includes(native?.status??''))?await worker(tx,a.tenantId,a.userId):null;
+ const pinned=!!own&&own.membershipId===p.membershipId&&own.q.id===p.qualificationId&&own.q.version===p.qualificationVersion;
+ const releaseReview=!!release&&release.row.status==='pending'&&a.manager&&p.workerId!==a.userId;
  return {id:row.id,version:row.version,commandId:p.commandId,workerId:p.workerId,from:p.from,through:p.through,fromTime:p.fromTime,throughTime:p.throughTime,
  status:row.status,nativeDraftId:a.manager?p.nativeDraftId:null,nativeStatus:native?.status??null,nativeVersion:native?.version??null,recordedAt:p.recordedAt,decidedAt:p.decidedAt,
  acknowledgedAt:ack?.recordedAt??null,acknowledgedNativeVersion:ack?.nativeVersion??null,
- canAcknowledge:!!own&&own.membershipId===p.membershipId&&own.q.id===p.qualificationId&&own.q.version===p.qualificationVersion,canWithdraw:p.workerId===a.userId&&row.status==='pending',canReview:a.manager&&p.workerId!==a.userId&&row.status==='pending'};
+ canAcknowledge:pinned&&native?.status==='active'&&!ack,
+ release:release?{id:release.row.id,status:release.row.status,nativeVersion:release.data.nativeVersion,recordedAt:release.data.recordedAt,decidedAt:release.data.decidedAt}:null,
+ canRequestRelease:pinned&&!release&&!!native&&['draft','active'].includes(native.status)&&p.from>own!.today,
+ canReviewRelease:releaseReview,canApproveRelease:releaseReview&&!!native&&['draft','active'].includes(native.status)&&native.version===release!.data.nativeVersion&&p.from>new Date().toISOString().slice(0,10),canWithdraw:p.workerId===a.userId&&row.status==='pending',canReview:a.manager&&p.workerId!==a.userId&&row.status==='pending'};
 }
 export function registerPetWorkerAbsence(app:FastifyInstance,path:string,guards:preHandlerHookHandler[],canManage:(r:unknown)=>boolean,lock:(tx:Tx,t:string)=>Promise<void>,guard:Guard){
  const opts={preHandler:guards,bodyLimit:2048,onRequest:async(_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');}};
@@ -85,7 +101,7 @@ export function registerPetWorkerAbsence(app:FastifyInstance,path:string,guards:
    if(p.requestId&&p.commandId)throw changed();
    const rows=await tx.select().from(items).where(and(scope(a.tenantId,kind),
     !a.manager||p.commandId?eq(items.createdByUserId,a.userId):undefined,p.requestId?eq(items.id,p.requestId):undefined,
-    p.commandId?sql`${items.data}->>'commandId'=${p.commandId}`:undefined,!p.requestId&&!p.commandId&&p.queue==='pending'?eq(items.status,'pending'):undefined))
+    p.commandId?sql`${items.data}->>'commandId'=${p.commandId}`:undefined,!p.requestId&&!p.commandId&&p.queue==='pending'?sql`(${items.status}='pending' or exists (select 1 from module_workflow_items release where release.tenant_id=${a.tenantId} and release.module_slug=${slug} and release.item_type=${prefix+releaseKind} and release.status='pending' and release.deleted_at is null and release.data->>'requestId'=${items.id}::text))`:undefined))
     .orderBy(sql`${items.createdAt} desc`,items.id).limit(51);
    if((p.requestId||p.commandId)&&rows.length>1)throw changed();
    if(p.requestId&&!rows.length)throw missing();
@@ -114,6 +130,34 @@ export function registerPetWorkerAbsence(app:FastifyInstance,path:string,guards:
   }
   const [r]=await tx.select().from(items).where(and(scope(a.tenantId,kind),eq(items.id,p.requestId))).limit(1).for('update');if(!r)throw missing();
   const v=checked(r);
+  if(p.action==='request_release'||p.action==='approve_release'||p.action==='decline_release'){
+   const native=await nativeState(tx,a.tenantId,v),existing=await readRelease(tx,a.tenantId,r,v);
+   if(r.status!=='prepared'||r.version!==p.expectedVersion||!native)throw changed();
+   if(p.action==='request_release'){
+    if(!w||v.workerId!==a.userId||w.membershipId!==v.membershipId||w.q.id!==v.qualificationId||w.q.version!==v.qualificationVersion)throw missing();
+    if(existing){if(existing.data.nativeVersion!==p.nativeVersion)throw changed();return {tenantId:a.tenantId,request:await view(tx,a,r)};}
+    if(!['draft','active'].includes(native.status)||native.version!==p.nativeVersion||v.from<=w.today)throw changed('Only exact future prepared time off can be requested for release.');
+    const [entry]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:prefix+releaseKind,createdByUserId:a.userId,status:'pending',title:'Private worker time-off release request',data:releaseSchema.parse({requestId:r.id,requestVersion:r.version,nativeId:native.id,nativeVersion:native.version,workerId:v.workerId,membershipId:v.membershipId,qualificationId:v.qualificationId,qualificationVersion:v.qualificationVersion,recordedAt:new Date().toISOString(),decidedBy:null,decidedAt:null})}).returning();
+    await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'pet_worker_absence_release_requested',entityType:entry.itemType,entityId:entry.id,metadata:{moduleSlug:slug,requestId:r.id}});
+    return {tenantId:a.tenantId,request:await view(tx,a,r)};
+   }
+   if(!a.manager||v.workerId===a.userId)throw missing();
+   if(!existing||existing.row.id!==p.releaseId||existing.data.nativeVersion!==p.nativeVersion)throw changed();
+   const status=p.action==='approve_release'?'approved':'declined';
+   if(existing.row.status===status&&existing.data.decidedBy===a.userId)return {tenantId:a.tenantId,request:await view(tx,a,r)};
+   if(existing.row.status!=='pending')throw changed();
+   if(status==='approved'){
+    if(!['draft','active'].includes(native.status)||native.version!==p.nativeVersion||v.from<=new Date().toISOString().slice(0,10))throw changed('Exact future time-off period changed; decline this release request instead.');
+    const data=petContract.worker_time_off.parse(native.data);
+    await guard(tx,a.tenantId,a.userId,{status:'withdrawn',data},native);
+    const [saved]=await tx.update(items).set({status:'withdrawn',data,version:native.version+1,updatedAt:new Date()}).where(and(scope(a.tenantId,'worker_time_off'),eq(items.id,native.id),eq(items.version,native.version),eq(items.status,native.status))).returning();
+    if(!saved)throw changed();
+    await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:slug+'_industry_updated',entityType:native.itemType,entityId:native.id,metadata:{moduleSlug:slug,from:native.status,status:'withdrawn',version:saved.version,source:'worker_absence_release'}});
+   }
+   const [saved]=await tx.update(items).set({status,version:existing.row.version+1,updatedAt:new Date(),data:releaseSchema.parse({...existing.data,decidedBy:a.userId,decidedAt:new Date().toISOString()})}).where(and(scope(a.tenantId,releaseKind),eq(items.id,existing.row.id),eq(items.version,existing.row.version),eq(items.status,'pending'))).returning();
+   if(!saved)throw changed();await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'pet_worker_absence_release_decided',entityType:saved.itemType,entityId:saved.id,metadata:{moduleSlug:slug,requestId:r.id,status}});
+   return {tenantId:a.tenantId,request:await view(tx,a,r)};
+  }
   if(p.action==='acknowledge'){
    if(!w||v.workerId!==a.userId||w.membershipId!==v.membershipId||w.q.id!==v.qualificationId||w.q.version!==v.qualificationVersion)throw missing();
    const native=await nativeState(tx,a.tenantId,v);

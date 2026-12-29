@@ -485,10 +485,11 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetWorkerAbsence(app,path+'/worker-absence',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
-        async(tx,tenantId,actorId,next)=>{
+        async(tx,tenantId,actorId,next,current)=>{
           try{
             const contract=kinds.worker_time_off;
-            await enforce(tx,tenantId,slug,'worker_time_off',contract,next,actorId,undefined,true);
+            if(current){if(!contract.transitions[current.status]?.includes(next.status)||next.status!=='withdrawn')throw badState('Exact time-off release changed.');contract.validateState?.(next,current);}
+            await enforce(tx,tenantId,slug,'worker_time_off',contract,next,actorId,current,true);
           }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetProspectIntake(app,path+'/prospect-intake',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
