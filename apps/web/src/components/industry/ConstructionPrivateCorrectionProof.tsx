@@ -3,6 +3,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,space} from '@/lib/design-tokens';
+import {ConstructionPrivateProofMarkup} from './ConstructionPrivateProofMarkup';
 import {preparePrivateRepairFile,privateFileStatusPath,readPrivateFileReceipt,privateFileListPath,readSavedPrivateRepairFiles,matchingSavedFiles,
   readSubmittedPrivateFileReceipt,type PrivateFileDraft,type PrivateFileReceipt,type PrivateFileSelection} from './construction-correction-private-file';
 
@@ -320,6 +321,18 @@ export function ConstructionPrivateCorrectionDownload({tenantId,projectId,correc
     finally{if(active())setBusy(false);}
   }
   const visible=!disabled&&reviewed?.scope===scope?reviewed:undefined;
+  async function authorizeMarkup(url:string,receipt:PrivateFileReceipt){
+    const ctrl=operation.current,active=()=>!!ctrl&&operation.current===ctrl&&!ctrl.signal.aborted&&previewUrl.current===url&&getActiveTenantId()===tenantId&&navigator.onLine!==false&&!document.hidden&&!disabled;
+    if(!active()){if(previewUrl.current===url){clearReview();setMessage('Current access could not be verified. Annotated copy was not saved.');}return false;}
+    try{
+      const path=endpoint('status'),res=await fetch(path,{credentials:'include',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',signal:ctrl!.signal,headers:{'X-Tenant-Id':tenantId}});
+      if(!active()||!res.ok||res.redirected||res.url!==new URL(path,location.origin).href||!/\bno-store\b/i.test(res.headers.get('cache-control')??'')||!/^application\/json(?:;|$)/i.test(res.headers.get('content-type')??''))throw Error(failure);
+      const current=readSubmittedPrivateFileReceipt(await res.json(),file,version);
+      if(!active()||!current||current.sha256!==receipt.sha256||current.mimeType!==receipt.mimeType||current.sizeBytes!==receipt.sizeBytes)throw Error(failure);
+      return true;
+    }catch{if(active()){clearReview();setMessage('Current access could not be verified. Annotated copy was not saved.');}return false;}
+  }
+
   return <div style={{display:'grid',gap:space.xs,minWidth:0}}>
     <div style={{display:'flex',flexWrap:'wrap',gap:space.xs}}>
       <button type="button" style={button} disabled={busy||disabled} onClick={()=>void review()}>Review submitted private proof</button>
@@ -328,8 +341,7 @@ export function ConstructionPrivateCorrectionDownload({tenantId,projectId,correc
     {message&&<p role="status">{message}</p>}
     {visible&&<section aria-label="Verified private proof review" style={{display:'grid',gap:space.xs,minWidth:0}}>
       <small>{visible.receipt.mimeType} · {visible.receipt.sizeBytes} bytes · SHA-256 {visible.receipt.sha256.slice(0,12)}…</small>
-      {visible.url&&<img src={visible.url} alt="Verified submitted private repair image" style={{display:'block',width:'100%',maxWidth:720,maxHeight:'min(65vh, 640px)',objectFit:'contain'}}
-        onError={()=>{clearReview();setMessage('The verified bytes could not be displayed as an image. Refresh the correction before trying again.');}}/>}
+      {visible.url&&<ConstructionPrivateProofMarkup key={visible.url} url={visible.url} hash={visible.receipt.sha256} authorize={()=>authorizeMarkup(visible.url!,visible.receipt)} onImageError={()=>{clearReview();setMessage('The verified bytes could not be displayed as an image. Refresh the correction before trying again.');}}/>}
       <button type="button" style={button} onClick={clearReview}>Close private proof review</button>
     </section>}
   </div>;
