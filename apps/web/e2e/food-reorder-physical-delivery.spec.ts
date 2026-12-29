@@ -102,11 +102,16 @@ test('manager receives actual partial reorder goods and exact net invoice cost o
     }
     await page.getByText('Receive multiple reviewed reorder lines',{exact:true}).click();const receiving=page.getByRole('region',{name:'Receive multiple reviewed reorder lines'});
     await receiving.getByRole('button',{name:'Load reviewed delivery worksheets'}).click();
+    for(const r of batchPlans)await receiving.getByLabel(new RegExp(r.name+' / PLAN-BATCH')).check();
+    await receiving.getByLabel('Observed common invoice date').fill(date);
+    await receiving.getByRole('button',{name:'Apply observed date to selected lines'}).click();
     for(const [i,r] of batchPlans.entries()){
-      await receiving.getByLabel(new RegExp(r.name+' / PLAN-BATCH')).check();
-      await receiving.getByLabel('Measured received quantity for '+r.name).fill(String(i+3));
+      await receiving.getByRole('button',{name:'Go to next unmeasured delivery line'}).click();
+      await expect(receiving.getByLabel('Measured received quantity for '+r.name)).toBeFocused();
+      for(let n=0;n<i+3;n++)await receiving.getByRole('button',{name:'Add 1 '+r.unit+' for '+r.name,exact:true}).click();
+      await expect(receiving.getByLabel('Measured received quantity for '+r.name)).toHaveValue(String(i+3));
       await receiving.getByLabel('Net invoice goods cost for '+r.name+' ($)',{exact:true}).fill(i?'3.50':'2.50');
-      await receiving.getByLabel('Invoice date for '+r.name).fill(date);
+      await expect(receiving.getByLabel('Invoice date for '+r.name)).toHaveValue(date);
       await receiving.getByLabel('Invoice line reference for '+r.name).fill('INV-BATCH-'+i);
       await receiving.getByLabel(new RegExp('I physically received the measured usable quantity and checked the invoice line for '+r.name)).check();
     }
