@@ -313,4 +313,56 @@ export function registerChurchGroupScheduleChangeRoutes(app:FastifyInstance,hasM
   }catch(e){return fail(reply,e);}
  });
 
+ // A manager plans recurring native meetings; every selected occurrence is independent.
+ const seriesKind='church_group_meeting_series_receipt';
+ const series=z.object({groupId:id,groupVersion:version,title:z.string().trim().min(1).max(160),
+   startDate:day,time:clock,count:z.number().int().min(2).max(12),interval:z.number().int().min(1).max(4)}).strict();
+ const seriesCommand=series.extend({requestId:id,dates:z.array(day).min(2).max(12),confirmed:z.literal(true)}).strict();
+ const seriesDates=(input:z.infer<typeof series>)=>Array.from({length:input.count},(_,i)=>
+   new Date(Date.parse(input.startDate+'T00:00:00Z')+i*input.interval*7*86400000).toISOString().slice(0,10));
+ async function seriesView(tx:Tx,actor:Actor,input:z.infer<typeof series>){
+   const group=await currentGroup(tx,actor,input.groupId);
+   if(group.version!==input.groupVersion)throw stale();
+   const pending=await tx.select({data:items.data}).from(items).where(and(...churchScope(actor.tenantId,creationKind),
+     eq(items.status,'pending'),eq(field('groupId'),group.id))).limit(501);
+   if(pending.length>500)throw new Refusal(409,'Pending proposals exceed the schedule review limit.');
+   const occurrences=[];
+   for(const date of seriesDates(input)){
+     let issue:string|null=null;
+     if(!safelyFuture(date,input.time))issue='Not safely in the future';
+     else try{await newDate(tx,actor,group.id,date,input.time);}catch(e){if(!(e instanceof Refusal))throw e;issue=e.message;}
+     if(!issue&&pending.some(row=>row.data.date===date&&row.data.time===input.time))issue='A leader proposal is awaiting review';
+     occurrences.push({date,time:input.time,issue});
+   }
+   return {groupId:group.id,groupVersion:group.version,occurrences};
+ }
+ app.post(base+'/manager/series/review',managerOpts,async(request,reply)=>{
+   try{const actor=await auth(request,true),input=series.parse(request.body);return await db.transaction(async tx=>{
+     await lock(tx,actor.tenantId);await membership(tx,actor);return seriesView(tx,actor,input);
+   });}catch(e){return fail(reply,e);}
+ });
+ app.post(base+'/manager/series/confirm',managerOpts,async(request,reply)=>{
+   try{const actor=await auth(request,true),input=seriesCommand.parse(request.body);return await db.transaction(async tx=>{
+     await lock(tx,actor.tenantId);const memberId=await membership(tx,actor);
+     const {requestId,dates,confirmed,...plan}=input;
+     if(!confirmed||new Set(dates).size!==dates.length)throw stale();
+     const basis=JSON.stringify({...plan,dates:[...dates].sort()});
+     const known=await tx.select().from(items).where(and(...churchScope(actor.tenantId,seriesKind),eq(items.createdByUserId,actor.userId),eq(field('requestId'),requestId))).limit(2);
+     if(known.length){if(known.length!==1||known[0].data.membershipId!==memberId||known[0].data.basis!==basis)throw stale();
+       return {requestId,groupId:input.groupId,meetings:known[0].data.meetings};}
+     const review=await seriesView(tx,actor,plan);
+     if(dates.some(date=>!review.occurrences.some(o=>o.date===date&&!o.issue)))throw new Refusal(409,'A selected meeting occurrence is no longer available. Review the dates again.');
+     const meetings=[];
+     for(const date of [...dates].sort()){
+       const data=churchContract.church_group_meeting.parse({groupId:input.groupId,date,time:input.time});
+       const [meeting]=await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,createdByUserId:actor.userId,
+         itemType:'industry_v1:church_group_meeting',title:input.title,status:'planned',data}).returning({id:items.id,version:items.version});
+       meetings.push({...meeting,date,time:input.time});
+     }
+     await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,createdByUserId:actor.userId,
+       itemType:'industry_v1:'+seriesKind,title:'Private group meeting series',status:'recorded',data:{requestId,membershipId:memberId,basis,meetings,groupId:input.groupId}});
+     return {requestId,groupId:input.groupId,meetings};
+   });}catch(e){return fail(reply,e);}
+ });
+
 }

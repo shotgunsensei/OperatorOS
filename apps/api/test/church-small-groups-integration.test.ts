@@ -200,6 +200,24 @@ test('Assigned adult small-group leader can close attendance and correct only th
     const reduced=check(await api(a,path),200);
     assert.deepEqual(reduced.members,[]);
     assert.deepEqual(reduced.history,[]);
+    const seriesDate=new Date(Date.now()+60*86400000).toISOString().slice(0,10);
+    const seriesPlan={groupId:primary.id,groupVersion:primary.version,title:'Weekly adult meeting',startDate:seriesDate,time:'16:00',count:4,interval:1};
+    check(await schedule(a,'/manager/series/review',seriesPlan),403);
+    const seriesReview=check(await schedule(owner,'/manager/series/review',seriesPlan),200);
+    const occurrenceDates=seriesReview.occurrences.map((o:any)=>o.date);
+    assert.equal(occurrenceDates.length,4);assert.ok(seriesReview.occurrences.every((o:any)=>o.issue===null));
+    check(await post('church_group_meeting','New conflicting meeting',{groupId:primary.id,date:occurrenceDates[1],time:seriesPlan.time}),201);
+    const selected={...seriesPlan,requestId:randomUUID(),dates:occurrenceDates.slice(0,3),confirmed:true};
+    check(await schedule(owner,'/manager/series/confirm',selected),409);
+    const secondReview=check(await schedule(owner,'/manager/series/review',seriesPlan),200);
+    assert.ok(secondReview.occurrences[1].issue);
+    const commandSeries={...selected,dates:[occurrenceDates[0],occurrenceDates[2]]};
+    const savedSeries=check(await schedule(owner,'/manager/series/confirm',commandSeries),200);
+    assert.deepEqual(savedSeries.meetings.map((m:any)=>m.date),commandSeries.dates);
+    assert.deepEqual(check(await schedule(owner,'/manager/series/confirm',commandSeries),200),savedSeries);
+    check(await schedule(owner,'/manager/series/confirm',{...commandSeries,dates:[occurrenceDates[2],occurrenceDates[3]]}),409);
+    check(await schedule(owner,'/manager/series/confirm',{...commandSeries,requestId:randomUUID()}),409);
+    for(const saved of savedSeries.meetings){const read=check(await api(a,'/'+primary.id+'/'+saved.id),200);assert.equal(read.meeting.date,saved.date);assert.equal(read.meeting.status,'planned');}
     check(await patch(primary,'retired'),200);
     check(await api(a,path),404);
   } finally {
