@@ -56,7 +56,7 @@ async function compareFoodStopsInTransaction(tx:FoodStopTraceTransaction,s:Scope
       const {foodCents,laborCents,feesCents}=report.costs;
       const numbers=[grossCents,refundCents,netAfterRefundsCents,beforeTaxAndTipsCents,taxCents,tipCents,foodCents,laborCents,feesCents,report.contributionCents];
       const breakdown:CostBreakdown|null=allExact&&split&&numbers.every(Number.isSafeInteger)&&
-        split.itemsCents+split.taxCents+split.tipCents===refundCents&&beforeTaxAndTipsCents!+taxCents!+tipCents!===netAfterRefundsCents&&grossCents! - refundCents! === netAfterRefundsCents&&beforeTaxAndTipsCents! - foodCents! - laborCents! - feesCents! === report.contributionCents?
+        split.itemsCents+split.taxCents+split.tipCents===refundCents&&beforeTaxAndTipsCents!+taxCents!+tipCents! ===netAfterRefundsCents&&grossCents! - refundCents! === netAfterRefundsCents&&beforeTaxAndTipsCents! - foodCents! - laborCents! - feesCents! === report.contributionCents?
         {originalItemSalesCents:beforeTaxAndTipsCents!+split.itemsCents,originalTaxCents:taxCents!+split.taxCents,originalTipCents:tipCents!+split.tipCents,refundItemCents:split.itemsCents,refundTaxCents:split.taxCents,refundTipCents:split.tipCents,foodCents:foodCents!,laborCents:laborCents!,feesCents:feesCents!}:null;
       const ready=report.state==='reviewed'&&!!report.review&&breakdown!==null;
       let status:StopStatus='needs_review';
