@@ -149,19 +149,19 @@ test('native dispatch assigns exact active team member and checks overlapping re
 test('native reviewed closeout records exact completed work checklist and actor-bound original outcome',async()=>{
  const tenant=ownerA.currentTenantId,customer=await createCustomer(ownerA,tenant,'Closeout Customer'),base='/v1/modules/tradeflowkit/jobs';
  const created=await app.inject({method:'POST',url:base,headers:headers(ownerA,tenant),payload:{customerId:customer.id,title:'Closeout exact work',priority:'normal'}});assert.equal(created.statusCode,201,created.body);const id=created.json().id;
- const open=await app.inject({method:'PATCH',url:base+'/'+id,headers:headers(ownerA,tenant),payload:{expectedVersion:1,status:'in_progress'}});assert.equal(open.statusCode,200,open.body);
+ const open=await app.inject({method:'PATCH',url:base+'/'+id,headers:headers(ownerA,tenant),payload:{expectedVersion:1,status:'in_progress',internalNotes:'Original dispatch note'}});assert.equal(open.statusCode,200,open.body);
  const task=await app.inject({method:'POST',url:base+'/'+id+'/tasks',headers:headers(ownerA,tenant),payload:{title:'Verify completed work',priority:'normal'}});assert.equal(task.statusCode,201,task.body);
  const path=base+'/'+id+'/closeout',get=(actor=ownerA,scope=tenant,url=path)=>app.inject({method:'GET',url,headers:headers(actor,scope)}),post=(payload:object,actor=ownerA,scope=tenant)=>app.inject({method:'POST',url:path,headers:headers(actor,scope),payload});
  const first=(await get()).json();assert.equal(first.canClose,false);assert.equal(first.tasks.length,1);const commandId='00000000-0000-4000-8000-000000000271';
  assert.equal((await post({commandId,digest:first.digest,reviewed:true})).statusCode,409);
  const taskDone=await app.inject({method:'PATCH',url:'/v1/modules/tradeflowkit/tasks/'+task.json().id,headers:headers(ownerA,tenant),payload:{expectedVersion:task.json().version,status:'completed'}});assert.equal(taskDone.statusCode,200,taskDone.body);
  const current=(await get()).json();assert.equal(current.canClose,true);assert.notEqual(current.digest,first.digest);assert.equal((await post({commandId,digest:first.digest,reviewed:true})).statusCode,409);
- const command={commandId,digest:current.digest,reviewed:true};assert.equal((await post(command,viewer)).statusCode,403);assert.equal((await get(ownerB,ownerB.currentTenantId)).statusCode,404);
- const result=await post(command);assert.equal(result.statusCode,200,result.body);const saved=result.json();assert.equal(saved.status,'done');assert.equal(saved.newVersion,3);assert.deepEqual(saved.taskBasis,[{id:task.json().id,version:taskDone.json().version,status:'completed'}]);
- const replay=await post(command);assert.equal(replay.statusCode,200,replay.body);assert.deepEqual(replay.json(),saved);
+ const command={commandId,digest:current.digest,reviewed:true,workSummary: 'Verified work completed; office review remaining.'};assert.equal((await post(command,viewer)).statusCode,403);assert.equal((await get(ownerB,ownerB.currentTenantId)).statusCode,404);
+ const result=await post(command);assert.equal(result.statusCode,200,result.body);const saved=result.json();assert.equal(saved.status,'done');assert.equal(saved.newVersion,3);assert.match(saved.workSummaryDigest,/^[a-f0-9]{64}$/);assert.equal(saved.workSummary,undefined);assert.deepEqual(saved.taskBasis,[{id:task.json().id,version:taskDone.json().version,status:'completed'}]);
+ assert.equal((await post({...command,workSummary:'Different claim must not be accepted'})).statusCode,409);const replay=await post(command);assert.equal(replay.statusCode,200,replay.body);assert.deepEqual(replay.json(),saved);
  const recovered=await get(ownerA,tenant,path+'?commandId='+commandId);assert.equal(recovered.statusCode,200,recovered.body);assert.deepEqual(recovered.json(),saved);
  assert.equal((await get(ownerB,tenant,path+'?commandId='+commandId)).statusCode,404);assert.equal((await post(command,ownerB,tenant)).statusCode,409);
- const native=await app.inject({method:'GET',url:base+'/'+id,headers:headers(ownerA,tenant)});assert.equal(native.json().job.status,'done');
+ const native=await app.inject({method:'GET',url:base+'/'+id,headers:headers(ownerA,tenant)});assert.equal(native.json().job.status,'done');assert.match(native.json().job.internalNotes,/^Original dispatch note\n\nField work handoff/);assert.ok(native.json().job.internalNotes.endsWith(command.workSummary));
  const count=await db.execute(sql`select count(*)::int as count from activity_feed where tenant_id=${tenant} and entity_id=${id} and action='reviewed_closeout'`);assert.equal(count.rows[0].count,1);
 });
 
