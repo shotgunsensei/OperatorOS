@@ -30,8 +30,9 @@ async function one(ex:Ex,tenant:string,kind:string,key:string,value:string){
   return rows[0];
 }
 export async function listSecurityAssociations(tenant:string){
-  const rows=await db.select().from(items).where(and(...scope(tenant,assocKind))).orderBy(items.title,items.id).limit(501);
-  if(rows.length>500)throw new Error('Association limit exceeded.');return rows.map(publicAssociation);
+  const associationLimit=500;
+  const rows=await db.select().from(items).where(and(...scope(tenant,assocKind))).orderBy(items.title,items.id).limit(associationLimit+1);
+  if(rows.length>associationLimit)throw new Error('Association limit exceeded.');return rows.map(publicAssociation);
 }
 export async function saveSecurityAssociation(tenant:string,actor:string,id:string|null,input:NonNullable<ReturnType<typeof parseSecurityAssociation>>){
   const digest=securityCodeDigest(tenant,input.code);

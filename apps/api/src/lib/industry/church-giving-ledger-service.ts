@@ -76,8 +76,8 @@ export function churchGivingLedgerService(pool:Pick<Pool,'connect'>){
   members:(actor:Actor)=>transaction(actor,async(client,a)=>{
    if(!a.admin)throw forbidden();
    const rows=await client.query<MemberRow&{finance_role:FinanceRole|null}>(
-    "select tu.user_id,tu.role,u.name,g.role as finance_role from tenant_users tu join users u on u.id=tu.user_id left join church_giving_finance_grants g on g.tenant_id=tu.tenant_id and g.user_id=tu.user_id and g.membership_id=tu.id where tu.tenant_id=$1 and u.status='active' and u.deleted_at is null order by u.name,tu.user_id limit 501",
-    [actor.tenantId]);
+    "select tu.user_id,tu.role,u.name,g.role as finance_role from tenant_users tu join users u on u.id=tu.user_id left join church_giving_finance_grants g on g.tenant_id=tu.tenant_id and g.user_id=tu.user_id and g.membership_id=tu.id where tu.tenant_id=$1 and u.status='active' and u.deleted_at is null order by u.name,tu.user_id limit $2",
+    [actor.tenantId,500+1]);
    if(rows.rows.length>500)throw unavailable();
    return {members:rows.rows.map(r=>({userId:r.user_id,name:r.name,role:r.role,financeRole:r.finance_role??'none'}))};
   }),

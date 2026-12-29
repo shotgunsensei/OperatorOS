@@ -23,7 +23,8 @@ const date=(v:unknown):v is string=>{
   const parsed=new Date(v+'T00:00:00Z');
   return Number.isFinite(parsed.valueOf())&&parsed.toISOString().slice(0,10)===v;
 };
-const bounded=(v:unknown):v is number=>typeof v==='number'&&Number.isInteger(v)&&v>=0&&v<=501;
+const maxPacketRows=500;
+const bounded=(v:unknown):v is number=>typeof v==='number'&&Number.isInteger(v)&&v>=0&&v<=maxPacketRows+1;
 function validatePacket(value:unknown,fingerprint:string):Packet|null{
   if(!object(value)||!key(value.id)||!date(value.preparedOn)||!digest(value.fingerprint)||
     typeof value.isCurrent!=='boolean'||value.isCurrent!==(value.fingerprint===fingerprint)||
