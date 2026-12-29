@@ -3,6 +3,7 @@ import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
 import {assessConstructionCloseout,closeoutReadinessChecklist,reviewTurnoverSetup,applyTurnoverSetup,attestConstructionCloseout,ConstructionCloseoutError,listConstructionCloseout,readConstructionCloseout,reviewConstructionCloseout,reviewSelectedCloseoutHandoff,recordCloseoutHandoffReview,exportReviewedCloseoutPdf,exportVerifiedCloseoutZip,listCloseoutReviewWork,batchCloseoutHandoffReview} from '../lib/industry/construction-closeout-store.js';
 
+import {registerConstructionProjectHold} from './construction-project-hold-routes.js';
 import {registerConstructionInspectionScheduleMoves} from './construction-inspection-schedule-routes.js';
 import {registerConstructionCallbackTriage} from './construction-callback-triage-routes.js';
 import {registerConstructionWarrantyDuplicateRoutes} from './construction-warranty-duplicate-routes.js';
@@ -50,6 +51,7 @@ export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManage
   registerConstructionCorrectionRoutes(app,hasManagerAccess,options);
   const privateProof=constructionPrivateProofAccess(options);
   registerConstructionIntakeRoutes(app,hasManagerAccess);
+  registerConstructionProjectHold(app,hasManagerAccess);
   registerConstructionPunchRoutes(app,hasManagerAccess);
   registerConstructionSubmissionRoutes(app,hasManagerAccess);
   registerConstructionCrewDispatchRoutes(app,hasManagerAccess);

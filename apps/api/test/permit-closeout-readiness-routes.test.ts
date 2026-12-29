@@ -191,6 +191,29 @@ test('signed closeout readiness shows all exact same-job blockers and matches th
     assert.equal(done.results[0].receipt.digest,second.digest);
     assert.deepEqual(expectStatus(await call(reviewer,'POST',reviewWork,batch),200).results[0].receipt,done.results[0].receipt);
     assert.equal(expectStatus(await call(reviewer,'GET',reviewWork),200).work.length,0);
+    const holdPath='/projects/'+setupJob.id+'/hold-review';
+    expectStatus(await call(staff,'GET',holdPath),404);expectStatus(await call(other,'GET',holdPath),404);
+    const holdBefore=expectStatus(await call(owner,'GET',holdPath),200);
+    assert.equal(holdBefore.current.status,'active');assert.equal(holdBefore.current.commitments.length,3);
+    const reviewedHold={requestId:randomUUID(),expectedVersion:holdBefore.current.version,expectedSha256:holdBefore.sha256,action:'hold',reason:'Internal material delay.',confirmedUnchangedCommitments:true};
+    const newlyRecorded=expectStatus(await add('permit','New pending permit',{projectId:setupJob.id,authority:'Synthetic authority',number:'',nextDate:'2027-01-02',note:''}),201);
+    expectStatus(await call(owner,'POST',holdPath,reviewedHold),409);
+    const freshHold=expectStatus(await call(owner,'GET',holdPath),200);
+    assert.equal(freshHold.current.commitments.length,4);assert.ok(!freshHold.current.commitments.some((r:any)=>r.id===foreign.id));
+    const holdCommand={...reviewedHold,expectedSha256:freshHold.sha256};
+    expectStatus(await call(staff,'POST',holdPath,holdCommand),404);expectStatus(await call(other,'POST',holdPath,holdCommand),404);
+    const heldProject=expectStatus(await call(owner,'POST',holdPath,holdCommand),201).receipt;
+    assert.equal(heldProject.after,'on_hold');assert.equal(heldProject.commitmentsChanged,false);
+    assert.deepEqual(expectStatus(await call(owner,'POST',holdPath,holdCommand),200).receipt,heldProject);
+    expectStatus(await call(reviewer,'POST',holdPath,holdCommand),409);
+    const resumeBasis=expectStatus(await call(owner,'GET',holdPath),200);
+    assert.equal(resumeBasis.current.status,'on_hold');assert.deepEqual(resumeBasis.current.commitments,freshHold.current.commitments);
+    const resumeCommand={...holdCommand,requestId:randomUUID(),expectedVersion:resumeBasis.current.version,expectedSha256:resumeBasis.sha256,action:'resume',reason:'Actual material arrived.'};
+    const resumedProject=expectStatus(await call(owner,'POST',holdPath,resumeCommand),201).receipt;
+    assert.equal(resumedProject.after,'active');
+    const afterResume=expectStatus(await call(owner,'GET',holdPath),200);
+    assert.equal(afterResume.current.status,'active');assert.deepEqual(afterResume.current.commitments,freshHold.current.commitments);
+    assert.equal(afterResume.history.length,2);assert.ok(afterResume.current.commitments.some((r:any)=>r.id===newlyRecorded.id&&r.status==='pending'));
   }finally{
     await app.close();
     for(const membership of memberships){
