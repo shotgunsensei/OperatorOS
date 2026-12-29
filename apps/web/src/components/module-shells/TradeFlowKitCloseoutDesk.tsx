@@ -5,8 +5,8 @@ type Task={id:string;version:number;title:string;status:string};
 type Review={jobId:string;customerId:string;version:number;title:string;status:string;tasks:Task[];complete:boolean;canClose:boolean;digest:string};
 type Command={commandId:string;digest:string;reviewed:true;workSummary:string};
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-export default function TradeFlowKitCloseoutDesk({tenantKey,job,canWrite,pending,onSaved}:{tenantKey:string;job:TradeFlowKitJob;canWrite:boolean;pending:boolean;onSaved:()=>void}){
- const [open,setOpen]=useState(false),[review,setReview]=useState<Review|null>(null),[ack,setAck]=useState(false),[busy,setBusy]=useState(false),[uncertain,setUncertain]=useState<Command|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState(''),[summary,setSummary]=useState('');
+export default function TradeFlowKitCloseoutDesk({tenantKey,job,canWrite,pending,onSaved,initiallyOpen=false,requiredTask,onPending}:{tenantKey:string;job:Pick<TradeFlowKitJob,'id'|'customerId'|'version'|'title'|'status'>;canWrite:boolean;pending:boolean;onSaved:()=>void;initiallyOpen?:boolean;requiredTask?:{id:string;version:number};onPending?:(value:boolean)=>void}){
+ const [open,setOpen]=useState(initiallyOpen),[review,setReview]=useState<Review|null>(null),[ack,setAck]=useState(false),[busy,setBusy]=useState(false),[uncertain,setUncertain]=useState<Command|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState(''),[summary,setSummary]=useState('');
  const active=useRef(true),running=useRef(false);useEffect(()=>{active.current=true;return()=>{active.current=false;};},[]);
  const current=()=>active.current&&getActiveTenantId()===tenantKey;
  const enabled=canWrite&&!pending&&!busy&&job.status==='in_progress'&&current();
@@ -15,24 +15,26 @@ export default function TradeFlowKitCloseoutDesk({tenantKey,job,canWrite,pending
   if(!enabled||running.current||uncertain)return;running.current=true;setBusy(true);setAck(false);setReview(null);setError('');
   try{const r=await fetch(path,{credentials:'same-origin',cache:'no-store',headers:{'X-Tenant-Id':tenantKey}}),d=await r.json();if(!current())return;
    if(!r.ok||d.jobId!==job.id||d.customerId!==job.customerId||d.version!==job.version||d.title!==job.title||d.status!==job.status||typeof d.complete!=='boolean'||typeof d.canClose!=='boolean'||!Array.isArray(d.tasks)||d.tasks.length>100||new Set(d.tasks.map((t:Task)=>t.id)).size!==d.tasks.length||!d.tasks.every((t:Task)=>uuid.test(t.id)&&Number.isSafeInteger(t.version)&&typeof t.title==='string'&&typeof t.status==='string')||!/^[a-f0-9]{64}$/.test(d.digest))throw Error('Exact job and checklist changed. Refresh the job.');
+   if(requiredTask&&!d.tasks.some((t:Task)=>t.id===requiredTask.id&&t.version===requiredTask.version&&t.status==='completed'))throw Error('The exact task just completed changed or is outside the current checklist. Open the current parent job before closing it.');
    setReview(d);
   }catch(e){if(current())setError(e instanceof Error?e.message:'Could not load current checklist.');}finally{running.current=false;if(current())setBusy(false);}
  }
+ useEffect(()=>{if(initiallyOpen)void inspect();},[initiallyOpen]);
  async function confirm(recovery=false){
   if(!enabled||running.current||!review||(!recovery&&(!ack||summary.trim().length<10||!review.canClose||uncertain))||(recovery&&!uncertain))return;
-  const body=uncertain??{commandId:crypto.randomUUID(),digest:review.digest,reviewed:true as const,workSummary:summary.trim()};running.current=true;setBusy(true);setError('');setUncertain(body);
+  const body=uncertain??{commandId:crypto.randomUUID(),digest:review.digest,reviewed:true as const,workSummary:summary.trim()};running.current=true;setBusy(true);setError('');setUncertain(body);onPending?.(true);
   try{const r=await fetch(recovery?path+'?commandId='+encodeURIComponent(body.commandId):path,{method:recovery?'GET':'POST',credentials:'same-origin',cache:'no-store',headers:{'X-Tenant-Id':tenantKey,...(!recovery?{'Content-Type':'application/json'}:{})},...(!recovery?{body:JSON.stringify(body)}:{})}),d=await r.json();if(!current())return;
-   if(!recovery&&r.status===409&&d.code==='CLOSEOUT_REVIEW_CHANGED'){setUncertain(null);setReview(null);setAck(false);throw Error(String(d.error));}
+   if(!recovery&&r.status===409&&d.code==='CLOSEOUT_REVIEW_CHANGED'){setUncertain(null);onPending?.(false);setReview(null);setAck(false);throw Error(String(d.error));}
    const summaryDigest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(body.workSummary))),b=>b.toString(16).padStart(2,'0')).join('');if(!current())return;
    const expected=review.tasks.map(t=>({id:t.id,version:t.version,status:t.status}));
    if(!r.ok||!uuid.test(d.receiptId)||d.jobId!==job.id||d.customerId!==job.customerId||d.priorVersion!==review.version||d.newVersion!==review.version+1||d.status!=='done'||d.commandId!==body.commandId||d.digest!==body.digest||d.workSummaryDigest!==summaryDigest||!Number.isFinite(Date.parse(d.completedAt))||!Array.isArray(d.taskBasis)||d.taskBasis.length!==expected.length||!expected.every(t=>d.taskBasis.filter((a:Task)=>a.id===t.id&&a.version===t.version&&a.status===t.status).length===1))throw Error('Original closeout not confirmed. Check the original reference; do not submit another.');
-   setUncertain(null);setNotice('Job completion recorded from the reviewed checklist. Field handoff saved in internal job notes. No invoice or payment was created.');setReview(null);onSaved();
+   setUncertain(null);onPending?.(false);setNotice('Job completion recorded from the reviewed checklist. Field handoff saved in internal job notes. No invoice or payment was created.');setReview(null);onSaved();
   }catch(e){if(current())setError(e instanceof Error?e.message:'Original closeout not confirmed.');}finally{running.current=false;if(current())setBusy(false);}
  }
  if(!canWrite||job.status!=='in_progress')return null;
  const allowed=review?.canClose&&review.complete&&review.tasks.every(t=>['completed','canceled'].includes(t.status));
  return <section aria-label="Reviewed job closeout" style={{display:'grid',gap:10,minWidth:0,padding:12,border:'1px solid var(--tfk-border, #8795a8)',borderRadius:12}}>
-  <button type="button" aria-expanded={open} onClick={()=>{setOpen(v=>!v);if(!open&&!review&&!uncertain)void inspect();}}>Finish field work and review checklist</button>
+  <button type="button" aria-expanded={open} disabled={busy||!!uncertain} onClick={()=>{setOpen(v=>!v);if(!open&&!review&&!uncertain)void inspect();}}>Finish field work and review checklist</button>
   {open&&<><h3 style={{margin:0}}>Close out this exact job</h3><p>Review all current work steps and confirm actual field work is finished. This records job completion only, not billing, customer acceptance or a notification.</p>
    {review?<><p>{review.tasks.length} recorded work steps. {review.complete?'Complete current list.':'Too many work steps for this desk; use the job task board.'}</p>
     <ul>{review.tasks.map(t=><li key={t.id}>{t.title} · {t.status.replaceAll('_',' ')}</li>)}</ul>
