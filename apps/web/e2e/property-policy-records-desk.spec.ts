@@ -367,3 +367,28 @@ test('390px requester recalls an exact closed preparation and assigns fresh work
  const form=page.getByRole('form',{name:'Recall and request fresh internal preparation'});await form.getByLabel('Fresh preparation officer').selectOption(officer.id);await form.getByLabel('Reason for fresh internal preparation').fill(reason);await form.getByRole('checkbox').check();await form.getByRole('button',{name:'Recall and assign fresh preparation'}).click();
  await expect(page.getByText('Prior preparation recalled and fresh preparation assigned to another eligible officer. No document was released.')).toBeVisible();await expect(page.getByRole('region',{name:'Internal request timeline'}).getByText('Status: Open')).toBeVisible();expect(writes).toBe(1);
 });
+
+test('390px officer closes individually reviewed native preparations and checks original cohort without another closure',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const documents=[1,2].map(i=>({id:randomUUID(),title:'Policy reference '+i,revision:1,sourceRef:'INT-SOURCE-'+i,note:'Retained private source '+i,digest:String(i).repeat(64)}));
+ const requests=documents.map((d,i)=>({id:randomUUID(),documentId:d.id,requestedRevision:1,requestedDigest:d.digest,purpose:'Prepare exact internal reference '+i,state:'working',version:2,canWithdraw:false}));
+ const queue=requests.map((r,i)=>({...r,title:documents[i].title,superseded:false}));let writes=0,reads=0,command:any,receipts:any=null;
+ await installBundle(context,({path,method,body})=>{
+  if(path===''&&method==='GET')return {status:200,body:{documents,requests:writes?requests.map(r=>({...r,state:'closed',version:3})):requests,officers:[],preparationQueue:writes?[]:queue}};
+  const index=requests.findIndex(r=>path==='/requests/'+r.id);
+  if(index>=0&&method==='GET')return {status:200,body:{request:requests[index],document:documents[index],canStart:false,canClose:true,canWithdraw:false,events:[]}};
+  if(path==='/preparation-closure-cohort'&&method==='PUT'){writes++;command=body;expect(command.eachPreparationConfirmed).toBe(true);
+   expect(command.entries.map((e:any)=>[e.requestId,e.documentDigest,e.note,e.responseRef])).toEqual(requests.map((r,i)=>[r.id,r.requestedDigest,'Prepared source '+i,'PREP-00'+i]));
+   receipts=command.entries.map((e:any,i:number)=>({requestId:e.requestId,eventId:e.eventId,documentId:documents[i].id,documentDigest:e.documentDigest,version:3,closedAt:'2026-12-29T12:00:00Z'}));return {status:201,abort:true};}
+  if(path==='/preparation-closure-cohort/recover'&&method==='POST'){reads++;expect(body).toEqual(command);return {status:200,body:{receipts}};}
+  return {status:404};
+ });
+ await openFixture(page);
+ for(const d of documents)await page.getByRole('button',{name:'Review for preparation cohort: '+d.title}).click();
+ const form=page.getByRole('form',{name:'Close separately prepared internal records'});
+ for(let i=0;i<documents.length;i++){const section=form.getByRole('group',{name:documents[i].title});await section.getByLabel('Separate preparation note').fill('Prepared source '+i);await section.getByLabel('Separate prepared internal reference').fill('PREP-00'+i);await section.getByLabel('I independently prepared and checked this exact source.').check();}
+ await form.getByLabel('All selected internal preparations are complete.').check();await form.getByRole('button',{name:'Close selected internal preparations'}).click();
+ await page.getByRole('button',{name:'Check saved preparation cohort'}).click();
+ await expect(page.getByText('Separate internal preparations closed and verified. Nothing was released or sent.')).toBeVisible();expect(writes).toBe(1);expect(reads).toBe(1);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

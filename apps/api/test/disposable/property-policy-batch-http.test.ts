@@ -28,7 +28,7 @@ test('Signed native policy batch opens all current private preparation requests 
   await db.insert(tenantModules).values([tenant,foreign.currentTenantId].map(tenantId=>({tenantId,moduleId:module.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true})));
   await db.insert(tenantUserModuleAccess).values([officer,other,portal].map(u=>({tenantId:tenant,userId:u.id,moduleId:module.id,accessLevel:'user' as const})));
   await app.register((await import('@fastify/cookie')).default);registerPropertyCaseRoutes(app);registerPropertyPolicyRecordsRoutes(app);await app.ready();
-  const call=(u:User,method:'GET'|'PUT',path:string,payload?:object)=>app.inject({method,url:path,headers:{authorization:'Bearer '+signToken({userId:u.id,email:u.email,role:u.role,tokenVersion:u.tokenVersion,sessionType:'platform'}),'x-tenant-id':u===foreign?foreign.currentTenantId:tenant},...(payload?{payload}:{})});
+  const call=(u:User,method:'GET'|'PUT'|'POST',path:string,payload?:object)=>app.inject({method,url:path,headers:{authorization:'Bearer '+signToken({userId:u.id,email:u.email,role:u.role,tokenVersion:u.tokenVersion,sessionType:'platform'}),'x-tenant-id':u===foreign?foreign.currentTenantId:tenant},...(payload?{payload}:{})});
   const ok=(r:{statusCode:number;body:string;json():any},status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
   ok(await call(manager,'PUT','/v1/modules/'+slug+'/private-cases/portal-only/'+portal.id,{}),200);
   const doc=async(title:string,id=randomUUID(),expectedRevision:number|null=null)=>ok(await call(manager,'PUT',base+'/documents/'+id+'/versions/'+randomUUID(),{title,expectedRevision,sourceRef:'REF-'+randomUUID().slice(0,8),note:'Private synthetic internal record.'}),201);
@@ -64,5 +64,20 @@ test('Signed native policy batch opens all current private preparation requests 
   await doc(a.title,a.id,1);
   assert.deepEqual(ok(await call(manager,'PUT',batchUrl,{...valid,documents:[...valid.documents].reverse()}),200),receipt);
   assert.equal(await count(),2);assert.equal(ok(await call(officer,'GET',base),200).preparationQueue.length,1);
+  const retainedSecond=receipt.requests[1],additional=ok(await call(manager,'PUT',base+'/requests/'+randomUUID(),{...source(c),officerId:officer.id,purpose:'Prepare another different internal reference.'}),201);
+  const extra=additional.request??additional;
+  const chosen=[{requestId:retainedSecond.requestId,digest:retainedSecond.digest},{requestId:extra.id,digest:extra.requestedDigest}];
+  for(const x of chosen)ok(await call(officer,'PUT',base+'/requests/'+x.requestId+'/events/'+randomUUID(),{expectedVersion:1,state:'working',note:'Started separate preparation.',responseRef:null}),201);
+  const entries=chosen.map((x,i)=>({requestId:x.requestId,eventId:randomUUID(),expectedVersion:2,documentDigest:x.digest,note:'Separately prepared and checked '+i,responseRef:'PREP-00'+i}));
+  const close={entries,eachPreparationConfirmed:true},closePath=base+'/preparation-closure-cohort';
+  ok(await call(manager,'PUT',closePath,close),404);ok(await call(other,'PUT',closePath,close),404);
+  ok(await call(officer,'POST',closePath+'/recover',close),409);
+  ok(await call(officer,'PUT',closePath,{...close,entries:[entries[0],{...entries[1],documentDigest:'0'.repeat(64)}]}),409);
+  for(const x of chosen)assert.equal(ok(await call(officer,'GET',base+'/requests/'+x.requestId),200).request.state,'working');
+  const closed=await Promise.all([call(officer,'PUT',closePath,close),call(officer,'PUT',closePath,close)]);
+  assert.deepEqual(closed.map(r=>r.statusCode).sort(),[200,201],closed.map(r=>r.body).join('\n'));assert.deepEqual(closed[0].json(),closed[1].json());
+  assert.deepEqual(ok(await call(officer,'POST',closePath+'/recover',close),200),closed[0].json());
+  assert.doesNotMatch(JSON.stringify(closed[0].json()),/PREP-|Separately prepared/);
+  for(const x of chosen)assert.equal(ok(await call(officer,'GET',base+'/requests/'+x.requestId),200).request.state,'closed');
  }finally{try{await app.close();for(const u of users.reverse())await cleanupUser(u.id);}finally{if(catalogStatus)await db.update(modules).set({status:catalogStatus.status}).where(eq(modules.id,catalogStatus.id));}}
 });
