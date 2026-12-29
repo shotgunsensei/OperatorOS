@@ -121,6 +121,19 @@ test('signed staff intake pins an exact Pet booking while authorizing no booking
     const rejected=check(await req('POST',newPath,manager,{...newRequest,commandId:randomUUID(),preferredTime:'11:00'}),200).request;
     const decline={action:'decline',requestId:rejected.id,requestVersion:rejected.version,commandId:randomUUID(),confirmed:true,reason:'schedule_unavailable'};
     const refused=check(await req('POST',newPath,manager,decline),200).request;assert.equal(refused.status,'declined');assert.equal(refused.booking,null);
+    // A verified changed preference supersedes only the original pending request.
+    const toRevise=check(await req('POST',newPath,manager,{...newRequest,commandId:randomUUID(),preferredTime:'12:00'}),200).request;
+    const revise={action:'amend',requestId:toRevise.id,requestVersion:toRevise.version,commandId:randomUUID(),confirmed:true,serviceType:'in_home',preferredDate:when,preferredTime:'13:00',source:'in_person'};
+    check(await req('POST',newPath,manager,{...revise,serviceType:'walking',preferredTime:'12:00'}),409);
+    const superseded=check(await req('POST',newPath,manager,revise),200).request;assert.equal(superseded.status,'superseded');assert.equal(superseded.preferredTime,'12:00');assert.equal(superseded.booking,null);
+    assert.deepEqual(check(await req('POST',newPath,manager,revise),200).request,superseded);
+    check(await req('POST',newPath,manager,{...revise,preferredTime:'14:00'}),409);
+    check(await req('POST',newPath,manager,{...book,requestId:toRevise.id,requestVersion:toRevise.version,commandId:randomUUID()}),409);
+    const revised=check(await req('GET',newPath+'?requestId='+superseded.replacement.id),200).requests[0];assert.equal(revised.status,'pending');assert.equal(revised.supersedes.id,toRevise.id);assert.equal(revised.preferredTime,'13:00');assert.equal(revised.serviceType,'in_home');assert.equal(revised.booking,null);
+    check(await req('POST',newPath,manager,{...revise,requestId:revised.id,requestVersion:revised.version,commandId:randomUUID(),preferredTime:'14:00'}),409);
+    const liveRevision=check(await req('POST',newPath,manager,{...book,requestId:revised.id,requestVersion:revised.version,commandId:randomUUID(),title:'Synthetic revised service'}),200).request;
+    assert.equal(liveRevision.status,'booked');assert.equal(liveRevision.booking.startTime,'13:00');
+    assert.equal(check(await req('GET',newPath+'?requestId='+toRevise.id),200).requests[0].replacement.status,'booked');
     const publicRows=check(await req('GET',ops),200).records;assert.equal(publicRows.some((r:any)=>r.kind==='private_staff_new_visit_intake'),false);assert.equal(publicRows.filter((r:any)=>r.kind==='service_booking'&&r.title==='Synthetic requested visit').length,1);
 
 
