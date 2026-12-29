@@ -211,6 +211,15 @@ test('cashier requests, separate manager declines then approves exact discount, 
     },{times:1});
     await reviewer.getByRole('button',{name:'Record verified requested cash refund'}).click();
     await expect(reviewer.getByRole('button',{name:'Retry original refund request or decision'})).toBeVisible();
+    await expect(managerQueue.getByRole('button',{name:'Refresh pending refund requests'})).toBeDisabled();
+    await expect(managerQueue.getByRole('button',{name:'Return to pending refunds without recording'})).toBeDisabled();
+    // The native result committed and the request disappeared from the pending
+    // queue, but the exact station/drawer/receipt decision survives reload.
+    await open(mgr);
+    await expect(managerQueue.getByRole('region',{name:'Exact selected refund decision'})).toBeVisible();
+    await managerQueue.getByText('Cashier refund request and manager decision',{exact:true}).click();
+    await expect(reviewer.getByRole('button',{name:'Retry original refund request or decision'})).toBeVisible();
+    await expect(reviewer.getByRole('button',{name:'Record verified requested cash refund'})).toHaveCount(0);
     const refundReplay=mgr.waitForResponse(r=>r.request().method()==='PUT'&&r.url().endsWith('/decision'));
     await reviewer.getByRole('button',{name:'Retry original refund request or decision'}).click();
     const replayed=await refundReplay;expect(replayed.status()).toBe(200);expect(await replayed.json()).toEqual(requestReceipt);
