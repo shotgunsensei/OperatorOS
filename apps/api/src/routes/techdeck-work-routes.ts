@@ -1,9 +1,9 @@
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
-import {sql} from 'drizzle-orm';
+import {and,eq,isNull,sql} from 'drizzle-orm';
 import {db} from '../db.js';
-import {activityFeed,techdeckTicketComments,techdeckTimeEntries} from '../schema.js';
+import {activityFeed,techdeckTicketComments,techdeckTimeEntries,techdeckTickets} from '../schema.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 const root='/v1/modules/techdeck',kind='private_techdeck_ticket_work_log_v1';
 const recurrenceKind='private_techdeck_ticket_recurrence_v1';
@@ -70,15 +70,16 @@ export function registerTechDeckWorkRoutes(app:FastifyInstance){
     const membership=(await tx.execute(sql`SELECT 1 FROM tenant_users m JOIN users u ON u.id=m.user_id AND u.status='active'
       WHERE m.tenant_id=${s.tenant} AND m.user_id=${s.actor} AND m.role IN ('owner','admin','member') FOR SHARE OF m,u`)).rows[0];
     if(!membership)return {state:'missing' as const};
-    const t=(await tx.execute<{version:number;status:string;assignedToUserId:string|null;resolvedAt:string|null;number:number}>(sql`SELECT version,status,assigned_to_user_id AS "assignedToUserId",resolved_at AS "resolvedAt",number
-      FROM techdeck_tickets WHERE tenant_id=${s.tenant} AND id=${ticketId} AND deleted_at IS NULL FOR UPDATE`)).rows[0];
+    const [t]=await tx.select({version:techdeckTickets.version,status:techdeckTickets.status,assignedToUserId:techdeckTickets.assignedToUserId,
+      resolvedAt:techdeckTickets.resolvedAt,number:techdeckTickets.number}).from(techdeckTickets).where(and(eq(techdeckTickets.tenantId,s.tenant),
+      eq(techdeckTickets.id,ticketId),isNull(techdeckTickets.deletedAt))).for('update');
     if(!t)return {state:'missing' as const};
     const prior=(await tx.execute<{actorId:string;status:string;version:number;data:unknown}>(sql`SELECT created_by_user_id AS "actorId",status,version,data FROM module_workflow_items
       WHERE tenant_id=${s.tenant} AND module_slug='techdeck' AND item_type=${recurrenceKind} AND id=${commandId} AND deleted_at IS NULL`)).rows[0];
     if(prior){const parsed=recurrenceReceipt.safeParse(prior.data);
       if(!parsed.success||prior.actorId!==s.actor||prior.status!=='recorded'||prior.version!==1||parsed.data.actorId!==s.actor||parsed.data.ticketId!==ticketId||parsed.data.commandId!==commandId||parsed.data.digest!==digest)return {state:'changed' as const};
       return {state:'ok' as const,created:false,data:parsed.data};}
-    if(t.status!=='resolved'||t.version!==command.expectedVersion||t.assignedToUserId!==s.actor||!t.resolvedAt||new Date(t.resolvedAt).toISOString()!==command.resolvedAt)return {state:'changed' as const};
+    if(t.status!=='resolved'||t.version!==command.expectedVersion||t.assignedToUserId!==s.actor||!t.resolvedAt||t.resolvedAt.toISOString()!==command.resolvedAt)return {state:'changed' as const};
     const now=new Date(),updated=(await tx.execute<{version:number}>(sql`UPDATE techdeck_tickets SET status='in_progress',resolved_at=NULL,closed_at=NULL,
       version=version+1,updated_at=${now} WHERE tenant_id=${s.tenant} AND id=${ticketId} AND version=${t.version} AND deleted_at IS NULL RETURNING version`)).rows[0];
     if(updated?.version!==t.version+1)throw Error('Recurrence did not persist');
