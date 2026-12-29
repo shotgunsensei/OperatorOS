@@ -21,8 +21,12 @@ test('Linked adult can reduce a household without losing its native reservation 
  await page.setViewportSize({width:390,height:844});await page.route('**/*',route=>{
   const req=route.request(),url=new URL(req.url()),answer=(body:unknown)=>route.fulfill({json:body,headers:{'Cache-Control':'no-store'}});
   if(url.origin!==origin)return route.abort();if(url.pathname==='/fixture')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
-  if(url.pathname===base)return answer({cohortAvailable:true,events:[{...event,registrationId,registrationStatus:status,registrationVersion:version,seatCount:seats,...(seats===1?{household:true}:{})}]});
+  if(url.pathname===base)return answer({cohortAvailable:true,events:[{...event,registrationId,registrationStatus:status,registrationVersion:version,seatCount:seats,household:true}]});
   if(url.pathname===base+'/request'){
+    if(status==='confirmed'){
+      writes++;const c=req.postDataJSON();expect(c).toEqual({eventId,eventVersion:1,requestId:expect.any(String),action:'increase-cohort',registrationId,registrationVersion:3,expectedStatus:'confirmed',seatCount:1,newSeatCount:2,adultLeadAttested:true,confirmed:true});
+      version=4;seats=2;receipt={receiptId:crypto.randomUUID(),requestId:c.requestId,eventId,eventVersion:1,action:c.action,status,seatCount:2,previousSeatCount:1,registrationId,registrationVersion:3,resultRegistrationVersion:4,expectedStatus:'confirmed'};return route.abort('failed');
+    }
     writes++;const c=req.postDataJSON();expect(c).toEqual({eventId,eventVersion:1,requestId:expect.any(String),action:'reduce-cohort',registrationId,registrationVersion:1,expectedStatus:'waitlisted',seatCount:3,newSeatCount:1,adultLeadAttested:true,confirmed:true});
     status='confirmed';version=3;seats=1;
     receipt={receiptId:crypto.randomUUID(),requestId:c.requestId,eventId,eventVersion:1,action:c.action,status,seatCount:1,previousSeatCount:3,registrationId,registrationVersion:1,resultRegistrationVersion:3,expectedStatus:'waitlisted'};return route.abort('failed');
@@ -36,5 +40,10 @@ test('Linked adult can reduce a household without losing its native reservation 
  await panel.getByRole('button',{name:'Review exact reduced household'}).click();await page.getByRole('button',{name:'Confirm fewer seats'}).click();
  await expect(page.getByRole('status')).toContainText('confirmed; 1 seats');await expect(page.getByText(/Your registration: confirmed.*Household 1 seats/)).toBeVisible();
  await expect(page.getByRole('button',{name:'Reduce household seats'})).toHaveCount(0);expect(writes).toBe(1);
+ await page.getByRole('button',{name:'Request extra household seats'}).click();const growth=page.getByRole('region',{name:'Review extra household seats'});
+ await growth.getByLabel('Larger total including you').selectOption('2');await growth.getByRole('checkbox').check();
+ await growth.getByRole('button',{name:'Review exact extra household seats'}).click();await page.getByRole('button',{name:'Confirm extra seats'}).click();
+ await expect(page.getByRole('status')).toContainText('confirmed; 2 seats');await expect(page.getByText(/Your registration: confirmed.*Household 2 seats/)).toBeVisible();expect(writes).toBe(2);
+
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

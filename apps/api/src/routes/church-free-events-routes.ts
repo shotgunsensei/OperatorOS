@@ -20,6 +20,7 @@ const payload=z.discriminatedUnion('action',[
  requestBase.extend({action:z.literal('register-cohort'),seatCount:z.number().int().min(2).max(6),adultLeadAttested:z.literal(true),confirmed:z.literal(true)}),
  requestBase.extend({action:z.literal('cancel-cohort'),registrationId:uuid,registrationVersion:z.number().int().positive(),expectedStatus:z.enum(['confirmed','waitlisted']),seatCount:z.number().int().min(1).max(6),confirmed:z.literal(true)}),
  requestBase.extend({action:z.literal('reduce-cohort'),registrationId:uuid,registrationVersion:z.number().int().positive(),expectedStatus:z.enum(['confirmed','waitlisted']),seatCount:z.number().int().min(2).max(6),newSeatCount:z.number().int().min(1).max(5),adultLeadAttested:z.literal(true),confirmed:z.literal(true)}),
+ requestBase.extend({action:z.literal('increase-cohort'),registrationId:uuid,registrationVersion:z.number().int().positive(),expectedStatus:z.literal('confirmed'),seatCount:z.number().int().min(1).max(5),newSeatCount:z.number().int().min(2).max(6),adultLeadAttested:z.literal(true),confirmed:z.literal(true)}),
 ]);
 const params=z.object({eventId:uuid}).strict();
 const capacityChangeKind='church_free_event_capacity_increase';
@@ -177,15 +178,15 @@ export async function registerChurchFreeEventRoutes(app:FastifyInstance,hasManag
   app.post(base+'/request',members,async(request,reply)=>{
     try {
       const actor=auth(request),input=payload.parse(request.body);
-      if(input.action==='register-cohort'||input.action==='cancel-cohort'||input.action==='reduce-cohort'){const r=request as unknown as {tenantContext:{viaPlatformRole?:boolean;status:string};authTokenFingerprint?:string};if(!r.authTokenFingerprint||r.tenantContext.viaPlatformRole||r.tenantContext.status!=='active')throw missing();}
+      if(input.action==='register-cohort'||input.action==='cancel-cohort'||(input.action==='reduce-cohort'||input.action==='increase-cohort')){const r=request as unknown as {tenantContext:{viaPlatformRole?:boolean;status:string};authTokenFingerprint?:string};if(!r.authTokenFingerprint||r.tenantContext.viaPlatformRole||r.tenantContext.status!=='active')throw missing();}
       return await db.transaction(async tx=>{
         await lock(tx,actor.tenantId);const membership=await member(tx,actor);
         const [prior]=await tx.select().from(items).where(and(...scope(actor.tenantId,'church_free_event_receipt'),
           eq(items.createdByUserId,actor.userId),eq(field('requestId'),input.requestId))).limit(1);
         if(prior) {
           if(Object.entries(input).some(([key,value])=>prior.data[key]!==value))throw new Refusal(409,'This request reference was already used.');
-          if((input.action==='register-cohort'||input.action==='cancel-cohort'||input.action==='reduce-cohort')&&prior.data.membershipId!==membership)throw missing();
-          return {receiptId:prior.id,status:prior.data.status,...(input.action==='register-cohort'||input.action==='cancel-cohort'||input.action==='reduce-cohort'?{seatCount:input.action==='reduce-cohort'?prior.data.resultSeatCount:prior.data.seatCount}:{})};
+          if((input.action==='register-cohort'||input.action==='cancel-cohort'||(input.action==='reduce-cohort'||input.action==='increase-cohort'))&&prior.data.membershipId!==membership)throw missing();
+          return {receiptId:prior.id,status:prior.data.status,...(input.action==='register-cohort'||input.action==='cancel-cohort'||(input.action==='reduce-cohort'||input.action==='increase-cohort')?{seatCount:(input.action==='reduce-cohort'||input.action==='increase-cohort')?prior.data.resultSeatCount:prior.data.seatCount}:{})};
         }
         const selected=await event(tx,actor,input.eventId);
         if(selected.version!==input.eventVersion)throw new Refusal(409,'This event changed. Refresh before continuing.');
@@ -198,22 +199,30 @@ export async function registerChurchFreeEventRoutes(app:FastifyInstance,hasManag
           if(input.action==='cancel-cohort'&&(mine.id!==input.registrationId||mine.version!==input.registrationVersion||mine.status!==input.expectedStatus||countSeats(mine.data)!==input.seatCount))throw new Refusal(409,'This household or its queue status changed. Review the current status before cancellation.');
           if(input.action==='cancel-cohort'&&(!isCohort(mine.data)||mine.data.membershipId!==membership))throw missing();
           result=await cancelRegistration(tx,actor,selected,mine);
-        } else if(input.action==='reduce-cohort'){
-          if(selected.status!=='open')throw new Refusal(409,'Only an open registration may reduce household seats.');
+        } else if((input.action==='reduce-cohort'||input.action==='increase-cohort')){
+          if(selected.status!=='open')throw new Refusal(409,'Only an open registration may change household seats.');
+          const increasing=input.action==='increase-cohort';
           if(!mine||!isCohort(mine.data))throw missing();
-          if(input.newSeatCount>=input.seatCount||mine.id!==input.registrationId||mine.version!==input.registrationVersion||
+          if((increasing?input.newSeatCount<=input.seatCount:input.newSeatCount>=input.seatCount)||mine.id!==input.registrationId||mine.version!==input.registrationVersion||
             mine.status!==input.expectedStatus||countSeats(mine.data)!==input.seatCount)throw new Refusal(409,'This household or its queue status changed. Review the exact current seats.');
           const linked=await cohortLink(tx,actor,membership);
           if(!linked||mine.data.membershipId!==linked.membershipId||mine.data.identityLinkId!==linked.identityLinkId||mine.data.adultLeadAttested!==true)throw missing();
+          if(increasing){
+            // A confirmed party can expand only into unclaimed capacity. No earlier
+            // waiting party can lose its FIFO opportunity, including stale waitlist rows.
+            const [waiting]=await tx.select({id:items.id}).from(items).where(and(...registration(actor,selected.id),eq(items.status,'waitlisted'))).limit(1);
+            if(waiting||await reserved(tx,actor,selected.id)+input.newSeatCount-input.seatCount>Number(selected.data.capacity))
+              throw new Refusal(409,'Extra places are unavailable or another party is waiting. Your original seats are unchanged.');
+          }
           const [changed]=await tx.update(items).set({data:{...mine.data,seatCount:input.newSeatCount},version:mine.version+1,updatedAt:new Date()})
             .where(and(...registration(actor,selected.id),eq(items.id,mine.id),eq(items.version,mine.version),eq(items.status,mine.status))).returning();
           if(!changed)throw new Refusal(409,'The exact household changed. No seats changed.');
           // Preserve the original createdAt, household identity and FIFO position.
           // Releasing space or reducing the head party runs the existing whole-party FIFO promotion.
-          await audit(tx,actor,changed,'church_free_event_household_reduced');
-          await promote(tx,actor,selected);
+          await audit(tx,actor,changed,increasing?'church_free_event_household_increased':'church_free_event_household_reduced');
+          if(!increasing)await promote(tx,actor,selected);
           [result]=await tx.select().from(items).where(and(...registration(actor,selected.id),eq(items.id,mine.id))).limit(1);
-          if(!result||countSeats(result.data)!==input.newSeatCount)throw new Refusal(409,'The reduced reservation could not be verified.');
+          if(!result||countSeats(result.data)!==input.newSeatCount)throw new Refusal(409,'The changed reservation could not be verified.');
         } else {
           if(selected.status!=='open')throw new Refusal(409,'Registration is closed.');
           if(mine)throw new Refusal(409,'You already have an active registration. Refresh to see its status.');
@@ -236,8 +245,8 @@ export async function registerChurchFreeEventRoutes(app:FastifyInstance,hasManag
         }
         const [receipt]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
           itemType:'industry_v1:church_free_event_receipt',title:'Free event request receipt',status:'recorded',
-          data:{...input,status:result.status,registrationId:result.id,...(input.action==='reduce-cohort'?{resultSeatCount:countSeats(result.data),resultRegistrationVersion:result.version}:{}),...(input.action==='register-cohort'||input.action==='cancel-cohort'||input.action==='reduce-cohort'?{membershipId:membership}:{})}}).returning();
-        return {receiptId:receipt.id,status:result.status,...(input.action==='register-cohort'||input.action==='cancel-cohort'||input.action==='reduce-cohort'?{seatCount:countSeats(result.data)}:{})};
+          data:{...input,status:result.status,registrationId:result.id,...((input.action==='reduce-cohort'||input.action==='increase-cohort')?{resultSeatCount:countSeats(result.data),resultRegistrationVersion:result.version}:{}),...(input.action==='register-cohort'||input.action==='cancel-cohort'||(input.action==='reduce-cohort'||input.action==='increase-cohort')?{membershipId:membership}:{})}}).returning();
+        return {receiptId:receipt.id,status:result.status,...(input.action==='register-cohort'||input.action==='cancel-cohort'||(input.action==='reduce-cohort'||input.action==='increase-cohort')?{seatCount:countSeats(result.data)}:{})};
       });
     } catch(e) {return fail(reply,e);}
   });
@@ -245,8 +254,8 @@ export async function registerChurchFreeEventRoutes(app:FastifyInstance,hasManag
   app.get(base+'/household-receipt/:requestId',members,async(request,reply)=>{
     try{const actor=auth(request),p=z.object({requestId:uuid}).strict().parse(request.params);return await db.transaction(async tx=>{
       await lock(tx,actor.tenantId);const membership=await member(tx,actor);const rows=await tx.select().from(items).where(and(...scope(actor.tenantId,'church_free_event_receipt'),eq(items.createdByUserId,actor.userId),eq(field('requestId'),p.requestId))).limit(2);
-      if(rows.length!==1||rows[0].data.membershipId!==membership||!['register-cohort','cancel-cohort','reduce-cohort'].includes(String(rows[0].data.action)))throw missing();const d=rows[0].data;
-      return {receiptId:rows[0].id,requestId:p.requestId,eventId:d.eventId,eventVersion:d.eventVersion,action:d.action,status:d.status,seatCount:d.action==='reduce-cohort'?d.resultSeatCount:d.seatCount,...(d.action==='reduce-cohort'?{previousSeatCount:d.seatCount,registrationId:d.registrationId,registrationVersion:d.registrationVersion,resultRegistrationVersion:d.resultRegistrationVersion,expectedStatus:d.expectedStatus}:{})};
+      if(rows.length!==1||rows[0].data.membershipId!==membership||!['register-cohort','cancel-cohort','reduce-cohort','increase-cohort'].includes(String(rows[0].data.action)))throw missing();const d=rows[0].data;
+      return {receiptId:rows[0].id,requestId:p.requestId,eventId:d.eventId,eventVersion:d.eventVersion,action:d.action,status:d.status,seatCount:(d.action==='reduce-cohort'||d.action==='increase-cohort')?d.resultSeatCount:d.seatCount,...((d.action==='reduce-cohort'||d.action==='increase-cohort')?{previousSeatCount:d.seatCount,registrationId:d.registrationId,registrationVersion:d.registrationVersion,resultRegistrationVersion:d.resultRegistrationVersion,expectedStatus:d.expectedStatus}:{})};
     });}catch(e){return fail(reply,e);}
   });
 
