@@ -303,6 +303,54 @@ export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){cons
   });return saved??reply.code(409).send({error:'Saved line, workflow or unfinished call changed, or schedule is unchanged. Reload and review.'});}
   catch{return reply.code(409).send({error:'The exact weekly schedule could not be confirmed. Refresh before retrying.'});}
  });
+ // Retire an obsolete human destination without deleting verification or call
+ // history. General tenant only; no active calls or live provider activity.
+ async function transferRetirement(tx:Tx,tenant:string,targetId:string,write=false){
+  if(write)await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-transfer-verification:'+tenant+':'+targetId},0))`);
+  const target=(await tx.execute(sql`SELECT id,label,status,verified_at,phone_e164,updated_at FROM callcommand_transfer_targets
+    WHERE tenant_id=${tenant} AND id=${targetId} AND kind='external' AND deleted_at IS NULL LIMIT 1 ${write?sql`FOR UPDATE`:sql``}`)).rows[0];
+  if(!target||!uuid(target.id)||!['active','paused','archived'].includes(String(target.status)))return null;
+  const bound=100;
+  const lines=await tx.execute(sql`SELECT ch.id,ch.name,ch.version,ch.product_mode,ch.routing_mode,ch.live_behavior,ch.forward_phone_e164,p.fallback_behavior
+    FROM callcommand_channels ch LEFT JOIN callcommand_profiles p ON p.tenant_id=ch.tenant_id AND p.id=ch.profile_id
+    WHERE ch.tenant_id=${tenant} AND ch.deleted_at IS NULL AND ch.status<>'archived' AND ch.lifecycle_state<>'RELEASED'
+    ORDER BY ch.id LIMIT ${bound+1} ${write?sql`FOR UPDATE OF ch`:sql``}`);
+  if(lines.rows.length>bound)return null;
+  const refs=await tx.execute(sql`SELECT
+    EXISTS(SELECT 1 FROM callcommand_tenant_runtime_settings WHERE tenant_id=${tenant} AND overflow_forward_target_id=${targetId}) AS overflow,
+    EXISTS(SELECT 1 FROM callcommand_flows f JOIN callcommand_flow_versions v ON v.tenant_id=f.tenant_id AND v.flow_id=f.id AND v.version=f.active_version WHERE f.tenant_id=${tenant} AND f.status='active' AND f.deleted_at IS NULL AND position(${targetId} in v.graph_json::text)>0) AS workflow,
+    EXISTS(SELECT 1 FROM callcommand_automation_rules WHERE tenant_id=${tenant} AND enabled=TRUE AND deleted_at IS NULL AND (position(${targetId} in actions_json::text)>0 OR position(${targetId} in conditions_json::text)>0)) AS automation,
+    EXISTS(SELECT 1 FROM callcommand_profiles WHERE tenant_id=${tenant} AND deleted_at IS NULL AND status='active' AND position(${targetId} in escalation_rules::text)>0) AS escalation,
+    EXISTS(SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant} AND provider='twilio' AND status IN ('queued','ringing','in_progress')) AS open_call,
+    EXISTS(SELECT 1 FROM callcommand_transfer_verifications WHERE tenant_id=${tenant} AND transfer_target_id=${targetId} AND status='pending' AND expires_at>NOW()) AS pending_verification,
+    EXISTS(SELECT 1 FROM callcommand_transfer_targets WHERE tenant_id=${tenant} AND id<>${targetId} AND kind='external' AND status='active' AND deleted_at IS NULL AND verified_at IS NOT NULL AND phone_e164 IS NOT NULL) AS alternate`);
+  const r=refs.rows[0],reasons:string[]=[];
+  if(target.status==='archived')reasons.push('Already retired.');
+  if(lines.rows.some(l=>l.product_mode!=='general'||l.routing_mode==='msp'))reasons.push('A specialized phone service shares this organization; use its separate authorized routing controls.');
+  if(r.overflow||r.workflow||r.automation||r.escalation||lines.rows.some(l=>l.forward_phone_e164===target.phone_e164))reasons.push('A saved routing configuration still references this destination.');
+  if(r.open_call)reasons.push('An unfinished live call exists. Review when all calls have ended.');
+  if(r.pending_verification)reasons.push('A verification challenge is still pending. Wait for it to expire.');
+  if(target.verified_at&&target.status==='active'&&!r.alternate&&lines.rows.some(l=>l.live_behavior==='ai_screen_then_transfer'||l.fallback_behavior==='transfer'))reasons.push('This is the last verified human-help destination for a saved answering or fallback policy.');
+  const basis={targetId,label:String(target.label),status:String(target.status),verified:!!target.verified_at,updatedAt:new Date(String(target.updated_at)).toISOString(),
+    affectedLines:lines.rows.map(l=>({id:String(l.id),version:Number(l.version),name:String(l.name??'Business number')})),reasons};
+  return {...basis,eligible:reasons.length===0,digest:digest([basis,refs.rows,lines.rows.map(l=>[l.live_behavior,l.fallback_behavior,l.forward_phone_e164===target.phone_e164])])};
+ }
+ app.get(root+'/transfer-targets/:id/retirement',{preHandler:admin},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req);if(!uuid(params.id))return reply.code(404).send({error:'Saved human destination unavailable.'});
+  const v=await withCallCommandRoutingLock(tenant,tx=>transferRetirement(tx,tenant,params.id));return v??reply.code(404).send({error:'Saved human destination or bounded routing review unavailable.'});
+ });
+ app.post(root+'/transfer-targets/:id/retirement',{preHandler:admin,bodyLimit:1000},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),raw=req.body;
+  if(!uuid(params.id)||!exact(raw,['digest','confirmed'])||typeof raw.digest!=='string'||!/^[a-f0-9]{64}$/.test(raw.digest)||raw.confirmed!==true)return reply.code(400).send({error:'Confirm exact destination retirement.'});
+  try{const v=await withCallCommandRoutingLock(tenant,async tx=>{
+    const before=await transferRetirement(tx,tenant,params.id,true);if(!before||!before.eligible||before.digest!==raw.digest)return null;
+    const result=await tx.execute(sql`UPDATE callcommand_transfer_targets SET status='archived',updated_at=NOW() WHERE tenant_id=${tenant} AND id=${params.id} AND status=${before.status} RETURNING id`);
+    if(!result.rows[0])return null;
+    await tx.insert(activityFeed).values({tenantId:tenant,userId:actor,action:'callcommand.transfer_target.retired',entityType:'transfer_target',entityId:params.id,metadata:{priorStatus:before.status,verified:before.verified}});
+    const saved=await transferRetirement(tx,tenant,params.id);if(!saved||saved.status!=='archived')throw Error('Exact retirement readback unavailable.');return saved;
+  });return v??reply.code(409).send({error:'Saved destination or routing changed, or an active dependency prevents retirement. Review again.'});}
+  catch{return reply.code(409).send({error:'Destination retirement unconfirmed. Reload its saved status.'});}
+ });
  app.get(root+'/flows/:id/:version',{preHandler:admin},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req),v=Number(params.version);if(!uuid(params.id)||!version(v)||!await flow(db,tenant,params.id,v))return reply.code(404).send({error:'Published general workflow revision not available.'});
   return {flowId:params.id,flowVersion:v,configuration:configView(await config(db,tenant,params.id,v)),endpoints:(await endpointOptions(db,tenant)).map(({id,label,host,version})=>({id,label,host,version})),eventType};});
  // The latest published revision starts with no preference. Explicitly inspect
