@@ -22,6 +22,7 @@ async function fixture(options: { limit?: number; failUsage?: boolean; denyAcces
   const cards = [cardA, cardB].map(id => ({ id, tenant_id: 'tenant-a', deck_id: 'deck-0', deleted_at: null as string | null }));
   const questions: Row[] = [0, 1].flatMap(quiz => (quiz === 0 ? answers : otherAnswers).map((answer, position) => ({
     id: answer.questionId, tenant_id: 'tenant-a', quiz_id: `quiz-${quiz}`, deleted_at: null,
+    choices: ['Option zero','Option one','Option two','Option three','Option four','Option five'],
     correct_index: position, explanation: `Original explanation ${position}`, source_excerpt: 'Original source',
   })));
   let state = { attempts: [] as Row[], sessions: [] as Row[], reviews: [] as Row[], usage: [] as Row[], daily: [] as Row[], events: [] as Row[], progress: [{ repetitions: 4, lapses: 2 }] as Row[] };
@@ -204,6 +205,11 @@ test('new quiz requests retain question-membership validation, quota rejection a
   const f = await fixture();
   for (const value of [[answers[0]], [{ ...answers[0], questionId: '10000000-0000-0000-0000-000000000099' }, answers[1]]]) assert.equal((await f.quiz({ answers: value, idempotencyKey: 'new-quiz-key' })).status, 400);
   assert.equal(f.state().attempts.length, 0); assert.equal(f.state().usage.length, 0);
+  // The normalized integer is globally valid, but not a choice in this exact question.
+  const bounded=await fixture();bounded.questions[0].choices=['First option','Second option'];
+  const boundedBefore=clone(bounded.state());
+  const outOfRange=await bounded.quiz({answers:[{...answers[0],selectedIndex:2},answers[1]],idempotencyKey:'exact-choice-rejection'});
+  assert.equal(outOfRange.status,400);assert.deepEqual(clone(bounded.state()),boundedBefore);
   const zero = await fixture({ limit: 0 }); assert.equal((await zero.quiz()).status, 402); assert.equal(zero.state().attempts.length, 0); assert.equal(zero.state().usage.length, 0);
   const rollback = await fixture({ failUsage: true }); const before = clone(rollback.state()); await assert.rejects(rollback.quiz(), /Synthetic usage failure/); assert.deepEqual(clone(rollback.state()), before);
 });
