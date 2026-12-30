@@ -33,6 +33,9 @@ const nativeOffer=z.object({classId:id,petId:id,queuePosition:z.number().int().p
 const offerGrant=z.object({grantId:id,requestId:id,recipientId:id,nativeId:id,nativeVersion:version,nativeExpiresAt:iso,offerDigest:digest,issuedAt:iso,expiresAt:iso}).strict();
 const offerResult=z.object({offerId:id,offerDigest:digest,decision:z.enum(['accept','decline']),nativeVersion:version,enrollmentId:id.nullable(),recordedAt:iso}).strict();
 const ownerOffer=z.object({grantId:id,offerId:id,offerDigest:digest,decision:z.enum(['accept','decline']),confirmed:z.literal(true)}).strict();
+const ownerQueueWithdrawal=z.object({grantId:id,requestId:id,requestDigest:digest,confirmed:z.literal(true)}).strict();
+const withdrawalKind='industry_v1:private_owner_class_queue_withdrawal';
+
 const previewSchema=z.object({petName:z.string().trim().min(1).max(160),className:z.string().trim().min(1).max(100),
  date:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),time:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),timeZone:z.string().min(1).max(100),
  duration:z.number().int().min(5).max(480),startsAtUtc:iso}).strict();
@@ -439,6 +442,25 @@ export function registerPetOwnerClass(app:FastifyInstance,path:string,managerGua
    return {grantId:row.id,offer:await offerRead(tx,a.tenantId,row,g,false)};
   });}catch(e){return failure(reply,request,e);}
  });
+
+ // An exact household may leave its own still-queued native waitlist before
+ // any offer exists. A concurrent offer, seat or another household's row is
+ // never withdrawn through this action. Keep the manager review and queue
+ // history, release no paid credit, and never promote another member here.
+ if(offerEnabled)app.post(path+'/withdraw-queue',viewer,async(request,reply)=>{try{
+  const a=await viewerActor(request),p=ownerQueueWithdrawal.parse(request.body);return await db.transaction(async tx=>{
+   await lock(tx,a.tenantId);const who=await exactRecipient(tx,a.tenantId,a.userId);
+   const [row]=await tx.select().from(items).where(and(scope(a.tenantId,grantKind),eq(items.id,p.grantId),eq(items.status,'active'),sql`${items.data}->>'recipientId'=${a.userId}`)).limit(1);
+   if(!row)throw missing();const {g}=await currentGrant(tx,a.tenantId,row,who),ctx=await offerContext(tx,a.tenantId,row,g);
+   if(!ctx||ctx.req.r.id!==p.requestId||ctx.req.d.requestDigest!==p.requestDigest||ctx.release)throw changed();
+   const prior=await tx.select().from(items).where(and(scope(a.tenantId,withdrawalKind),sql`${items.data}->>'grantId'=${row.id}`)).limit(2);
+   if(prior.length){const r=prior[0];if(prior.length!==1||r.createdByUserId!==a.userId||r.status!=='recorded'||r.version!==1||r.data.requestId!==p.requestId||r.data.requestDigest!==p.requestDigest||r.data.nativeId!==ctx.native.id||r.data.nativeVersion!==ctx.native.version||ctx.native.status!=='withdrawn')throw changed();return {grantId:row.id,request:await requestView(tx,a.tenantId,row,g)};}
+   const native=ctx.native;if(native.status!=='queued'||native.data.offerExpiresAt!==undefined||native.data.enrollmentId!==undefined)throw changed();
+   const next={status:'withdrawn',data:{...native.data}};await enforcePetGroupClass({tx,tenantId:a.tenantId,kind:'class_waitlist',next,current:native,actorId:a.userId,badState,notFound:missing});
+   const ms=await now(tx);if(ms>=Date.parse(g.expiresAt))throw missing();const [updated]=await tx.update(items).set({status:'withdrawn',data:next.data,version:native.version+1,updatedAt:new Date(ms)}).where(and(scope(a.tenantId,'industry_v1:class_waitlist'),eq(items.id,native.id),eq(items.version,native.version),eq(items.status,'queued'))).returning();if(!updated)throw changed();
+   const [saved]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:withdrawalKind,status:'recorded',title:'Private household queue withdrawal receipt',createdByUserId:a.userId,data:{grantId:row.id,requestId:p.requestId,requestDigest:p.requestDigest,nativeId:native.id,nativeVersion:updated.version,recordedAt:new Date(ms).toISOString()}}).returning();
+   await audit(tx,a.tenantId,a.userId,'pet_owner_class_queue_withdrawn',withdrawalKind,saved.id);return {grantId:row.id,request:await requestView(tx,a.tenantId,row,g)};
+  });}catch(e){return failure(reply,request,e);}});
  app.post(path,viewer,async(request,reply)=>{
   try{const a=await viewerActor(request),p=owner.parse(request.body);return await db.transaction(async tx=>{
    await lock(tx,a.tenantId);const who=await exactRecipient(tx,a.tenantId,a.userId);
