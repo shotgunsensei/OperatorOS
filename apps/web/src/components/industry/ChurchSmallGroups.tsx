@@ -1,5 +1,6 @@
 'use client';
 import Link from 'next/link';
+import ChurchPublicDirectoryReview from './ChurchPublicDirectoryReview';
 import { useEffect,useRef,useState,type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
 import { ChurchSmallGroupJoinReview } from './ChurchSmallGroupJoin';
@@ -93,6 +94,7 @@ export function ChurchSmallGroupCoordinator({records,disabled,create,update,run,
     </form>
     {groups.map(group=><article key={group.id} aria-label={group.title}>
       <h4>{group.title}</h4><p>Leader account {String(group.data.leaderUserId)} · {group.status}</p>
+      <ChurchPublicDirectoryReview key={group.id+':'+group.version+':public-review'} source={group} disabled={disabled}/>
       {group.status==='active'&&<>
         <p>Organization member join requests: {group.data.joinRequests==='on'?'Open':'Off'}</p>
         <button type="button" disabled={disabled} onClick={()=>void run(()=>update(group,{data:{joinRequests:group.data.joinRequests==='on'?'off':'on'}}))}>

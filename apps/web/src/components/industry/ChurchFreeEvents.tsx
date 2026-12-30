@@ -1,4 +1,5 @@
 'use client';
+import ChurchPublicDirectoryReview from './ChurchPublicDirectoryReview';
 import ChurchFreeEventReadiness from './ChurchFreeEventReadiness';
 import ChurchEventCapacityReduction from './ChurchEventCapacityReduction';
 
@@ -263,6 +264,7 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
         }}>Confirm registration close</button>
         <button type="button" disabled={queueWorking} onClick={()=>setCloseReview(null)}>Cancel close review</button>
       </section>}
+      <ChurchPublicDirectoryReview key={row.id+':'+row.version+':public-review'} source={row} disabled={disabled||queueWorking}/>
       {row.status!=='draft'&&<button type="button" disabled={disabled||queueWorking} onClick={()=>void transact(()=>refresh(row.id))}>Load coordinator queue</button>}
       {row.status!=='draft'&&<ChurchFreeEventReadiness key={'readiness:'+tenantId+':'+row.id+':'+row.version}
         tenantId={tenantId} event={row} records={records} disabled={disabled}/>}
