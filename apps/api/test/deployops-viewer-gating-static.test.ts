@@ -38,7 +38,7 @@ test('release-package viewers can preview and read, but cannot persist package c
     ['async function createKit', 'async function kitAction'],
     ['async function createBrand', 'async function exportKit'],
   ]) {
-    assert.match(functionBody(source, start, end), /if \(!canWrite\)/);
+    assert.match(functionBody(source, start, end), /if \(!canWrite(?:\s*\|\||\))/);
     assert.match(functionBody(source, start, end), /READ_ONLY_MESSAGE/);
   }
   for (const [start, end] of [
@@ -51,7 +51,7 @@ test('release-package viewers can preview and read, but cannot persist package c
 
   const preview = functionBody(source, 'async function previewKit', 'async function createKit');
   assert.match(preview, /previewProductKit/);
-  assert.doesNotMatch(preview, /if \(!canWrite\)/);
+  assert.doesNotMatch(preview, /if \(!canWrite(?:\s*\|\||\))/);
   assert.match(source, /onClick=\{previewKit\}[\s\S]{0,100}disabled=\{!!busy\}/);
   assert.match(source, /type="submit" disabled=\{!!busy \|\| !canWrite\}/);
   assert.match(source, /disabled=\{!canWrite \|\| plan === 'free' \|\| !!busy\}/);
@@ -111,11 +111,11 @@ test('exact Phase 34 package links expose tenant review without widening list or
   assert.match(workspace, /const canManageSelected = canWrite && detail\?\.capabilities\?\.canManage === true/);
   assert.match(workspace, /data-testid="deployops-shared-kit-read-only"/);
   assert.match(workspace, /data-selected-can-manage=\{selected \? \(canManageSelected \? 'true' : 'false'\)/);
-  assert.ok((workspace.match(/disabled=\{!!busy \|\| !canManageSelected\}/g) ?? []).length >= 4);
+  assert.ok((workspace.match(/disabled=\{!!busy \|\| !canManageSelected(?:\s*\|\|[^}]*)?\}/g) ?? []).length >= 4);
   assert.match(workspace, /!canManageSelected \|\|\s*!selected \|\|/);
 
   // A reviewer may still create their own package or brand; only the selected teammate record is locked.
-  assert.match(functionBody(workspace, 'async function createKit', 'async function kitAction'), /if \(!canWrite\)/);
+  assert.match(functionBody(workspace, 'async function createKit', 'async function kitAction'), /if \(!canWrite(?:\s*\|\||\))/);
   assert.match(functionBody(workspace, 'async function createBrand', 'async function exportKit'), /if \(!canWrite\)/);
 });
 
@@ -139,7 +139,7 @@ test('legacy readiness viewers cannot mutate status, tasks, artifacts, exports, 
   assert.match(source, /disabled=\{!canWrite \|\| readiness\?\.score !== 100/);
   assert.match(source, /data-testid="input-launchkit-external-evidence"[\s\S]{0,100}disabled=\{!canWrite\}/);
   assert.match(source, /data-testid="checkbox-launchkit-external-confirmed"[\s\S]{0,100}disabled=\{!canWrite\}/);
-  assert.match(source, /disabled=\{!canWrite \|\| busy === `task:\$\{task\.id\}`\}/);
+  assert.match(source, /disabled=\{!canWrite \|\| !!busy \|\| \['launched','archived'\]\.includes\(selected\.status\)\}/);
   assert.match(source, /data-testid="button-launchkit-generate"[\s\S]{0,160}disabled=\{!canWrite \|\| !draftingAvailable \|\| !!busy\}/);
   assert.match(source, /disabled=\{!canWrite \|\| artifact\.status === 'archived' \|\| !!busy\}/);
   assert.match(source, /data-testid=\{`button-launchkit-export-\$\{format\}`\}[\s\S]{0,120}disabled=\{!canWrite \|\| !!busy\}/);

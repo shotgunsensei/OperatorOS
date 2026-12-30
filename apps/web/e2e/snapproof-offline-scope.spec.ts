@@ -75,8 +75,10 @@ async function setup(page: Page) {
         if (identity !== 'match') throw { status: identity === 'mismatch' ? 409 : 400, code: 'SNAPPROOF_CAPTURE_IDENTITY_CHANGED' };
         if(w.guideScenario&&!payload.guideRecovery)throw {status:409,code:'SNAPPROOF_CAPTURE_GUIDE_CHANGED'};
         w.uploads.push({ jobId, payload });
+        const source=Uint8Array.from(atob(payload.contentBase64),c=>c.charCodeAt(0));
+        const sourceSha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',source.buffer as ArrayBuffer)),x=>x.toString(16).padStart(2,'0')).join('');
         const file = { id: 'stored-evidence', attachmentId: 'stored-attachment', caseId: jobId,
-          createdByUserId: w.serverUser.id, clientMutationId: payload.clientMutationId, attachmentSha256: 'a'.repeat(64), deletedAt: null,...(payload.guideRecovery?{privacyMetadata:{captureGuide:payload.guideStep,captureGuideRecovery:payload.guideRecovery.originalGuide}}:{}) };
+          createdByUserId: w.serverUser.id, clientMutationId: payload.clientMutationId, attachmentSha256: 'a'.repeat(64), deletedAt: null,privacyMetadata:{sourceSha256:w.wrongSourceSha?'0'.repeat(64):sourceSha256,...(payload.guideRecovery?{captureGuide:payload.guideStep,captureGuideRecovery:payload.guideRecovery.originalGuide}:payload.guideStep?{captureGuide:payload.guideStep}:{})} };
         return { file: w.wrongFileReceipt ? { ...file, caseId: 'job-other' } : file };
       },
     };
@@ -318,15 +320,20 @@ test('mobile capture retains immutable bytes until the receipt matches the exact
     const w = window as any;
     return (await w.queue.listSnapProofCaptures(w.scope)).items[0]?.payload;
   })).toMatchObject({ clientMutationId: 'exact-capture', contentBase64: 'cHJpdmF0ZQ==' });
-  await page.evaluate(() => { (window as any).wrongFileReceipt = false; });
+  await page.evaluate(() => { const w=window as any;w.wrongFileReceipt=false;w.wrongSourceSha=true; });
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).uploadRequests.length)).toBe(2);
+  await expect(page.getByRole('alert')).toContainText('Upload not confirmed. Your original capture is still saved on this device.');
+  expect(await page.evaluate(async()=>{const w=window as any;return (await w.queue.listSnapProofCaptures(w.scope)).items[0]?.payload.contentBase64;})).toBe('cHJpdmF0ZQ==');
+  await page.evaluate(() => { (window as any).wrongSourceSha=false; });
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect.poll(() => page.evaluate(async () => {
     const w = window as any;
     return (await w.queue.listSnapProofCaptures(w.scope)).items.length;
   })).toBe(0);
   const requests = await page.evaluate(() => (window as any).uploadRequests);
-  expect(requests).toHaveLength(2);
-  expect(requests[0]).toEqual(requests[1]);
+  expect(requests).toHaveLength(3);
+  expect(requests[0]).toEqual(requests[1]);expect(requests[0]).toEqual(requests[2]);
 });
 
 test('phone explicitly recovers only unchanged held guide step and retains original IndexedDB bytes and replay key',async({page})=>{

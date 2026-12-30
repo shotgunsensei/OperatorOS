@@ -234,6 +234,8 @@ test('an unavailable capture link does not choose a different job or accept an u
   await expect(page.getByRole('button',{name:'Secure capture'})).toBeDisabled();
   await expect(page.getByTestId('snapproof-capture-guide')).toHaveCount(0);
   await page.getByLabel('Job',{exact:true}).selectOption('boiler');
+  await expect(page.getByRole('button',{name:'Secure capture'})).toBeDisabled();
+  await page.getByLabel('Camera, file, or voice note').setInputFiles({name:'synthetic-evidence.txt',mimeType:'text/plain',buffer:Buffer.from('Synthetic fixture only')});
   await expect(page.getByRole('button',{name:'Secure capture'})).toBeEnabled();
 });
 
