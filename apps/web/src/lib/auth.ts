@@ -4159,6 +4159,10 @@ export const foodRegisterApi = {
     foodRegisterFetch<import('./food-shift-journal').FoodCashCustodyManifestDesk>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/custody-manifest'),
   prepareCashCustodyManifest:(tenant:string,station:string,drawer:string,command:string,input:import('./food-shift-journal').FoodCashCustodyManifestInput)=>
     foodRegisterFetch<import('./food-shift-journal').FoodCashCustodyManifestReceipt>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/custody-manifest/'+encodeURIComponent(command),'PUT',input),
+  cashDepositEvidence:(tenant:string,station:string,drawer:string)=>
+    foodRegisterFetch<import('./food-shift-journal').FoodCashDepositEvidenceDesk>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/custody-manifest/external-deposit-evidence'),
+  recordCashDepositEvidence:(tenant:string,station:string,drawer:string,command:string,input:import('./food-shift-journal').FoodCashDepositEvidenceInput)=>
+    foodRegisterFetch<import('./food-shift-journal').FoodCashDepositEvidenceReceipt>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/custody-manifest/external-deposit-evidence/'+encodeURIComponent(command),'PUT',input),
   shiftDrawerHandoff:(tenant:string,station:string,drawer:string)=>
     foodRegisterFetch<import('./food-shift-journal').FoodShiftHandoff>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/drawer-handoff'),
   receiveShiftDrawerHandoffBatch:(tenant:string,station:string,command:string,input:import('./food-shift-journal').FoodShiftHandoffBatchInput)=>
