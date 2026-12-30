@@ -5,9 +5,9 @@ import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { ExternalLink, ArrowLeft, AlertTriangle } from 'lucide-react';
 import { semantic, space, fontSize, radius, cardStyle } from '@/lib/design-tokens';
-import { moduleApi } from '@/lib/auth';
+import { getActiveTenantId, moduleApi } from '@/lib/auth';
 import AuthProvider, { useAuth } from '@/components/AuthProvider';
-import TenantProvider from '@/components/TenantProvider';
+import TenantProvider, { useTenant } from '@/components/TenantProvider';
 import { ToastProvider } from '@/components/Toast';
 import ContactLink from '@/components/ContactLink';
 import LoginPage from '@/components/pages/LoginPage';
@@ -95,21 +95,40 @@ const POLISHED_SHELL_NAMES: Record<string, string> = {
 function InternalAppContent() {
   const params = useParams<{ slug: string }>();
   const slug = params?.slug;
+  const { user, captureIdentity } = useAuth();
+  const { activeTenant, loading: tenantLoading } = useTenant();
+  const tenantId = activeTenant?.id ?? null;
+  const scope = JSON.stringify([user?.id, tenantId, activeTenant?.role, slug]);
   const deepLinkTarget = useModuleDeepLinkTarget();
   const initialSectionId = deepLinkTarget.sectionId;
   const [mod, setMod] = useState<UserModuleSummary['module'] | null>(null);
   const [moduleAccessLevel, setModuleAccessLevel] = useState<ModuleAccessLevel>('none');
   const [loading, setLoading] = useState(true);
+  const [confirmedScope, setConfirmedScope] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [availability, setAvailability] = useState<'coming_soon' | 'disabled' | null>(null);
 
   useEffect(() => {
     let alive = true;
     (async () => {
-      if (!slug) return;
+      // The tenant provider validates the active selection asynchronously.
+      // Never fetch entitlement with a cached tenant header before that
+      // validation settles, or mount the previous tenant's write controls.
+      setMod(null);
+      setModuleAccessLevel('none');
       setLoading(true);
+      setConfirmedScope(null);
       setErr(null);
       setAvailability(null);
+      if (!slug || !user || tenantLoading) return;
+      if (!tenantId || getActiveTenantId() !== tenantId) {
+        setLoading(false);
+        setConfirmedScope(scope);
+        if (tenantId) setErr('OperatorOS could not confirm the selected organization. Open My Apps and try again.');
+        return;
+      }
+      const identityCurrent = captureIdentity(user);
+      const current = () => alive && identityCurrent() && getActiveTenantId() === tenantId;
       try {
         // Task #66 round 3 fix: tenant-scoped entitlement check.
         // GET /v1/modules/:slug is gated by `requireTenantMember` and
@@ -126,7 +145,7 @@ function InternalAppContent() {
         // metadata nested under `.module`. The UI MUST NOT recompute
         // unlocked from any other field - server is source of truth.
         const summary = (await moduleApi.get(slug)) as UserModuleSummary | null;
-        if (!alive) return;
+        if (!current()) return;
         if (!summary || summary.unlocked !== true) {
           setMod(null);
           setAvailability(summary?.cta === 'coming_soon' || summary?.cta === 'disabled' ? summary.cta : null);
@@ -140,19 +159,25 @@ function InternalAppContent() {
         // entitled in the active tenant" - render the friendly
         // not-accessible card instead of a raw error toast.
         if (errObj?.status === 403 || errObj?.status === 404) {
-          if (alive) { setMod(null); setErr(null); }
+          if (current()) { setMod(null); setErr(null); }
         } else {
-          if (alive) setErr('OperatorOS could not confirm access to this tool. Your account and tool access have not changed. Try again in a moment.');
+          if (current()) setErr('OperatorOS could not confirm access to this tool. Your account and tool access have not changed. Try again in a moment.');
         }
       } finally {
-        if (alive) setLoading(false);
+        if (alive && identityCurrent()) {
+          if (getActiveTenantId() !== tenantId) {
+            setMod(null); setModuleAccessLevel('none');
+            setErr('The selected organization changed. Open My Apps and try again.');
+          }
+          setConfirmedScope(scope); setLoading(false);
+        }
       }
     })();
     return () => { alive = false; };
-  }, [slug]);
+  }, [slug, user, captureIdentity, tenantLoading, tenantId, scope]);
 
   useEffect(() => {
-    if (!initialSectionId || loading || !mod) return;
+    if (!initialSectionId || loading || tenantLoading || confirmedScope !== scope || !mod) return;
 
     let focusFrame: number | null = null;
     let stopWaitingTimer: number | null = null;
@@ -187,11 +212,11 @@ function InternalAppContent() {
       if (focusFrame !== null) window.cancelAnimationFrame(focusFrame);
       if (stopWaitingTimer !== null) window.clearTimeout(stopWaitingTimer);
     };
-  }, [initialSectionId, loading, mod]);
+  }, [initialSectionId, loading, tenantLoading, confirmedScope, scope, mod]);
 
   if (!slug) return null;
 
-  if (loading) {
+  if (loading || tenantLoading || confirmedScope !== scope) {
     return (
       <div style={{ padding: space.xxl, color: semantic.textMuted }} data-testid="app-shell-loading">
         Checking tool access…
@@ -199,7 +224,8 @@ function InternalAppContent() {
     );
   }
 
-  if (err || !mod) {
+  const tenantHeaderMismatch = tenantId !== null && getActiveTenantId() !== tenantId;
+  if (err || !mod || tenantHeaderMismatch) {
     return (
       <div style={{ padding: space.xxl, maxWidth: 720, margin: '0 auto' }}>
         <BackLink />
@@ -215,7 +241,7 @@ function InternalAppContent() {
           <AlertTriangle size={18} color={semantic.accentDanger} />
           <div>
             <h1 style={{ color: semantic.accentDanger, fontWeight: 600, fontSize: fontSize.lg, margin: 0 }}>
-              {err
+              {err || tenantHeaderMismatch
                 ? 'This tool could not be opened'
                 : availability === 'coming_soon'
                   ? `${POLISHED_SHELL_NAMES[slug] ?? 'This tool'} is not available yet`
@@ -226,7 +252,7 @@ function InternalAppContent() {
                   : 'This tool is not available for this organization'}
             </h1>
             <div style={{ color: semantic.textMuted, fontSize: fontSize.sm, marginTop: 4 }}>
-              {err ?? (availability === 'coming_soon'
+              {err ?? (tenantHeaderMismatch ? 'The selected organization changed. Open My Apps and try again.' : availability === 'coming_soon'
                 ? 'This app has not launched yet. Organization administrators cannot enable it. Browse the available apps or open its guide for current information.'
                 : availability === 'disabled'
                   ? 'This app is currently disabled. Ask your platform administrator about its availability, or browse the other apps.'

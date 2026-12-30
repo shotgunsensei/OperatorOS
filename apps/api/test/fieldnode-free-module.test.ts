@@ -61,12 +61,21 @@ function loadWebComponent<Props>(relativePath: string): (props: Props) => import
   // Native tsx follows the web's preserve-JSX setting, whereas Next supplies
   // the automatic JSX runtime. Compile each complete real component with that
   // runtime and bind its actual helper; no component behavior is reimplemented.
+  return loadWebModule(relativePath).default as (props: Props) => import('react').ReactElement;
+}
+
+function loadWebModule(relativePath: string): Record<string, unknown> {
   const sourcePath = resolve(dirname(fileURLToPath(import.meta.url)), '../../web', relativePath);
+  const aliases: Record<string, string> = {
+    '@/components/AppLogo': 'src/components/AppLogo.tsx',
+    '@/lib/brand': 'src/lib/brand.ts',
+    '@/lib/app-logos': 'src/lib/app-logos.ts',
+  };
   const compiled = ts.transpileModule(readFileSync(sourcePath, 'utf8'), {
     fileName: sourcePath,
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
   }).outputText;
-  const loaded = { exports: {} as { default?: (props: Props) => import('react').ReactElement } };
+  const loaded = { exports: {} as Record<string, unknown> };
   runInNewContext(compiled, {
     module: loaded,
     exports: loaded.exports,
@@ -78,11 +87,10 @@ function loadWebComponent<Props>(relativePath: string): (props: Props) => import
         : specifier.endsWith('.module.css')
           // Layout is outside this server-render contract; retain actual stylesheet class names.
           ? Object.fromEntries([...readFileSync(resolve(dirname(sourcePath), specifier), 'utf8').matchAll(/\.([a-zA-Z][\w-]*)/g)].map(match => [match[1], match[1]]))
-          : requireFromWeb(specifier),
+          : aliases[specifier] ? loadWebModule(aliases[specifier]!) : requireFromWeb(specifier),
     process: { env: { NODE_ENV: 'test' } },
   }, { filename: sourcePath });
-  assert.ok(loaded.exports.default);
-  return loaded.exports.default;
+  return loaded.exports;
 }
 
 test('FieldNode is the fourteenth canonical module and fourth free account app', () => {
@@ -311,8 +319,9 @@ test('the real management shell reports unavailable pairing rather than inventin
   const Shell = loadWebComponent<Record<string, never>>('src/components/module-shells/FieldNodeShell.tsx');
   const html = renderToStaticMarkup(createElement(Shell, {}));
   assert.match(html, /Manage my FieldNodes/);
-  assert.match(html, /Remote management is not connected yet/);
-  assert.match(html, /approved pairing service verifies ownership for your organization/);
+  assert.match(html, /This workspace has not verified remote management/);
+  assert.match(html, /No appliance state is confirmed on this screen/);
+  assert.match(html, /https:\/\/fieldnode\.operatoros\.net\/manage\/device-status/);
   assert.match(html, /application is available to free and paid OperatorOS accounts/);
   assert.match(html, /paid plan or software license does not replace device pairing and access grants/);
   assert.match(html, /data-testid="fieldnode-management-unavailable"/);

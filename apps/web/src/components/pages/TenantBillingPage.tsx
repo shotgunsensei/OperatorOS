@@ -45,6 +45,7 @@ function formatBillingStatus(status: string): string {
   if (status === 'canceled' || status === 'expired' || status === 'incomplete_expired') return 'Ended';
   if (status === 'past_due' || status === 'unpaid') return 'Payment needed';
   if (status === 'free') return 'No paid subscription';
+  if (status === 'unverified') return 'Subscription status not established';
   return status.charAt(0).toUpperCase() + status.slice(1).replace(/_/g, ' ');
 }
 
@@ -184,7 +185,7 @@ export default function TenantBillingPage() {
     }
   };
 
-  const status = applicationStatus ?? legacyContract?.status ?? (coreProduct ? 'active' : 'free');
+  const status = applicationStatus ?? legacyContract?.status ?? (coreProduct || legacyAddonContracts.length>0 ? 'unverified' : 'free');
   const statusBadge =
     status === 'active' ? badgeStyles.success
     : status === 'trialing' ? badgeStyles.info
@@ -225,10 +226,10 @@ export default function TenantBillingPage() {
             </div>
           )}
 
-          <div data-testid="tenant-billing-summary" style={{ display: 'grid', gap: space.lg, gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', marginBottom: space.xl }}>
+          <div data-testid="tenant-billing-summary" style={{ display: 'grid', gap: space.lg, gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,220px),1fr))', marginBottom: space.xl }}>
             <div style={cardStyle} data-testid="tenant-billing-plan">
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: semantic.textMuted, fontSize: fontSize.sm, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                <CreditCard size={14} /> {applicationSubscriptionRecord ? 'Application Stack contract' : legacyContract ? 'Grandfathered legacy contract' : legacyAddonContracts.length > 0 ? 'Grandfathered individual add-on' : 'Free account'}
+                <CreditCard size={14} /> {applicationSubscriptionRecord ? 'Application Stack contract' : legacyContract ? 'Grandfathered legacy contract' : legacyAddonContracts.length > 0 ? 'Grandfathered individual add-on' : coreEntitlement ? 'Application entitlement only' : 'Free account'}
               </div>
               <div style={{ fontSize: 24, fontWeight: 700, color: '#fff', marginTop: space.sm }}>
                 {coreProduct?.name ?? legacyContract?.planName ?? (legacyAddonContracts.length > 0 ? 'Legacy add-on access' : 'OperatorOS home base')}
@@ -247,7 +248,7 @@ export default function TenantBillingPage() {
               </div>
               <div style={{ fontSize: 24, fontWeight: 700, color: '#fff', marginTop: space.sm }}>{seatLimit ?? '—'}</div>
               <div style={{ marginTop: space.sm, fontSize: fontSize.sm, color: semantic.textMuted }}>
-                Application Stack includes five seats; additional seats are $15/month.
+                {hasPendingCheckout?'Recorded workspace capacity; paid seats are not confirmed until payment succeeds.':'Application Stack includes five seats; additional seats are $15/month.'}
               </div>
               {usage?.aiCallsThisMonth != null && (
                 <div style={{ marginTop: space.sm, fontSize: fontSize.sm, color: semantic.textMuted }}>AI actions this month: {usage.aiCallsThisMonth}</div>

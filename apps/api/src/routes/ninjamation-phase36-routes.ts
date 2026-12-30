@@ -6,6 +6,7 @@ import {registerNinjamationRunbookReceipt} from './ninjamation-runbook-receipt-r
 import {registerNinjamationReviewedCatalogRoutes} from './ninjamation-reviewed-catalog-routes.js';
 import {resolveReviewedCatalog,reviewedPlatformCatalog} from '../lib/ninjamation-reviewed-catalog.js';
 import {reviewedDownloadCheck} from '../lib/ninjamation-reviewed-download.js';
+import {summarizeScriptRevision} from '../lib/ninjamation-revision-summary.js';
 import {
   requireTenantAdmin,
   requireTenantModuleAccess,
@@ -274,6 +275,20 @@ export async function registerNinjamationPhase36Routes(app: FastifyInstance,revi
     };
   });
 
+  // Existing approvers can inspect a bounded change map without exposing removed historical source.
+  app.get(`${BASE}/scripts/:id/revision-summary`,{preHandler:adminGuards},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    const id=params(request).id,q=request.query as Row;
+    if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)||Object.keys(q).length!==4||!['previousVersion','currentVersion'].every(k=>typeof q[k]==='string'&&/^[1-9][0-9]{0,9}$/.test(q[k])&&Number(q[k])<=2147483647)||
+      !['previousSha256','currentSha256'].every(k=>typeof q[k]==='string'&&/^[a-f0-9]{64}$/.test(q[k]))||Number(q.previousVersion)>=Number(q.currentVersion))return reply.code(400).send({error:'Choose two exact retained script revisions.'});
+    const result=await db.execute(sql`SELECT script.id,script.current_version_number,version.content AS current_content,version.content_sha256 AS current_sha,prior.content AS previous_content,prior.content_sha256 AS previous_sha
+      FROM ninjamation_scripts script JOIN ninjamation_script_versions version ON version.tenant_id=script.tenant_id AND version.script_id=script.id AND version.version_number=script.current_version_number
+      JOIN ninjamation_script_versions prior ON prior.tenant_id=script.tenant_id AND prior.script_id=script.id AND prior.version_number=${Number(q.previousVersion)}
+      WHERE script.tenant_id=${tenant(request)} AND script.id=${id} AND script.deleted_at IS NULL AND script.current_version_number=${Number(q.currentVersion)} AND version.content_sha256=${q.currentSha256} AND prior.content_sha256=${q.previousSha256} LIMIT 1`);
+    const row=result.rows[0] as Row|undefined;
+    if(!row||typeof row.current_content!=='string'||typeof row.previous_content!=='string'||sha256(row.current_content)!==q.currentSha256||sha256(row.previous_content)!==q.previousSha256)return reply.code(404).send({error:'The exact current or historical revision could not be verified.'});
+    return {scriptId:id,previousVersion:Number(q.previousVersion),currentVersion:Number(q.currentVersion),previousSha256:q.previousSha256,currentSha256:q.currentSha256,...summarizeScriptRevision(row.previous_content,row.current_content)};
+  });
   app.post(`${BASE}/scripts/:id/favorite`, { preHandler: writeGuards }, async (request, reply) => {
     const id = params(request).id;
     const exists = await db.execute(sql`SELECT id FROM ninjamation_scripts WHERE tenant_id=${tenant(request)} AND id=${id} AND deleted_at IS NULL LIMIT 1`);

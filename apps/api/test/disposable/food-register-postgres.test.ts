@@ -7,6 +7,10 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { deleteFoodRegisterTenantData } from '../../src/lib/industry/food-register-lifecycle.js';
 import { ensureFoodRegisterVoids } from '../../src/lib/industry/food-register-void-db-init.js';
 import { ensureFoodRegisterTables, verifyFoodRegisterTables } from '../../src/lib/industry/food-register-db-init.js';
+import { ensureFoodRegisterStations } from '../../src/lib/industry/food-register-station-db-init.js';
+import { ensureFoodRegisterMenus } from '../../src/lib/industry/food-register-menu-db-init.js';
+import { ensureFoodRegisterOrders } from '../../src/lib/industry/food-register-order-db-init.js';
+import { ensureFoodRegisterDiscounts } from '../../src/lib/industry/food-register-discount-schema.js';
 import { registerCashInDatabase } from '../../src/lib/industry/food-register-postgres.js';
 
 // This isolated database probe runs only by explicit opt-in, separate from the
@@ -39,6 +43,12 @@ test('PostgreSQL cash command atomically locks, replays and isolates scope', asy
     await ensureFoodRegisterTables(scopedPool);
     await ensureFoodRegisterVoids(scopedPool);
     await verifyFoodRegisterTables(scopedPool);
+    // Cash admission now verifies the current native discount audit when
+    // present. Install its real additive schema, retaining pre-station rows.
+    await ensureFoodRegisterStations(scopedPool);
+    await ensureFoodRegisterMenus(scopedPool);
+    await ensureFoodRegisterOrders(scopedPool);
+    await ensureFoodRegisterDiscounts(scopedPool);
     await scopedPool.query('INSERT INTO users VALUES ($1),($2)', [a,b]);
     await scopedPool.query('INSERT INTO tenants VALUES ($1),($2)', [t,t2]);
     await scopedPool.query('INSERT INTO tenant_users(tenant_id,user_id) VALUES ($1,$2),($1,$3),($4,$3)', [t,a,b,t2]);

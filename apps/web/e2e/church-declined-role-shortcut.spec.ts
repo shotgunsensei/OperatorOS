@@ -45,6 +45,10 @@ test('Phone manager opens the exact current declined role shortlist from the ser
   const exact=board.getByRole('article').filter({has:page.getByRole('heading',{name:'sound',exact:true})});
   await expect(exact.getByText('Compare eligible volunteers',{exact:true})).toBeFocused();
   await expect(exact.getByRole('checkbox',{name:'Synthetic candidate'})).toBeVisible();
+  await board.getByRole('button',{name:'Staff next open role: sound',exact:true}).click();
+  await expect(exact.getByText('Compare eligible volunteers',{exact:true})).toBeFocused();
+  expect(writes).toBe(0);
+
   const receipt=records.find(row=>row.id==='receipt-sound')!;
   records.push({...receipt,id:'duplicate-signed-decline'});
   const refresh=page.getByRole('button',{name:'Refresh',exact:true});

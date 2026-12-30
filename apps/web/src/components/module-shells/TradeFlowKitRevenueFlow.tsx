@@ -1,4 +1,8 @@
 'use client';
+import TradeFlowKitFieldDraftReview from './TradeFlowKitFieldDraftReview';
+import TradeFlowKitQuoteFollowup from './TradeFlowKitQuoteFollowup';
+import TradeFlowKitExecutionHandoff from './TradeFlowKitExecutionHandoff';
+import {quoteRevisionTotals,matchesQuoteRevision} from './tradeflow-quote-revision';
 
 import SharedCustomerPicker from './SharedCustomerPicker';
 
@@ -176,11 +180,17 @@ function RevenueWorkspace({
   const [sharedCustomerId, setSharedCustomerId] = useState('');
   const [customerEmail, setCustomerEmail] = useState('');
   // Seed the route once. A later user choice survives page and mutation reloads.
-  const [customerId, setCustomerId] = useState(detailKind === 'customers' ? detailId ?? '' : '');
+  const routeSeed=useMemo(()=>{
+    if(typeof window==='undefined'||view!=='quotes'||!/\/quotes\/new\/?$/.test(window.location.pathname))return null;
+    const params=new URLSearchParams(window.location.search),customerId=params.get('customerId'),jobId=params.get('jobId');
+    const uuid=(v:string|null)=>!!v&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v);
+    return uuid(customerId)&&uuid(jobId)?{customerId:customerId!,jobId:jobId!}:null;
+  },[view]);
+  const [customerId, setCustomerId] = useState(routeSeed?.customerId??(detailKind === 'customers' ? detailId ?? '' : ''));
   const [jobTitle, setJobTitle] = useState('');
-  const [jobId, setJobId] = useState('');
+  const [jobId, setJobId] = useState(routeSeed?.jobId??'');
   const [customerReady, setCustomerReady] = useState(false);
-  const [jobReady, setJobReady] = useState(true);
+  const [jobReady, setJobReady] = useState(!routeSeed);
   const [lineDescription, setLineDescription] = useState('');
   const [quantity, setQuantity] = useState('1');
   const [unitPrice, setUnitPrice] = useState('0.00');
@@ -214,6 +224,7 @@ function RevenueWorkspace({
   const [loaded, setLoaded] = useState(false);
   const request = useRef<AbortController | null>(null);
   const mounted = useRef(true);
+  const writing=useRef(false);
   const isCurrent = useCallback(() => mounted.current && current(), [current]);
 
   const load = useCallback(async () => {
@@ -279,12 +290,13 @@ function RevenueWorkspace({
   }, [intent, view]);
 
   async function run(operation: () => Promise<unknown>) {
-    if (!canWrite || !isCurrent() || pending) return;
+    if (!canWrite || !isCurrent() || pending || writing.current) return;
+    writing.current=true;
     const activeRead = request.current;
     setPending(true); setError(null);
     try { await operation(); if (isCurrent() && request.current === activeRead) await load(); }
     catch (err: any) { if (isCurrent()) setError(err?.error || err?.message || 'Revenue workflow action failed'); }
-    finally { if (isCurrent()) setPending(false); }
+    finally { writing.current=false;if (isCurrent()) setPending(false); }
   }
 
   async function createPublicLink(documentType: 'quotes' | 'invoices' | 'customers', id: string) {
@@ -512,13 +524,14 @@ function RevenueWorkspace({
             </form>
             <form onSubmit={createDocument} data-testid="tradeflowkit-document-create-form" style={{ ...panel, flex: '2 1 340px', display: 'grid', gap: 8 }}>
               <strong style={{ color: c.ink }}>{documentKind === 'quote' ? 'Prepare a quote' : 'Prepare an invoice'}</strong>
+              {routeSeed&&<p role="status">{customerReady&&jobReady?'Linked customer and job are checked. Review pricing to prepare the draft.':'Checking the exact customer and job from the lead handoff.'}</p>}
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'start' }}>
                 <label style={{ display: 'grid', gap: 5, flex: '0 1 144px', minWidth: 120 }}>
                   Document type
                   <select aria-label="Document type" value={documentKind} disabled={view === 'quotes' || view === 'invoices'} onChange={(e) => setDocumentKind(e.target.value as 'quote' | 'invoice')} style={input}><option value="quote">Quote</option><option value="invoice">Direct invoice</option></select>
                 </label>
-                <TradeFlowKitRecordPicker kind="customers" label="Document customer" value={customerId} onChange={id => { setCustomerId(id); setJobId(''); }} current={isCurrent} disabled={pending} onValidityChange={setCustomerReady} />
-                <TradeFlowKitRecordPicker kind="jobs" label="Linked job" value={jobId} customerId={customerId} onChange={setJobId} current={isCurrent} disabled={pending} onValidityChange={setJobReady} />
+                <TradeFlowKitRecordPicker kind="customers" label="Document customer" value={customerId} onChange={id => { setCustomerId(id); setJobId(''); }} current={isCurrent} tenantKey={tenantKey} disabled={pending} onValidityChange={setCustomerReady} />
+                <TradeFlowKitRecordPicker kind="jobs" label="Linked job" value={jobId} customerId={customerId} onChange={setJobId} current={isCurrent} tenantKey={tenantKey} disabled={pending} onValidityChange={setJobReady} />
               </div>
               <input aria-label="Line-item description" required maxLength={500} placeholder="Line-item description" value={lineDescription} onChange={(e) => setLineDescription(e.target.value)} style={input} />
               <div style={{ display: 'grid', gap: 8, gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 132px), 1fr))', alignItems: 'start' }}>
@@ -554,7 +567,7 @@ function RevenueWorkspace({
               {selectedInvoiceIds.size > 0 && <button type="button" disabled={pending} onClick={() => setSelectedInvoiceIds(new Set())} style={button(c.muted)}>Clear</button>}
             </section>}
             {data.quotes.length === 0 && data.invoices.length === 0 ? <div style={{ color: c.muted, textAlign: 'center', padding: 18, background: c.soft, borderRadius: 8 }}>No matching active quotes or invoices on these pages.</div> : null}
-            {quoteRecords.map((quote) => <QuoteRow key={quote.id} quote={quote} customer={customerById.get(quote.customerId)} job={quote.jobId ? jobById.get(quote.jobId) : undefined} current={isCurrent} hasInvoice={invoiceQuoteIds.has(quote.id)} selected={quote.id === deepQuoteId} pending={pending} canManage={canWrite} run={run} routePrefix={routePrefix} onPublicLink={() => void createPublicLink('quotes', quote.id)} />)}
+            {quoteRecords.map((quote) => <QuoteRow key={quote.id} tenantKey={tenantKey} quote={quote} customer={customerById.get(quote.customerId)} job={quote.jobId ? jobById.get(quote.jobId) : undefined} current={isCurrent} hasInvoice={invoiceQuoteIds.has(quote.id)} selected={quote.id === deepQuoteId} pending={pending} canManage={canWrite} run={run} routePrefix={routePrefix} onPublicLink={() => void createPublicLink('quotes', quote.id)} />)}
             {invoiceRecords.map((invoice) => <InvoiceRow key={invoice.id} invoice={invoice} customer={customerById.get(invoice.customerId)} job={invoice.jobId ? jobById.get(invoice.jobId) : undefined} current={isCurrent} selected={invoice.id === deepInvoiceId} batchSelected={selectedInvoiceIds.has(invoice.id)} batchSelectionFull={selectedInvoiceIds.size >= 25} pending={pending} canManage={canWrite} run={run} onToggleBatch={() => toggleInvoice(invoice.id)} routePrefix={routePrefix} onPublicLink={() => void createPublicLink('invoices', invoice.id)} />)}
           </div>
         </>
@@ -648,16 +661,38 @@ function CustomerRow({ customer, selected, pending, canManage, run, onSelect, ro
   </article>;
 }
 
-function QuoteRow({ quote, customer, job, current, hasInvoice, selected, pending, canManage, run, routePrefix, onPublicLink }: {
-  quote: TradeFlowKitQuote; customer?: Pick<TradeFlowKitCustomer, 'id' | 'name'>; job?: Pick<TradeFlowKitJob, 'id' | 'customerId' | 'title'>;
+function QuoteRow({ tenantKey, quote, customer, job, current, hasInvoice, selected, pending, canManage, run, routePrefix, onPublicLink }: {
+  tenantKey:string; quote: TradeFlowKitQuote; customer?: Pick<TradeFlowKitCustomer, 'id' | 'name'>; job?: Pick<TradeFlowKitJob, 'id' | 'customerId' | 'title'>;
   current: () => boolean; hasInvoice: boolean; selected: boolean;
   pending: boolean; canManage: boolean; run: (fn: () => Promise<unknown>) => Promise<void>; routePrefix: string; onPublicLink: () => void;
 }) {
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState<TradeFlowKitQuote|null>(null);
+  const [attempt,setAttempt]=useState<DocumentEditInput|null>(null);
+  const submitting=useRef(false);
   if (editing && canManage) {
-    return <DocumentEditor kind="quote" document={quote} customer={customer} job={job} current={current} pending={pending} onCancel={() => setEditing(false)} onSave={(input) => run(async () => {
-      await moduleShellApi.tradeflowkit.updateQuote(quote.id, { ...input, expectedVersion: quote.version, expiresAt: input.documentDate });
-      setEditing(false);
+    const original=editing, unchanged=quote.version===original.version&&quote.status==='draft';
+    async function recover(input:DocumentEditInput){
+      const readback=await moduleShellApi.tradeflowkit.revenueRecord('quotes',original.id,undefined,tenantKey);
+      if(!current()||getActiveTenantId()!==tenantKey)return false;
+      return matchesQuoteRevision(readback.item,original,tenantKey,input);
+    }
+    return <DocumentEditor kind="quote" document={original} customer={customer} job={job} current={current} pending={pending}
+      revisionChanged={!unchanged} unverifiedSave={!!attempt} onCheckSave={attempt?()=>run(async()=>{
+        if(await recover(attempt)){setAttempt(null);setEditing(null);return;}
+        throw Error('Exact original draft revision not confirmed. Keep this draft and inspect the current saved quote before deciding.');
+      }):undefined}
+      onCancel={()=>{setAttempt(null);setEditing(null);}} onSave={(input) => run(async () => {
+      if(submitting.current||attempt||!unchanged||!current()||getActiveTenantId()!==tenantKey)return;
+      submitting.current=true;setAttempt(input);
+      try{
+        const saved=await moduleShellApi.tradeflowkit.updateQuote(original.id,{...input,expectedVersion:original.version,expiresAt:input.documentDate});
+        if(!current()||getActiveTenantId()!==tenantKey)return;
+        if(!matchesQuoteRevision(saved,original,tenantKey,input))throw Error('Exact quote revision not confirmed.');
+        setAttempt(null);setEditing(null);
+      }catch{
+        if(await recover(input)){setAttempt(null);setEditing(null);return;}
+        throw Error('Draft revision not confirmed. Check the saved quote before repeating any changes.');
+      }finally{submitting.current=false;}
     })} />;
   }
   const archivable = ['draft', 'declined', 'expired', 'void'].includes(quote.status) && !hasInvoice;
@@ -670,21 +705,35 @@ function QuoteRow({ quote, customer, job, current, hasInvoice, selected, pending
       <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', alignItems: 'center' }}>
         <a href={`${routePrefix}/quotes/${quote.id}`} style={{ color: c.blue, fontSize: 12 }}>Open quote</a>
         {canManage && <Action disabled={pending} label="Create secure quote link" Icon={Link2} tone={c.blue} onClick={onPublicLink} />}
-        {canManage && quote.status === 'draft' && <><Action disabled={pending} label="Edit" Icon={Pencil} tone={c.gold} onClick={() => setEditing(true)} /><Action disabled={pending} label="Mark as sent" onClick={() => {
-          if (window.confirm('Mark this quote as sent? This only updates the shared status. It does not email or deliver the quote.')) void run(() => moduleShellApi.tradeflowkit.transitionQuote(quote.id, quote.version, 'sent'));
+        {canManage && quote.status === 'draft' && <><Action disabled={pending} label="Edit" Icon={Pencil} tone={c.gold} onClick={() => setEditing(quote)} /><Action disabled={pending} label="Mark as sent" onClick={() => {
+          if (window.confirm('Mark this quote as sent? This only updates the shared status. It does not email or deliver the quote.')) void run(async()=>{const saved=await moduleShellApi.tradeflowkit.transitionQuote(quote.id,quote.version,'sent');if(!current()||saved.id!==quote.id||saved.version!==quote.version+1||saved.status!=='sent')throw Error('Exact quote status not confirmed. Reload.');});
         }} /></>}
         {canManage && quote.status === 'sent' && <><Action disabled={pending} label="Record customer acceptance" onClick={() => {
-          if (window.confirm('Record that the customer accepted this quote? This does not contact the customer or independently prove acceptance. Record it only after your team confirms the decision.')) void run(() => moduleShellApi.tradeflowkit.transitionQuote(quote.id, quote.version, 'accepted'));
+          if (window.confirm('Record that the customer accepted this quote? This does not contact the customer or independently prove acceptance. Record it only after your team confirms the decision.')) void run(async()=>{const saved=await moduleShellApi.tradeflowkit.transitionQuote(quote.id,quote.version,'accepted');if(!current()||saved.id!==quote.id||saved.version!==quote.version+1||saved.status!=='accepted')throw Error('Exact quote acceptance not confirmed. Reload.');});
         }} /><Action disabled={pending} label="Record customer decline" tone={c.red} onClick={() => {
           if (window.confirm('Record that the customer declined this quote? This does not contact the customer or independently prove a decline. Record it only after your team confirms the decision.')) void run(() => moduleShellApi.tradeflowkit.transitionQuote(quote.id, quote.version, 'declined'));
         }} /></>}
-        {canManage && quote.status === 'accepted' && !quote.jobId && <Action disabled={pending} label="Create job" Icon={BriefcaseBusiness} tone={c.primary} onClick={() => void run(() => moduleShellApi.tradeflowkit.quoteToJob(quote.id, quote.version))} />}
-        {canManage && quote.status === 'accepted' && !hasInvoice && <Action disabled={pending} label="Create invoice" tone={c.gold} onClick={() => void run(() => moduleShellApi.tradeflowkit.invoiceQuote(quote.id, quote.version))} />}
+        {quote.jobId&&job&&<a href={`${routePrefix}/jobs/${encodeURIComponent(job.id)}`} style={{color:c.blue}}>Open linked job</a>}
+        {canManage && quote.status === 'accepted' && !quote.jobId && !hasInvoice && <Action disabled={pending} label="Create linked job" Icon={BriefcaseBusiness} tone={c.primary} onClick={() => void run(async()=>{
+          const saved=await moduleShellApi.tradeflowkit.quoteToJob(quote.id,quote.version);
+          if(!current())return;
+          const exact=await moduleShellApi.tradeflowkit.revenueRecord('quotes',quote.id,undefined,tenantKey);
+          if(!current()||saved.customerId!==quote.customerId||exact.item.id!==quote.id||exact.item.customerId!==quote.customerId||exact.item.jobId!==saved.id||exact.item.status!=='accepted')throw Error('Exact linked job was not verified. Refresh this quote before retrying.');
+        })} />}
+        {canManage && quote.status === 'accepted' && !hasInvoice && <Action disabled={pending} label="Prepare draft invoice" tone={c.gold} onClick={()=>{
+          if(!window.confirm(quote.jobId?'Prepare a draft invoice from this exact accepted quote? This does not send or charge the customer.':'Prepare a draft invoice without a linked job? If work is required, create the linked job first. This does not send or charge the customer.'))return;
+          void run(async()=>{const saved=await moduleShellApi.tradeflowkit.invoiceQuote(quote.id,quote.version);if(!current())return;
+           const exact=await moduleShellApi.tradeflowkit.revenueRecord('invoices',saved.id,undefined,tenantKey);
+           if(!current()||saved.sourceQuoteId!==quote.id||saved.customerId!==quote.customerId||saved.jobId!==quote.jobId||exact.item.id!==saved.id||exact.item.sourceQuoteId!==quote.id||exact.item.customerId!==quote.customerId||exact.item.jobId!==quote.jobId)throw Error('Exact quote-derived invoice was not verified. Refresh before retrying.');
+          });
+        }} />}
         {canManage && archivable && <Action disabled={pending} label="Archive" Icon={Archive} tone={c.red} onClick={() => {
           if (window.confirm('Archive this quote? It will leave the active revenue workspace.')) void run(() => moduleShellApi.tradeflowkit.archiveQuote(quote.id, quote.version));
         }} />}
         {hasInvoice && <span style={{ color: 'var(--tfk-success)', fontWeight: 800, fontSize: 12 }}>Invoiced</span>}
       </div>
+      {selected&&!hasInvoice&&job&&quote.status==='accepted'&&<TradeFlowKitExecutionHandoff key={'execution:'+quote.id+':'+quote.version} tenantKey={tenantKey} quote={quote} canWrite={canManage} pending={pending} current={current} routePrefix={routePrefix}/>}
+      {selected&&!hasInvoice&&job&&<TradeFlowKitQuoteFollowup key={quote.id+':'+quote.version} tenantKey={tenantKey} quote={quote} current={current} canWrite={canManage} pending={pending} routePrefix={routePrefix}/>}
     </div>
   );
 }
@@ -711,7 +760,8 @@ function InvoiceRow({ invoice, customer, job, current, selected, batchSelected, 
         setEditing(false);
       })} />;
   }
-  const archivable = ['draft', 'void'].includes(invoice.status) && invoice.paidCents === 0;
+  const fieldDraft=invoice.sourceId?.startsWith('tfk_field_closeout_invoice_v1:')===true&&invoice.status==='draft';
+  const archivable = !fieldDraft&&['draft', 'void'].includes(invoice.status) && invoice.paidCents === 0;
   const payable = ['sent', 'processing'].includes(invoice.status) && invoice.balanceCents > 0;
   return (
     <div data-testid={`tradeflowkit-invoice-${invoice.id}`} style={{ border: `1px solid ${selected ? c.primary : c.border}`, borderRadius: 8, padding: 12, background: selected ? 'hsl(25 95% 95%)' : c.panel, boxShadow: selected ? `inset 3px 0 ${c.primary}` : 'none', display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
@@ -724,9 +774,9 @@ function InvoiceRow({ invoice, customer, job, current, selected, batchSelected, 
       </div>
       <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', alignItems: 'center' }}>
         <a href={`${routePrefix}/invoices/${invoice.id}`} style={{ color: c.blue, fontSize: 12 }}>Open invoice</a>
-        {canManage && <Action disabled={pending} label="Create secure invoice link" Icon={Link2} tone={c.blue} onClick={onPublicLink} />}
+        {canManage && !fieldDraft&&<Action disabled={pending} label="Create secure invoice link" Icon={Link2} tone={c.blue} onClick={onPublicLink} />}
         {canManage && unverifiedSave && <span role="status">Save unverified. Reopen this invoice to check the saved version.</span>}
-        {canManage && !unverifiedSave && invoice.status === 'draft' && <><Action disabled={pending} label="Edit" Icon={Pencil} tone={c.gold} onClick={() => setEditing(true)} /><Action disabled={pending} label="Mark invoice as sent" onClick={() => {
+        {canManage && !unverifiedSave && invoice.status === 'draft' && <>{!fieldDraft&&<Action disabled={pending} label="Edit" Icon={Pencil} tone={c.gold} onClick={() => setEditing(true)} />}<Action disabled={pending} label="Mark invoice as sent" onClick={() => {
           if (window.confirm('Mark this invoice as sent? This only updates the shared status. It does not email or deliver the invoice.')) void run(() => moduleShellApi.tradeflowkit.transitionInvoice(invoice.id, invoice.version, 'sent'));
         }} /></>}
         {canManage && ['sent', 'processing'].includes(invoice.status) && <Action disabled={pending} label="Record payment" tone={c.primary} onClick={() => {
@@ -744,6 +794,7 @@ function InvoiceRow({ invoice, customer, job, current, selected, batchSelected, 
         }} />}
         {invoice.status === 'paid' && <span style={{ color: 'var(--tfk-success)', fontWeight: 900 }}>Paid</span>}
       </div>
+      {fieldDraft&&canManage&&selected&&<TradeFlowKitFieldDraftReview key={invoice.id+':'+invoice.version} tenantId={getActiveTenantId()??''} invoice={invoice} disabled={pending} onChanged={()=>void run(async()=>{})}/>}
     </div>
   );
 }
@@ -773,10 +824,10 @@ function matchesInvoiceSave(
 
 type EditableLineItem = { description: string; quantity: string; unitPrice: string };
 
-function DocumentEditor({ kind, document, customer, job, current, pending, unverifiedSave = false, onCancel, onSave }: {
+function DocumentEditor({ kind, document, customer, job, current, pending, unverifiedSave = false, revisionChanged=false,onCheckSave,onCancel,onSave }: {
   kind: 'quote' | 'invoice'; document: TradeFlowKitQuote | TradeFlowKitInvoice;
   customer?: Pick<TradeFlowKitCustomer, 'id' | 'name'>; job?: Pick<TradeFlowKitJob, 'id' | 'customerId' | 'title'>;
-  current: () => boolean; pending: boolean; unverifiedSave?: boolean;
+  current: () => boolean; pending: boolean; unverifiedSave?: boolean;revisionChanged?:boolean;onCheckSave?:()=>Promise<void>;
   onCancel: () => void; onSave: (input: DocumentEditInput) => Promise<void>;
 }) {
   const [customerId, setCustomerId] = useState(document.customerId);
@@ -793,6 +844,10 @@ function DocumentEditor({ kind, document, customer, job, current, pending, unver
   const [notes, setNotes] = useState(document.notes ?? '');
   const rawDate = kind === 'quote' ? document.expiresAt : (document as TradeFlowKitInvoice).dueDate;
   const [documentDate, setDocumentDate] = useState(rawDate?.slice(0, 10) ?? '');
+  const [reviewedBasis,setReviewedBasis]=useState('');
+  const quoteTotals=kind==='quote'?quoteRevisionTotals(lineItems,taxRate,discount):null;
+  const reviewBasis=JSON.stringify([customerId,jobId,lineItems,taxRate,discount,notes,documentDate]);
+  const reviewed=reviewedBasis===reviewBasis;
   const inputStyle: React.CSSProperties = { width: '100%', boxSizing: 'border-box', border: `1px solid ${c.border}`, borderRadius: 7, padding: '8px 9px', background: c.soft, color: c.ink };
   const updateLine = (index: number, patch: Partial<EditableLineItem>) => setLineItems((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item));
   const valid = customerReady && jobReady && !!customerId && lineItems.length > 0 && lineItems.every((item) =>
@@ -805,16 +860,16 @@ function DocumentEditor({ kind, document, customer, job, current, pending, unver
   return (
     <form data-testid={`tradeflowkit-${kind}-editor`} onSubmit={(event) => {
       event.preventDefault();
-      if (!valid || pending || unverifiedSave) return;
+      if (!valid || pending || unverifiedSave || revisionChanged || kind==='quote'&&(!quoteTotals||!reviewed)) return;
       void onSave({
         customerId, jobId: jobId || undefined,
-        lineItems: lineItems.map((item) => ({
+        lineItems: quoteTotals?.lineItems??lineItems.map((item) => ({
           description: item.description.trim(),
           quantity: Number(item.quantity),
           unitPriceCents: Math.round(Number(item.unitPrice) * 100),
         })),
-        taxRateBps: Math.round(Number(taxRate) * 100),
-        discountCents: Math.round(Number(discount) * 100),
+        taxRateBps: quoteTotals?.taxRateBps??Math.round(Number(taxRate) * 100),
+        discountCents: quoteTotals?.discountCents??Math.round(Number(discount) * 100),
         notes: notes || undefined, documentDate: documentDate || undefined,
       });
     }} style={{ border: `1px solid ${c.gold}`, borderRadius: 8, padding: 12, background: 'rgba(251,191,36,.08)', display: 'grid', gap: 9 }}>
@@ -822,8 +877,9 @@ function DocumentEditor({ kind, document, customer, job, current, pending, unver
         <strong style={{ color: c.ink }}>Edit {kind}{document.number ? ` #${document.number}` : ''}</strong>
         <button type="button" aria-label="Cancel editing" disabled={pending} onClick={onCancel} style={{ border: 0, background: 'transparent', color: c.muted, cursor: 'pointer' }}><X size={18} /></button>
       </div>
+      {revisionChanged&&<p role="alert">The original draft version changed. Reopen the current quote before editing it again.</p>}
       {unverifiedSave && <div role="alert" style={{ color: c.ink }}>
-        <strong>Save could not be verified.</strong> Copy any changes you need to keep, then reopen the invoice to check the saved version.
+        <strong>Save could not be verified.</strong> Copy any changes you need to keep, then reopen the {kind} to check the saved version. {onCheckSave&&<button type="button" disabled={pending} onClick={()=>void onCheckSave()}>Check exact saved quote revision</button>}
       </div>}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         <TradeFlowKitRecordPicker kind="customers" label="Document customer" value={customerId} onChange={id => { setCustomerId(id); setJobId(''); }} current={current} disabled={pending} onValidityChange={setCustomerReady} historicalLabel={customerId === document.customerId ? customer?.name : undefined} />
@@ -838,15 +894,16 @@ function DocumentEditor({ kind, document, customer, job, current, pending, unver
           <button type="button" aria-label={`Remove line ${index + 1}`} disabled={pending || lineItems.length === 1} onClick={() => setLineItems((current) => current.filter((_, itemIndex) => itemIndex !== index))} style={{ border: `1px solid ${c.border}`, borderRadius: 7, background: c.soft, color: c.red, opacity: lineItems.length === 1 ? .4 : 1 }}><Trash2 size={14} /></button>
         </div>
       ))}
-      <button type="button" disabled={pending} onClick={() => setLineItems((current) => [...current, { description: '', quantity: '1', unitPrice: '0.00' }])} style={{ justifySelf: 'start', border: `1px solid ${c.border}`, borderRadius: 7, padding: '7px 10px', background: c.soft, color: c.ink, fontWeight: 800 }}><Plus size={13} /> Add line item</button>
+      <button type="button" disabled={pending||lineItems.length>=50} onClick={() => setLineItems((current) => [...current, { description: '', quantity: '1', unitPrice: '0.00' }])} style={{ justifySelf: 'start', border: `1px solid ${c.border}`, borderRadius: 7, padding: '7px 10px', background: c.soft, color: c.ink, fontWeight: 800 }}><Plus size={13} /> Add line item</button>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         <input aria-label="Edit tax percent" type="number" min="0" max="100" step="0.01" readOnly={pending} value={taxRate} onChange={(event) => setTaxRate(event.target.value)} style={{ ...inputStyle, flex: '1 1 130px' }} />
         <input aria-label="Edit discount dollars" type="number" min="0" step="0.01" readOnly={pending} value={discount} onChange={(event) => setDiscount(event.target.value)} style={{ ...inputStyle, flex: '1 1 130px' }} />
         <input aria-label="Edit document notes" maxLength={4000} readOnly={pending} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Notes" style={{ ...inputStyle, flex: '3 1 240px' }} />
       </div>
+      {kind==='quote'&&<section aria-label="Quote revision review" style={{display:'grid',gap:6,border:'1px solid '+c.border,padding:10,borderRadius:8}}><strong>Original recorded draft total: {money(document.totalCents)}</strong>{quoteTotals?<><span>Revised subtotal {money(quoteTotals.subtotalCents)} · Tax {money(quoteTotals.taxCents)} · Discount {money(quoteTotals.discountCents)}</span><strong>Revised total: {money(quoteTotals.totalCents)} ({money(quoteTotals.totalCents-document.totalCents)} change)</strong></>:<p>Enter exact valid quantities, prices, tax and discount before reviewing.</p>}<label><input type="checkbox" checked={reviewed} disabled={pending||!valid||!quoteTotals||revisionChanged||unverifiedSave} onChange={e=>setReviewedBasis(e.target.checked?reviewBasis:'')}/> I reviewed the revised customer, job, line items and total. Save as draft only.</label></section>}
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
         <button type="button" disabled={pending} onClick={onCancel} style={{ border: `1px solid ${c.border}`, borderRadius: 7, padding: '8px 11px', background: c.soft, color: c.ink, fontWeight: 800 }}>Cancel</button>
-        <button disabled={pending || !valid || unverifiedSave} style={{ border: 0, borderRadius: 7, padding: '8px 11px', background: c.primary, color: '#fff', fontWeight: 800, opacity: pending || !valid || unverifiedSave ? .55 : 1 }}>Save {kind}</button>
+        <button disabled={pending || !valid || unverifiedSave || revisionChanged || kind==='quote'&&(!quoteTotals||!reviewed)} style={{ border: 0, borderRadius: 7, padding: '8px 11px', background: c.primary, color: '#fff', fontWeight: 800, opacity: pending || !valid || unverifiedSave ? .55 : 1 }}>Save {kind}</button>
       </div>
     </form>
   );

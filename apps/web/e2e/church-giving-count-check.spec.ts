@@ -22,6 +22,9 @@ test('390px Church manager checks a giving deposit without recording people, mon
  await page.route('**/*',route=>{
   const request=route.request(),url=new URL(request.url());
   if(url.origin===origin&&url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
+  // Only the exact local, read-only public artwork is outside the API ledger.
+  if(url.origin===origin&&request.method()==='GET'&&request.resourceType()==='image'&&['/app-brand/church-ops-mark.svg','/app-brand/church-ops-hero.webp'].includes(url.pathname))
+   return route.fulfill({path:resolve(web,'public',url.pathname.slice(1))});
   requests.push(request.method()+' '+url.pathname);
   if(url.origin===origin&&url.pathname===api&&request.method()==='GET')return route.fulfill({json:{records:[],nextCursor:null,capabilities:{manager}}});
   return route.abort();

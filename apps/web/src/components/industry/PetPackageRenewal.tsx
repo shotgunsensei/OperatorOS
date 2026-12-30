@@ -1,5 +1,6 @@
 'use client';
 
+import {PetRenewalScheduleReplacement} from './PetRenewalScheduleReplacement';
 import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,semantic} from '@/lib/design-tokens';
@@ -118,6 +119,7 @@ export function PetPackageRenewal({pack,store,canWrite}:{pack:Row;store:Store;ca
       <span>Previous package ends {row.data.previousValidThrough}. No-show credit: {row.data.noShowPolicy==='consume'?'consumed':'returned'}.</span>
       {['draft','approved'].includes(row.status)&&<CheckRenewalReceipt
         key={pack.tenantId+':'+row.id+':'+row.version} pack={pack} row={row} working={store.working}/>}
+      {canWrite&&<PetRenewalScheduleReplacement pack={pack} row={row} ready={!disabled} reload={store.reload}/>}
       {canWrite&&['draft','paused'].includes(row.status)&&<div>
         {!termsMatch(row)&&earliest!==null&&<p>The reviewed dates no longer match this package. Check the original before resuming or issuing credits.</p>}
         {row.status==='paused'&&termsMatch(row)&&<button type="button" style={buttonStyles.secondary} disabled={disabled}

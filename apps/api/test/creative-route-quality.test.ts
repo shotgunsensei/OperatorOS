@@ -63,7 +63,12 @@ async function proofFixture(status: string) {
   const attachmentsBoundary = { createAttachment: async (input: Row) => { attachments++; return { id: 'attachment', scan_status: 'pending', sha256: createHash('sha256').update(input.content).digest('hex') }; } };
   const common = { '../db.js': { db: database }, '../lib/tenant-auth.js': guards, '../lib/snapproof-capture-identity.js': captureIdentity, '../lib/shared-customers.js': {}, '../lib/shared-attachments.js': attachmentsBoundary, '../lib/shared-usage-activity.js': { appendActivityEvent: empty, listActivityEvents: empty }, '../lib/snapproofos-exports.js': {}, '../lib/product-entitlements.js': {}, '../lib/snapproofos-import.js': {} };
   const canonical = loadSource('routes/snapproofos-routes.ts', common, ['appendCustody']);
-  const route = loadSource('routes/snapproofos-phase32-routes.ts', { ...common, './snapproofos-routes.js': canonical });
+  // Field export packaging is a separate route. The upload fixture deliberately
+  // permits no export or archive effect and still runs the actual capture handlers.
+  const route = loadSource('routes/snapproofos-phase32-routes.ts', {
+    ...common, './snapproofos-routes.js': canonical,
+    '../lib/techdeck-compliance-export.js': { createDeterministicZip() { throw new Error('Report packaging is outside the proof capture fixture'); } },
+  });
   const collector = routeCollector(); await route.registerSnapProofOsPhase32Routes(collector.app);
   return { async upload(tenantId = 'tenant-a', overrides: Row = {}, requestedCaseId = caseId, userId = 'owner-a', access = 'user') { return collector.invoke('post', '/v1/modules/snapproofos/jobs/:id/files', { params: { id: requestedCaseId }, user: { id: userId }, tenantContext: { tenantId }, tenantModuleAccessLevel: access, body: { title: 'Fixture proof', evidenceType: 'document', originalName: 'proof.txt', declaredMimeType: 'text/plain', contentBase64: Buffer.from('Harmless local proof').toString('base64'), expectedCaptureIdentity: { userId, tenantId }, ...overrides } }); }, effects: () => ({ attachments, evidence: evidence.length }), custody, statements, otherCaseId, evidence };
 }
@@ -115,7 +120,7 @@ test('SnapProof capture records one canonical custody event; retry does not dupl
   const again = await fixture.upload('tenant-a', payload); assert.equal(again.status, 200); assert.equal(again.body.file.id, first.body.file.id);
   assert.deepEqual(fixture.effects(), { attachments: 1, evidence: 1 }); assert.equal(fixture.custody.length, 1); assert.equal(fixture.custody[0].event_type, 'evidence_captured');
   assert.match(fixture.custody[0].event_hash, /^[a-f0-9]{64}$/); assert.equal(fixture.custody[0].previous_hash, null);
-  const lockIndex = fixture.statements.findIndex(sql => /SELECT status FROM snapproof_cases/.test(sql)); const mutationIndex = fixture.statements.findIndex(sql => /pg_advisory_xact_lock/.test(sql)); assert.ok(lockIndex >= 0 && lockIndex < mutationIndex);
+  const lockIndex = fixture.statements.findIndex(sql => /SELECT status,template_id,source_context FROM snapproof_cases[\s\S]*FOR UPDATE/.test(sql)); const mutationIndex = fixture.statements.findIndex(sql => /pg_advisory_xact_lock/.test(sql)); assert.ok(lockIndex >= 0 && lockIndex < mutationIndex);
 });
 for (const changed of ['case','bytes','title','filename','caption','capturedAt','context']) test(`SnapProof replay rejects changed ${changed} without new capture effects`, async () => {
   const fixture = await proofFixture('draft'); const payload = { clientMutationId: 'capture-intent-fixture', capturedAt: '2026-10-20T12:00:00Z' };

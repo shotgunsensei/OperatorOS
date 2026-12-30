@@ -45,3 +45,20 @@ export function exactVolunteerResponseReceipt(value:unknown,expected:VolunteerRe
     typeof v.recordedAt!=='string'||!Number.isFinite(Date.parse(v.recordedAt)))return null;
  return {...expected,receiptId:v.receiptId,resultingCoverageVersion:v.resultingCoverageVersion,recordedAt:v.recordedAt};
 }
+
+export type VolunteerBatchCommand={batchId:string;confirmed:true;responses:VolunteerResponseCommand[]};
+function exactBatch(value:unknown):VolunteerBatchCommand{
+ if(!value||typeof value!=='object')throw Error('The local batch reference is unreadable.');const v=value as VolunteerBatchCommand;
+ if(!uuid(v.batchId)||v.confirmed!==true||!Array.isArray(v.responses)||v.responses.length<2||v.responses.length>12||Object.keys(v).sort().join(',')!=='batchId,confirmed,responses')throw Error('The local batch reference is unreadable.');
+ const responses=v.responses.map(commandOf);if(new Set(responses.map(r=>r.coverageId)).size!==responses.length||new Set(responses.map(r=>r.requestId)).size!==responses.length)throw Error('Duplicate response in local batch reference.');
+ return {batchId:v.batchId,confirmed:true,responses};
+}
+const batchMarker=(tenant:string)=>'operatoros:church-volunteer-response-batch:'+tenant;
+export function readVolunteerBatchReference(tenant:string):VolunteerBatchCommand|null{const raw=sessionStorage.getItem(batchMarker(tenant));return raw===null?null:exactBatch(JSON.parse(raw));}
+export function saveVolunteerBatchReference(tenant:string,command:VolunteerBatchCommand){const exact=exactBatch(command),prior=readVolunteerBatchReference(tenant);
+ if(prior&&JSON.stringify(prior)!==JSON.stringify(exact))throw Error('Confirm your previous batch first.');sessionStorage.setItem(batchMarker(tenant),JSON.stringify(exact));
+ if(JSON.stringify(readVolunteerBatchReference(tenant))!==JSON.stringify(exact))throw Error('Could not preserve the reviewed batch reference.');}
+export function clearVolunteerBatchReference(tenant:string,command:VolunteerBatchCommand){if(JSON.stringify(readVolunteerBatchReference(tenant))!==JSON.stringify(exactBatch(command)))throw Error('Original batch reference changed.');sessionStorage.removeItem(batchMarker(tenant));if(readVolunteerBatchReference(tenant)!==null)throw Error('Could not clear batch reference.');}
+export function exactVolunteerBatchReceipt(value:unknown,command:VolunteerBatchCommand){if(!value||typeof value!=='object')return null;const v=value as {batchId:string;receiptId:string;results:unknown[]};
+ if(v.batchId!==command.batchId||!uuid(v.receiptId)||!Array.isArray(v.results)||v.results.length!==command.responses.length)return null;
+ const results=v.results.map((r,i)=>exactVolunteerResponseReceipt(r,command.responses[i]));if(results.some(r=>!r))return null;return {receiptId:v.receiptId,results};}

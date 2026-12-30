@@ -1,4 +1,5 @@
 import {sql} from 'drizzle-orm';
+import {exactRegisterDiscountBasisSQL} from './food-register-discount-basis.js';
 import {pickupSlotPlan} from './food-pickup-capacity-shape.js';
 
 export type KitchenPickupWindow=
@@ -20,8 +21,13 @@ export const kitchenPickupWindowJoin=sql`
         AND r.menu_id=o.menu_id AND r.reviewed_at<=a.recorded_at
         AND r.window_start<=a.slot_start AND a.slot_end<=r.window_end
         AND a.recorded_at<a.slot_end AND a.recorded_at<=cash.first_at
-        AND cash.first_version=a.order_version AND cash.last_version=o.version-1
-        AND cash.postings=o.version-a.order_version AND cash.applied=o.total_cents
+        AND (cash.first_version=a.order_version OR (cash.first_version=a.order_version+1
+          AND ${sql.raw(exactRegisterDiscountBasisSQL)} AND EXISTS (
+            SELECT 1 FROM food_register_order_discounts disc
+            WHERE disc.tenant_id=o.tenant_id AND disc.drawer_id=o.drawer_id AND disc.order_id=o.id
+              AND disc.original_version=a.order_version AND disc.approved_at>=a.recorded_at AND disc.approved_at<=cash.first_at)))
+        AND cash.last_version=o.version-1
+        AND cash.postings=o.version-cash.first_version AND cash.applied=o.total_cents
         AND final.receipt_id IS NOT NULL AND final.receipt_quote=o.quote
         AND final.posted_at<=q.queued_at AND q.offline_recovery_state IS NULL
         AND NOT EXISTS (SELECT 1 FROM food_register_cash_refunds refund

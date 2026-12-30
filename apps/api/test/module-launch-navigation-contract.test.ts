@@ -41,7 +41,20 @@ test('all OperatorOS module launch surfaces use the shared same-tab anchor contr
   const marketplace = surfaces[1]!;
   assert.match(myApps, /button-launch-new-tab-/);
   assert.match(marketplace, /button-launch-new-tab-/);
-  assert.match(myApps, /pushRecent\(card\.registry\.slug\)/);
+  // Launch callbacks still record the exact module slug, now within the
+  // account/tenant-scoped recents implementation rather than pushRecent.
+  assert.match(myApps, /const recordLaunch\s*=\s*\(card:LaunchpadModule\)\s*=>\s*recordRecent\(card\.registry\.slug\)/);
+  assert.match(myApps, /onLaunch=\{recordLaunch\}/);
+  const recentFrom = myApps.indexOf('function recordRecent(');
+  const recentTo = myApps.indexOf('const recordLaunch=', recentFrom);
+  assert.ok(recentFrom >= 0 && recentTo > recentFrom, 'scoped recent writer must exist');
+  const recordRecent = myApps.slice(recentFrom, recentTo);
+  assert.match(recordRecent, /captureIdentity\(user\)/);
+  assert.match(recordRecent, /!pinScope\|\|!accessCurrent\|\|loading\|\|loadError\|\|!identityCurrent\(\)/);
+  assert.match(recordRecent, /currentScope\.user!==user\|\|currentScope\.tenantId!==tenantId/);
+  assert.match(recordRecent, /activeCards\.some\(card=>card\.registry\.slug===slug\)/);
+  assert.match(recordRecent, /saveWorkspaceRecents\([\s\S]*pinScope,\[slug,/);
+  assert.doesNotMatch(recordRecent, /window\.open|preventDefault\(|navigateToModuleProgrammatically/);
 });
 
 test('external documents remain separate from module navigation', () => {

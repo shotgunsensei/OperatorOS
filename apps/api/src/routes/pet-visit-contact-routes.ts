@@ -1,4 +1,4 @@
-import {createCipheriv,createDecipheriv,randomBytes} from 'node:crypto';
+import {createCipheriv,createDecipheriv,randomBytes,randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest,preHandlerHookHandler} from 'fastify';
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import {z} from 'zod';
@@ -21,6 +21,8 @@ const phone=z.string().regex(/^\+[1-9][0-9]{7,14}$/);
 const command=z.discriminatedUnion('action',[
   z.object({action:z.literal('issue'),...pair,purpose,phone,consentVerified:z.literal(true),
     expiresAt:z.string().refine(stamp)}).strict(),
+  z.object({action:z.literal('replace'),...pair,purpose,phone,consentVerified:z.literal(true),
+    expiresAt:z.string().refine(stamp),contactId:id,expectedVersion:version}).strict(),
   z.object({action:z.literal('revoke'),...pair,purpose,contactId:id,expectedVersion:version}).strict(),
   z.object({action:z.literal('reveal'),visitId:id,expectedVersion:version,purpose,neededNow:z.literal(true)}).strict(),
 ]);
@@ -72,12 +74,16 @@ async function forPet(tx:Tx,tenantId:string,petId:string,householdId:string){
   return tx.select().from(rows).where(and(scope(tenantId,kind),
     sql`${rows.data}->>'petId'=${petId} and ${rows.data}->>'householdId'=${householdId}`)).limit(61);
 }
-function summary(values:Row[],now:number){
+type ContactSummary={purpose:z.infer<typeof purpose>;state:string;contactId?:string;version?:number;
+  expiresAt?:string;replacesContactId?:string;replacedAt?:string};
+function summary(values:Row[],now:number):ContactSummary[]{
   return purpose.options.map(use=>{
     const match=values.filter(row=>row.data.purpose===use&&row.status==='issued');
     const live=match.filter(row=>stamp(row.data.expiresAt)&&Date.parse(String(row.data.expiresAt))>now);
     if(match.some(row=>!stamp(row.data.expiresAt))||live.length>1)return {purpose:use,state:'unverified'};
-    if(live.length===1)return {purpose:use,state:'active',contactId:live[0].id,version:live[0].version,expiresAt:live[0].data.expiresAt};
+    if(live.length===1)return {purpose:use,state:'active',contactId:live[0].id,version:live[0].version,expiresAt:String(live[0].data.expiresAt),
+      ...(id.safeParse(live[0].data.replacesContactId).success?{replacesContactId:String(live[0].data.replacesContactId),
+        replacedAt:stamp(live[0].data.replacedAt)?String(live[0].data.replacedAt):undefined}:{})};
     return {purpose:use,state:match.length?'expired':'not_configured'};
   });
 }
@@ -166,8 +172,30 @@ export function registerPetVisitContacts(app:FastifyInstance,path:string,guards:
         if(!await petHousehold(tx,tenantId,petId,householdId))return {status:404,body:unavailable};
         const history=await forPet(tx,tenantId,petId,householdId),state=summary(history,now).find(row=>row.purpose===input.purpose)?.state;
         const expiry=Date.parse(input.expiresAt);
-        if(history.length>=60||state==='active'||state==='unverified'||expiry<=now||expiry-now>90*1440*ms)
-          return {status:409,body:{error:'Revoke the current authorization first, or choose an expiry within 90 days.'}};
+        if(history.length>=60||state==='unverified'||expiry<=now||expiry-now>90*1440*ms)
+          return {status:409,body:{error:'Review the current authorization and choose an expiry within 90 days.'}};
+        if(input.action==='replace'){
+          const current=summary(history,now).find(row=>row.purpose===input.purpose&&row.state==='active');
+          const prior=history.find(row=>row.id===current?.contactId);
+          if(!prior||prior.id!==input.contactId||prior.version!==input.expectedVersion)
+            return {status:409,body:conflict};
+          const replacedAt=new Date(Math.floor(now)),newId=randomUUID(),nonce=randomBytes(16).toString('hex');
+          // Under the same tenant lock as reveal/revoke, remove old custody and
+          // issue fresh consent atomically. Never leave a partial replacement.
+          const oldData={...prior.data,revokedAt:replacedAt.toISOString(),revokedBy:actorId,replacedByContactId:newId};
+          delete (oldData as Record<string,unknown>).encryptedPhone;
+          const [updated]=await tx.update(rows).set({data:oldData,status:'revoked',version:prior.version+1,updatedAt:replacedAt})
+            .where(and(scope(tenantId,kind),eq(rows.id,prior.id),eq(rows.version,input.expectedVersion))).returning({id:rows.id});
+          if(!updated)throw new Error('Exact contact replacement changed');
+          await tx.insert(rows).values({id:newId,tenantId,moduleSlug:slug,itemType:kind,status:'issued',title:'Private purpose contact',
+            createdByUserId:actorId,data:{householdId,petId,purpose:input.purpose,consentVerified:true,expiresAt:input.expiresAt,nonce,
+              replacesContactId:prior.id,replacedAt:replacedAt.toISOString(),
+              encryptedPhone:pack(key!,input.phone,aad(tenantId,householdId,petId,input.purpose,input.expiresAt,nonce))}});
+          await tx.insert(activityFeed).values({tenantId,userId:actorId,action:'pet_private_contact_replaced',entityType:kind,
+            entityId:newId,metadata:{moduleSlug:slug,purpose:input.purpose,priorContactId:prior.id,priorVersion:prior.version}});
+          return {status:201,body:{state:'replaced',contactId:newId,replacesContactId:prior.id}};
+        }
+        if(state==='active')return {status:409,body:{error:'Review and replace or revoke the current authorization first.'}};
         // Clear expired payloads for this purpose on renewal. Audit metadata remains.
         for(const entry of history.filter(row=>row.data.purpose===input.purpose&&row.status==='issued')){
           const saved={...entry.data};

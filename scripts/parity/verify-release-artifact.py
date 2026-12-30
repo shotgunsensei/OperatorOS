@@ -93,6 +93,26 @@ def verify(path, zip_hash, commit, tree, base, head, migration_hash, database_ve
                         and skip_audit["schemaVersion"] == 1 and skip_audit.get("skipped") == [],
                         "Primary browser skip audit is not clean")
                 browser_checks = verify_browser_reports(receipts, visuals) | {"primarySkippedCases": 0}
+                partitions = skip_audit.get("partitions")
+                if partitions is not None:
+                    require(isinstance(partitions, dict) and set(partitions) == {"production", "outcallTestAdapter"},
+                            "Invalid primary browser evidence partitions")
+                    _, production = read("parity/playwright-production-skip-audit.json")
+                    _, outcall = read("parity/playwright-outcall-test-adapter-audit.json")
+                    for label, record in (("production", production), ("outcallTestAdapter", outcall)):
+                        counts = record.get("primary")
+                        require(record.get("schemaVersion") == 1 and record.get("skipped") == []
+                                and isinstance(counts, dict) and type(counts.get("selected")) is int
+                                and type(counts.get("firstPass")) is int and counts["selected"] > 0
+                                and counts["selected"] == counts["firstPass"] and counts == partitions[label],
+                                "Unverified separate primary browser evidence")
+                    require(outcall["primary"] == {"selected": 1, "firstPass": 1}
+                            and skip_audit.get("primary") == {
+                                "selected": production["primary"]["selected"] + 1,
+                                "firstPass": production["primary"]["firstPass"] + 1},
+                            "Isolated OutCall browser evidence not counted exactly once")
+                    browser_checks["outcallTestAdapterCases"] = 1
+
                 if expected_primary_tests is not None:
                     primary = skip_audit.get("primary")
                     require(isinstance(primary, dict) and type(primary.get("selected")) is int

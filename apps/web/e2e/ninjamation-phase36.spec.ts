@@ -72,7 +72,7 @@ test.describe('Script Ops complete product (stable Phase 36 API contract)', () =
     await expect(page.getByTestId('shell-ninjamation')).toBeVisible();
     await expect(page.getByTestId('notice-ninjamation-no-execution')).toContainText('never executes script source');
     await expect(page.getByText('Script Ops administrator', { exact: true })).toBeVisible({timeout:15_000});
-    const control = page.locator('summary').filter({hasText:/^Control$/});
+    const control = page.locator('summary').filter({hasText:/^Workspace settings$/});
     await expect(control).toBeVisible({timeout:15_000});
     await control.click();
     const settings = page.getByRole('link', { name: 'Administration', exact: true });
@@ -93,10 +93,22 @@ test.describe('Script Ops complete product (stable Phase 36 API contract)', () =
     // Refresh confirms the canonical draft route, not just a transient selected panel.
     await page.reload({waitUntil:'domcontentloaded'});
     await expect(page.locator('#ninjamation-editor')).toContainText(name);
+    await page.getByLabel('Review note (optional)',{exact:true}).fill('Prepared synthetic inert source for review.');
     await page.getByTestId('button-ninjamation-submit-review').click();
     await expect(page.getByTestId('button-ninjamation-approve')).toBeEnabled();
     await expect(page.getByTestId('button-ninjamation-download')).toHaveCount(0);
-    await page.getByTestId('button-ninjamation-approve').click();
+    await expect(page.getByRole('region',{name:'Recorded review history'})).toContainText('Prepared synthetic inert source for review.');
+    const guided=page.getByRole('region',{name:'Guided source review'});
+    await guided.getByRole('button',{name:'Start guided review'}).click();
+    await expect(guided.getByRole('button',{name:'Record approval with guided note'})).toBeDisabled();
+    await guided.getByLabel('Review focus').selectOption('scope');
+    await guided.getByLabel('Actual review observation').fill('Reviewed synthetic immutable bytes.');
+    await guided.getByLabel('Limits or required follow-up (optional)').fill('No endpoint execution attempted.');
+    await guided.getByRole('button',{name:'Record approval with guided note'}).click();
+    await expect(page.getByRole('region',{name:'Recorded review history'})).toContainText('Reviewed synthetic immutable bytes.');
+    await expect(page.getByRole('region',{name:'Recorded review history'})).toContainText('No endpoint execution attempted.');
+    await expect(page.getByRole('region',{name:'Recorded review history'})).toContainText('Intended platform or permission scope');
+
     await expect(page.getByTestId('button-ninjamation-download')).toBeEnabled();
     const downloadEvent = page.waitForEvent('download');
     await page.getByTestId('button-ninjamation-download').click();
@@ -107,6 +119,15 @@ test.describe('Script Ops complete product (stable Phase 36 API contract)', () =
     const chunks: Buffer[] = [];
     for await (const chunk of readable) chunks.push(Buffer.from(chunk));
     expect(Buffer.concat(chunks).toString('utf8')).toBe(inertSource);
+    const sourceUrl=page.url(),adaptation=page.getByRole('region',{name:'Adapt exact approved script'}),adaptedName=name+' - adaptation';
+    await adaptation.getByLabel('New adaptation draft name').fill(adaptedName);await adaptation.getByLabel('Adaptation purpose').fill('Synthetic separate browser adaptation');
+    await adaptation.getByLabel('Keep this source edition intact and create a separate draft requiring administrator review.').check();
+    const [adapted]=await Promise.all([page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname.endsWith('/adapt')),adaptation.getByRole('button',{name:'Create exact adaptation draft'}).click()]);expect(adapted.status()).toBe(201);expect(await adapted.json()).toMatchObject({draftName:adaptedName,draftStatus:'draft',reviewRequired:true});
+    await adaptation.getByRole('button',{name:'Open editable adaptation draft'}).click();await expect(page.locator('#ninjamation-editor')).toContainText(adaptedName);await expect(page.getByRole('region',{name:'Adaptation source lineage'})).toBeVisible();await expect(page.getByTestId('button-ninjamation-download')).toHaveCount(0);
+    const editor=page.getByRole('region',{name:'Edit exact unapproved draft'});await editor.getByRole('button',{name:'Edit current draft source'}).click();const changed=inertSource+'\n# Synthetic adaptation review';await editor.getByLabel('Editable script source').fill(changed);await editor.getByLabel('I reviewed this edited source and want to save a new unapproved edition.').check();
+    const [saved]=await Promise.all([page.waitForResponse(r=>r.request().method()==='PATCH'&&/\/ninjamation\/scripts\/[a-f0-9-]+$/.test(new URL(r.url()).pathname)),editor.getByRole('button',{name:'Save new draft source edition'}).click()]);expect(saved.status()).toBe(200);expect((await saved.json()).script).toMatchObject({status:'draft',currentVersionNumber:2,content:changed});
+    await editor.getByRole('button',{name:'Open current saved draft revision'}).click();await expect(page.getByTestId('code-ninjamation-source')).toHaveText(changed);await expect(page.getByRole('region',{name:'Adaptation source lineage'})).toBeVisible();await expect(page.getByTestId('button-ninjamation-download')).toHaveCount(0);
+    await page.goto(sourceUrl);await expect(page.getByTestId('code-ninjamation-source')).toHaveText(inertSource);await expect(page.getByTestId('button-ninjamation-download')).toBeEnabled();
   });
 
   test('uses only the disposable deterministic provider and opens the exact unapproved draft', async ({page}) => {
@@ -126,7 +147,12 @@ test.describe('Script Ops complete product (stable Phase 36 API contract)', () =
     });
     expect(provider.status, 'Refusing to generate without a verified disposable AI provider').toBe(200);
     expect(provider.configuration).toMatchObject({name:'test',state:'test'});
-    await page.getByRole('link',{name:'AI drafting',exact:true}).click();
+    const create = page.locator('summary').filter({hasText:/^Create & maintain$/});
+    await expect(create).toBeVisible();
+    await create.click();
+    const draftLink = page.getByRole('link',{name:'AI drafting',exact:true});
+    await expect(draftLink).toBeVisible();
+    await draftLink.click();
     const generatedName = `Generated ${Date.now()}`;
     await page.getByLabel('Generated script name').fill(generatedName);
     await page.getByLabel('AI script format').selectOption('bash');

@@ -1,14 +1,8 @@
 import {getActiveTenantId,industryOperationsApi,type IndustryRecord} from '@/lib/auth';
 import {matchConsignmentTag} from './consignment-label';
 
-export type ReviewedMove={stockId:string;expectedVersion:number;expectedFrom:string|null;destination:string;sku:string;
-  reference:string;reason:string;reviewed:true;correctsId?:string};
-export function matchesMovement(row:IndustryRecord,tenantId:string,move:ReviewedMove,stage:string){
-  return row?.tenantId===tenantId&&typeof row.id==='string'&&row.id.length>0&&
-    row.kind==='bin_transfer'&&row.status==='recorded'&&!!row.data&&(row.data.correctsId??null)===(move.correctsId??null)&&
-    row.data.stageAtMove===stage&&row.data.newVersion===move.expectedVersion+1&&
-    Object.entries(move).every(([key,value])=>row.data[key]===value);
-}
+import {matchesMovement,type ReviewedMove} from './consignment-bin-match';
+export {matchesMovement,type ReviewedMove} from './consignment-bin-match';
 export async function confirmRetainedMove(tenantId:string,move:ReviewedMove,stage:string){
   const records=new Map<string,IndustryRecord>();
   const cursors=new Set<string>();

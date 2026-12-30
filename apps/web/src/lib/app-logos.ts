@@ -1,6 +1,8 @@
 /** Canonical compact app identities for launcher and in-app chrome. */
 export interface AppIdentity {
   src: string;
+  /** Shared premium compact mark; original identity remains available as a fallback. */
+  compact: string;
   accent: string;
   canvas: string;
   stroke: string;
@@ -56,7 +58,7 @@ const editorialMarks = new Set([
 const identity = (accent: string, canvas: string, src: string,
   key: string, secondary: string, face: keyof typeof displayFonts, motif: string): AppIdentity =>
   Object.freeze({ accent, canvas, src: editorialMarks.has(key) ? '/app-brand/' + key + '-mark.svg' : src,
-    stroke: accent + '70', artwork: '/app-art/' + key + '.svg',
+    compact: '/app-brand/' + key + '-mark.svg', stroke: accent + '70', artwork: '/app-art/' + key + '.svg',
     hero: '/app-brand/' + key + '-hero.webp', thumbnail: '/app-brand/' + key + '-thumbnail.webp',
     secondary, displayFont: displayFonts[face], motif });
 

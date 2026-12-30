@@ -143,7 +143,7 @@ test('Exact-host volunteer signs in via PKCE and only sees or accepts their link
     await expect(volunteer.getByText('Private unrelated roster note',{exact:true})).toHaveCount(0);
     await volunteer.getByRole('button',{name:'Mark present',exact:true}).click();
     await volunteer.getByRole('button',{name:'Confirm mark',exact:true}).click();
-    await expect(volunteer.getByRole('status')).toContainText(/Receipt [\da-f-]{36}/i);
+    await expect(volunteer.getByRole('status').filter({hasText:'Recorded. Receipt'})).toContainText(/Receipt [\da-f-]{36}/i);
     await volunteer.getByRole('button',{name:'Review meeting closure',exact:true}).click();
     await volunteer.getByRole('button',{name:'Confirm close',exact:true}).click();
     await expect(volunteer.getByText('Meeting closed',{exact:true})).toBeVisible();
@@ -181,7 +181,7 @@ test('Exact-host volunteer signs in via PKCE and only sees or accepts their link
     await page.getByRole('button',{name:'Load pending requests',exact:true}).click();
     await page.getByRole('button',{name:'Review approval',exact:true}).click();
     await page.getByRole('button',{name:'Confirm approve',exact:true}).click();
-    await expect(page.getByRole('status')).toContainText('Request approved.');
+    await expect(page.getByRole('status').filter({hasText:/^Request approved\.$/})).toHaveText('Request approved.');
     await volunteer.getByRole('button',{name:'Load groups accepting requests',exact:true}).click();
     await expect(entry.getByText('Synthetic open adult group · Request history: approved',{exact:true})).toBeVisible();
     await expect(entry.getByRole('button',{name:'Withdraw my request',exact:true})).toHaveCount(0);

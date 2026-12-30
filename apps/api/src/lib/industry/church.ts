@@ -82,6 +82,16 @@ const recordVersion:Field={max:10,required:true,check:value=>/^[1-9]\d*$/.test(v
 const contactChannel:Field={max:5,required:true,check:value=>value==='email'||value==='sms'};
 const reviewDigest:Field={max:64,check:value=>value===''||/^[0-9a-f]{64}$/.test(value)};
 const audienceCount:Field={max:3,check:value=>value===''||/^[1-9]\d{0,2}$/.test(value)};
+const communicationDraftFields=record({team:required(90),channel:contactChannel,message:required(1200),
+  audienceDigest:reviewDigest,audienceCount,serviceId:optionalId,
+  serviceVersion:{...recordVersion,required:false,check:value=>!value||!!recordVersion.check?.(value)}});
+const communicationDraft=(input:unknown)=>{
+  if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('INDUSTRY_FIELDS_INVALID');
+  const data=communicationDraftFields({serviceId:'',serviceVersion:'',...input});
+  if(!!data.serviceId!==!!data.serviceVersion)throw new Error('INDUSTRY_FIELDS_INVALID');
+  if(!data.serviceId){delete data.serviceId;delete data.serviceVersion;}
+  return data;
+};
 const eventCapacity:Field={max:3,required:true,check:value=>/^[1-9]\d{0,2}$/.test(value)&&Number(value)<=200};
 const smallGroupFields=record({leaderUserId:id,joinRequests:{max:3,required:true,check:value=>value==='on'||value==='off'}});
 const smallGroup=(input:unknown)=>{
@@ -151,6 +161,9 @@ const resourceOutage=(input:unknown)=>{
   if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('INDUSTRY_FIELDS_INVALID');
   return outageFields({startEpoch:'',endEpoch:'',releasedEpoch:'',conflictsAtCreate:'',...input});
 };
+
+const cueFields=record({serviceId:id,time:{max:5,required:true,check:v=>/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v)},owner:required(120),instruction:required(450),durationMinutes:{max:3,check:v=>v===''||/^[1-9]\d{0,2}$/.test(v)&&Number(v)<=180}});
+const serviceCue=(input:unknown)=>{if(!input||typeof input!=='object'||Array.isArray(input))throw Error('INDUSTRY_FIELDS_INVALID');const data=cueFields({durationMinutes:'',...input});if(!data.durationMinutes)delete data.durationMinutes;return data;};
 
 export const churchContract = {
   church_resource_outage: {
@@ -281,6 +294,8 @@ export const churchContract = {
     initial:'draft',managerOnly:true,transitions:{draft:['open','closed'],open:['closed'],closed:[]},
     validateState(next,current) {
       if(current?.status==='closed')throw new Error('A closed event is locked.');
+      if(current?.status==='draft'&&next.status==='open'&&Object.keys(next.data).some(key=>next.data[key]!==current.data[key]))
+        throw new Error('Save the changed private event before opening registration.');
       if(current?.status==='open'&&(next.status!=='closed'||Object.keys(next.data).some(key=>next.data[key]!==current.data[key])))
         throw new Error('Published event dates and capacity are locked. Close registration explicitly.');
     },
@@ -294,14 +309,14 @@ export const churchContract = {
     },
   },
   communication_draft: {
-    parse:record({team:required(90),channel:contactChannel,message:required(1200),audienceDigest:reviewDigest,audienceCount}),
+    parse:communicationDraft,
     initial:'draft',managerOnly:true,transitions:{draft:['reviewed','cancelled'],reviewed:[],cancelled:[]},
     validateState(next,current) {
       if(current&&current.status!=='draft')throw new Error('This communication review is locked. Start a new draft.');
       const reviewed=next.status==='reviewed', hasEvidence=!!next.data.audienceDigest&&!!next.data.audienceCount;
       if(reviewed?!hasEvidence:!!next.data.audienceDigest||!!next.data.audienceCount)
         throw new Error('Review evidence is required only when locking a verified audience.');
-      if(reviewed&&current&&['team','channel','message'].some(key=>current.data[key]!==next.data[key]))
+      if(reviewed&&current&&['team','channel','message','serviceId','serviceVersion'].some(key=>current.data[key]!==next.data[key]))
         throw new Error('Save and review the changed draft before locking it.');
     },
   },
@@ -394,8 +409,11 @@ export const churchContract = {
     },
   },
   service_cue: {
-    parse: record({ serviceId:id, time:{max:5, required:true, check:v => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v)}, owner:required(120), instruction:required(450) }),
-    initial:'waiting', parent:{kind:'service',field:'serviceId'}, transitions:{waiting:['done'],done:['waiting']},
+    parse: serviceCue,
+    initial:'waiting', parent:{kind:'service',field:'serviceId'}, transitions:{waiting:['done'],done:['waiting'],skipped:[]},
+    validateState(next,current) {
+      if(current?.status==='skipped'||next.status==='skipped')throw new Error('Reviewed skipped cue evidence is locked. Add a separate new cue if needed.');
+    },
   },
   service: {
     parse: service, initial: 'planned',

@@ -10,7 +10,7 @@ type Grant=Parameters<Journal['confirm']>[0];
 type Receipt=Parameters<Journal['confirmReceipt']>[0];
 const path=offlineRegisterLauncherPath;
 const worker='/food-register-offline/sw.js';
-const version='6';
+const version='7';
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 function isLauncher() {
@@ -108,10 +108,10 @@ function useSelected<T>(input:Scope,task:(journal:Journal)=>Promise<T>):Promise<
   }));
 }
 
-export function beginOfflineRegisterHandoff(scope:Scope,sale:Sale) {
+export function beginOfflineRegisterHandoff(scope:Scope,sale:Sale,expectedDraftRevision?:number) {
   return useSelected(scope,async journal=>{
     if(!await verifyOfflineRegisterShell())throw new Error('OFFLINE_SHELL_NOT_READY');
-    return journal.beginHandoff(sale);
+    return journal.beginHandoff(sale,expectedDraftRevision);
   });
 }
 
@@ -122,8 +122,12 @@ export function recordReceivedOfflineCash(scope:Scope,sale:Sale) {
 
 export function readOfflineRegisterDesk(scope:Scope) {
   return useSelected(scope,async journal=>({
-    journal:await journal.inspect(), menu:await journal.readMenu(), recovery:await journal.readRecovery(),
+    journal:await journal.inspect(), menu:await journal.readMenu(), recovery:await journal.readRecovery(), draft:await journal.readDraft(),
   }));
+}
+
+export function replaceOfflineRegisterDraft(scope:Scope,expectedRevision:number,lines:Parameters<Journal['replaceDraft']>[1]) {
+  return useSelected(scope,async journal=>{if(!await verifyOfflineRegisterShell())throw new Error('OFFLINE_SHELL_NOT_READY');return journal.replaceDraft(expectedRevision,lines);});
 }
 
 export function quoteOfflineRegisterSale(scope:Scope,input:Parameters<Journal['quote']>[0]) {

@@ -1,5 +1,6 @@
 import { sql, type SQL } from 'drizzle-orm';
 import { db } from '../../db.js';
+import {registerOrderInput} from './food-register-orders.js';
 
 type Scope = { tenant: string; actor: string; drawer: string; manager: boolean };
 type Summary = {
@@ -31,6 +32,24 @@ const scopeDrawer = (s: Scope) => sql`d.tenant_id=${s.tenant} AND d.id=${s.drawe
 
 export async function readRegisterReceipt(s: Scope, receiptId: string) {
   return (await findOriginalReceipt(scopeDrawer(s), sql`p.receipt_id=${receiptId}`,false)).receipt;
+}
+
+/** Return only selections from the assigned cashier's own original paid receipt
+ * on this still-open drawer. No note, customer data, money or previous approval
+ * is copied, and this read does not reserve stock or create an order. */
+export async function readReceiptRepeatSelections(s:Scope,receiptId:string){
+ const rows=(await db.execute<{orderId:string;drawerId:string;stationId:string;receiptId:string;menuId:string;original:unknown}>(sql`
+   SELECT p.order_id AS "orderId",d.id AS "drawerId",d.station_id AS "stationId",p.receipt_id AS "receiptId",o.menu_id AS "menuId",o.create_request AS original
+   FROM food_register_drawers d JOIN food_register_stations st ON st.tenant_id=d.tenant_id AND st.id=d.station_id AND st.cashier_id=${s.actor}
+   JOIN food_register_cash_postings p ON p.tenant_id=d.tenant_id AND p.drawer_id=d.id
+   JOIN food_register_orders o ON o.tenant_id=p.tenant_id AND o.drawer_id=p.drawer_id AND o.id=p.order_id AND o.station_id=d.station_id
+   WHERE d.tenant_id=${s.tenant} AND d.id=${s.drawer} AND d.cashier_id=${s.actor} AND d.closed_at IS NULL
+    AND p.receipt_id=${receiptId} AND o.menu_id IS NOT NULL AND o.remaining_cents=0 AND o.voided_at IS NULL
+   LIMIT 2`)).rows;
+ if(rows.length!==1)throw new RegisterReceiptNotFound();
+ const row=rows[0],original=registerOrderInput.safeParse(row.original);
+ if(!original.success||original.data.expectedMenuId!==row.menuId)throw new RegisterReceiptNotFound();
+ return {orderId:row.orderId,drawerId:row.drawerId,stationId:row.stationId,receiptId:row.receiptId,sourceMenuId:row.menuId,lines:original.data.lines};
 }
 
 export async function readSealedRegisterReceiptSuffix(s:Scope,suffix:string){

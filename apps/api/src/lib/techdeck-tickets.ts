@@ -217,6 +217,15 @@ export function parseTechDeckTicketPatch(input: unknown): TechDeckTicketPatchInp
   return patch;
 }
 
+/** Optional revision pin for existing clients; new queue commands always provide it. */
+export function splitTechDeckTicketRevision(input: unknown) {
+  const body = bodyRecord(input);
+  const { expectedVersion, ...fields } = body;
+  if (expectedVersion !== undefined && (typeof expectedVersion !== 'number' || !Number.isInteger(expectedVersion) || expectedVersion < 1 || expectedVersion > 2147483646))
+    throw new TechDeckTicketValidationError('expectedVersion must be a positive integer', 'expectedVersion');
+  return { fields, expectedVersion: expectedVersion as number | undefined };
+}
+
 export function parseTechDeckTicketStatus(input: unknown): TechDeckTicketStatus {
   const body = bodyRecord(input);
   assertKnownFields(body, STATUS_FIELDS);

@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId,type FoodCateringCase} from '@/lib/auth';
+import FoodTruckCateringDepositReceipts from './FoodTruckCateringDepositReceipts';
 import {buttonStyles,cardStyle} from '@/lib/design-tokens';
 import {exactCateringInvoiceDraft,sameCateringInvoiceDraft,cateringInvoiceDraftDocument,cateringDraftMoney,type CateringInvoiceDraft} from '@/lib/food-catering-invoice-draft';
 
@@ -46,5 +47,7 @@ export default function FoodTruckCateringInvoiceDraft({tenant,source,disabled}:{
       <label><input type="checkbox" checked={checked} disabled={busy||disabled} onChange={e=>setChecked(e.target.checked)}/> I reviewed these exact line amounts and acceptance evidence for internal finance only.</label>
       <button type="button" style={button} disabled={busy||disabled||!checked} onClick={()=>void load(true)}>Recheck and download non-issued draft</button>
     </div>}
+    {source.depositPlanAvailable&&source.quote&&<FoodTruckCateringDepositReceipts key={source.quote.requestId} tenant={tenant}
+      inquiry={source.inquiry.id} quote={source.quote.requestId} disabled={disabled}/>}
   </section>;
 }

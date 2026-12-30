@@ -20,8 +20,7 @@ function serialize(row: VoidRow) {
     actorId: row.actorId, reason: row.reason };
 }
 
-export async function voidRegisterOrder(s: Scope, order: string, command: Command) {
-  return db.transaction(async tx => {
+export async function voidRegisterOrderInTx(tx:Parameters<Parameters<typeof db.transaction>[0]>[0],s: Scope, order: string, command: Command) {
     // Same drawer -> current membership -> order sequence as cash and close.
     const drawer = await tx.execute<{ isClosed: boolean }>(sql`SELECT d.closed_at IS NOT NULL AS "isClosed"
       FROM food_register_drawers d JOIN tenant_users m ON m.tenant_id=d.tenant_id AND m.user_id=${s.actor}
@@ -52,5 +51,5 @@ export async function voidRegisterOrder(s: Scope, order: string, command: Comman
       WHERE tenant_id=${s.tenant} AND drawer_id=${s.drawer} AND id=${order} RETURNING ${columns}`);
     if (!saved.rows[0]) throw new Error('Register void did not commit');
     return { created: true, value: serialize(saved.rows[0]) };
-  });
 }
+export async function voidRegisterOrder(s:Scope,order:string,command:Command){return db.transaction(tx=>voidRegisterOrderInTx(tx,s,order,command));}

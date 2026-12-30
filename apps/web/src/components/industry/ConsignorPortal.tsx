@@ -1,4 +1,5 @@
 'use client';
+import ConsignorRecipientLookup from './ConsignorRecipientLookup';
 
 import Link from 'next/link';
 import {useEffect,useRef,useState} from 'react';
@@ -6,6 +7,8 @@ import {useAuth} from '@/components/AuthProvider';
 import {useTenant} from '@/components/TenantProvider';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import ConsignorHistoryCrosswalk from './ConsignorHistoryCrosswalk';
+import ConsignorSelfWithdrawal from './ConsignorSelfWithdrawal';
 import {ConsignorPayoutEntry,ConsignorPayoutHistory} from './ConsignorPayoutPortal';
 import {ConsignorArchiveEntry,ConsignorArchiveHistory} from './ConsignorArchivePortal';
 import type {IndustryRecord} from './useIndustryRecords';
@@ -146,6 +149,7 @@ export function ConsignorRelease({tenant,statement}:{tenant:string;statement:Ind
  return <section aria-label="Private consignor document release" style={panel}>
   <h4 style={{margin:0}}>Consignor portal authorization</h4>
   <p style={{margin:0}}>One existing viewer account with no shop access. Review every page of the complete statement and up to 500 valid active stock items. The exact authorization expires in seven days or stops if the source, date or membership changes. Nothing is sent.</p>
+  <ConsignorRecipientLookup key={tenant+':'+statement.id} tenant={tenant} disabled={busy} onSelect={setRecipient}/>
   <label>Verified consignor account user ID<input style={field} value={recipient} maxLength={36} autoComplete="off" disabled={busy} onChange={e=>setRecipient(e.target.value)}/></label>
   <button type="button" style={secondary} disabled={busy||!p} onClick={()=>void run('review')}>Review consignor account and document</button>
   {currentView&&<>
@@ -243,13 +247,13 @@ export default function ConsignorPortal(){
   <button type="button" style={buttonStyles.primary} disabled={!portal.eligible||portal.busy} onClick={portal.load}>Check my current document</button>
   {!grant&&<p role="status">{portal.checked?'No current consignor document is available. Ask the shop to review access.':'Check access to the selected shop.'}</p>}
   {grant&&Date.parse(grant.expiresAt)>Date.now()&&<article aria-label="Shared consignor document" style={panel}>
-   <DocumentView value={grant.document}/><div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+   <ConsignorSelfWithdrawal key={grant.grantId} scope="document" grantId={grant.grantId}><DocumentView value={grant.document}/><div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
     {grant.document.inventory.offset>0&&<button type="button" style={secondary} disabled={portal.busy} onClick={()=>portal.goPage(grant.document.inventory.offset-pageSize)}>Previous stock page</button>}
     {grant.document.inventory.nextOffset!==null&&<button type="button" style={secondary} disabled={portal.busy} onClick={()=>portal.goPage(grant.document.inventory.nextOffset!)}>Next stock page</button>}
-   </div><p>Authorization expires: {grant.expiresAt}</p>
+   </div><p>Authorization expires: {grant.expiresAt}</p></ConsignorSelfWithdrawal>
   </article>}
   <p style={{color:semantic.textMuted}}>This page refreshes current access while visible, clears on disconnection or organization change, and does not store the document offline.</p>
-  <ConsignorPayoutHistory/><ConsignorArchiveHistory/>
+  <ConsignorHistoryCrosswalk/><ConsignorPayoutHistory/><ConsignorArchiveHistory/>
   <Link href="/app">Return to OperatorOS</Link>
  </main>;
 }

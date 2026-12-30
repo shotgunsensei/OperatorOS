@@ -9,11 +9,11 @@ const money=(v:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency
 const digest=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const cents=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0;
 type Archive={shiftOn:string;closedOn:string;receiptDigest:string;receiptCount:number;openingCents:number;recordedCashCents:number;
-  expectedCents:number;countedCents:number;varianceCents:number};
+  expectedCents:number;countedCents:number;varianceCents:number;cashDropCount?:number;cashDropCents?:number};
 type Journal={closeId:string;closeVersion:number;shiftOn:string;closedOn:string;receiptDigest:string;journalDigest:string;
   totals:{saleBasisCents:number;externalTaxCents:number;cashTenderCents:number;itemCount:number;receiptCount:number;
-    openingCents:number;expectedCents:number;countedCents:number;varianceCents:number}};
-type Props={tenantId:string;closeId:string;closeVersion:number;archive:Archive};
+    openingCents:number;expectedCents:number;countedCents:number;varianceCents:number;cashDropCount?:number;cashDropCents?:number}};
+type Props={tenantId:string;closeId:string;closeVersion:number;archive:Archive;expectedDayJournal?:{journalDigest:string;totals:Journal["totals"]}};
 
 function matches(p:Props,v:Journal){
   const a=p.archive,t=v?.totals;
@@ -22,7 +22,8 @@ function matches(p:Props,v:Journal){
     &&cents(t.saleBasisCents)&&cents(t.externalTaxCents)&&cents(t.itemCount)&&t.itemCount<=a.receiptCount*8
     &&t.saleBasisCents+t.externalTaxCents===t.cashTenderCents&&t.cashTenderCents===a.recordedCashCents
     &&t.receiptCount===a.receiptCount&&t.openingCents===a.openingCents&&t.expectedCents===a.expectedCents
-    &&t.countedCents===a.countedCents&&t.varianceCents===a.varianceCents;
+    &&t.countedCents===a.countedCents&&t.varianceCents===a.varianceCents&&t.cashDropCount===a.cashDropCount&&t.cashDropCents===a.cashDropCents
+    &&(!p.expectedDayJournal||(v.journalDigest===p.expectedDayJournal.journalDigest&&Object.entries(p.expectedDayJournal.totals).every(([k,n])=>t[k as keyof Journal["totals"]]===n)));
 }
 export default function ConsignmentCashJournal(props:Props){
   const {tenantId,closeId,closeVersion,archive}=props;
@@ -71,7 +72,7 @@ export default function ConsignmentCashJournal(props:Props){
       <ul><li>{t.receiptCount} original cash receipts / {t.itemCount} item lines</li>
         <li>Recorded item sale basis: {money(t.saleBasisCents)}</li><li>External tax recorded: {money(t.externalTaxCents)}</li>
         <li>Recorded cash tender: {money(t.cashTenderCents)}</li>
-        <li>Opening float: {money(t.openingCents)}</li><li>Expected cash: {money(t.expectedCents)}</li>
+        <li>Opening float: {money(t.openingCents)}</li>{t.cashDropCount!==undefined&&<li>Confirmed cash drops: {money(t.cashDropCents??0)} · {t.cashDropCount} bags</li>}<li>Expected cash: {money(t.expectedCents)}</li>
         <li>Counted cash: {money(t.countedCents)}</li><li>Variance: {money(t.varianceCents)}</li></ul>
       <p style={{margin:0}}>The CSV preserves integer cents and the exact receipt seal and journal digest. It does not post an accounting entry or move funds.</p>
       <button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>void load(true)}>Download verified cash journal CSV</button>

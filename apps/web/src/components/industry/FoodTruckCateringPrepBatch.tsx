@@ -2,6 +2,7 @@
 
 import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {getActiveTenantId,foodRegisterApi as api,type FoodCateringReadiness,type FoodCateringPrepBatchLine,type FoodCateringPrepBatchReceipt} from '@/lib/auth';
+import FoodTruckPhysicalCountPad,{isPhysicalPortionCount} from './FoodTruckPhysicalCountPad';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 
 type Line=FoodCateringReadiness['lines'][number];
@@ -35,7 +36,7 @@ export default function FoodTruckCateringPrepBatch({tenant,inquiry,quote,lines,d
   const [open,setOpen]=useState(false),[draft,setDraft]=useState<Record<number,string>>({}),[marker,setMarker]=useState<Marker|null>(null);
   const [unreadable,setUnreadable]=useState(false),[busy,setBusy]=useState(false),[status,setStatus]=useState(''),[fault,setFault]=useState('');
   const [receipt,setReceipt]=useState<FoodCateringPrepBatchReceipt|null>(null);
-  const locked=useRef(false),mounted=useRef(true);
+  const locked=useRef(false),mounted=useRef(true),countInputs=useRef(new Map<number,HTMLInputElement>());
   const key=markerKey(tenant,inquiry,quote);
   const source=JSON.stringify(lines.map(line=>[line.lineNo,line.quantity,line.review?.revision??0]));
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;}},[]);
@@ -95,12 +96,14 @@ export default function FoodTruckCateringPrepBatch({tenant,inquiry,quote,lines,d
       {lines.length>=2&&<><button type="button" style={button} aria-expanded={open} disabled={disabled||busy} onClick={()=>setOpen(value=>!value)}>{open?'Hide batch count':'Count multiple prep lines'}</button>
       {open&&<form aria-label="Record multiple measured prep lines" onSubmit={begin} style={{display:'grid',gap:10,minWidth:0}}>
         <p>Enter physical ready portions for two or more approved lines. Blank lines will not be changed. Zero is an actual count.</p>
-        {lines.map(line=><label key={line.lineNo} style={{color:semantic.text}}>Line #{line.lineNo} · {line.item} · {line.quantity} planned
-          <input aria-label={'Ready portions for line '+line.lineNo} inputMode="numeric" maxLength={4} value={draft[line.lineNo]??''}
+        <p>Tap a shortcut only after physically observing that count. Blank remains unreviewed; nothing is submitted until you record the selected lines.</p>
+        <button type="button" style={button} disabled={disabled||busy||!lines.some(l=>!isPhysicalPortionCount(draft[l.lineNo]??'',l.quantity))} onClick={()=>{const next=lines.find(l=>!isPhysicalPortionCount(draft[l.lineNo]??'',l.quantity));if(next)countInputs.current.get(next.lineNo)?.focus();}}>Go to next uncounted prep line</button>
+        {lines.map(line=><div key={line.lineNo} style={{...panel,padding:8}}><label style={{color:semantic.text}}>Line #{line.lineNo} · {line.item} · {line.quantity} planned
+          <input ref={node=>{if(node)countInputs.current.set(line.lineNo,node);else countInputs.current.delete(line.lineNo);}} aria-label={'Ready portions for line '+line.lineNo} inputMode="numeric" maxLength={4} value={draft[line.lineNo]??''}
             onChange={event=>{const entered=event.currentTarget.value;setDraft(value=>({...value,[line.lineNo]:entered}));}} disabled={disabled||busy}
             style={{display:'block',width:'100%',minHeight:44,boxSizing:'border-box'}}/>
           {draft[line.lineNo]!==undefined&&draft[line.lineNo]!==''&&/^\d{1,4}$/.test(draft[line.lineNo])&&integer(Number(draft[line.lineNo]),0,line.quantity)&&
-            <span>{draft[line.lineNo]} ready · {line.quantity-Number(draft[line.lineNo])} missing</span>}</label>)}
+            <span>{draft[line.lineNo]} ready · {line.quantity-Number(draft[line.lineNo])} missing</span>}</label><FoodTruckPhysicalCountPad line={line.lineNo} planned={line.quantity} value={draft[line.lineNo]??''} disabled={disabled||busy} change={value=>setDraft(prev=>({...prev,[line.lineNo]:value}))}/></div>)}
         <button type="submit" style={{...buttonStyles.primary,minHeight:46}} disabled={disabled||busy||!valid}>Record selected counted lines together ({chosen.length})</button>
       </form>}</>}
     </>}

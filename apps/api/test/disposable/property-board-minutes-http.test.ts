@@ -70,6 +70,17 @@ test('HOA board minutes preserve signed history across independent review and ex
     const restriction=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/private-cases/portal-only/'+vendor.id,
       headers:signed(manager),payload:{}});
     assert.equal(restriction.statusCode,200,restriction.body);
+    const [agendaWork]=await db.insert(moduleWorkflowItems).values({tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:maintenance',title:'Synthetic open work',status:'reported',
+      data:{unitId:unit.id,category:'grounds',priority:'standard',description:'Synthetic private operational detail not copied into agenda',dueDate:'2026-12-30',assignee:null,scheduledDate:null,resolution:null,reviewNote:null}}).returning();
+    assert.equal((await call('GET','/maintenance-agenda-sources',vendor)).statusCode,403);
+    const agendaSources=await call('GET','/maintenance-agenda-sources',manager);assert.equal(agendaSources.statusCode,200,agendaSources.body);
+    const agendaSource=agendaSources.json().works.find((row:any)=>row.workId===agendaWork.id);assert.equal(agendaSource.unitVersion,unit.version);assert.ok(agendaSource.topic.includes(agendaWork.id));
+    assert.ok(!agendaSources.body.includes('Synthetic private operational detail not copied into agenda'));
+    const agendaRequest={works:[{workId:agendaWork.id,workVersion:agendaWork.version,unitId:unit.id,unitVersion:unit.version}]};
+    assert.equal((await call('PUT','/maintenance-agenda-preview',manager,{works:[{...agendaRequest.works[0],workVersion:99}]})).statusCode,409);
+    assert.equal((await call('PUT','/maintenance-agenda-preview',vendor,agendaRequest)).statusCode,403);
+    const agendaPreview=await call('PUT','/maintenance-agenda-preview',manager,agendaRequest);assert.equal(agendaPreview.statusCode,200,agendaPreview.body);assert.deepEqual(agendaPreview.json().works,[agendaSource]);
+    assert.equal((await call('GET','',manager)).json().meetings.length,0);
     const id=randomUUID(),firstId=randomUUID(),path='/'+id;
     const item={id:randomUUID(),topic:'Exterior rail maintenance',minutes:'The group discussed the exterior rails.',decision:'recorded',
       action:{ownerId:reviewer.id,description:'Obtain a maintenance scope for the exterior rails.',dueOn:'2026-12-20'}};

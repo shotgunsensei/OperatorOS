@@ -1262,7 +1262,14 @@ export async function getDataFabricRun(input: { tenantId: string; actorUserId: s
   }
   const [events,links,compensations] = await Promise.all([
     db.execute(sql`SELECT id,event_type,event_version,signature_envelope_version,aggregate_type,aggregate_id,aggregate_sequence,source_deep_link,payload_sha256,signing_key_version,correlation_id,causation_id,root_event_id,propagation_depth,status,occurred_at,dispatched_at,completed_at FROM shared_domain_events WHERE tenant_id=${input.tenantId} AND workflow_run_id=${input.runId} ORDER BY occurred_at,id`),
-    db.execute(sql`SELECT l.relationship,l.metadata_json,l.created_at,s.resource_type AS source_type,s.resource_id AS source_id,s.deep_link AS source_deep_link,d.resource_type AS destination_type,d.resource_id AS destination_id,d.deep_link AS destination_deep_link FROM shared_resource_links l JOIN shared_resource_references s ON s.tenant_id=l.tenant_id AND s.id=l.source_reference_id JOIN shared_resource_references d ON d.tenant_id=l.tenant_id AND d.id=l.destination_reference_id WHERE l.tenant_id=${input.tenantId} AND l.workflow_run_id=${input.runId} ORDER BY l.created_at,l.id`),
+    db.execute(sql`SELECT l.relationship,l.metadata_json,l.created_at,s.resource_type AS source_type,s.resource_id AS source_id,s.deep_link AS source_deep_link,d.resource_type AS destination_type,d.resource_id AS destination_id,d.deep_link AS destination_deep_link FROM shared_resource_links l JOIN shared_resource_references s ON s.tenant_id=l.tenant_id AND s.id=l.source_reference_id JOIN shared_resource_references d ON d.tenant_id=l.tenant_id AND d.id=l.destination_reference_id WHERE l.tenant_id=${input.tenantId} AND (l.workflow_run_id=${input.runId} OR (
+      ${run.status==='completed'&&['callcommand.analysis_to_pulsedesk','callcommand.analysis_to_techdeck'].includes(String(run.workflow_key))}
+      AND l.source_reference_id=${run.source_reference_id} AND l.destination_reference_id=${run.destination_reference_id} AND l.relationship='call_generated_ticket'
+      AND s.module_id=${run.source_module_id} AND d.module_id=${run.destination_module_id} AND s.resource_type='callcommand_call'
+      AND d.resource_type=${run.workflow_key==='callcommand.analysis_to_pulsedesk'?'pulsedesk_request':'techdeck_ticket'}
+      AND EXISTS(SELECT 1 FROM shared_workflow_runs original WHERE original.tenant_id=l.tenant_id AND original.id=l.workflow_run_id
+        AND original.status='completed' AND original.workflow_key=${run.workflow_key} AND original.source_reference_id=s.id AND original.destination_reference_id=d.id)
+    )) ORDER BY l.created_at,l.id`),
     db.execute(sql`SELECT reason_code,action,state,details_json,created_at FROM shared_workflow_compensations WHERE tenant_id=${input.tenantId} AND workflow_run_id=${input.runId} ORDER BY created_at,id`),
   ]);
   const details = (run.details_json ?? {}) as Row;

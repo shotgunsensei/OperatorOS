@@ -149,6 +149,23 @@ class ReleaseEvidenceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires browser reports"):
             self.check(expected_primary_tests=477)
 
+    def test_separate_outcall_adapter_inventory_remains_mandatory_and_exact(self):
+        self.browser_reports()
+        production = {"schemaVersion": 1, "skipped": [], "primary": {"selected": 476, "firstPass": 476}}
+        outcall = {"schemaVersion": 1, "skipped": [], "primary": {"selected": 1, "firstPass": 1}}
+        primary = self.documents["parity/playwright-skip-audit.json"]
+        primary["primary"] = {"selected": 477, "firstPass": 477}
+        primary["partitions"] = {"production": production["primary"], "outcallTestAdapter": outcall["primary"]}
+        self.documents["parity/playwright-production-skip-audit.json"] = production
+        options = dict(check_browser_reports=True, expected_primary_tests=477)
+        with self.assertRaisesRegex(ValueError, "Missing, duplicate, or oversized record"):
+            self.check(**options)
+        self.documents["parity/playwright-outcall-test-adapter-audit.json"] = outcall
+        self.assertEqual(self.check(**options)["outcallTestAdapterCases"], 1)
+        outcall["primary"]["firstPass"] = 0
+        with self.assertRaisesRegex(ValueError, "Unverified separate primary browser evidence"):
+            self.check(**options)
+
     def test_rejects_omitting_the_pickup_day_fixture_with_an_adjusted_green_count(self):
         receipts, _, specs = self.browser_reports()
         specs[:] = [spec for spec in specs if "wrong-reviewed-day" not in spec["title"]]

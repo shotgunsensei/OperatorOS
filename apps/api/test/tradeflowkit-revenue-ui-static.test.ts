@@ -31,7 +31,10 @@ test('TradeFlowKit revenue UI exposes persistent document mutations and keeps vi
   assert.match(component, /canManage && quote\.status/);
   // Invoice actions require both the manager role and a resolved save receipt.
   assert.match(component, /\{canManage && unverifiedSave && <span role="status">Save unverified\./);
-  assert.match(component, /\{canManage && !unverifiedSave && invoice\.status === 'draft' && <><Action disabled=\{pending\} label="Edit"[^\n]+\/><Action disabled=\{pending\} label="Mark invoice as sent"/);
+  assert.match(component, /\{canManage && !unverifiedSave && invoice\.status === 'draft' && <>\{!fieldDraft&&<Action disabled=\{pending\} label="Edit"[^\n]+\/>\}<Action disabled=\{pending\} label="Mark invoice as sent"/);
+  assert.match(component, /const fieldDraft=invoice\.sourceId\?\.startsWith\('tfk_field_closeout_invoice_v1:'\)===true&&invoice\.status==='draft'/);
+  assert.match(component, /const archivable = !fieldDraft&&\['draft', 'void'\]\.includes\(invoice\.status\) && invoice\.paidCents === 0/);
+  assert.match(component, /\{canManage && !fieldDraft&&<Action disabled=\{pending\} label="Create secure invoice link"/);
   assert.match(component, /\{canManage && \['sent', 'processing'\]\.includes\(invoice\.status\) && <Action disabled=\{pending\} label="Record payment"/);
   assert.match(component, /data-testid="tradeflowkit-status-action-guidance"/);
   assert.match(component, /Status actions only update your organization&(?:apos;|#39;)s revenue record/);

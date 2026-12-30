@@ -39,6 +39,13 @@ test('module-owned source-faithful visual contracts', async ({ page }) => {
   for (const contract of selectedContracts) {
     for (const viewport of contract.viewports) {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      // The daily challenge is legitimately selected using the tenant and UTC date.
+      // Observe the real signed response before navigation; retain its functional
+      // assertions and normalize only the two rotating text values for screenshots.
+      const dailyResponse = contract.moduleSlug === 'faultlinelab'
+        ? page.waitForResponse(response => response.request().method() === 'GET'
+            && new URL(response.url()).pathname.endsWith('/modules/faultlinelab/daily'), { timeout: 45_000 })
+        : null;
       const response = await page.goto(`${WEB}${contract.criticalRoute}`, { waitUntil: 'domcontentloaded', timeout: 45_000 });
       expect(response?.status(), `${contract.moduleSlug}/${viewport.name}`).toBeLessThan(400);
       await expect(page.locator('body')).toContainText(contract.moduleName);
@@ -104,6 +111,24 @@ test('module-owned source-faithful visual contracts', async ({ page }) => {
         accessibility.violations.map(violation => `${violation.id}: ${violation.nodes.length}`),
         `${contract.moduleSlug}/${viewport.name} WCAG violations`,
       ).toEqual([]);
+      if (dailyResponse) {
+        const response = await dailyResponse;
+        expect(response.ok(), 'daily investigation from the actual authenticated API').toBeTruthy();
+        const daily = await response.json();
+        expect(daily.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+        expect(typeof daily.challenge?.title).toBe('string');
+        expect(daily.challenge.title.trim().length).toBeGreaterThan(0);
+        const dailyCard = page.getByRole('heading', { name: 'Daily investigation', exact: true }).locator('..');
+        const title = dailyCard.getByText(daily.challenge.title, { exact: true });
+        const date = dailyCard.getByText(`UTC date ${daily.date}`, { exact: true });
+        await expect(title).toBeVisible();
+        await expect(date).toBeVisible();
+        await expect(dailyCard.getByRole('link', { name: 'Open daily challenge board' })).toBeVisible();
+        // Exact text from the reviewed Dec. 30 CI capture, not a masked region.
+        // This is screenshot-only normalization after verifying the real values.
+        await title.evaluate(element => { element.textContent = 'Phantom VPN Tunnel'; });
+        await date.evaluate(element => { element.textContent = 'UTC date 2026-12-30'; });
+      }
       // Collect every viewport mismatch while keeping the release gate failed.
       await expect.soft(page).toHaveScreenshot(`${contract.moduleSlug}-${viewport.name}.png`, {
         fullPage: true,

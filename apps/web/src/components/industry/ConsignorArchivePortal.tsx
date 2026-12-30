@@ -1,4 +1,6 @@
 'use client';
+import ConsignorRecipientLookup from './ConsignorRecipientLookup';
+import ConsignorSelfWithdrawal from './ConsignorSelfWithdrawal';
 import Link from 'next/link';
 import {useEffect,useRef,useState} from 'react';
 import {useAuth} from '@/components/AuthProvider';
@@ -74,6 +76,7 @@ export function ConsignorArchiveRelease({tenant,statement}:{tenant:string;statem
  }
  if(!enabled)return null;
  return <section aria-label="Private archived statement release" style={panel}><h4>Historical statement access</h4><p>Release only this independently verified archived statement, even when current stock has changed. This grants no current stock or payout access. Nothing is paid or sent.</p>
+  <ConsignorRecipientLookup key={tenant+':'+statement.id} tenant={tenant} disabled={busy} onSelect={setRecipient}/>
   <label>Verified statement recipient account ID<input style={field} value={recipient} maxLength={36} disabled={busy} autoComplete="off" onChange={e=>setRecipient(e.target.value)}/></label>
   <button style={button} disabled={busy||!uuid(recipient.trim())} onClick={()=>void run('review')}>Review archived statement</button>
   {current&&<>{current.recipient&&<p>Verified recipient: {current.recipient.name} ({current.recipient.email})</p>}{current.document&&<Archived doc={current.document}/>}
@@ -105,10 +108,10 @@ function useArchiveAccess(entry:boolean){
    if(result&&!req.signal.aborted){setSaved({value:result,current,expires:Date.now()+15000});expiry=window.setTimeout(()=>setSaved(null),15000);timer=window.setTimeout(()=>void read(),10000);}else setSaved(null);
   }
   const visible=()=>{if(document.visibilityState==='visible')void read();else clear();};const focus=()=>void read();
-  window.addEventListener('offline',clear);window.addEventListener('storage',clear);window.addEventListener('focus',focus);window.addEventListener('online',focus);document.addEventListener('visibilitychange',visible);void read();
-  return ()=>{stopped=true;ctl?.abort();if(timer!==undefined)window.clearTimeout(timer);if(expiry!==undefined)window.clearTimeout(expiry);window.removeEventListener('offline',clear);window.removeEventListener('storage',clear);window.removeEventListener('focus',focus);window.removeEventListener('online',focus);document.removeEventListener('visibilitychange',visible);};
+  const accessChanged=()=>{clear();void read();};window.addEventListener('consignor-access-changed',accessChanged);window.addEventListener('offline',clear);window.addEventListener('storage',clear);window.addEventListener('focus',focus);window.addEventListener('online',focus);document.addEventListener('visibilitychange',visible);void read();
+  return ()=>{stopped=true;ctl?.abort();if(timer!==undefined)window.clearTimeout(timer);if(expiry!==undefined)window.clearTimeout(expiry);window.removeEventListener('consignor-access-changed',accessChanged);window.removeEventListener('offline',clear);window.removeEventListener('storage',clear);window.removeEventListener('focus',focus);window.removeEventListener('online',focus);document.removeEventListener('visibilitychange',visible);};
  },[entry,key,tenant,user,captureIdentity,eligible]);
  return eligible&&saved?.current()&&Date.now()<saved.expires?saved.value:null;
 }
 export function ConsignorArchiveEntry(){const access=useArchiveAccess(true);if(access!==true)return null;return <section aria-label="My archived statement history" style={panel}><h2 style={{margin:0,fontSize:18}}>My archived statement history</h2><p>One or more immutable archived statements are specifically shared with this account.</p><Link href="/app/consignor-statements" prefetch={false} style={button}>Open my archived statements</Link></section>;}
-export function ConsignorArchiveHistory(){const access=useArchiveAccess(false);if(!Array.isArray(access))return null;return <section aria-label="Shared archived statement history" style={panel}><h2>My archived statement history</h2><p>Only separately released, verified historical statements. No current stock, balance or payment authority is implied.</p>{access.filter(g=>Date.parse(g.expiresAt)>Date.now()).map(g=><div key={g.grantId}><Archived doc={g.document}/><small>Authorization expires: {g.expiresAt}</small></div>)}</section>;}
+export function ConsignorArchiveHistory(){const access=useArchiveAccess(false);if(!Array.isArray(access))return null;return <section aria-label="Shared archived statement history" style={panel}><h2>My archived statement history</h2><p>Only separately released, verified historical statements. No current stock, balance or payment authority is implied.</p>{access.filter(g=>Date.parse(g.expiresAt)>Date.now()).map(g=><div key={g.grantId}><ConsignorSelfWithdrawal scope="archive" grantId={g.grantId}><Archived doc={g.document}/><small>Authorization expires: {g.expiresAt}</small></ConsignorSelfWithdrawal></div>)}</section>;}

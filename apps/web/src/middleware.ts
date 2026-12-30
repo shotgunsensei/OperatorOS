@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { isCallCommandProviderCallback } from '../../../packages/modules/callcommand-provider-callbacks.mjs';
 import { fieldNodeManagementPath } from '../../../packages/modules/fieldnode-management-paths.js';
 import { findAudienceLane } from './lib/audience-lanes';
+import { LINKABLE_CONSOLE_PAGES } from './lib/console-page-route';
 import { LUNCH_BREAK_HOST, lunchBreakHostPathAllowed } from '../../../packages/modules/lunch-break.js';
 import {
   getModuleById,
@@ -267,14 +268,18 @@ function canonicalizeLegacyAppPath(
   if (req.nextUrl.pathname !== '/app') return null;
   if (!context.isOperatorOSHost || (context.surface !== 'root' && context.surface !== 'app')) return null;
 
-  // Local development still mounts the console at /app. Production aliases
-  // never inspect or forward next/return/redirect parameters: the only target
-  // is the validated configuration value, which prevents open redirects.
-  const destination = resolveOperatorOSAppsUrl(
+  // Keep bookmarked console tabs (e.g. Browse tools) when normalizing
+  // the legacy path. Only one known symbolic page may be forwarded; no
+  // next/return/redirect or other caller-controlled parameters are copied.
+  const destination = new URL(resolveOperatorOSAppsUrl(
     process.env.OPERATOROS_APPS_URL,
     isLocalHost(context.host) ? (process.env.NODE_ENV ?? 'development') : 'production',
-  );
-  return withAuthSecurityHeaders(NextResponse.redirect(new URL(destination), 308));
+  ));
+  const pages = req.nextUrl.searchParams.getAll('page');
+  if (pages.length === 1 && pages[0] !== 'my-apps' && LINKABLE_CONSOLE_PAGES.has(pages[0])) {
+    destination.searchParams.set('page', pages[0]);
+  }
+  return withAuthSecurityHeaders(NextResponse.redirect(destination, 308));
 }
 
 function clearLoopCounter(res: NextResponse): NextResponse {
@@ -496,18 +501,37 @@ export async function middleware(req: NextRequest) {
 
   // `/modules/<slug>` is a loopback/preview development convenience only.
   // Production root/app requests move to the module's canonical subdomain.
-  // Workflow receipts carry a host-neutral internal path. Script Ops must
-  // cross to TechDeck rather than rewriting it under the Script Ops shell.
-  // Match only the two plain, exact artifact types the server emits here.
-  if (
-    context.surface === 'module' && context.module?.slug === 'ninjamation' &&
-    /^\/modules\/techdeck\/(?:runbooks|evidence)\/[a-zA-Z0-9_-]+$/u.test(pathname)
-  ) {
-    const destinationModule = getModuleById('techdeck');
-    if (destinationModule?.status === 'active') {
-      const destination = new URL(destinationModule.productionBaseUrl);
-      destination.pathname = pathname.slice('/modules/techdeck'.length);
-      return withAuthSecurityHeaders(NextResponse.redirect(destination, 307));
+  // Exact workflow receipts use a host-neutral internal path. Script Ops /
+  // TechDeck and CallCommand's native destination receipt must cross canonical
+  // hosts; otherwise the foreign path is rewritten under the current shell.
+  // Permit only these registered artifact routes, never a generic redirect
+  // or caller-supplied destination. The target host still authenticates and
+  // authorizes the exact resource and tenant before exposing it.
+  if (context.surface === 'module') {
+    let destinationSlug: 'techdeck' | 'ninjamation' | 'tradeflowkit' | 'pulsedesk' | null = null;
+    if (context.module?.slug === 'ninjamation' &&
+      /^\/modules\/techdeck\/(?:runbooks|evidence)\/[a-zA-Z0-9_-]+$/u.test(pathname)) {
+      destinationSlug = 'techdeck';
+    } else if (context.module?.slug === 'techdeck' &&
+      /^\/modules\/ninjamation\/scripts\/[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$/u.test(pathname)) {
+      destinationSlug = 'ninjamation';
+    } else if (context.module?.slug === 'callcommand-ai') {
+      // Only the manual operator-review or already recorded native work
+      // targets; no callback, provider or external destination is accepted.
+      const match = /^\/modules\/(techdeck\/tickets|tradeflowkit\/leads|pulsedesk\/tickets)\/[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$/u.exec(pathname);
+      if (match) {
+        const route = match[1].toLowerCase();
+        destinationSlug = route === 'techdeck/tickets' ? 'techdeck' :
+          route === 'tradeflowkit/leads' ? 'tradeflowkit' : 'pulsedesk';
+      }
+    }
+    if (destinationSlug) {
+      const destinationModule = getModuleById(destinationSlug);
+      if (destinationModule?.status === 'active') {
+        const destination = new URL(destinationModule.productionBaseUrl);
+        destination.pathname = pathname.slice(('/modules/' + destinationSlug).length);
+        return withAuthSecurityHeaders(NextResponse.redirect(destination, 307));
+      }
     }
   }
 
@@ -566,7 +590,7 @@ export async function middleware(req: NextRequest) {
       if (!registered) return withAuthSecurityHeaders(NextResponse.json({
         error: 'FieldNode management route is not registered', code: 'FIELDNODE_GATEWAY_ROUTE_NOT_REGISTERED',
       }, { status: 404 }));
-      if (registered.kind === 'html' && !req.cookies.has(AUTH_COOKIE)) return await redirectToLogin(req, context);
+      if ((registered.kind === 'html'||registered.kind==='fleet_status') && !req.cookies.has(AUTH_COOKIE)) return await redirectToLogin(req, context);
       if (context.surface === 'local-module') {
         return withAuthSecurityHeaders(rewriteTo(`/api/modules/fieldnode${managementApi}`, req));
       }

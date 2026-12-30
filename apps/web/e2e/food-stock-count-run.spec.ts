@@ -13,6 +13,7 @@ test('390px physical count run skips unmeasured stock and retries one exact rece
   ];
   const requests:{id:string;item:string;body:unknown}[]=[];
   let bRev=3, lost=false, reads=0;
+  const countBatches:{id:string;body:unknown}[]=[];
   const reason='Thursday truck physical count';
   const built=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';import {createRoot} from 'react-dom/client';
@@ -30,11 +31,16 @@ test('390px physical count run skips unmeasured stock and retries one exact rece
     if(url.pathname===prefix&&req.method()==='GET'){
       reads++;return route.fulfill({json:{ingredients:initial.map(i=>i.id==='bottles'?{...i,revision:bRev}:i),nextCursor:null}});
     }
+    if(url.pathname.startsWith(prefix.replace(/ingredients$/,'count-batches/'))&&req.method()==='PUT'){
+      const id=url.pathname.split('/').at(-1)!;const body=req.postDataJSON();countBatches.push({id,body});
+      if(countBatches.length===1)return route.abort();
+      return route.fulfill({status:200,json:{commandId:id,stationId:station,input:body,movements:body.measurements.map((m:{ingredientId:string;priorOnHand:number|null;quantity:number})=>({...m,movementId:'fake-'+m.ingredientId,name:m.ingredientId,onHand:m.quantity,delta:m.quantity-(m.priorOnHand??0)}))}});
+    }
     if(url.pathname.startsWith(prefix+'/')&&req.method()==='PUT'){
       const [item,segment,id]=url.pathname.slice(prefix.length+1).split('/');
       expect(segment).toBe('movements');
       const body=req.postDataJSON();requests.push({id,item,body});
-      if(item==='salt')return route.fulfill({status:201,json:{id,ingredientId:item,kind:'count',revision:2,onHand:0,quantity:body.quantity,reason:body.reason}});
+      if(item==='salt')return route.fulfill({status:201,json:{id,ingredientId:item,kind:'count',revision:2,onHand:body.quantity,quantity:body.quantity,reason:body.reason}});
       if(item==='cups')return route.fulfill({status:201,json:{id,ingredientId:item,kind:'count',revision:3,onHand:24,quantity:body.quantity,reason:body.reason}});
       if(body.revision===3){
         bRev=4;return route.fulfill({status:409,json:{code:'REGISTER_STOCK_CHANGED',error:'Stock changed.'}});
@@ -69,7 +75,19 @@ test('390px physical count run skips unmeasured stock and retries one exact rece
   expect(requests).toEqual([]);
   let measured=desk.getByLabel('Measured quantity (g)',{exact:true});
   await expect(measured).toHaveValue('');
-  await measured.fill('0');
+  await desk.getByRole('button',{name:'Observed zero Salt',exact:true}).click();
+  await expect(measured).toHaveValue('0');
+  await desk.getByText('Convert physical scale or measuring-jug reading',{exact:true}).click();
+  const conversion=desk.getByRole('region',{name:'Convert observed ingredient quantity'});
+  await conversion.getByLabel('Observed reading unit').selectOption('lb');
+  await conversion.getByLabel('Actual observed reading').fill('0.000001');
+  await expect(conversion.getByRole('alert')).toContainText('positive reading that would round to zero');
+  await conversion.getByLabel('Actual observed reading').fill('1');
+  await expect(conversion.getByText('453.59237 g before whole-unit rounding')).toBeVisible();
+  const use=conversion.getByRole('button',{name:'Use reviewed reading (454 g)'});
+  await expect(use).toBeDisabled();await conversion.getByRole('checkbox',{name:/I checked the actual observed unit/}).check();await use.click();
+  await expect(measured).toHaveValue('454');expect(requests).toHaveLength(0);
+  await expect(desk.getByText('Count audit: Observed 1 lb; rounded nearest 454 g')).toBeVisible();
   await desk.getByRole('button',{name:'Record count and next',exact:true}).click();
   await expect(desk.getByRole('heading',{name:'Cups',exact:true})).toBeFocused();
   const skip=desk.getByRole('button',{name:'Skip ingredient without recording',exact:true});
@@ -88,7 +106,9 @@ test('390px physical count run skips unmeasured stock and retries one exact rece
   await desk.getByRole('button',{name:'Refresh ingredient basis',exact:true}).click();
   await desk.getByRole('button',{name:'Use refreshed basis',exact:true}).click();
   await expect(measured).toHaveValue('');
-  await measured.fill('9');
+  await desk.getByRole('button',{name:'Add 10 each for Water bottles',exact:true}).click();
+  await desk.getByRole('button',{name:'Subtract 1 each for Water bottles',exact:true}).click();
+  await expect(measured).toHaveValue('9');
   await desk.getByRole('button',{name:'Record count and next',exact:true}).click();
   await expect(desk.getByRole('heading',{name:'Water bottles',exact:true})).toBeVisible();
   await expect(measured).toBeDisabled();
@@ -97,7 +117,7 @@ test('390px physical count run skips unmeasured stock and retries one exact rece
   await expect(desk.getByText('2 physical counts recorded. 1 ingredient skipped.',{exact:true})).toBeVisible();
   await expect(desk.getByRole('list',{name:'Skipped ingredients'}).getByText('Cups · each',{exact:true})).toBeVisible();
   expect(requests.map(x=>x.body)).toEqual([
-    {kind:'count',quantity:0,revision:1,reason},
+    {kind:'count',quantity:454,revision:1,reason:reason+' [Observed 1 lb; rounded nearest 454 g]'},
     {kind:'count',quantity:8,revision:3,reason},
     {kind:'count',quantity:9,revision:4,reason},
     {kind:'count',quantity:9,revision:4,reason},
@@ -127,5 +147,23 @@ test('390px physical count run skips unmeasured stock and retries one exact rece
   await expect(desk.getByRole('list',{name:'Skipped ingredients'}).getByText('Cups · each',{exact:true})).toBeVisible();
   expect(requests).toHaveLength(5);
   expect(reads).toBe(2);
+  await page.getByText('Atomic physical count sheet',{exact:true}).click();
+  const sheet=page.getByRole('region',{name:'Atomic physical count sheet'});
+  await sheet.getByLabel('Private physical count reason').fill('Closing shelf review');
+  await sheet.getByRole('button',{name:'Observed zero Cups',exact:true}).click();
+  await sheet.getByRole('button',{name:'Add 5 each for Water bottles',exact:true}).click();
+  await sheet.getByRole('button',{name:'Add 1 each for Water bottles',exact:true}).click();
+  await expect(sheet.getByLabel(/Water bottles physical count/)).toHaveValue('6');
+  await sheet.getByRole('button',{name:'Review physical count sheet'}).click();
+  await expect(sheet.getByText(/24 to 0 each; -24 each variance/)).toBeVisible();
+  await expect(sheet.getByText(/9 to 6 each; -3 each variance/)).toBeVisible();
+  await sheet.getByLabel(/I physically counted every selected/).check();
+  await sheet.getByRole('button',{name:'Record atomic physical count sheet'}).click();
+  await page.getByRole('button',{name:'Retry original stock action',exact:true}).click();
+  await expect(page.getByText(/2 measured physical counts recorded together/)).toBeVisible();
+  expect(countBatches[1]).toEqual(countBatches[0]);
+  expect(countBatches[0].body).toMatchObject({reason:'Closing shelf review',physicallyCounted:true,measurements:[
+    {ingredientId:'bottles',unit:'each',revision:5,priorOnHand:9,quantity:6},
+    {ingredientId:'cups',unit:'each',revision:3,priorOnHand:24,quantity:0}]});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });

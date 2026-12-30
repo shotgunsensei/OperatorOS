@@ -1,4 +1,8 @@
 'use client';
+import {ConstructionInstalledAssetGroup} from './ConstructionInstalledAssetGroup';
+import {ConstructionInstalledAssetReviewGroup} from './ConstructionInstalledAssetReviewGroup';
+import {ConstructionInstalledAsset} from './ConstructionInstalledAsset';
+import {ConstructionEquipmentMaintenance} from './ConstructionEquipmentMaintenance';
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
@@ -155,6 +159,8 @@ export function ConstructionEquipmentWarranty({tenantId,projectId,canWrite}:{ten
       </li>)}</ul>
     </section>}
     {ready&&sourceReview?.state==='unavailable'&&<p role="status">This exact asset edition or its current turnover source could not be confirmed. Review the equipment history before relying on the recorded date.</p>}
+    {ready&&latest.size>=2&&<ConstructionInstalledAssetGroup key={'asset-observation-group:'+tenantId+':'+projectId} tenantId={tenantId} projectId={projectId} canWrite={canWrite}/>}
+    {ready&&latest.size>=2&&<ConstructionInstalledAssetReviewGroup key={'asset-review-group:'+tenantId+':'+projectId} tenantId={tenantId} projectId={projectId} canWrite={canWrite}/>}
     {ready&&latest.size===0&&<p>No equipment warranty dates recorded for this job.</p>}
     {ready&&[...latest.values()].map(entry=><article key={entry.data.assetTag}>
       <h4 id={'permit-equipment-date-'+entry.id} tabIndex={-1}>{entry.data.assetTag} · {entry.data.equipment}</h4>
@@ -163,6 +169,8 @@ export function ConstructionEquipmentWarranty({tenantId,projectId,canWrite}:{ten
         Turnover version {entry.data.sourceSerial} verified for asset edition {entry.data.edition}. Written date source: {entry.data.warrantyReference}.
       </p>}
       <p>Stated dates {entry.data.startsOn} to {entry.data.endsOn} · Edition {entry.data.edition}</p>
+      {entry.data.editionSha256&&<><ConstructionInstalledAsset key={'asset-details:'+tenantId+':'+projectId+':'+entry.id} tenantId={tenantId} projectId={projectId} editionId={entry.id} canWrite={canWrite}/>
+          <ConstructionEquipmentMaintenance key={'maintenance:'+tenantId+':'+entry.id} tenantId={tenantId} projectId={projectId} editionId={entry.id} editionSha256={entry.data.editionSha256} sourceSha256={entry.data.sourceSha256} canWrite={canWrite}/></>}
       {sourceReview?.id===entry.id&&sourceReview.state==='current'&&entry.data.editionSha256&&
         <EquipmentExpiryFollowup key={[tenantId,projectId,entry.id,entry.data.editionSha256].join(':')} tenantId={tenantId}
           projectId={projectId} editionId={entry.id} editionSha256={entry.data.editionSha256} sourceSha256={entry.data.sourceSha256}

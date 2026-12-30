@@ -31,7 +31,7 @@ export default function ForgotPasswordPage({ onSwitch }: ForgotPasswordPageProps
   };
 
   return (
-    <AccountFlowFrame title="Reset your OperatorOS access" description={sent ? 'If an eligible account exists, reset instructions may arrive shortly.' : 'Enter your email and we will send reset instructions.'}>
+    <AccountFlowFrame title="Reset your OperatorOS access" step={sent ? "2 · Check email" : "1 · Request a reset"} description={sent ? 'If an eligible account exists, reset instructions may arrive shortly.' : 'Enter the email you use to sign in. If eligible, your account can receive reset instructions.'}>
 
         {error && (
           <div role="alert" style={{
@@ -42,7 +42,7 @@ export default function ForgotPasswordPage({ onSwitch }: ForgotPasswordPageProps
         )}
 
         {!sent ? (
-          <form onSubmit={handleSubmit}>
+          <form onSubmit={handleSubmit} aria-busy={loading}>
             <div style={{ marginBottom: 24 }}>
               <label htmlFor="forgot-email" style={{ display: 'block', fontSize: 13, fontWeight: 500, marginBottom: 6, color: colors.text }}>Email</label>
               <input id="forgot-email" autoComplete="email" data-testid="input-email" type="email" value={email} onChange={e => setEmail(e.target.value)} required
@@ -57,7 +57,7 @@ export default function ForgotPasswordPage({ onSwitch }: ForgotPasswordPageProps
         ) : (
           <div style={{ textAlign: 'center', padding: '20px 0' }}>
             <div data-testid="reset-sent" role="status" style={{ color: colors.accentGreen, fontSize: 14, marginBottom: 16 }}>
-              If an eligible account exists, reset instructions may arrive shortly. Check your inbox and spam folder. If you do not receive them, try again later.
+              If an eligible account exists, reset instructions may arrive shortly. Check your inbox and spam folder. If you do not receive them, try again later. Open the reset link directly from your email; use the token option only if you have the token already.
             </div>
             <button
               data-testid="link-reset-password"

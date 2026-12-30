@@ -1,6 +1,7 @@
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {moduleWorkflowItems as rows} from '../../schema.js';
+import {petClassAttendanceWindow} from './pet-class-calendar.js';
 import {petRoomInterval} from './pet-room-capacity.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -10,20 +11,21 @@ const pet='pet-service-manager';
 export const petClassScope=(tenantId:string,kind:string)=>and(eq(rows.tenantId,tenantId),eq(rows.moduleSlug,pet),
   eq(rows.itemType,kind),isNull(rows.deletedAt));
 export function exactStaffingClass(data:Record<string,unknown>){
-  if(typeof data.date!=='string'||typeof data.startTime!=='string'||typeof data.duration!=='number'||
-    typeof data.timeZone!=='string'||typeof data.startsAtUtc!=='string'||typeof data.seriesId!=='string'||
-    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(data.startsAtUtc))return null;
-  const span=petRoomInterval(data.startTime,data.duration,0),instant=Date.parse(data.startsAtUtc);
-  if(!span||!Number.isFinite(instant)||new Date(instant).toISOString()!==data.startsAtUtc)return null;
-  try{
-    const format=new Intl.DateTimeFormat('en-US',{timeZone:data.timeZone,calendar:'gregory',numberingSystem:'latn',
-      year:'numeric',month:'2-digit',day:'2-digit',hourCycle:'h23',hour:'2-digit',minute:'2-digit',second:'2-digit'});
-    const parts=Object.fromEntries(format.formatToParts(instant).map(item=>[item.type,item.value]));
-    if(parts.year+'-'+parts.month+'-'+parts.day!==data.date||parts.hour+':'+parts.minute!==data.startTime||
-      parts.second!=='00'||instant%1000!==0)return null;
-  }catch{return null;}
+  const window=petClassAttendanceWindow(data);
+  if(!window||window==='legacy'||typeof data.date!=='string'||typeof data.startTime!=='string'||typeof data.duration!=='number'||typeof data.timeZone!=='string'||typeof data.startsAtUtc!=='string')return null;
+  const span=petRoomInterval(data.startTime,data.duration,0);if(!span)return null;
   return {date:data.date,localTime:data.startTime,duration:data.duration,timeZone:data.timeZone,
-    startsAtUtc:data.startsAtUtc,start:instant,end:instant+data.duration*60_000,span};
+    startsAtUtc:data.startsAtUtc,start:window.start,end:window.end,span};
+}
+// A native standalone zoned class has no series lineage. Its exact canonical
+// civil/UTC window is independently verified. Series classes still require a
+// current same-tenant published parent and cannot fall back to standalone.
+export async function hasCurrentPetClassStaffingLineage(tx:Tx,t:string,data:Record<string,unknown>){
+  if(!exactStaffingClass(data))return false;
+  if(!Object.hasOwn(data,'seriesId'))return true;
+  if(typeof data.seriesId!=='string')return false;
+  const [series]=await tx.select({id:rows.id}).from(rows).where(and(petClassScope(t,'industry_v1:class_series'),eq(rows.id,data.seriesId),eq(rows.status,'published'))).limit(1).for('share');
+  return Boolean(series);
 }
 type ClassSlot=NonNullable<ReturnType<typeof exactStaffingClass>>;
 async function currentStaffedClasses(tx:Tx,tenantId:string,workerId:string,date:string,except=''){

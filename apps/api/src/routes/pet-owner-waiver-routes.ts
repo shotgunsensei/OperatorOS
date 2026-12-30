@@ -11,6 +11,7 @@ import {exactRecipient,verifyCurrentManager,Refusal as OwnerAccessRefusal} from 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Item=typeof items.$inferSelect;
 const slug='pet-service-manager',grantKind='industry_v1:private_owner_waiver_grant',ackKind='industry_v1:private_owner_waiver_ack';
+const agreementGrantKind='industry_v1:private_owner_waiver_agreement_authorization',agreementKind='industry_v1:private_owner_waiver_agreement',agreementWithdrawalKind='industry_v1:private_owner_waiver_agreement_withdrawal';
 const id=z.string().uuid(),ver=z.number().int().min(1).max(2147483646),digest=z.string().regex(/^[a-f0-9]{64}$/);
 const wire=z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).pipe(ver);
 const pair=z.object({householdId:id,householdVersion:ver,intakeId:id,intakeVersion:ver,waiverId:id,waiverVersion:ver,recipientId:id}).strict();
@@ -107,6 +108,7 @@ async function failure(reply:FastifyReply,request:FastifyRequest,e:unknown){
 }
 export function registerPetOwnerWaiver(app:FastifyInstance,path:string,guards:preHandlerHookHandler[],canManage:(r:unknown)=>boolean,lock:(tx:Tx,tenant:string)=>Promise<void>){
  const enabled=process.env.OPERATOROS_PET_OWNER_WAIVER_PORTAL_ENABLED==='1'&&id.safeParse(process.env.OPERATOROS_PET_OWNER_WAIVER_PILOT_TENANT_ID).success;
+ const agreementEnabled=enabled&&process.env.OPERATOROS_PET_OWNER_WAIVER_AGREEMENT_ENABLED==='1';
  const noCache=async(_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
  const manager={onRequest:noCache,preHandler:guards,bodyLimit:4096},viewer={onRequest:noCache,preHandler:[authenticate],bodyLimit:1024};
  function managerActor(r:FastifyRequest,pilot=true){if(!canManage(r))throw missing();return signed(r,true,pilot);}
@@ -132,6 +134,28 @@ export function registerPetOwnerWaiver(app:FastifyInstance,path:string,guards:pr
   }
   return {...view,state:priorInfo?(prior?.row.status==='revoked'?'revoked':'expired'):'available',grant:priorInfo,canRelease:true};
  }
+
+ // The reading grant never implies assent. A separate manager-issued
+ // authorization permits one explicit signed-account response to the exact
+ // current terms and pet cohort. The response is an in-app record, not an
+ // externally validated electronic signature or service clearance.
+ const agreementPin=z.object({grantId:id,sourceDigest:digest}).strict();
+ const agreementAdmin=agreementPin.extend({action:z.enum(['authorize','revoke']),confirmed:z.literal(true)}).strict();
+ const agreementResponse=agreementPin.extend({choice:z.enum(['agree','decline','withdraw']),confirmed:z.literal(true)}).strict();
+ async function agreementContext(tx:Tx,a:{tenantId:string;userId:string},p:z.infer<typeof agreementPin>,admin:boolean){
+  if(!agreementEnabled)throw missing();const [row]=await tx.select().from(items).where(and(scope(a.tenantId,grantKind),eq(items.id,p.grantId),eq(items.status,'active'))).limit(1).for('share');if(!row)throw missing();const d=parseStored(row),who=await exactRecipient(tx,a.tenantId,d.recipientId);if(!admin&&who.userId!==a.userId)throw missing();const v=await currentGrant(tx,a.tenantId,row,who,await now(tx));if(v.sourceDigest!==p.sourceDigest)throw conflict();
+  const termsDigest=createHash('sha256').update(v.preview.terms).digest('hex');
+  async function one(kind:string){const rows=await tx.select().from(items).where(and(scope(a.tenantId,kind),sql`${items.data}->>'grantId'=${p.grantId}`)).limit(2).for('share');if(rows.length>1)throw conflict();return rows[0]??null;}
+  const auth=await one(agreementGrantKind),response=await one(agreementKind),withdrawal=await one(agreementWithdrawalKind);
+  if(auth&&(!['active','revoked'].includes(auth.status)||auth.version!==(auth.status==='active'?1:2)||auth.createdByUserId===d.recipientId||auth.data.sourceDigest!==p.sourceDigest||auth.data.termsDigest!==termsDigest||auth.data.membershipId!==d.membershipId||auth.data.accessId!==d.accessId))throw conflict();
+  if(response&&(!auth||!v.receipt||response.status!=='recorded'||response.version!==1||response.createdByUserId!==d.recipientId||response.data.authorizationId!==auth.id||response.data.sourceDigest!==p.sourceDigest||response.data.termsDigest!==termsDigest||response.data.readReceiptId!==v.receipt.id||response.data.membershipId!==d.membershipId||response.data.accessId!==d.accessId||!['agree','decline'].includes(String(response.data.choice))||!instant(response.data.recordedAt)||String(response.data.recordedAt)<v.receipt.recordedAt))throw conflict();
+  if(withdrawal&&(!response||response.data.choice!=='agree'||withdrawal.version!==1||withdrawal.status!=='recorded'||withdrawal.createdByUserId!==d.recipientId||withdrawal.data.agreementId!==response.id||withdrawal.data.sourceDigest!==p.sourceDigest||withdrawal.data.termsDigest!==termsDigest||!instant(withdrawal.data.recordedAt)||String(withdrawal.data.recordedAt)<String(response.data.recordedAt)))throw conflict();
+  return {d,v,auth,response,withdrawal,termsDigest};
+ }
+ function agreementView(a:{tenantId:string},p:z.infer<typeof agreementPin>,s:Awaited<ReturnType<typeof agreementContext>>){return {tenantId:a.tenantId,...p,enabled:true,authorization:s.auth?{id:s.auth.id,status:s.auth.status}:null,readAcknowledged:!!s.v.receipt,termsDigest:s.termsDigest,agreement:s.response?{id:s.response.id,choice:s.response.data.choice,recordedAt:s.response.data.recordedAt,withdrawnAt:s.withdrawal?.data.recordedAt??null}:null};}
+ for(const admin of [false,true])app.get(path+(admin?'/admin/agreement':'/agreement'),admin?manager:viewer,async(r,reply)=>{try{const a=admin?managerActor(r):await viewerActor(r),p=agreementPin.parse(r.query);if(!agreementEnabled)return {tenantId:a.tenantId,...p,enabled:false};return await db.transaction(async tx=>{await lock(tx,a.tenantId);if(admin)await verifyCurrentManager(tx,a.tenantId,a.userId);return agreementView(a,p,await agreementContext(tx,a,p,admin));});}catch(e){return failure(reply,r,e);}});
+ app.post(path+'/admin/agreement',manager,async(r,reply)=>{try{const a=managerActor(r),{action,confirmed:_,...p}=agreementAdmin.parse(r.body);return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);const s=await agreementContext(tx,a,p,true);if(action==='authorize'){if(s.auth){if(s.auth.status!=='active')throw conflict();return agreementView(a,p,s);}await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:agreementGrantKind,status:'active',title:'Separate in-app exact waiver agreement authorization',createdByUserId:a.userId,data:{...p,termsDigest:s.termsDigest,membershipId:s.d.membershipId,accessId:s.d.accessId,recordedAt:new Date().toISOString()}});}else{if(!s.auth)throw conflict();if(s.auth.status==='active')await tx.update(items).set({status:'revoked',version:2,updatedAt:new Date()}).where(and(eq(items.id,s.auth.id),eq(items.version,1)));}return agreementView(a,p,await agreementContext(tx,a,p,true));});}catch(e){return failure(reply,r,e);}});
+ app.post(path+'/agreement',viewer,async(r,reply)=>{try{const a=await viewerActor(r),{choice,confirmed:_,...p}=agreementResponse.parse(r.body);return await db.transaction(async tx=>{await lock(tx,a.tenantId);const s=await agreementContext(tx,a,p,false);if(!s.auth||!s.v.receipt)throw missing();if(choice==='withdraw'){if(!s.response||s.response.data.choice!=='agree')throw conflict();if(!s.withdrawal)await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:agreementWithdrawalKind,status:'recorded',title:'In-app agreement withdrawal request',createdByUserId:a.userId,data:{...p,agreementId:s.response.id,termsDigest:s.termsDigest,recordedAt:new Date().toISOString()}});}else{if(s.auth.status!=='active')throw missing();if(s.response){if(s.response.data.choice!==choice)throw conflict();return agreementView(a,p,s);}await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:agreementKind,status:'recorded',title:'Authenticated exact in-app waiver response',createdByUserId:a.userId,data:{...p,authorizationId:s.auth.id,termsDigest:s.termsDigest,readReceiptId:s.v.receipt.id,membershipId:s.d.membershipId,accessId:s.d.accessId,choice,recordedAt:new Date().toISOString()}});}return agreementView(a,p,await agreementContext(tx,a,p,false));});}catch(e){return failure(reply,r,e);}});
  app.get(path+'/admin',manager,async(r,reply)=>{
   try{const a=managerActor(r),p=query.parse(r.query);return await db.transaction(async tx=>{
    await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);return managerView(tx,a.tenantId,p);

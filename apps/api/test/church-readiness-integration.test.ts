@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {randomUUID} from 'node:crypto';
 import { and, inArray } from 'drizzle-orm';
 import { db } from '../src/db.js';
 import { activityFeed, moduleWorkflowItems, tenantModules, tenantUserModuleAccess, tenantUsers } from '../src/schema.js';
@@ -60,6 +61,26 @@ test('Church readiness keeps manager exceptions and after-action evidence locked
     check(await patch(saved,'recorded',owner,{...packet,summary:'Overwrite'}),409);
     assert.deepEqual(check(await list(staff),200).records.find((row:{id:string})=>row.id===saved.id).data,packet);
     assert.equal(check(await list(outsider),200).records.some((row:{id:string})=>row.id===saved.id),false);
+    const planned=check(await post('service','Batch Sunday',serviceData),201);
+    const path=base+'/readiness-batch/'+planned.id;
+    const batch=(user:Actor,body?:unknown,suffix='')=>app.inject({method:body?'POST':'GET',url:path+suffix,headers:headers(user),...(body?{payload:body as object}:{})});
+    check(await batch(staff),404);
+    const basis=check(await batch(owner),200);
+    const lines=[{title:'Check power',owner:'AV',due:'2027-12-04',detail:'Verify available outlets'},
+      {title:'Set chairs',owner:'Hosts',due:'2027-12-05',detail:'Prepare seating'}];
+    const cmd={requestId:randomUUID(),serviceVersion:basis.serviceVersion,sheetSha256:basis.sheetSha256,confirmed:true,lines};
+    check(await batch(owner,{...cmd,lines:[lines[0],{...lines[1],due:'2027-12-06'}]}),409);
+    check(await post('service_blocker','New intervening item',{...evidence,serviceId:planned.id}),201);
+    check(await batch(owner,cmd),409);
+    const fresh=check(await batch(owner),200),current={...cmd,sheetSha256:fresh.sheetSha256};
+    check(await batch(owner,{...current,lines:[lines[0],lines[0]]}),409);
+    const savedBatch=check(await batch(owner,current),201);
+    assert.deepEqual(check(await batch(owner,current),200),savedBatch);
+    assert.deepEqual(check(await batch(owner,undefined,'/receipts/'+current.requestId),200),savedBatch);
+    check(await batch(owner,{...current,lines:[lines[0],{...lines[1],title:'Changed'}]}),409);
+    const native=check(await list(owner),200).records.filter((r:any)=>r.kind==='service_blocker'&&r.data.serviceId===planned.id);
+    assert.equal(native.length,3);for(const l of savedBatch.lines){assert.ok(native.some((r:any)=>r.id===l.id&&r.status==='open'&&!r.data.decision));}
+    check(await patch(planned,'completed'),409);
     const other=check(await post('service','Other Sunday',serviceData),201);
     const results=await Promise.all([patch(other,'completed'),post('service_blocker','Late race',{...evidence,serviceId:other.id},staff)]);
     assert.ok((results[0].statusCode===200&&results[1].statusCode===409)||

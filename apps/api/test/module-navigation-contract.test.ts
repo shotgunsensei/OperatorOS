@@ -41,6 +41,25 @@ test('legacy /app redirects to the canonical launcher without forwarding redirec
   }
 });
 
+test('legacy console page bookmarks preserve only exact allowlisted page on canonical host', async () => {
+  for (const host of ['operatoros.net', 'app.operatoros.net']) {
+    for (const page of ['apps','settings','customer-workspace','tenant-users']) {
+      const response = await middleware(request(`https://${host}/app?page=${page}&next=https://evil.example&return_to=//evil.example&redirect=https://evil.example`));
+      assert.equal(response.status,308);
+      assert.equal(response.headers.get('location'),DEFAULT_OPERATOROS_APPS_URL+'?page='+page);
+      assert.equal(response.headers.get('cache-control'),'no-store');
+      const canonical=await middleware(request(DEFAULT_OPERATOROS_APPS_URL+'?page='+page));
+      assert.equal(canonical.status,200);
+      const rewrite=new URL(canonical.headers.get('x-middleware-rewrite')!);
+      assert.equal(rewrite.pathname,'/app');assert.equal(rewrite.searchParams.get('page'),page);
+    }
+    for (const raw of ['page=https%3A%2F%2Fevil.example','page=apps&page=settings','page=unknown','page=my-apps']) {
+      const response=await middleware(request(`https://${host}/app?${raw}`));
+      assert.equal(response.headers.get('location'),DEFAULT_OPERATOROS_APPS_URL);
+    }
+  }
+});
+
 test('module-host /app remains a source-compatible module route', async () => {
   for (const host of ['techdeck.operatoros.net', 'studyforge-ai.operatoros.net']) {
     const response = await middleware(request(`https://${host}/app`));

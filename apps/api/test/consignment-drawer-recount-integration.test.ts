@@ -64,6 +64,10 @@ test('signed recount requires a third independent manager and preserves both sea
     assert.equal(receipt.comparison,'differs_from_sealed_count');assert.equal(receipt.differenceFromSealedCount,4);assert.equal(receipt.differenceFromExpected,-2);
     assert.equal((await call('POST',path,{...command,recountedCents:4226},verifier)).statusCode,409);
     assert.equal((await call('PATCH',scope+'/'+receipt.id,{expectedVersion:1,title:'Rewrite'},verifier)).statusCode,404);
+    const dispositionPath=path+'/disposition',dispositionCommand={closeVersion:close.version,reviewId,receiptDigest:digest,recountId:receipt.id,recountedCents:4224,outcome:'finance_review_required',reference:'00000000-0000-4000-8000-000000000004',note:'Independent recount still differs. Preserve both counts for internal finance review.',reviewed:true};
+    assert.equal((await call('GET',dispositionPath,undefined,staff)).statusCode,403);assert.equal((await call('GET',dispositionPath,undefined,outsider,outsider.currentTenantId)).statusCode,404);assert.equal((await call('POST',dispositionPath,dispositionCommand,owner)).statusCode,409);assert.equal((await call('POST',dispositionPath,{...dispositionCommand,outcome:'operational_recount_complete'},reviewer)).statusCode,409);assert.equal((await call('POST',dispositionPath,{...dispositionCommand,recountId:'00000000-0000-4000-8000-000000000009'},reviewer)).statusCode,409);
+    const dispositionBasis=(await call('GET',dispositionPath,undefined,reviewer)).json();assert.equal(dispositionBasis.requiredOutcome,'finance_review_required');assert.equal(dispositionBasis.basis.differenceFromExpected,-2);assert.equal(dispositionBasis.receipt,null);
+    const dispositionSaved=await call('POST',dispositionPath,dispositionCommand,reviewer);assert.equal(dispositionSaved.statusCode,201,dispositionSaved.body);assert.equal(dispositionSaved.json().receipt.outcome,'finance_review_required');assert.equal(dispositionSaved.json().receipt.note,dispositionCommand.note);assert.deepEqual((await call('GET',dispositionPath,undefined,reviewer)).json(),dispositionSaved.json());assert.deepEqual((await call('POST',dispositionPath,dispositionCommand,reviewer)).json(),dispositionSaved.json());assert.equal((await call('POST',dispositionPath,dispositionCommand,verifier)).statusCode,409);assert.equal((await call('PATCH',scope+'/'+dispositionSaved.json().receipt.id,{expectedVersion:1,title:'Rewrite'},reviewer)).statusCode,404);
     const [original]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,close.id));
     assert.deepEqual(original,close);
     const [review]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,reviewId));
@@ -77,6 +81,7 @@ test('signed recount requires a third independent manager and preserves both sea
     for(const change of inconsistent){
       await db.update(moduleWorkflowItems).set({data:{...record.data,...change}}).where(check);
       assert.equal((await call('GET',path,undefined,verifier)).statusCode,404);
+      assert.equal((await call('GET',dispositionPath,undefined,reviewer)).statusCode,404);
       assert.equal((await call('POST',path,command,verifier)).statusCode,404);
     }
     await db.update(moduleWorkflowItems).set({data:record.data,status:'draft'}).where(check);
@@ -86,6 +91,7 @@ test('signed recount requires a third independent manager and preserves both sea
     await db.update(moduleWorkflowItems).set({createdByUserId:record.createdByUserId}).where(check);
     assert.deepEqual((await call('GET',path,undefined,verifier)).json().receipt,receipt);
     assert.equal((await call('POST',path,command,verifier)).statusCode,200);
+    assert.deepEqual((await call('GET',dispositionPath,undefined,reviewer)).json(),dispositionSaved.json());
     const unchanged=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,close.id));
     assert.deepEqual(unchanged[0],close);
 

@@ -9,7 +9,7 @@ test.describe('OperatorOS canonical branding', () => {
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
 
     await expect(page.getByTestId('marketing-navbar').locator('[data-brand-asset="operatoros-lockup"]')).toBeVisible();
-    await expect(page.getByTestId('marketing-hero-title')).toHaveText('You run the business.Choose your lane.');
+    await expect(page.getByTestId('marketing-hero-title')).toHaveText('Run the work.Keep the whole picture.');
     await expect(page.getByTestId('audience-lanes').getByRole('link')).toHaveCount(3);
     await expect(page.locator('[data-brand-asset="operatoros-mark"]').first()).toBeVisible();
     await expect(page.locator('link[rel="icon"][href*="operatoros-mark.png"]')).toHaveCount(1);
@@ -45,7 +45,11 @@ test.describe('OperatorOS canonical branding', () => {
 
     await page.goto(`${baseUrl}/login`, { waitUntil: 'domcontentloaded' });
     await expect(page.locator('[data-brand-asset="operatoros-lockup"]').first()).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Enter your command center.' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Enter your command center.', level: 1 })).toBeVisible();
+    await expect(page.getByRole('group',{name:'Sign-in progress'})).toContainText('1 · Credentials');
+    await expect(page.getByTestId('input-email')).toBeInViewport();
+    await expect(page.getByTestId('input-password')).toBeInViewport();
+    await expect(page.getByTestId('button-login')).toBeInViewport();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 });

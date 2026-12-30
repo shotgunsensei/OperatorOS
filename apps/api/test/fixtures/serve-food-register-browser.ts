@@ -31,9 +31,12 @@ await ensureFoodRegisterPhysicalCount();
 await verifyFoodRegisterPhysicalCount();
 const user=await createTestUser();
 const pickupReadback=process.argv.includes('--pickup-disposition');
-const readbackOnly=process.argv.includes('--cash-readback')||pickupReadback;
+const offlineRecovery=process.argv.includes('--offline-recovery');
+const modifierRecipe=process.argv.includes('--modifier-recipe');
+const readbackOnly=process.argv.includes('--cash-readback')||pickupReadback||offlineRecovery||modifierRecipe;
 const cashier=readbackOnly||process.argv.includes('--counter-only')?await createTestUser():user;
 const foreign=readbackOnly?await createTestUser():null;
+const depositManager=process.argv.includes('--deposit-evidence')?await createTestUser():null;
 const tenant=user.currentTenantId, slug='food-truck-ops';
 const station=randomUUID(), menu=randomUUID();
 const app=Fastify();
@@ -45,6 +48,7 @@ function stop() {
     await db.transaction(tx=>deleteFoodRegisterTenantData(tx,tenant));
     if(cashier!==user)await cleanupUser(cashier.id);
     if(foreign)await cleanupUser(foreign.id);
+    if(depositManager)await cleanupUser(depositManager.id);
     await cleanupUser(user.id);
     if(moduleId)await cleanupModule(moduleId);
     await databasePool.end();
@@ -62,9 +66,14 @@ try {
     await db.insert(tenantUsers).values({tenantId:tenant,userId:cashier.id,role:'member'});
     await db.insert(tenantUserModuleAccess).values({tenantId:tenant,userId:cashier.id,moduleId,accessLevel:'user'});
   }
+  if(depositManager){
+    await db.insert(tenantUsers).values({tenantId:tenant,userId:depositManager.id,role:'member'});
+    await db.insert(tenantUserModuleAccess).values({tenantId:tenant,userId:depositManager.id,moduleId,accessLevel:'manager'});
+  }
   await app.register(cookie);
   process.env.OPERATOROS_FOOD_QUICK_PICK_WRITES_TENANT_ID=tenant;
   if(pickupReadback)process.env.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID=tenant;
+  if(offlineRecovery)process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID=tenant;
   try{await registerModuleShellRoutes(app);}
   finally{delete process.env.OPERATOROS_FOOD_QUICK_PICK_WRITES_TENANT_ID;delete process.env.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID;}
   const url=await app.listen({host:'127.0.0.1',port:0});
@@ -84,13 +93,16 @@ try {
     items:[...(cashier===user?[]:[{id:'tea',name:'Synthetic tea',...(pickupReadback?{prepLane:'cold'}:{}),quickPickBadge:{kind:'number',value:7},allergyNotes:'',variants:[{id:'regular',name:'Regular',priceCents:200}],modifierGroups:[]}]),{id:'taco',name:'Taco combo',allergyNotes:'Contains wheat',
       variants:[{id:'regular',name:'Regular',priceCents:500}],
       modifierGroups:[{id:'side',name:'Choose a side',minimum:1,maximum:1,
-        options:[{id:'beans',name:'Beans',cents:25}]}]}],
+        options:[{id:'beans',name:'Beans',cents:25},...(modifierRecipe?[{id:'rice',name:'Rice',cents:25}]:[])]}]}],
   });
   const foreignSession=foreign?signToken({userId:foreign.id,email:foreign.email,role:foreign.role,tokenVersion:foreign.tokenVersion,
     sessionType:'module',tenantId:foreign.currentTenantId,moduleId:slug}):null;
+  const depositManagerSession=depositManager?signToken({userId:depositManager.id,email:depositManager.email,role:depositManager.role,tokenVersion:depositManager.tokenVersion,
+    sessionType:'module',tenantId:tenant,moduleId:slug}):null;
   process.stdout.write('register-fixture-ready '+JSON.stringify({url,tenant,session:counterSession,cookieName:SESSION_COOKIE_NAME,station,
     ...(readbackOnly?{managerSession:session,foreignSession,foreignTenant:foreign!.currentTenantId}:{}) ,
-    ...(pickupReadback?{menu,cashierId:cashier.id,completedReleaseSteps}:{})})+'\n');
+    ...(depositManagerSession?{depositManagerSession}:{}),
+    ...(pickupReadback||offlineRecovery||modifierRecipe?{menu,cashierId:cashier.id,completedReleaseSteps}:{})})+'\n');
 } catch (error) {
   await stop();
   throw error;

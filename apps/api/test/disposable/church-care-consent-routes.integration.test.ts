@@ -62,7 +62,8 @@ test('signed durable Church private text, independent roster, exact consent, reo
   assert.deepEqual((await status(send(subject,'/review'),200)).records.map((r:any)=>r.caseId),[caseId]);
   const managerReview=await status(send(manager,'/review'),200);
   assert.deepEqual(managerReview.records,[]);
-  assert.deepEqual(managerReview.policy,{retentionHours:24,rosterHours:72,expiredContentPurgeApproved:true,purgeWorkerConfigured:false});
+  assert.deepEqual(managerReview.policy,{retentionHours:24,rosterHours:72,expiredContentPurgeApproved:true,purgeWorkerConfigured:false,
+    workerHealth:{state:'not-scheduled',lastAttemptAt:null,lastCompletedAt:null,scope:'process-local-no-case-data'}});
   await status(send(manager,path+'/review'),404);await status(send(worker,path+'/review'),404);
   await status(send(outsider,path+'/review',undefined,outsider.currentTenantId),404);
   await status(send(noModule,path+'/review'),403);

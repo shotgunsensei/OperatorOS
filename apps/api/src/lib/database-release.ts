@@ -1,3 +1,7 @@
+import { applyPropertyFinanceLedgerSchema, verifyPropertyFinanceLedgerSchema } from './industry/property-finance-ledger-schema.js';
+import { applyPropertyFinanceSetupSchema, verifyPropertyFinanceSetupSchema } from './industry/property-finance-setup.js';
+import { applyPropertyPrivateEvidenceSchema, verifyPropertyPrivateEvidenceSchema } from './industry/property-private-evidence.js';
+import { applyPropertyGovernanceReviewSchema, verifyPropertyGovernanceReviewSchema } from './industry/property-governance-review.js';
 import { sql } from 'drizzle-orm';
 import { ensureChurchPrivateCareTables, verifyChurchPrivateCareTables } from './industry/church-private-care-db-init.js';
 import { ensureChurchGivingLedgerSchema, verifyChurchGivingLedgerSchema } from './industry/church-giving-ledger-schema.js';
@@ -275,6 +279,10 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   food_catering_witnessed_acceptance: ensureFoodCateringWitnessedAcceptance,
   food_private_stop_stock_planning: ensureFoodStopStockCap,
   food_native_pos_stock_limits: ensureFoodNativePosCaps,
+  hoa_private_finance_ledger: () => applyPropertyFinanceLedgerSchema(databasePool),
+  hoa_private_finance_setup: () => applyPropertyFinanceSetupSchema(databasePool),
+  hoa_private_evidence_custody: () => applyPropertyPrivateEvidenceSchema(databasePool),
+  hoa_private_governance_review: () => applyPropertyGovernanceReviewSchema(databasePool),
   food_private_cash_refund_category_evidence: ensureFoodCashRefundSplit,
   hoa_private_verified_period_evidence_packets: () => applyPropertyPeriodEvidenceSchema(databasePool),
   hoa_private_preventive_work_order_receipts: () => applyPropertyPreventiveWorkOrderSchema(databasePool),
@@ -934,6 +942,10 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyPropertyVisitAcknowledgmentSchema(databasePool);
   await verifyChurchPrivateCareTables();
   await verifyChurchGivingLedgerSchema(databasePool);
+  await verifyPropertyFinanceLedgerSchema(databasePool);
+  await verifyPropertyFinanceSetupSchema(databasePool);
+  await verifyPropertyPrivateEvidenceSchema(databasePool);
+  await verifyPropertyGovernanceReviewSchema(databasePool);
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

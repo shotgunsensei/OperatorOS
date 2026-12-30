@@ -7,12 +7,14 @@ type Line = {itemId:string;variantId:string;quantity:number;modifierIds:string[]
 type Sale = {orderId:string;expectedTotalCents:number;receivedCents:number;tipCents:number;lines:Line[]};
 type Grant = {grantId:string;menuId:string;stationId:string;definition:RegisterMenuDefinition;soldOutItemIds:string[];expiresAt:string};
 type Selection=Pick<Sale,'lines'|'tipCents'>;
+type Draft={revision:number;lines:Line[]};
 type Enrollment = {grantId:string;expectedMenuId:string;devicePublicKey:string;signature:string};
 type Receipt = {grantId:string;sales:Array<{orderId:string;receiptId:string;appliedCents:number;changeCents:number}>};
 type Entry = {
   key:string; privateKey:CryptoKey; enrollment:Enrollment; stationId:string; grant?:Grant;
   sales:Sale[]; lastCaptureAt:number; serialized?:string; receipt?:Receipt;
   handoff?:{sale:Sale;startedAt:number};
+  draft?:Draft;
 };
 
 const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -62,19 +64,32 @@ function persist(db:IDBDatabase,entry:Entry):Promise<void> {
   });
 }
 
-function normalizeSale(input:Sale,grant:Grant):Sale {
-  if(!UUID.test(input.orderId)||!cents(input.expectedTotalCents)||!cents(input.receivedCents)||
-    input.receivedCents<input.expectedTotalCents||!cents(input.tipCents,0)||
-    !Array.isArray(input.lines)||input.lines.length<1||input.lines.length>50)failure('INVALID_SALE');
-  const lines=input.lines.map(line=>{
+function normalizeLines(lines:Line[],grant:Grant,allowEmpty=false):Line[]{
+  if(!Array.isArray(lines)||lines.length>50||!allowEmpty&&!lines.length)failure('INVALID_SALE');
+  return lines.map(line=>{
+    if(!line||typeof line!=='object')failure('INVALID_SALE');
     const {itemId,variantId,quantity,modifierIds}=line;
-    if(!ITEM.test(itemId)||!ITEM.test(variantId)||!Number.isInteger(quantity)||quantity<1||quantity>100||
+    if(typeof itemId!=='string'||typeof variantId!=='string'||!ITEM.test(itemId)||!ITEM.test(variantId)||!Number.isInteger(quantity)||quantity<1||quantity>100||
       grant.soldOutItemIds.includes(itemId)||!Array.isArray(modifierIds)||modifierIds.length>64||
-      modifierIds.some(value=>!ITEM.test(value)))failure('INVALID_SALE');
+      modifierIds.some(value=>typeof value!=='string'||!ITEM.test(value)))failure('INVALID_SALE');
     return {itemId,variantId,quantity,modifierIds:[...modifierIds].sort()};
   });
+}
+function normalizeSale(input:Sale,grant:Grant):Sale {
+  if(!UUID.test(input.orderId)||!cents(input.expectedTotalCents)||!cents(input.receivedCents)||
+    input.receivedCents<input.expectedTotalCents||!cents(input.tipCents,0))failure('INVALID_SALE');
+  const lines=normalizeLines(input.lines,grant);
   return {orderId:input.orderId,expectedTotalCents:input.expectedTotalCents,receivedCents:input.receivedCents,
     tipCents:input.tipCents,lines};
+}
+function currentDraft(e:Entry):Draft {
+  if(!e.grant)failure('JOURNAL_NOT_OPEN');
+  if(e.draft===undefined)return {revision:0,lines:[]};
+  if(!e.draft||!Number.isSafeInteger(e.draft.revision)||e.draft.revision<0||e.draft.revision>=Number.MAX_SAFE_INTEGER)failure('DRAFT_UNAVAILABLE');
+  const lines=normalizeLines(e.draft.lines,e.grant,true);
+  if(serialize(lines)!==serialize(e.draft.lines))failure('DRAFT_UNAVAILABLE');
+  if(lines.length)price({tipCents:0,lines},e.grant);
+  return {revision:e.draft.revision,lines};
 }
 
 function price(input:Selection,grant:Grant) {
@@ -92,7 +107,9 @@ function batchPayload(grant:Grant,sales:Sale[],signature:string) {
 type Journal = {
   inspect:()=>Promise<{state:'missing'|'prepared'|'active'|'handoff_pending'|'sealed'|'settled';orderIds:string[];pendingOrderId?:string}>;
   readRecovery:()=>Promise<{sale:Sale|null;receipt:Receipt|null}>;
-  beginHandoff:(sale:Sale)=>Promise<'collect'|'pending'|'recorded'>;
+  beginHandoff:(sale:Sale,expectedDraftRevision?:number)=>Promise<'collect'|'pending'|'recorded'>;
+  readDraft:()=>Promise<Draft>;
+  replaceDraft:(expectedRevision:number,lines:Line[])=>Promise<Draft>;
   prepare:(menuId:string,grantId:string,stationId:string)=>Promise<Enrollment>;
   readMenu:()=>Promise<Pick<Grant,'menuId'|'stationId'|'definition'|'soldOutItemIds'>>;
   quote:(input:Selection)=>Promise<ReturnType<typeof price>>;
@@ -188,7 +205,16 @@ export async function withOfflineCashJournal<T>(inputScope:Scope,run:(journal:Jo
         if(!e.grant)failure('JOURNAL_NOT_OPEN');
         return price(input,e.grant);
       }),
-      beginHandoff:sale=>use(async()=>{
+      readDraft:()=>use(async()=>{const e=await required();return e.handoff||e.serialized?{revision:0,lines:[]}:currentDraft(e);}),
+      replaceDraft:(expectedRevision,lines)=>use(async()=>{
+        const e=await required();if(!e.grant||e.handoff||e.serialized)failure('DRAFT_UNAVAILABLE');
+        const before=currentDraft(e);if(before.revision!==expectedRevision)failure('DRAFT_CHANGED');
+        const normalized=normalizeLines(lines,e.grant,true);
+        if(normalized.length){if(Date.now()>=Date.parse(e.grant.expiresAt))failure('GRANT_NOT_CURRENT');price({tipCents:0,lines:normalized},e.grant);}
+        const draft={revision:before.revision+1,lines:normalized};await persist(db,{...e,draft});
+        if(serialize(currentDraft(await required()))!==serialize(draft))failure('DRAFT_UNAVAILABLE');return draft;
+      }),
+      beginHandoff:(sale,expectedDraftRevision)=>use(async()=>{
         const e=await required();
         const grant=e.grant;
         if(!grant||e.serialized)failure('JOURNAL_NOT_OPEN');
@@ -203,6 +229,8 @@ export async function withOfflineCashJournal<T>(inputScope:Scope,run:(journal:Jo
           if(serialize(e.handoff.sale)!==serialize(normalized))failure('SALE_CONFLICT');
           return 'pending'; // Never offer to collect again, even in the same tab.
         }
+        const draft=currentDraft(e);
+        if(expectedDraftRevision!==undefined&&expectedDraftRevision!==draft.revision||draft.lines.length&&(expectedDraftRevision===undefined||normalized.tipCents!==0||serialize(draft.lines)!==serialize(normalized.lines)))failure('DRAFT_CHANGED');
         if(price(normalized,grant).totalCents!==normalized.expectedTotalCents)
           failure('OFFLINE_TOTAL_MISMATCH');
         const now=Date.now();
@@ -213,9 +241,11 @@ export async function withOfflineCashJournal<T>(inputScope:Scope,run:(journal:Jo
           new TextEncoder().encode(serialize(batchPayload(grant,sales,'x'.repeat(86)))).byteLength>maxBytes)
           failure('JOURNAL_FULL');
         const handoff={sale:normalized,startedAt:now};
-        await persist(db,{...e,handoff});
-        // If the write or readback is uncertain, no collection permission is returned.
-        if(serialize((await required()).handoff)!==serialize(handoff))failure('JOURNAL_NOT_SAVED');
+        const cleared={revision:draft.revision+1,lines:[]};
+        await persist(db,{...e,handoff,draft:cleared});
+        // The reviewed draft is consumed atomically with the pending handoff.
+        // Never restore it as a second unpaid cart after cash might change hands.
+        const saved=await required();if(serialize(saved.handoff)!==serialize(handoff)||serialize(currentDraft(saved))!==serialize(cleared))failure('JOURNAL_NOT_SAVED');
         const observed=Date.now();
         if(observed>=expiry||observed<now)failure('HANDOFF_PENDING');
         return 'collect';
@@ -243,6 +273,7 @@ export async function withOfflineCashJournal<T>(inputScope:Scope,run:(journal:Jo
         const grant=e.grant;
         if(!grant)failure('JOURNAL_NOT_OPEN');
         if(e.handoff)failure('HANDOFF_PENDING');
+        if(currentDraft(e).lines.length)failure('UNSENT_DRAFT_PRESENT');
         if(serialize(confirmedOrderIds)!==serialize(e.sales.map(sale=>sale.orderId)))failure('JOURNAL_CHANGED');
         if(e.serialized)return e.serialized;
         const canonical=e.sales.map(sale=>[sale.orderId,sale.expectedTotalCents,sale.receivedCents,sale.tipCents,

@@ -110,7 +110,7 @@ test('Food exact-host held tickets share one private pickup slot and release wit
     for(const held of [staffOrderA,staffOrderB])await write(orderBase+held,{expectedMenuId:staffMenu,channel:'pickup',note:'Private test note',
       tipCents:0,lines:[{itemId:'fixture-tea',variantId:'standard',quantity:1,modifierIds:[]}]});
     await write(planPath+'/'+randomUUID(),{date:staffDate,timezone:'UTC',stopVersion:1,baseRevision:0,paused:false,reviewed:true,
-      slots:[{start:'17:15',end:'17:30',limit:1}]});
+      slots:[{start:'17:15',end:'17:30',limit:1},{start:'17:30',end:'17:45',limit:1},{start:'17:45',end:'18:00',limit:1}]});
     await write(planPath+'/menu-review/'+randomUUID(),{planRevision:1,menuId:staffMenu,reviewed:true});
     await page.goto(app+workspace);
     await page.getByRole('region',{name:'Stop schedule'}).getByRole('button',{name:/Phone private allocation stop/}).click();
@@ -153,6 +153,71 @@ test('Food exact-host held tickets share one private pickup slot and release wit
     await assigning.getByRole('button',{name:'Assign pickup slot',exact:true}).click();
     await expect(assigning.getByText('Recorded slot 17:15 local · Plan revision 1',{exact:true})).toBeVisible();
     await expect(assigning.getByText('Private test note')).toHaveCount(0);
+    // A stale second action must roll back the first release, even with a
+    // full slot. Then release B and assign A in one exact native transaction.
+    const batchPath=planPath+'/allocation-batches/'+randomUUID();
+    const rejected=await page.evaluate(async({tenant,path,drawer,a,b,ids})=>{
+      const response=await fetch(path,{method:'PUT',credentials:'same-origin',headers:{'X-Tenant-Id':tenant,'Content-Type':'application/json'},body:JSON.stringify({reviewed:true,entries:[
+        {drawerId:drawer,orderId:b,operationId:ids[0],input:{action:'release',orderVersion:1,revision:1}},
+        {drawerId:drawer,orderId:a,operationId:ids[1],input:{action:'allocate',orderVersion:2,revision:2,planRevision:1,slotStart:'17:15'}}]})});
+      return response.status;
+    },{tenant,path:batchPath,drawer:staffDrawer,a:staffOrderA,b:staffOrderB,ids:[randomUUID(),randomUUID()]});
+    expect(rejected).toBe(409);
+    await assigning.getByRole('button',{name:'Refresh held pickup tickets'}).click();
+    await expect(assigning.getByText('Recorded slot 17:15 local · Plan revision 1',{exact:true})).toBeVisible();
+    await assigning.getByText('Batch pickup slot changes',{exact:true}).click();
+    const batch=assigning.getByRole('region',{name:'Batch pickup slot changes'});
+    await batch.getByRole('combobox',{name:'Batch action for ticket '+staffOrderB.slice(-6).toUpperCase()}).selectOption('release');
+    await batch.getByRole('combobox',{name:'Batch action for ticket '+staffOrderA.slice(-6).toUpperCase()}).selectOption('allocate:17:15');
+    await batch.getByLabel('I reviewed every selected ticket and slot change.').check();
+    const submitted=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes('/allocation-batches/'));
+    await batch.getByRole('button',{name:'Record reviewed pickup slot batch'}).click();
+    const committed=await submitted;expect(committed.status()).toBe(201);const wire=await committed.json();
+    expect(wire.results.map((r:{orderId:string;value:{action:string;revision:number}})=>({orderId:r.orderId,action:r.value.action,revision:r.value.revision}))).toEqual([
+      {orderId:staffOrderB,action:'release',revision:2},{orderId:staffOrderA,action:'allocate',revision:3}]);
+    await expect(batch).toContainText('Original pickup batch recorded: 2 internal slots');
+    const replay=await page.evaluate(async({tenant,url,body})=>{const r=await fetch(url,{method:'PUT',credentials:'same-origin',headers:{'X-Tenant-Id':tenant,'Content-Type':'application/json'},body:JSON.stringify(body)});return {status:r.status,wire:await r.json()};},
+      {tenant,url:committed.url(),body:committed.request().postDataJSON()});
+    expect(replay).toEqual({status:200,wire});
+    await assigning.getByLabel('Held pickup ticket').selectOption(staffDrawer+':'+staffOrderA);
+    await expect(assigning.getByText('Recorded slot 17:15 local · Plan revision 1',{exact:true})).toBeVisible();
+    // Cancel the exact reserved unpaid A ticket with an explicit capacity release.
+    await assigning.getByText('Cancel reserved unpaid pickup',{exact:true}).click();
+    const cancellation=assigning.getByRole('region',{name:'Cancel reserved unpaid pickup'});
+    await cancellation.getByLabel('Pickup cancellation reason').fill('Customer changed their plan');
+    await cancellation.getByLabel(/I verified this unpaid pickup should be cancelled/).check();
+    const cancelResponse=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes('/cancel-reservation/'));
+    await cancellation.getByRole('button',{name:'Cancel pickup and release reservation'}).click();
+    const cancelled=await cancelResponse;expect(cancelled.status()).toBe(201);const cancelledWire=await cancelled.json();
+    expect(cancelledWire).toMatchObject({orderId:staffOrderA,allocation:{action:'release',revision:4},voidReceipt:{orderId:staffOrderA,version:2}});
+    await expect(cancellation).toContainText('Original unpaid ticket cancelled and its reserved pickup window released.');
+    const cancelReplay=await page.evaluate(async({tenant,url,body})=>{const r=await fetch(url,{method:'PUT',credentials:'same-origin',headers:{'X-Tenant-Id':tenant,'Content-Type':'application/json'},body:JSON.stringify(body)});return {status:r.status,wire:await r.json()};},
+      {tenant,url:cancelled.url(),body:cancelled.request().postDataJSON()});
+    expect(cancelReplay).toEqual({status:200,wire:cancelledWire});
+    // A second exact held order can now occupy the newly released window.
+    await assigning.getByLabel('Held pickup ticket').selectOption(staffDrawer+':'+staffOrderB);
+    await assigning.getByRole('combobox',{name:'Pickup slot',exact:true}).selectOption('17:15');
+    await assigning.getByRole('button',{name:'Assign pickup slot',exact:true}).click();
+    await expect(assigning.getByText(/Recorded slot 17:15 local/)).toBeVisible();
+    // Actual registered held tickets can be scheduled across the observed free windows.
+    const staffOrderC=randomUUID(),staffOrderD=randomUUID();
+    for(const held of [staffOrderC,staffOrderD])await write(orderBase+held,{expectedMenuId:staffMenu,channel:'pickup',note:'',tipCents:0,lines:[{itemId:'fixture-tea',variantId:'standard',quantity:1,modifierIds:[]}]});
+    await assigning.getByRole('button',{name:'Refresh held pickup tickets'}).click();
+    const planner=batch.getByRole('region',{name:'Plan selected unassigned pickup tickets'});
+    const refC=staffOrderC.slice(-6).toUpperCase(),refD=staffOrderD.slice(-6).toUpperCase();
+    await planner.getByLabel('Select unassigned pickup '+refD,{exact:true}).check();
+    await planner.getByLabel('Select unassigned pickup '+refC,{exact:true}).check();
+    await planner.getByRole('button',{name:'Draft earliest available pickup windows'}).click();
+    await expect(batch.getByRole('combobox',{name:'Batch action for ticket '+refD})).toHaveValue('allocate:17:30');
+    await expect(batch.getByRole('combobox',{name:'Batch action for ticket '+refC})).toHaveValue('allocate:17:45');
+    await expect(batch.getByRole('button',{name:'Record reviewed pickup slot batch'})).toBeDisabled();
+    await batch.getByLabel('I reviewed every selected ticket and slot change.').check();
+    const proposedWrite=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes('/allocation-batches/'));
+    await batch.getByRole('button',{name:'Record reviewed pickup slot batch'}).click();
+    const proposedResult=await proposedWrite;expect(proposedResult.status()).toBe(201);
+    expect((await proposedResult.json()).results.map((r:{orderId:string;value:{localStart:string;action:string}})=>({id:r.orderId,slot:r.value.localStart,action:r.value.action}))).toEqual([
+      {id:staffOrderD,slot:'17:30',action:'allocate'},{id:staffOrderC,slot:'17:45',action:'allocate'}]);
+    await expect(batch).toContainText('Original pickup batch recorded: 2 internal slots');
     expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   } finally {
     try{if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[promoted]);}

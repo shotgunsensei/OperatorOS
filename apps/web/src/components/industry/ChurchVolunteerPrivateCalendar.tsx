@@ -19,8 +19,10 @@ class RequestError extends Error{constructor(readonly status:number){super('The 
 export default function ChurchVolunteerPrivateCalendar({disabled}:{disabled:boolean}){
  const [state,setState]=useState<State|null>(null),[feed,setFeed]=useState<Feed|null>(null),[days,setDays]=useState<7|30>(7),[checked,setChecked]=useState(false),[busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[pending,setPending]=useState<Command|null>(null);
  const [opened,setOpened]=useState(false),openRef=useRef(false);
+ const [changes,setChanges]=useState<{added:number;removed:number;changed:number}|null>(null);
+ const lastVerified=useRef<Feed|null>(null);
  const running=useRef<AbortController|null>(null),identity=useRef<string|null>(null),scope=useRef<string|null>(null),stateRef=useRef<State|null>(null);stateRef.current=state;
- const reset=useCallback(()=>{running.current?.abort();running.current=null;identity.current=null;scope.current=null;setState(null);setFeed(null);setChecked(false);setBusy(false);setNotice('');setPending(null);},[]);
+ const reset=useCallback(()=>{running.current?.abort();running.current=null;identity.current=null;scope.current=null;setState(null);setFeed(null);lastVerified.current=null;setChanges(null);setChecked(false);setBusy(false);setNotice('');setPending(null);},[]);
  const run=useCallback(async(action?:Command,receiptOnly=false,download=false)=>{
   const tenant=getActiveTenantId();if(!openRef.current||!tenant||running.current||document.visibilityState!=='visible'||!navigator.onLine)return;
   if(scope.current&&scope.current!==tenant)reset();scope.current=tenant;
@@ -36,10 +38,18 @@ export default function ChurchVolunteerPrivateCalendar({disabled}:{disabled:bool
     s=await readState();if(!current())throw Error();if(!matches(g)){setNotice('The original command is unconfirmed. Check its receipt before trying another change.');return;}
     setPending(null);setChecked(false);setNotice(action.action==='enable'?'Private calendar enabled for this account.':'Private calendar revoked. Previously downloaded files are not remotely erased.');
    }
-   if(!s.grant)return;const route='/feed/'+s.grant.id;
+   if(!s.grant){lastVerified.current=null;setChanges(null);return;}const route='/feed/'+s.grant.id;
    if(download){const r=await response(route+'?format=ics');if(!r.headers.get('content-type')?.startsWith('text/calendar'))throw Error();const blob=await r.blob();const after=await readState();if(!current()||after.grant?.id!==s.grant.id)throw Error();const u=URL.createObjectURL(blob);try{const a=document.createElement('a');a.href=u;a.download='private-volunteer-schedule.ics';a.click();}finally{URL.revokeObjectURL(u);}setNotice('Downloaded a local snapshot. The live calendar is available only inside your signed-in account.');}
-   const f:Feed=await (await response(route)).json();const latest=await readState();if(!current()||latest.grant?.id!==s.grant.id||f.tenantId!==tenant||f.actorId!==identity.current||!validGrant(f.grant)||f.grant.id!==s.grant.id||!Array.isArray(f.events)||f.events.length>200||f.events.some(e=>!validEvent(e))||!Number.isInteger(f.withheld)||f.withheld<0||!Number.isFinite(Date.parse(f.checkedAt)))throw Error();setFeed(f);
-  }catch(e){if(current()){const wasKnown=!!identity.current||!!stateRef.current||!!action;setFeed(null);setState(null);identity.current=null;setNotice(e instanceof RequestError&&e.status===404?'Private calendar is not available for this account.':wasKnown?'Private calendar authorization or freshness could not be verified.':'Private calendar access could not be verified.');}}
+   const f:Feed=await (await response(route)).json();const latest=await readState();if(!current()||latest.grant?.id!==s.grant.id||f.tenantId!==tenant||f.actorId!==identity.current||!validGrant(f.grant)||f.grant.id!==s.grant.id||!Array.isArray(f.events)||f.events.length>200||f.events.some(e=>!validEvent(e))||!Number.isInteger(f.withheld)||f.withheld<0||!Number.isFinite(Date.parse(f.checkedAt)))throw Error();
+   const previous=lastVerified.current;
+   if(previous&&previous.tenantId===f.tenantId&&previous.actorId===f.actorId&&previous.grant.id===f.grant.id){
+    const prior=new Map(previous.events.map(e=>[e.uid,e])),currentEvents=new Map(f.events.map(e=>[e.uid,e]));
+    const delta={added:f.events.filter(e=>!prior.has(e.uid)).length,removed:previous.events.filter(e=>!currentEvents.has(e.uid)).length,
+     changed:f.events.filter(e=>{const p=prior.get(e.uid);return p&&(p.startUtc!==e.startUtc||p.endUtc!==e.endUtc||p.sequence!==e.sequence);}).length};
+    if(delta.added||delta.removed||delta.changed)setChanges(delta);
+   }else setChanges(null);
+   lastVerified.current=f;setFeed(f);
+  }catch(e){if(current()){const wasKnown=!!identity.current||!!stateRef.current||!!action;setFeed(null);setState(null);lastVerified.current=null;setChanges(null);identity.current=null;setNotice(e instanceof RequestError&&e.status===404?'Private calendar is not available for this account.':wasKnown?'Private calendar authorization or freshness could not be verified.':'Private calendar access could not be verified.');}}
   finally{if(running.current===c){running.current=null;setBusy(false);}}
  },[reset]);
  // A volunteer using another feature never requests this separate private feed.
@@ -64,7 +74,7 @@ export default function ChurchVolunteerPrivateCalendar({disabled}:{disabled:bool
   {state?.grant?<><p>Active until {label(state.grant.expiresAt)} ({state.grant.days} days). Times display in your device's local zone.</p><button type="button" style={button} disabled={disabled||busy||!!pending} onClick={()=>void run()}>Refresh private calendar now</button><button type="button" style={button} disabled={disabled||busy||!!pending||!feed} onClick={()=>void run(undefined,false,true)}>Download current schedule snapshot</button></>:state&&<><label>Access duration <select style={field} value={days} disabled={disabled||busy||!!pending} onChange={e=>{setDays(Number(e.target.value) as 7|30);setChecked(false);}}><option value={7}>7 days</option><option value={30}>30 days</option></select></label></>}
   {state&&!pending&&<><label><input type="checkbox" checked={checked} disabled={disabled||busy} onChange={e=>setChecked(e.target.checked)}/> {state.grant?'Revoke this exact subscription and stop future reads.':'Enable a time-limited private subscription for this signed-in account.'}</label><button style={buttonStyles.primary} type="button" disabled={!checked||busy||disabled} onClick={submit}>{state.grant?'Revoke private calendar':'Enable private calendar'}</button></>}
   {pending&&<><p>Original command awaits verification.</p><button style={button} type="button" disabled={disabled||busy} onClick={()=>void run(pending,true)}>Check original calendar command</button></>}
-  {feed&&<><p>Last verified {label(feed.checkedAt)}. {feed.withheld?`${feed.withheld} assignment(s) withheld because current authority or exact timing could not be verified.`:''}</p>{!feed.events.length?<p>No current verified upcoming service windows for the next 90 days.</p>:<div style={{display:'grid',gap:8}}>{feed.events.map(e=><article key={e.uid} style={panel}><strong>Volunteer service</strong><span>{label(e.startUtc)} to {label(e.endUtc)}</span></article>)}</div>}</>}
+  {feed&&<>{changes&&<section aria-label="Calendar changes since verified refresh" style={panel}><strong>Schedule changed since the preceding verified view</strong><span>{changes.added} added · {changes.changed} revised · {changes.removed} no longer visible (may be withheld, expired or changed, not proof of cancellation).</span><button type="button" style={button} onClick={()=>setChanges(null)}>Acknowledge calendar change summary</button></section>}<p>Last verified {label(feed.checkedAt)}. {feed.withheld?`${feed.withheld} assignment(s) withheld because current authority or exact timing could not be verified.`:''}</p>{!feed.events.length?<p>No current verified upcoming service windows for the next 90 days.</p>:<div style={{display:'grid',gap:8}}>{feed.events.map(e=><article key={e.uid} style={panel}><strong>Volunteer service</strong><span>{label(e.startUtc)} to {label(e.endUtc)}</span></article>)}</div>}</>}
   {!state&&notice&&!pending&&<button type="button" style={button} disabled={disabled||busy} onClick={()=>void run()}>Recheck private calendar</button>}
   {notice&&<p role="status">{notice}</p>}
  </section>;

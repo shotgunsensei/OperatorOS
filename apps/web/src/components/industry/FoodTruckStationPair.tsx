@@ -2,6 +2,7 @@
 
 import {useRef,useState,type FormEvent} from 'react';
 import {foodRegisterApi as api,type FoodRegisterStation,type FoodStationPair,type FoodStationPairInput} from '@/lib/auth';
+import {exactReviewedComparisonTotals} from './food-stop-comparison-totals';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 const panel={...cardStyle,minWidth:0,display:'grid',gap:8,padding:12,overflowWrap:'anywhere'} as const;
 const button={...buttonStyles.secondary,minHeight:46} as const;
@@ -10,7 +11,7 @@ const USD=(value:string)=>{
   const n=BigInt(value),a=n<0n?-n:n;
   return (n<0n?'−':'')+'$'+(a/100n).toLocaleString('en-US')+'.'+(a%100n).toString().padStart(2,'0');
 };
-const labels={reviewed:'Reviewed',other_station:'Mixed or missing station evidence',refunds_unallocated:'Recorded refund; totals withheld',
+const labels={reviewed:'Reviewed',other_station:'Mixed or missing station evidence',refunds_unallocated:'Unclassified or contradictory refund; totals withheld',
   needs_review:'Current signed reconciliation missing',overlap:'Drawer overlap or invalid window'};
 type Side='left'|'right';
 const sides=['left','right'] as const;
@@ -21,11 +22,9 @@ const exactRows=(report:FoodStationPair,filter:FoodStationPairInput,picks:Record
   return rows.length===picks[side].length&&ids.size===rows.length&&picks[side].every(id=>ids.has(id))&&
     rows.every(row=>row.localDate>=filter.from&&row.localDate<=filter.through);
 });
-const centsFields=['grossCents','beforeTaxAndTipsCents','taxCents','tipCents','reviewedContributionCents'] as const;
 const showTotals=(report:FoodStationPair)=>report.state==='reviewed'&&!report.identityFailure&&sides.every(side=>{
   const {totals,rows}=report[side];
-  return rows.length>0&&rows.every(row=>row.status==='reviewed')&&totals&&
-    centsFields.every(field=>typeof totals[field]==='string'&&/^-?\d{1,30}$/.test(totals[field]));
+  return rows.length>0&&rows.every(row=>row.status==='reviewed')&&exactReviewedComparisonTotals(totals);
 });
 export default function FoodTruckStationPair({tenant}:{tenant:string}){
   const [stations,setStations]=useState<FoodRegisterStation[]>([]),[after,setAfter]=useState<string|null>();
@@ -70,7 +69,7 @@ export default function FoodTruckStationPair({tenant}:{tenant:string}){
   return <details><summary>Compare two stations</summary>
     <section aria-label="Compare two stations" style={panel}>
       <h3>Compare two stations</h3>
-      <p>See reviewed cash closeouts for the same recorded local dates. Select specific stops for both trucks. This is not whole-stop profit or card revenue.</p>
+      <p>See reviewed cash closeouts for the same recorded local dates. Select specific stops for both trucks. Only reviewed classified cash refunds and recorded food, labor and direct fees are included. Unknown evidence withholds both totals. This is not whole-stop profit, card fees or bank settlement.</p>
       {error&&<p role="alert">{error}</p>}
       {(after===undefined||after)&&<button type="button" style={button} disabled={busy} onClick={load}>{after?'More stations':'Load truck stations'}</button>}
       {stations.length>=2&&<form aria-label="Find stops for two stations" onSubmit={find} onChange={clear} style={panel}>
@@ -107,9 +106,12 @@ export default function FoodTruckStationPair({tenant}:{tenant:string}){
             <h4>{column.station.label}</h4><p>{report.window.from} through {report.window.through}</p>
             {totalsVisible&&column.totals&&<dl>
               <dt>Original applied cash</dt><dd>{USD(column.totals.grossCents)}</dd>
-              <dt>Original sales before tax and tips</dt><dd>{USD(column.totals.beforeTaxAndTipsCents)}</dd>
-              <dt>Original tax</dt><dd>{USD(column.totals.taxCents)}</dd>
-              <dt>Original tips</dt><dd>{USD(column.totals.tipCents)}</dd>
+              <dt>Original sales before tax and tips</dt><dd>{USD(column.totals.originalItemSalesCents)}</dd>
+              <dt>Original tax</dt><dd>{USD(column.totals.originalTaxCents)}</dd><dt>Original tips</dt><dd>{USD(column.totals.originalTipCents)}</dd>
+              <dt>Classified cash refunds</dt><dd>{USD(column.totals.refundCents)}</dd><dt>Item / tax / tip refunds</dt><dd>{USD(column.totals.refundItemCents)} / {USD(column.totals.refundTaxCents)} / {USD(column.totals.refundTipCents)}</dd>
+              <dt>Cash after refunds</dt><dd>{USD(column.totals.netAfterRefundsCents)}</dd><dt>Net sales before tax and tips</dt><dd>{USD(column.totals.beforeTaxAndTipsCents)}</dd>
+              <dt>Net tax</dt><dd>{USD(column.totals.taxCents)}</dd><dt>Net tips</dt><dd>{USD(column.totals.tipCents)}</dd>
+              <dt>Recorded direct ingredients / food</dt><dd>{USD(column.totals.foodCents)}</dd><dt>Recorded labor</dt><dd>{USD(column.totals.laborCents)}</dd><dt>Recorded direct fees</dt><dd>{USD(column.totals.feesCents)}</dd>
               <dt>Reviewed register contribution</dt><dd>{USD(column.totals.reviewedContributionCents)}</dd>
             </dl>}
             <ul>{column.rows.map(row=><li key={row.id}>{row.localDate} · {row.title} · {labels[row.status]}</li>)}</ul>

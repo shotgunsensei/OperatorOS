@@ -17,15 +17,15 @@ export default function AppLogo({
   size?: number;
 }) {
   const identity = getAppIdentity(slug) ?? getAppIdentity(iconKey);
-  const src = identity?.src;
-  const [failedSrc, setFailedSrc] = useState<string | undefined>();
-  const showLogo = !!src && failedSrc !== src;
+  const [failedSources, setFailedSources] = useState<string[]>([]);
+  const src = [identity?.compact, identity?.src].find((path): path is string => !!path && !failedSources.includes(path));
+  const showLogo = !!src;
 
   const box: React.CSSProperties = {
     flexShrink: 0,
     width: size,
     height: size,
-    borderRadius: Math.round(size / 4),
+    borderRadius: Math.round(size * 0.17),
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -34,8 +34,9 @@ export default function AppLogo({
     fontSize: Math.round(size * 0.36),
     fontWeight: 750,
     color: identity?.accent ?? brand.accentCyan,
-    background: identity?.canvas ?? brand.bgGlass,
-    border: '1px solid ' + (identity?.stroke ?? brand.borderSoft),
+    background: showLogo ? 'transparent' : (identity?.canvas ?? brand.bgGlass),
+    border: showLogo ? '1px solid transparent' : '1px solid ' + (identity?.stroke ?? brand.borderSoft),
+    boxSizing: 'border-box',
   };
 
   return (
@@ -52,7 +53,7 @@ export default function AppLogo({
           alt=""
           width={size}
           height={size}
-          onError={() => setFailedSrc(src)}
+          onError={() => { if (src) setFailedSources(current => current.includes(src) ? current : [...current, src]); }}
           style={{ width: '100%', height: '100%', objectFit: 'contain' }}
         />
       ) : monogram(name)}

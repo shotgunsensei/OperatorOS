@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db.js';
@@ -25,10 +26,14 @@ export const registerCostEvidenceInput=z.object({
 }).strict();
 type CostInput=z.infer<typeof registerCostEvidenceInput>;
 export const exceptionRecountReasonPrefix='Physical recount for paid stock exception ';
+export const paidWasteReasonPrefix='Extra measured waste for paid receipt ';
+export const reorderDeliveryReasonPrefix='Physical delivery for reviewed reorder ';
+export const wasteBatchReasonPrefix='Measured spoilage batch ';
+export const countBatchReasonPrefix='Measured physical count batch ';
 export const stockMovementInput=z.object({
   kind:z.enum(['count','receive','waste']),quantity:z.number().int().min(0).max(max),
   revision:z.number().int().min(0).max(2_147_483_646),reason:bounded(200),
-}).strict().refine(command=>(command.kind==='count'||command.quantity>0)&&!command.reason.startsWith(exceptionRecountReasonPrefix));
+}).strict().refine(command=>(command.kind==='count'||command.quantity>0)&&!command.reason.startsWith(exceptionRecountReasonPrefix)&&!command.reason.startsWith(paidWasteReasonPrefix)&&!command.reason.startsWith(reorderDeliveryReasonPrefix)&&!command.reason.startsWith(wasteBatchReasonPrefix)&&!command.reason.startsWith(countBatchReasonPrefix));
 export const recipeInput=z.object({
   baseRecipeId:stockId.nullable(),itemId:recipeKey,variantId:recipeKey,
   batchYield:z.number().int().min(1).max(1000).default(1),
@@ -48,7 +53,7 @@ type Recipe=Omit<RecipeInput,'ingredients'> & {id:string;menuId:string;revision:
 
 type Refusal='REGISTER_STOCK_NOT_FOUND'|'REGISTER_STOCK_MANAGER_REQUIRED'|'REGISTER_INGREDIENT_CONFLICT'|
   'REGISTER_STOCK_CONFLICT'|'REGISTER_STOCK_CHANGED'|'REGISTER_STOCK_INITIAL_COUNT_REQUIRED'|'REGISTER_STOCK_TOO_LOW'|'REGISTER_RECOUNT_UNAVAILABLE'|
-  'REGISTER_COST_CONFLICT'|'REGISTER_COST_SOURCE_MISMATCH'|'REGISTER_STOCK_LIMIT'|'REGISTER_RECIPE_MENU_CHANGED'|'REGISTER_RECIPE_CONFLICT'|'REGISTER_RECIPE_CHANGED';
+  'REGISTER_PAID_WASTE_UNAVAILABLE'|'REGISTER_PAID_WASTE_CONFLICT'|'REGISTER_COST_CONFLICT'|'REGISTER_COST_SOURCE_MISMATCH'|'REGISTER_STOCK_LIMIT'|'REGISTER_RECIPE_MENU_CHANGED'|'REGISTER_RECIPE_CONFLICT'|'REGISTER_RECIPE_CHANGED';
 export class RegisterStockError extends Error {
   constructor(readonly code:Refusal){super(code);}
 }
@@ -88,16 +93,63 @@ export async function authorizeFoodStockManager(tx:Executor,s:Scope,lock:boolean
 
 const authorize=authorizeFoodStockManager;
 
+const thresholdKind='private_food_stock_threshold_revision_v1';
+const lowThreshold=z.number().int().min(0).max(max).nullable();
+export const stockThresholdInput=z.object({expectedStockRevision:z.number().int().min(0).max(2147483646),expectedThresholdRevision:z.number().int().min(0).max(2147483646),
+ expectedLowStockAt:lowThreshold,lowStockAt:lowThreshold,reason:bounded(200),reviewed:z.literal(true)}).strict().refine(x=>x.expectedLowStockAt!==x.lowStockAt);
+const thresholdReceipt=z.object({stationId:stockId,ingredientId:stockId,actorId:stockId,commandId:stockId,thresholdRevision:z.number().int().min(1),
+ input:stockThresholdInput,recordedAt:z.string().datetime()}).strict();
+const thresholdScope=(s:Scope,id:string)=>sql`tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${thresholdKind}
+ AND data->>'stationId'=${s.station} AND data->>'ingredientId'=${id} AND status='recorded' AND version=1 AND deleted_at IS NULL`;
+async function readThresholdRevision(tx:Executor,s:Scope,id:string,first=false){
+ const row=(await tx.execute<{data:unknown}>(sql`SELECT data FROM module_workflow_items WHERE ${thresholdScope(s,id)}
+    ORDER BY (data->>'thresholdRevision')::int ${first?sql`ASC`:sql`DESC`} LIMIT 1`)).rows[0];
+ return row?thresholdReceipt.parse(row.data):null;
+}
+export async function reviewStockThreshold(s:Scope,ingredient:string){
+ return db.transaction(async tx=>{
+  await authorize(tx,s,false);
+  const current=(await tx.execute<Ingredient>(sql`SELECT ${ingredientColumns} FROM food_register_ingredients i WHERE ${scoped(s)} AND id=${ingredient}::uuid`)).rows[0];
+  if(!current)throw notFound();
+  return {stationId:s.station,ingredient:current,thresholdRevision:(await readThresholdRevision(tx,s,ingredient))?.thresholdRevision??0};
+ },{isolationLevel:'repeatable read',accessMode:'read only'});
+}
+export async function reviseStockThreshold(s:Scope,ingredient:string,commandId:string,input:z.infer<typeof stockThresholdInput>){
+ return db.transaction(async tx=>{
+  await authorize(tx,s,true);
+  const current=(await tx.execute<Ingredient>(sql`SELECT ${ingredientColumns} FROM food_register_ingredients i WHERE ${scoped(s)} AND id=${ingredient}::uuid FOR UPDATE`)).rows[0];
+  if(!current)throw notFound();
+  const conflict=()=>new RegisterStockError('REGISTER_STOCK_CONFLICT');
+  const prior=(await tx.execute<{data:unknown;actorId:string}>(sql`SELECT data,created_by_user_id AS "actorId" FROM module_workflow_items WHERE ${thresholdScope(s,ingredient)} AND id=${commandId}`)).rows[0];
+  if(prior){const r=thresholdReceipt.safeParse(prior.data);
+   if(!r.success||prior.actorId!==s.actor||r.data.actorId!==s.actor||r.data.commandId!==commandId||r.data.stationId!==s.station||r.data.ingredientId!==ingredient||JSON.stringify(r.data.input)!==JSON.stringify(input))throw conflict();
+   return {created:false,value:r.data};}
+  const revision=(await readThresholdRevision(tx,s,ingredient))?.thresholdRevision??0;
+  if(current.revision!==input.expectedStockRevision||current.lowStockAt!==input.expectedLowStockAt||revision!==input.expectedThresholdRevision)throw new RegisterStockError('REGISTER_STOCK_CHANGED');
+  const updated=await tx.execute(sql`UPDATE food_register_ingredients SET low_stock_at=${input.lowStockAt} WHERE ${scoped(s)} AND id=${ingredient}::uuid
+    AND revision=${current.revision} RETURNING id`);
+  if(!updated.rows.length)throw new RegisterStockError('REGISTER_STOCK_CHANGED');
+  const value=thresholdReceipt.parse({stationId:s.station,ingredientId:ingredient,actorId:s.actor,commandId,thresholdRevision:revision+1,input,recordedAt:new Date().toISOString()});
+  const saved=await tx.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+    VALUES(${commandId},${s.tenant},${s.actor},'food-truck-ops',${thresholdKind},'Private ingredient low-stock threshold revision','recorded',${JSON.stringify(value)}::jsonb,1)
+    ON CONFLICT DO NOTHING RETURNING id`);
+  if(!saved.rows.length)throw conflict();
+  return {created:true,value};
+ });
+}
+
 export async function createIngredient(s:Scope,id:string,input:IngredientInput) {
   return db.transaction(async tx=>{
     await authorize(tx,s,true);
     const prior=(await tx.execute<Ingredient>(sql`SELECT ${ingredientColumns} FROM food_register_ingredients i
       WHERE ${scoped(s)} AND id=${id}::uuid`)).rows[0];
     if(prior){
-      if(prior.name!==input.name||prior.unit!==input.unit||prior.lowStockAt!==input.lowStockAt||prior.createdBy!==s.actor)
+      const first=await readThresholdRevision(tx,s,id,true);
+      const originalLow=first?first.input.expectedLowStockAt:prior.lowStockAt;
+      if(prior.name!==input.name||prior.unit!==input.unit||originalLow!==input.lowStockAt||prior.createdBy!==s.actor)
         throw new RegisterStockError('REGISTER_INGREDIENT_CONFLICT');
       // Return the original create response, not a later counted balance.
-      return {created:false,value:{...prior,onHand:null,revision:0}};
+      return {created:false,value:{...prior,lowStockAt:originalLow,onHand:null,revision:0}};
     }
     const inserted=(await tx.execute<Ingredient>(sql`INSERT INTO food_register_ingredients AS i
       (tenant_id,station_id,id,name,unit,low_stock_at,created_by)
@@ -119,8 +171,7 @@ export async function listIngredients(s:Scope,after?:string) {
   return {ingredients,nextCursor:result.rows.length>25?ingredients.at(-1)?.id??null:null};
 }
 
-export async function recordStockMovement(s:Scope,ingredient:string,id:string,input:MovementInput) {
-  return db.transaction(async tx=>{
+export async function recordStockMovementInTx(tx:Parameters<Parameters<typeof db.transaction>[0]>[0],s:Scope,ingredient:string,id:string,input:MovementInput) {
     await authorize(tx,s,true);
     const current=(await tx.execute<Ingredient>(sql`SELECT ${ingredientColumns} FROM food_register_ingredients i
       WHERE ${scoped(s)} AND id=${ingredient}::uuid FOR UPDATE`)).rows[0];
@@ -147,8 +198,8 @@ export async function recordStockMovement(s:Scope,ingredient:string,id:string,in
         ${onHand},${input.revision+1},${input.reason},${s.actor}) RETURNING ${movementColumns}`)).rows[0];
     if(!movement)throw new Error('Food Truck stock movement did not commit');
     return {created:true,value:movementValue(movement)};
-  });
 }
+export async function recordStockMovement(s:Scope,ingredient:string,id:string,input:MovementInput){return db.transaction(tx=>recordStockMovementInTx(tx,s,ingredient,id,input));}
 
 type WasteRow={ingredientId:string;name:string;unit:Ingredient['unit'];wastedQuantity:string;entries:string;
   lastRecordedAt:Date|string;onHand:number|null;lowStockAt:number|null;lowStock:boolean};
@@ -280,8 +331,8 @@ export async function readReceiptCostEstimate(s:ReceiptCostScope){
     components:complete?components:components.map(row=>({...row,estimatedCents:null}))};
 }
 
-export async function recordReceiptCostEvidence(s:ReceiptCostScope,ingredient:string,input:CostInput){
-  return db.transaction(async tx=>{
+type CostTx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+async function recordReceiptCostEvidenceInTx(tx:CostTx,s:ReceiptCostScope,ingredient:string,input:CostInput){
     await authorize(tx,s,true);
     const usage=await findUsage(tx,s);
     if(usage.status!=='deducted')throw notFound();
@@ -306,6 +357,55 @@ export async function recordReceiptCostEvidence(s:ReceiptCostScope,ingredient:st
       ON CONFLICT DO NOTHING RETURNING ${costColumns}`)).rows[0];
     if(!saved)throw new RegisterStockError('REGISTER_COST_CONFLICT');
     return {created:true,value:costValue(saved)};
+}
+export async function recordReceiptCostEvidence(s:ReceiptCostScope,ingredient:string,input:CostInput){
+  return db.transaction(tx=>recordReceiptCostEvidenceInTx(tx,s,ingredient,input));
+}
+const batchKind='private_food_receipt_cost_batch_v1';
+const costEntry=registerCostEvidenceInput.omit({commandId:true}).extend({ingredientId:stockId,consumedQuantity:z.number().int().min(1).max(max)});
+export const receiptCostBatchInput=z.object({reviewedSource:z.literal(true),entries:z.array(costEntry).min(2).max(12)
+  .refine(rows=>new Set(rows.map(r=>r.ingredientId)).size===rows.length).transform(rows=>[...rows].sort((a,b)=>a.ingredientId.localeCompare(b.ingredientId)))}).strict();
+type ReceiptBatchInput=z.infer<typeof receiptCostBatchInput>;
+const batchEvidence=registerCostEvidenceInput.extend({recordedBy:stockId,recordedAt:z.string().datetime()});
+const costBatchDocument=z.object({stationId:stockId,drawerId:stockId,receiptId:stockId,actorId:stockId,input:receiptCostBatchInput,
+  components:z.array(z.object({ingredientId:stockId,evidence:batchEvidence}).strict()).min(2).max(12)}).strict();
+const batchScope=(s:ReceiptCostScope)=>sql`tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${batchKind} AND deleted_at IS NULL`;
+const batchConflict=()=>new RegisterStockError('REGISTER_COST_CONFLICT');
+function costChildId(s:ReceiptCostScope,id:string,ingredient:string){
+  const h=createHash('sha256').update(JSON.stringify([batchKind,s.tenant,s.station,s.drawer,s.receipt,id,ingredient])).digest('hex');
+  return h.slice(0,8)+'-'+h.slice(8,12)+'-8'+h.slice(13,16)+'-8'+h.slice(17,20)+'-'+h.slice(20,32);
+}
+/** Manager-reviewed purchase evidence for multiple actual frozen recipe components; never a stock or accounting movement. */
+export async function recordReceiptCostBatch(s:ReceiptCostScope,id:string,input:ReceiptBatchInput){
+  return db.transaction(async tx=>{
+    await authorize(tx,s,true);
+    const usage=await findUsage(tx,s);if(usage.status!=='deducted')throw notFound();
+    const prior=(await tx.execute<{actorId:string;status:string;version:number;data:unknown}>(sql`SELECT created_by_user_id AS "actorId",status,version,data
+      FROM module_workflow_items WHERE ${batchScope(s)} AND id=${id}`)).rows[0];
+    const parsed=prior?costBatchDocument.safeParse(prior.data):null;
+    if(prior&&(!parsed?.success||prior.actorId!==s.actor||prior.status!=='recorded'||prior.version!==1||parsed.data.actorId!==s.actor||
+      parsed.data.stationId!==s.station||parsed.data.drawerId!==s.drawer||parsed.data.receiptId!==s.receipt||
+      JSON.stringify(parsed.data.input)!==JSON.stringify(input)||parsed.data.components.length!==input.entries.length))throw batchConflict();
+    const components=[];
+    for(const entry of input.entries){
+      const {ingredientId,consumedQuantity,...body}=entry;
+      const component=(await tx.execute<{unit:Ingredient['unit'];quantity:number}>(sql`SELECT unit,quantity FROM food_register_sale_stock_components
+        WHERE ${costScope(s)} AND ingredient_id=${ingredientId}::uuid`)).rows[0];
+      if(!component||component.quantity!==consumedQuantity||component.unit!==body.unit)throw new RegisterStockError('REGISTER_COST_SOURCE_MISMATCH');
+      const result=await recordReceiptCostEvidenceInTx(tx,s,ingredientId,{...body,commandId:costChildId(s,id,ingredientId)});
+      if(result.created===!!prior)throw batchConflict();
+      components.push({ingredientId,evidence:result.value});
+    }
+    const data=costBatchDocument.parse({stationId:s.station,drawerId:s.drawer,receiptId:s.receipt,actorId:s.actor,input,components});
+    if(parsed?.success){
+      if(JSON.stringify(data)!==JSON.stringify(parsed.data))throw batchConflict();
+      return {created:false,value:{commandId:id,...data}};
+    }
+    const stored=await tx.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+      VALUES(${id},${s.tenant},${s.actor},'food-truck-ops',${batchKind},'Private receipt purchase evidence batch','recorded',${JSON.stringify(data)}::jsonb,1)
+      ON CONFLICT DO NOTHING RETURNING id`);
+    if(stored.rows.length!==1)throw batchConflict();
+    return {created:true,value:{commandId:id,...data}};
   });
 }
 
@@ -377,3 +477,11 @@ export async function listRegisterRecipes(s:Scope,menu:string,item:string,varian
   const recipes=page.rows.slice(0,25).map(recipeValue);
   return {recipes,nextCursor:page.rows.length>25?recipes.at(-1)?.id??null:null};
 }
+
+/** Explicit source-only carry-forward candidates. Never publish or automatically inherit a recipe. */
+export async function listRecipeCarryForward(s:Scope,menu:string,item:string,variant:string){return db.transaction(async tx=>{
+ await authorize(tx,s,false);
+ const active=(await tx.execute<{id:string;hasVariant:boolean}>(sql`SELECT m.id,EXISTS(SELECT 1 FROM jsonb_array_elements(m.definition->'items') i CROSS JOIN LATERAL jsonb_array_elements(i->'variants') v WHERE i->>'id'=${item} AND v->>'id'=${variant}) AS "hasVariant" FROM food_register_menus m WHERE ${scoped(s)} AND effective_at<=statement_timestamp() ORDER BY effective_at DESC LIMIT 1`)).rows[0];if(active?.id!==menu)throw new RegisterStockError('REGISTER_RECIPE_MENU_CHANGED');if(!active.hasVariant)throw notFound();
+ const found=await tx.execute<Recipe&{sourceMenuLabel:string;sourceItemName:string;sourceVariantName:string}>(sql`SELECT ${recipeColumns},m.definition->>'label' AS "sourceMenuLabel",i.value->>'name' AS "sourceItemName",v.value->>'name' AS "sourceVariantName" FROM food_register_recipes r JOIN food_register_menus m ON m.tenant_id=r.tenant_id AND m.station_id=r.station_id AND m.id=r.menu_id CROSS JOIN LATERAL jsonb_array_elements(m.definition->'items') i(value) CROSS JOIN LATERAL jsonb_array_elements(i.value->'variants') v(value) WHERE r.tenant_id=${s.tenant} AND r.station_id=${s.station} AND r.menu_id<>${menu} AND m.effective_at<=statement_timestamp() AND r.item_id=${item} AND r.variant_id=${variant} AND i.value->>'id'=r.item_id AND v.value->>'id'=r.variant_id AND NOT EXISTS (SELECT 1 FROM food_register_recipes newer WHERE newer.tenant_id=r.tenant_id AND newer.station_id=r.station_id AND newer.menu_id=r.menu_id AND newer.item_id=r.item_id AND newer.variant_id=r.variant_id AND newer.revision>r.revision) AND NOT EXISTS (SELECT 1 FROM food_register_recipe_ingredients c LEFT JOIN food_register_ingredients ci ON ci.tenant_id=c.tenant_id AND ci.station_id=c.station_id AND ci.id=c.ingredient_id WHERE c.tenant_id=r.tenant_id AND c.station_id=r.station_id AND c.recipe_id=r.id AND (ci.id IS NULL OR ci.unit<>c.ingredient_unit OR ci.name<>c.ingredient_name)) ORDER BY m.effective_at DESC,r.id LIMIT 25`);
+ return {stationId:s.station,menuId:menu,itemId:item,variantId:variant,candidates:found.rows.filter(r=>Array.isArray(r.ingredients)&&r.ingredients.length>0).map(r=>({...recipeValue(r),sourceMenuLabel:r.sourceMenuLabel,sourceItemName:r.sourceItemName,sourceVariantName:r.sourceVariantName}))};
+});}

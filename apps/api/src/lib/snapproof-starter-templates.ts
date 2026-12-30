@@ -98,6 +98,41 @@ export const snapProofStarterTemplates = [
     ['service', 'Completed cleaning scope', 'Document serviced areas and remaining exceptions using comparable viewpoints. Record only tasks actually completed.'],
     ['handoff', 'After photos and acceptance', 'Capture final condition, any access-limited areas and outstanding tasks. Record customer acceptance only when the authorized recipient confirms it.'],
   ]),
+  makeStarter('builtin-sp-it-change-acceptance-1', 'IT change acceptance', 'A controlled before/after record for approved infrastructure changes and rollback decisions.', 'shield', 'it_change_acceptance', [
+    ['change-scope', 'Approved scope and baseline', 'Record the internal change reference, affected asset labels, approved maintenance window, pre-change checks and rollback reference. Do not capture credentials, private addresses, patient data or confidential configurations.'],
+    ['executed', 'Change performed', 'Record the actual completed steps and any deviation or aborted step. Capture only sanitized, authorized status evidence; do not include raw console secrets or private user content.'],
+    ['acceptance', 'Verification and handoff', 'Record the checks run, observed results, unresolved checks and rollback or follow-up owner. Record approval only if separately confirmed by the authorized reviewer; this is not automatic acceptance.'],
+  ]),
+  makeStarter('builtin-sp-food-shift-close-1', 'Food truck shift close evidence', 'Capture the service stop handoff, remaining stock exceptions, cleanup and readiness for the next shift.', 'clipboard', 'food_truck_shift_close', [
+    ['stop', 'Stop and service handoff', 'Record the stop reference, operating date and actual service end. Capture the cleared order pickup area and outstanding kitchen tickets using anonymized references; do not capture customer names or payment screens.'],
+    ['stock', 'Stock and cleanup exceptions', 'Document physically observed remaining stock and visible waste or restock needs. Record the actual cleaning actions and any areas still outstanding; keep financial reconciliation and food safety certification separate.'],
+    ['handoff', 'Closeout and next shift', 'Capture the secured work area and equipment condition, then list unresolved items and the responsible role. The native register close and inventory records remain the authoritative totals.'],
+  ]),
+  makeStarter('builtin-sp-property-vendor-proof-1', 'Property vendor work verification', 'Record exact maintenance scope and evidence for manager review rather than accepting an invoice or closing a work order.', 'house', 'property_vendor_work_verification', [
+    ['scope', 'Assigned scope and baseline', 'Record the work order reference, approved area and observable starting condition from authorized positions. Do not include resident names, access codes, family photographs or unrelated interiors.'],
+    ['work', 'Vendor work and variations', 'Capture comparable views of actual completed work, approved replacement materials and deviations from the assigned scope. Record access-limited items separately.'],
+    ['review', 'Manager readiness and exceptions', 'Retake the relevant views, record verification actually performed and list open items. The authorized manager must separately accept or return the work; this guide does not approve payment or close the work order.'],
+  ]),
+  makeStarter('builtin-sp-permit-readiness-1', 'Permit inspection readiness', 'Prepare an internal site evidence packet for the actual inspector without implying government approval.', 'shield', 'permit_inspection_readiness', [
+    ['scope', 'Inspection scope and reference', 'Record the approved permit or work reference, inspection type, authorized inspection area and known access restrictions. Avoid confidential documents or personal details.'],
+    ['evidence', 'Required evidence preparation', 'Capture accessible observable work and the requested evidence items from a safe position. Record each item as present, missing or not inspected; do not perform hazardous checks solely for documentation.'],
+    ['exceptions', 'Readiness review and open items', 'List missing evidence, unresolved defects and follow-up responsibility. Distinguish internal readiness from a written decision by the authority having jurisdiction; this guide is not a permit or approval.'],
+  ]),
+  makeStarter('builtin-sp-consignment-condition-1', 'Consignment intake condition', 'Connect an item’s intake identifier, condition and storage handoff without capturing personal or payment records.', 'camera', 'consignment_intake_condition', [
+    ['identity', 'Item and intake reference', 'Capture the item as received with the internal item or lot reference and only authorized identifying labels. Avoid personal documents, customer identities and unrelated background belongings.'],
+    ['condition', 'Condition and included parts', 'Capture front, back and relevant detail views, with a scale reference where useful. Note observable wear, defects, missing parts and accessories; avoid unsupported authenticity or valuation claims.'],
+    ['handoff', 'Intake staging and exceptions', 'Record the actual storage or display location reference and unresolved condition questions for the intake reviewer. Keep consignor terms, pricing, payouts and acceptance in the authorized native workflow.'],
+  ]),
+  makeStarter('builtin-sp-pet-nonclinical-visit-1', 'Pet service nonclinical visit', 'Record authorized nonclinical service observations and handoff without implying health assessment or owner approval.', 'clipboard', 'pet_nonclinical_visit', [
+    ['arrival', 'Authorized service context', 'Record the internal service visit reference and actual arrival time. If authorized, capture only relevant nonidentifying service equipment or work area; no people, home addresses, security codes or private household contents.'],
+    ['service', 'Observed nonclinical tasks', 'Record the actual agreed tasks, such as walking, water refresh or training practice, and any task not performed. Do not infer medical conditions, treatment outcomes or completed care from a photo alone.'],
+    ['handoff', 'Completion and internal follow-up', 'Record actual completion time, observed exceptions and next staff action. Keep private notes internal and use the separate authorized owner-report approval workflow; this guide does not release evidence to a household.'],
+  ]),
+  makeStarter('builtin-sp-church-resource-return-1', 'Facility resource checkout and return', 'Document equipment condition and room reset across an authorized church or community event.', 'clipboard', 'community_resource_return', [
+    ['checkout', 'Resource and room at checkout', 'Record the internal reservation and resource reference, actual checkout time, visible equipment condition and agreed reset requirements. Avoid photographing attendees, children or private schedules.'],
+    ['return', 'Return condition and reset', 'Retake comparable equipment and room views after the event. Record actual returned items, missing items, damage observations and any reset tasks not completed.'],
+    ['review', 'Follow-up and manager review', 'List unresolved items and the responsible role. Record independent acceptance only when separately confirmed; this guide does not settle liability, approve charges or close a native reservation.'],
+  ]),
 ];
 
 export function findSnapProofStarterTemplate(id: string) {

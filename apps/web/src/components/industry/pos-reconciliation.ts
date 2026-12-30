@@ -7,6 +7,14 @@ export type Line={line:number; key:string; sku:string; flag:Flag; reason:Consign
 type Sale={key:string; sku:string; kind:'sale'|'refund'; day:string; gross:number; tax:number; original:string};
 export type Review={lines:Line[]; reviewed:number; duplicate:number; conflict:number; invalid:number; unresolved:number; saleBasisCents:number; refundBasisCents:number};
 const ident=/^[a-zA-Z0-9._-]{1,64}$/;
+// Preserve the legacy normalized ID format and support the actual native receiving
+// tags with embedded spaces or slashes. Transaction and line IDs stay strict.
+export const validPosSku=(value:string)=>ident.test(value)||/^[A-Za-z0-9][A-Za-z0-9_. /-]{0,47}$/.test(value)&&value.trim()===value;
+export function consignedPosSkus(records:readonly {kind:string;data:{sku?:unknown}}[]){
+ const physical=records.filter(r=>['stock_item','owned_stock_item'].includes(r.kind)&&typeof r.data.sku==='string'),counts=new Map<string,number>();
+ for(const row of physical){const key=String(row.data.sku).trim().toUpperCase();counts.set(key,(counts.get(key)??0)+1);}
+ return physical.filter(r=>r.kind==='stock_item').flatMap(r=>{const sku=String(r.data.sku);return (counts.get(sku.trim().toUpperCase())??0)>1?[sku,sku]:[sku];});
+}
 const fail=(m:string):never=>{throw new Error(m)};
 function cents(s:string){
   if(!/^\d{1,7}(?:\.\d{1,2})?$/.test(s))return fail('Use unsigned decimal USD amounts with up to two decimal places.');
@@ -29,7 +37,7 @@ function rows(text:string){
 function parse(r:string[]):Sale{
   if(r.length!==10)return fail('Expected exactly ten columns.');
   const [tx,line,kind,day,sku,g,t,ccy,orig,origLine]=r;
-  if(![tx,line,sku].every(v=>ident.test(v)))return fail('Invalid transaction ID, line ID, or SKU.');
+  if(![tx,line].every(v=>ident.test(v))||!validPosSku(sku))return fail('Invalid transaction ID, line ID, or SKU.');
   if(kind!=='sale'&&kind!=='refund')return fail('Kind must be sale or refund.');
   const dt=new Date(day+'T00:00:00Z');
   if(!/^\d{4}-\d{2}-\d{2}$/.test(day)||!Number.isFinite(+dt)||dt.toISOString().slice(0,10)!==day)return fail('Use a real date in YYYY-MM-DD format.');
@@ -48,7 +56,7 @@ export function previewPos(bytes:Uint8Array, inventorySkus:readonly string[]):Re
   const lines:Line[]=[],parsed:(Sale|undefined)[]=[],groups=new Map<string,number[]>();
   for(const [i,r] of input.entries()){
     const key=ident.test(r[0]??'')&&ident.test(r[1]??'')?r[0]+'/'+r[1]:'';
-    const line:Line={line:i+2,key,sku:ident.test(r[4]??'')?r[4]:'',flag:'reviewed',reason:'matched',detail:'File and inventory matched',basis:0};
+    const line:Line={line:i+2,key,sku:validPosSku(r[4]??'')?r[4]:'',flag:'reviewed',reason:'matched',detail:'File and inventory matched',basis:0};
     try{parsed[i]=parse(r);}catch(e){line.flag='invalid';line.reason='invalid';line.detail=e instanceof Error?e.message:'Invalid line.';}
     if(key){const g=groups.get(key)??[];g.push(i);groups.set(key,g);} lines.push(line);
   }
@@ -110,4 +118,36 @@ export function evidenceReceiptData(p:Review,sourceSha256:string){
 }
 export function receiptData(p:Review,sourceSha256:string){
   return {sourceSha256,totalRows:p.lines.length,reviewed:p.reviewed,duplicates:p.duplicate,conflicts:p.conflict,invalid:p.invalid,unresolved:p.unresolved,saleBasisCents:p.saleBasisCents,refundBasisCents:p.refundBasisCents};
+}
+/** Read exact positive-row identifiers after rechecking the unchanged normalized input. No raw file is uploaded. */
+export function positivePosReferences(bytes:Uint8Array,inventorySkus:readonly string[]){
+ const preview=previewPos(bytes,inventorySkus),[, ...input]=rows(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+ return preview.lines.filter(line=>line.flag==='reviewed'&&line.basis>0).map(line=>({rowNumber:line.line,sku:line.sku,basisCents:line.basis,sourceSaleOn:input[line.line-2][3],externalReference:input[line.line-2][0]}));
+}
+
+/** Exact original refund transaction and sale references, from the same locally verified file. */
+export function negativePosReferences(bytes:Uint8Array,inventorySkus:readonly string[]){
+ const preview=previewPos(bytes,inventorySkus),[, ...input]=rows(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+ return preview.lines.filter(line=>line.flag==='reviewed'&&line.basis<0).map(line=>({rowNumber:line.line,sku:line.sku,basisCents:line.basis,sourceRefundOn:input[line.line-2][3],refundReference:input[line.line-2][0],originalReference:input[line.line-2][8]}));
+}
+
+/** Compare two explicitly selected originals from the same register/account.
+ * Row positions only leave this pure in-memory comparison. This is not a
+ * historical ledger and does not authorize reposting or deleting transactions. */
+export function comparePosOriginals(first:Uint8Array,second:Uint8Array){
+ function index(bytes:Uint8Array){
+  if(!bytes.length||bytes.length>MAX_BYTES)fail('Choose a nonempty normalized original of at most 1 MB.');
+  const [header,...input]=rows(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+  if(!header||header.join(',')!==HEADER||!input.length)fail('Both originals must use normalized POS CSV v1.');
+  const matches=new Map<string,{line:number;signature:string|null}[]>();let invalid=0;
+  for(const [i,r] of input.entries()){
+   const key=ident.test(r[0]??'')&&ident.test(r[1]??'')?r[0]+'/'+r[1]:null;
+   let signature:string|null=null;try{signature=JSON.stringify(parse(r));}catch{invalid++;}
+   if(key){const group=matches.get(key)??[];group.push({line:i+2,signature});matches.set(key,group);}
+  }
+  return {matches,invalid,rowCount:input.length};
+ }
+ const a=index(first),b=index(second),overlap:{firstRows:number[];secondRows:number[];classification:'identical_source_line'|'changed_or_ambiguous'}[]=[];
+ for(const [key,left] of a.matches){const right=b.matches.get(key);if(!right)continue;const all=[...left,...right],signature=all[0].signature;overlap.push({firstRows:left.map(x=>x.line),secondRows:right.map(x=>x.line),classification:signature!==null&&all.every(x=>x.signature===signature)?'identical_source_line':'changed_or_ambiguous'});}
+ return {overlap,firstCount:a.rowCount,secondCount:b.rowCount,firstInvalid:a.invalid,secondInvalid:b.invalid};
 }

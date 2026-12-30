@@ -1,6 +1,7 @@
 'use client';
 
 import { useRef, useState, type CSSProperties, type FormEvent } from 'react';
+import {PetFreezeReplacement} from './PetFreezeReplacement';
 import {PetPackageReconciliation} from './PetPackageReconciliation';
 import { PetPackageRenewal } from './PetPackageRenewal';
 import { buttonStyles, semantic } from '@/lib/design-tokens';
@@ -103,7 +104,7 @@ function PackageCorrection({pack,balance,store}:{pack:Row;balance:ReturnType<typ
     <div><button disabled={store.working||store.refreshRequired||(restored&&balance.available<1)} style={buttonStyles.secondary}>{restored?'Reverse restored credit':'Restore one credit'}</button></div></>}
   </form></details>;
 }
-function PackageFreeze({pack,bookings,freezes,store,canWrite}:{pack:Row;bookings:Row[];freezes:Row[];store:Store;canWrite:boolean}){
+function PackageFreeze({pack,bookings,freezes,store,canWrite,tenantId}:{pack:Row;bookings:Row[];freezes:Row[];store:Store;canWrite:boolean;tenantId:string}){
   const records=freezes.filter(row=>row.data.packageId===pack.id);
   const approve=canWrite&&store.canManage;
   if(!approve&&!records.some(row=>row.status==='active'))return null;
@@ -140,6 +141,7 @@ function PackageFreeze({pack,bookings,freezes,store,canWrite}:{pack:Row;bookings
             <button type="button" style={buttonStyles.secondary} disabled={store.working||store.refreshRequired}
               onClick={()=>void store.update(row,{status:'voided'}).catch(()=>{})}>Void freeze draft</button></div>
         </>}
+        {approve&&<PetFreezeReplacement tenantId={tenantId} pack={pack} freeze={row} ready={!store.loading&&!store.working&&!store.refreshRequired} reload={store.reload}/>}
         {approve&&row.status==='active'&&<div><button type="button" style={buttonStyles.secondary} disabled={store.working||store.refreshRequired}
           onClick={()=>{if(window.confirm('Thaw this freeze? Existing credit and expiry terms will not change.'))
             void store.update(row,{status:'thawed'}).catch(()=>{});}}>Thaw package</button></div>}
@@ -174,7 +176,7 @@ export function PetPackageWallet({pet,packages,bookings,adjustments,freezes,stor
         {balance.entries.map(entry=><li key={entry.id}>{entry.data.action==='restore'?'+1 restored':'−1 reversal'} · {String(entry.data.reason).replaceAll('_',' ')}
           {' · '}{balance.visits.find(visit=>visit.id===entry.data.visitId)?.data.date??'Original visit'}</li>)}</ul></details>}
       <PetPackageRenewal pack={p} store={store} canWrite={canWrite}/>
-      <PackageFreeze pack={p} bookings={bookings} freezes={freezes} store={store} canWrite={canWrite}/>
+      <PackageFreeze pack={p} bookings={bookings} freezes={freezes} store={store} canWrite={canWrite} tenantId={tenantId}/>
       {issueAllowed&&<PackageCorrection pack={p} balance={balance} store={store}/>}</article>;})}
     {issueAllowed&&<div><button type="button" style={buttonStyles.secondary} aria-expanded={issue} onClick={()=>setIssue(!issue)}>{issue?'Close issue form':'Issue visit package'}</button></div>}
     {issue&&issueAllowed&&<form style={stack} onSubmit={save}><label style={stack}>Package name<input name="label" style={input} required minLength={2} maxLength={160} placeholder="Six-visit training pass"/></label>

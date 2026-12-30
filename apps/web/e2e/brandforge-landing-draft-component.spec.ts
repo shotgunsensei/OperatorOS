@@ -1,0 +1,18 @@
+import {test,expect} from '@playwright/test';
+import {build} from 'esbuild';
+import {resolve} from 'node:path';
+test('390px BrandForge private landing visual copy editor checks exact saved revision after lost response',async({page})=>{
+ const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:42171',tenant='brand-tenant',campaign='campaign-a',id='landing-a';
+ const initial={id,tenant_id:tenant,campaign_id:campaign,title:'Campaign concept',slug:'campaign-concept',status:'draft',published_at:null,version:1,content:{headline:'Old message',retained:'keep'},seo:{title:'Original SEO'}};
+ let current:any=initial,writes=0,reads=0;
+ const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`import React from'react';import{createRoot}from'react-dom/client';import Desk from './src/components/module-shells/BrandForgeLandingDraftDesk';localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});createRoot(document.getElementById('root')!).render(<Desk tenantId=${JSON.stringify(tenant)} campaignId=${JSON.stringify(campaign)} pages={[${JSON.stringify(initial)}]} canWrite={true} disabled={false} onSaved={()=>{}}/>);`},bundle:true,write:false,outfile:'fixture.js',platform:'browser',format:'iife',jsx:'automatic',loader:{'.css':'empty'},define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},alias:{'@':resolve(web,'src')}});
+ await page.route('**/*',async route=>{const req=route.request(),u=new URL(req.url());if(u.origin!==origin)return route.abort();if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});if(u.pathname.startsWith('/app-brand/'))return route.abort();expect(req.headers()['x-tenant-id']).toBe(tenant);expect(u.pathname).toBe('/api/modules/brandforgeos/campaigns/'+campaign+'/landing-pages/'+id);
+  if(req.method()==='GET'){reads++;return route.fulfill({json:current});}
+  if(req.method()==='PATCH'){writes++;const body=req.postDataJSON();expect(body).toEqual({expectedVersion:1,title:initial.title,headline:'New marketing concept',subheadline:'Real benefit',body:'Useful campaign copy',ctaLabel:'Learn more',seoTitle:'Original SEO',seoDescription:''});current={...initial,version:2,content:{...initial.content,headline:body.headline,subheadline:body.subheadline,body:body.body,ctaLabel:body.ctaLabel},seo:{...initial.seo,description:body.seoDescription}};return route.abort('failed');}
+  throw Error('Unexpected '+req.method());});
+ await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});await page.getByLabel('Saved campaign draft').selectOption(id);
+ const form=page.getByRole('form',{name:'Edit private landing draft'});await form.getByLabel('Headline',{exact:true}).fill('New marketing concept');await form.getByLabel('Subheading').fill('Real benefit');await form.getByLabel('Page copy').fill('Useful campaign copy');await form.getByLabel('Call-to-action label').fill('Learn more');
+ await expect(page.getByRole('article',{name:'Private landing concept preview'}).getByText('New marketing concept')).toBeVisible();
+ await form.getByRole('button',{name:'Save private landing draft revision'}).click();await expect(page.getByRole('alert')).toBeVisible();await page.getByRole('button',{name:'Check original landing draft revision'}).click();
+ await expect(page.getByText('Exact saved private draft verified. Nothing was published.')).toBeVisible();await expect(form.getByText('Saved draft revision 2')).toBeVisible();expect(writes).toBe(1);expect(reads).toBe(3);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});

@@ -4,6 +4,7 @@ import {useMemo,useState,type CSSProperties} from 'react';
 import {cardStyle,semantic} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import {PetObservedTimeExport} from './PetObservedTimeExport';
+import {PetWorkerPeriodDesk} from './PetWorkerPeriod';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 
 type Row=IndustryRecord;
@@ -96,7 +97,7 @@ export function PetVisitTimeReview({store,defaultDay,canWrite,tenantId}:{store:S
   const detail=(item:Evidence)=><span>{item.visit.data.date} · {item.visit.data.staff} · {item.visit.title}</span>;
   return <details hidden={!store.canManage} aria-label={store.canManage?'Private assigned visit time':undefined} style={styles.panel}>
     <summary>Assigned visit time review</summary>
-    <p style={styles.note}>Observed visit time only, from recorded check-in and finish. Not payroll or total shift hours. The date filter uses the service date; observed timestamps are UTC. Legacy named visits are not included.</p>
+    <p style={styles.note}>Preliminary recorded check-in and finish only. Signed current export separately checks worker clock disputes. Not payroll or total shift hours. The date filter uses the service date; observed timestamps are UTC. Legacy named visits are not included.</p>
     <div style={styles.fields}>
       <label style={styles.label}>Review from<input type="date" value={from} onChange={event=>{setFrom(event.target.value);setReason('');}} style={styles.input}/></label>
       <label style={styles.label}>Review through<input type="date" value={through} onChange={event=>{setThrough(event.target.value);setReason('');}} style={styles.input}/></label>
@@ -106,9 +107,10 @@ export function PetVisitTimeReview({store,defaultDay,canWrite,tenantId}:{store:S
     {/* The export desk owns its recovery state; stale preview data must not hide its read-only check. */}
     <div hidden={!inTenant||!store.canManage||Boolean(dateIssue)||(current&&Boolean(workerIssue))}>
       <PetObservedTimeExport tenantId={tenantId} store={store} canWrite={canWrite} from={from} through={through} worker={worker}/>
+      {canWrite&&<PetWorkerPeriodDesk tenantId={tenantId} worker={worker} from={from} through={through} ready={current&&!store.working}/> }
     </div>
     {issue?<p role="status">{issue}</p>:<>
-    <h3>Observed total: {elapsed(total)}</h3><p>{verified.length} verified · {review.length} need review</p>
+    <h3>Observed total: {elapsed(total)}</h3><p>{verified.length} locally complete · {review.length} need review</p>
     <section aria-label="Visit evidence needing review">
       <h4>Needs review</h4>
       {review.length>0?<>
@@ -122,12 +124,12 @@ export function PetVisitTimeReview({store,defaultDay,canWrite,tenantId}:{store:S
         <ul>{visibleReview.map(item=><li key={item.visit.id}>{detail(item)}: <span>{item.issue}</span><br/>
           <small style={styles.note}>{Number.isFinite(item.start)?new Date(item.start).toISOString():'Not recorded'} to {Number.isFinite(item.end)?new Date(item.end).toISOString():'Not recorded'}</small>
         </li>)}</ul>
-      </>:<p>No discrepancies in this range.</p>}
+      </>:<p>No local clock discrepancies in this range; current signed evidence may still contain a dispute.</p>}
     </section>
-    <section aria-label="Verified visit time">
-      <h4>Verified visit time</h4>
+    <section aria-label="Locally complete visit intervals">
+      <h4>Locally complete visit intervals</h4>
       {verified.length>0?<ul>{verified.map(item=><li key={item.visit.id}>{detail(item)}: {elapsed(item.end-item.start)}<br/>
-        <small>{item.visit.data.actualArrivedAt} to {item.visit.data.actualCompletedAt}</small></li>)}</ul>:<p>No complete verified time in this range.</p>}
+        <small>{item.visit.data.actualArrivedAt} to {item.visit.data.actualCompletedAt}</small></li>)}</ul>:<p>No locally complete time in this range.</p>}
     </section>
     </>}
   </details>;

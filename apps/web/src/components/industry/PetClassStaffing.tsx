@@ -14,7 +14,7 @@ const states={
   needs_review:'Previously confirmed staffing needs review.',
 };
 type View={classVersion:number;state:keyof typeof states;staffingId?:string|null;qualificationId?:string|null;
-  localDate?:string;localTime?:string;timeZone?:string;canReplace?:boolean};
+  localDate?:string;localTime?:string;timeZone?:string;canReplace?:boolean;response?:{decision:'acknowledged'|'unavailable'|'clarification_needed';recordedAt:string}};
 type Props={tenantId:string;session:IndustryRecord;qualified:IndustryRecord[];ready:boolean};
 export function PetClassStaffing(props:Props){
   if(!props.ready)return <section aria-label="Class trainer staffing" style={{...cardStyle,padding:12,minWidth:0,overflowWrap:'anywhere'}}>
@@ -66,6 +66,7 @@ function CurrentTrainerStaffing({tenantId,session,qualified,ready}:Props){
     {notice&&<p>{notice}</p>}
     {view&&<>
       <p role="status">{states[view.state]}{view.state==='confirmed'&&assigned?' '+assigned.title+'.':''}</p>
+      {view.response&&<p>Assigned trainer response: {view.response.decision==='acknowledged'?'Can cover this class':view.response.decision==='unavailable'?'Unavailable - review replacement':'Clarification needed'}.</p>}
       {view.state==='unconfirmed'&&qualified.length>0&&<form onSubmit={(event:FormEvent<HTMLFormElement>)=>{event.preventDefault();void run('confirm');}}>
         <label>Trainer qualification <select required value={selected} onChange={event=>setSelected(event.target.value)}>
           <option value="">Choose a dated qualification</option>

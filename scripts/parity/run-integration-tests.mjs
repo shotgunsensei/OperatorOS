@@ -117,6 +117,7 @@ if (code === 0) {
     'test/consignment-roll-forward.test.ts',
     'test/permit-punch-list-routes.test.ts',
     'test/permit-crew-dispatch-routes.test.ts',
+    'test/permit-resource-scheduling.test.ts',
     'test/permit-cost-controls-routes.test.ts',
     'test/permit-exception-desk-routes.test.ts',
     'test/permit-private-closeout-routes.test.ts',

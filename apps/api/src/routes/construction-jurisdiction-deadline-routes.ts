@@ -3,10 +3,12 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {and,desc,eq,inArray,isNull,sql} from 'drizzle-orm';
 import {z} from 'zod';
 import {db} from '../db.js';
+import {constructionContract} from '../lib/industry/construction.js';
+import {resolveTenantModuleAccess} from '../lib/tenant-entitlements.js';
 import {activityFeed,moduleWorkflowItems as items} from '../schema.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
 
-const slug='permit-warranty',deadlineType='construction_jurisdiction_deadline_v1',reviewType='construction_jurisdiction_deadline_review_v1';
+const slug='permit-warranty',deadlineType='construction_jurisdiction_deadline_v1',reviewType='construction_jurisdiction_deadline_review_v1',renewalType='construction_permit_renewal_preparation_v1';
 const base='/v1/modules/'+slug,project='/projects/:projectId/jurisdiction-deadlines';
 const uuid=z.string().uuid().transform(value=>value.toLowerCase());
 const empty=z.object({}).strict(),params=z.object({projectId:uuid}).strict();
@@ -18,11 +20,12 @@ const day=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value=>{
 const edit=z.object({requestId:uuid,sourceId:uuid,sourceVersion:version,permitVersion:version,previousId:uuid.nullable(),
   deadline:day,reference:z.string().trim().min(2).max(200),
   purpose:z.enum(['permit_response','permit_expiration','inspection_response','inspection_follow_up'])}).strict();
+const renewalCommand=z.object({requestId:uuid,sourceVersion:version,permitVersion:version,deadlineSha256:z.string().regex(/^[a-f0-9]{64}$/),reviewId:uuid,title:z.string().trim().min(2).max(160),nextDate:day,note:z.string().trim().min(4).max(300),confirmedInternalPreparation:z.literal(true)}).strict();
 const command=z.object({requestId:uuid,sourceVersion:version,permitVersion:version,previousReviewId:uuid.nullable(),
   deadlineSha256:z.string().regex(/^[a-f0-9]{64}$/),decision:z.enum(['acknowledged','escalated']),note:z.string().trim().min(4).max(750)}).strict();
 type Row=typeof items.$inferSelect;
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
-type Source={sourceId:string;sourceVersion:number;sourceTitle:string;sourceKind:'permit'|'inspection';permitId:string;permitVersion:number;jobId:string;jobTitle:string};
+type Source={sourceId:string;sourceVersion:number;sourceTitle:string;sourceStatus:string;sourceKind:'permit'|'inspection';permitId:string;permitVersion:number;jobId:string;jobTitle:string};
 const limit=1000;
 class Conflict extends Error{}
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
@@ -48,7 +51,7 @@ async function sources(tx:Tx,tenantId:string,sourceIds:string[],projectId?:strin
   if(!sourceIds.length)return [];
   const ids=sql.join(sourceIds.map(id=>sql`${id}::varchar(36)`),sql`,`);
   const result=await tx.execute<Source>(sql`
-    SELECT source.id AS "sourceId",source.version AS "sourceVersion",source.title AS "sourceTitle",
+    SELECT source.id AS "sourceId",source.version AS "sourceVersion",source.title AS "sourceTitle",source.status AS "sourceStatus",
       substring(source.item_type from 13) AS "sourceKind", permit.id AS "permitId",permit.version AS "permitVersion",
       job.id AS "jobId",job.title AS "jobTitle"
     FROM module_workflow_items source
@@ -77,6 +80,15 @@ function replay(rows:Row[],requestId:string,inputSha256:string,actorId:string){
     throw new Conflict('This request already recorded different details.');
   return previous;
 }
+async function renewalManager(tx:Tx,tenantId:string,actorId:string){
+ const member=await tx.execute<{role:string}>(sql`SELECT roster.role FROM tenant_users roster JOIN users u ON u.id=roster.user_id WHERE roster.tenant_id=${tenantId} AND roster.user_id=${actorId} AND roster.role IN ('owner','admin','member') AND u.status='active' AND u.deleted_at IS NULL AND u.platform_role='user' FOR SHARE OF roster,u`);
+ const access=await resolveTenantModuleAccess(actorId,tenantId,slug,{requireTenantGrants:true});return member.rows.length===1&&access.hasAccess&&!access.viaPlatformRole&&(access.accessLevel==='manager'||access.accessLevel==='user'&&['owner','admin'].includes(member.rows[0].role));
+}
+function renewalReceipt(row:Row,actorId:string){
+ const raw=row.data.payload;if(typeof raw!=='string'||createHash('sha256').update(raw).digest('hex')!==row.data.sha256||row.version!==1)throw new Conflict('Stored renewal preparation could not be verified.');
+ const f=JSON.parse(raw);if(f.actorId!==row.createdByUserId||f.projectId!==row.data.projectId||f.originalPermitId!==row.data.originalPermitId||f.requestId!==row.data.requestId||f.status!=='pending')throw new Conflict('Stored renewal preparation could not be verified.');
+ const {requestId,...rest}=f;return {id:row.id,...rest,requestId:f.actorId===actorId?requestId:null};
+}
 export function registerConstructionJurisdictionDeadlines(app:FastifyInstance,manager:(r:unknown)=>boolean){
   const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
   const actor=(r:FastifyRequest)=>{const a=r as unknown as {tenantContext:{tenantId:string};user:{id:string}};
@@ -84,10 +96,12 @@ export function registerConstructionJurisdictionDeadlines(app:FastifyInstance,ma
   app.get(base+'/jurisdiction-deadlines',{onRequest:noStore,preHandler:read},async(r,res)=>{
     if(!empty.safeParse(r.query).success)return reject(res,400,'Check the jurisdiction queue request.');
     if(!manager(r))return missing(res);
-    const {tenantId}=actor(r);
+    const {tenantId,actorId}=actor(r);
     try{
       const rows=await db.transaction(async tx=>{
         const all=await entries(tx,tenantId);
+        const canRenew=await renewalManager(tx,tenantId,actorId);
+        const renewals=canRenew?await tx.select().from(items).where(and(same(tenantId),eq(items.itemType,renewalType))).limit(limit+1):[];if(renewals.length>limit)throw new Conflict('Renewal preparation capacity exceeded.');
         const grouped=new Map<string,Row[]>(),reviews=new Map<string,Row[]>();
         for(const row of all){
           if(row.itemType===deadlineType){
@@ -103,7 +117,8 @@ export function registerConstructionJurisdictionDeadlines(app:FastifyInstance,ma
           if(!source||source.jobId!==first.data.projectId)return [];
           const current=sameSource(first.data,source),latestReview=reviews.get(first.id)?.[0];
           const stage=!current?'source_changed':latestReview?.data.decision??'unreviewed';
-          return [{source,stage,edition:expose(first),latestReview:current&&latestReview?expose(latestReview):null,
+          const renewal=first.data.purpose==='permit_expiration'?renewals.filter(r=>r.data.originalPermitId===source.permitId&&r.data.projectId===source.jobId):[];if(renewal.length>1)throw new Conflict('Stored renewal preparation could not be verified.');
+          return [{source,stage,edition:expose(first),latestReview:current&&latestReview?expose(latestReview):null,canPrepareRenewal:canRenew&&!renewal.length&&current&&source.sourceKind==='permit'&&source.sourceStatus==='issued'&&first.data.purpose==='permit_expiration'&&!!latestReview,renewal:renewal[0]?renewalReceipt(renewal[0],actorId):null,
             history:editions.map(edition=>({edition:expose(edition),reviews:(reviews.get(edition.id)??[]).map(expose)}))}];
         }).sort((a,b)=>String(a.edition.data.deadline).localeCompare(String(b.edition.data.deadline))||a.edition.id.localeCompare(b.edition.id));
       });
@@ -177,4 +192,36 @@ export function registerConstructionJurisdictionDeadlines(app:FastifyInstance,ma
       return res.code(result.replayed?200:201).send(result);
     }catch(e){if(e instanceof Conflict)return reject(res,409,e.message);r.log.error('Jurisdiction deadline operation unavailable');return reject(res,503,'The jurisdiction deadline desk is temporarily unavailable.');}
   });
+  app.get(base+project+'/:deadlineId/renewal-receipts/:requestId',{onRequest:noStore,preHandler:read},async(r,res)=>{
+    const p=reviewParams.extend({requestId:uuid}).safeParse(r.params);if(!p.success||!empty.safeParse(r.query).success)return reject(res,400,'Check exact original renewal request.');if(!manager(r)||(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return missing(res);
+    const {tenantId,actorId}=actor(r),{projectId,deadlineId,requestId}=p.data;
+    try{const result=await db.transaction(async tx=>{await lock(tx,tenantId);if(!await renewalManager(tx,tenantId,actorId))return null;const rows=await tx.select().from(items).where(and(same(tenantId),eq(items.itemType,renewalType),eq(items.createdByUserId,actorId),sql`${items.data}->>'projectId'=${projectId}`,sql`${items.data}->>'requestId'=${requestId}`)).limit(2);if(rows.length!==1)return null;const receipt=renewalReceipt(rows[0],actorId);return receipt.deadlineId===deadlineId?{receipt}:null;});return result??missing(res);}catch(e){if(e instanceof Conflict)return reject(res,409,e.message);throw e;}
+  });
+  app.post(base+project+'/:deadlineId/prepare-renewal',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,res)=>{
+    const p=reviewParams.safeParse(r.params),b=renewalCommand.safeParse(r.body);if(!p.success||!b.success||!empty.safeParse(r.query).success)return reject(res,400,'Check actual internal renewal preparation.');
+    if(!manager(r)||(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return missing(res);
+    const {tenantId,actorId}=actor(r),{projectId,deadlineId}=p.data,c=b.data,binding=hash({projectId,deadlineId,input:c});
+    try{const result=await db.transaction(async tx=>{
+      await lock(tx,tenantId);if(!await renewalManager(tx,tenantId,actorId))return null;
+      const prior=await tx.select().from(items).where(and(same(tenantId),eq(items.itemType,renewalType),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(2);
+      if(prior.length){if(prior.length!==1||prior[0].createdByUserId!==actorId||prior[0].data.projectId!==projectId||prior[0].data.inputSha256!==binding)throw new Conflict('This original renewal preparation request changed.');return {receipt:renewalReceipt(prior[0],actorId),replayed:true};}
+      const all=await entries(tx,tenantId,projectId),deadline=all.find(r=>r.itemType===deadlineType&&r.id===deadlineId);
+      if(!deadline||deadline.data.purpose!=='permit_expiration'||deadlineHash(deadline.data)!==c.deadlineSha256||deadline.data.sha256!==c.deadlineSha256)throw new Conflict('Choose a current actually recorded permit expiration.');
+      const [source]=await sources(tx,tenantId,[String(deadline.data.sourceId)],projectId);
+      if(!source||source.sourceKind!=='permit'||source.sourceStatus!=='issued'||!sameSource(deadline.data,source)||source.sourceVersion!==c.sourceVersion||source.permitVersion!==c.permitVersion)throw new Conflict('The exact original issued permit or expiration changed.');
+      const head=all.find(r=>r.itemType===deadlineType&&r.data.sourceId===source.sourceId&&r.data.purpose==='permit_expiration'),review=all.find(r=>r.itemType===reviewType&&r.data.deadlineId===deadlineId);
+      if(head?.id!==deadlineId||review?.id!==c.reviewId||review.data.deadlineSha256!==c.deadlineSha256||review.data.sourceVersion!==c.sourceVersion||review.data.permitVersion!==c.permitVersion||!['acknowledged','escalated'].includes(String(review.data.decision)))throw new Conflict('Review the exact current expiration edition before preparation.');expose(deadline);expose(review);
+      const exists=await tx.select({id:items.id}).from(items).where(and(same(tenantId),eq(items.itemType,renewalType),sql`${items.data}->>'originalPermitId'=${source.permitId}`)).limit(1);if(exists.length)throw new Conflict('Renewal preparation already exists for this original permit.');
+      const [original]=await tx.select().from(items).where(and(same(tenantId),eq(items.itemType,'industry_v1:permit'),eq(items.id,source.permitId),eq(items.status,'issued'),eq(items.version,c.permitVersion))).limit(1);
+      if(!original||typeof original.data.number!=='string'||!original.data.number.trim()||typeof original.data.authority!=='string'||c.nextDate<new Date().toISOString().slice(0,10))throw new Conflict('Use the currently issued permit and an actual internal follow-up date today or later.');
+      const memo=['Internal renewal preparation for existing permit '+original.data.number+'; recorded expiration '+String(deadline.data.deadline)+'.',c.note].join('\n');
+      const contract=constructionContract.permit;let data:ReturnType<typeof contract.parse>;try{data=contract.parse({projectId,authority:original.data.authority,number:'',nextDate:c.nextDate,note:memo});contract.validateState({status:'pending',data});}catch{throw new Conflict('Check internal renewal draft details.');}
+      const [made]=await tx.insert(items).values({tenantId,moduleSlug:slug,itemType:'industry_v1:permit',status:'pending',title:c.title,createdByUserId:actorId,data}).returning();
+      const facts={projectId,actorId,requestId:c.requestId,deadlineId,deadlineSha256:c.deadlineSha256,reviewId:c.reviewId,originalPermitId:original.id,originalPermitVersion:original.version,renewalPermitId:made.id,title:c.title,version:made.version,nextDate:c.nextDate,note:c.note,status:'pending'},payload=JSON.stringify(facts);
+      const [saved]=await tx.insert(items).values({tenantId,moduleSlug:slug,itemType:renewalType,status:'recorded',title:'Native internal permit renewal preparation',createdByUserId:actorId,data:{projectId,requestId:c.requestId,originalPermitId:original.id,inputSha256:binding,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();
+      await audit(tx,tenantId,actorId,saved,'permit_renewal_preparation_created');await tx.insert(activityFeed).values({tenantId,userId:actorId,entityType:made.itemType,entityId:made.id,action:'permit-warranty_industry_created',metadata:{moduleSlug:slug,status:'pending'}});
+      return {receipt:renewalReceipt(saved,actorId),replayed:false};
+    });if(!result)return missing(res);return res.code(result.replayed?200:201).send(result);}catch(e){if(e instanceof Conflict)return reject(res,409,e.message);r.log.error('Internal renewal preparation unavailable');return reject(res,503,'Internal renewal preparation could not be confirmed.');}
+  });
+
 }

@@ -9,6 +9,7 @@ import { moduleShellApi } from '@/lib/auth';
 import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-tokens';
 import { ShellWorkspaceBadge } from './ShellChrome';
 import StudyForgeCompleteWorkspace from './StudyForgeCompleteWorkspace';
+import StudyForgeSessionAgenda,{openExactStudySession} from './StudyForgeSessionAgenda';
 import { ErrorState, LoadingState } from '@/components/ExperiencePrimitives';
 import quality from './CreativeWorkspaceQuality.module.css';
 
@@ -318,10 +319,9 @@ function CardEditor({ card, editable, busy, mutate, progress, published, canWrit
   const [answer, setAnswer] = useState(String(card.answer));
   const [excerpt, setExcerpt] = useState(String(card.sourceExcerpt || ''));
   const save = async () => {
-    await mutate(() => moduleShellApi.studyforge.updateCard(card.id, {
+    await mutate(async () => { await moduleShellApi.studyforge.updateCard(card.id, {
       question, answer, sourceExcerpt: excerpt || null, expectedVersion: card.version,
-    }));
-    setEditing(false);
+    });setEditing(false); });
   };
   return (
     <div data-testid={`card-studyforge-${card.id}`} style={{ background: '#0b1020', borderRadius: 8, padding: 12 }}>
@@ -354,7 +354,7 @@ function Quizzes({ data, mutate, busy, canWrite }: { data: Workspace; mutate: (a
           <div style={{ marginTop: 12 }}>{questions.map((question) => quiz.status === 'published'
             ? <fieldset key={question.id} style={{ border: `1px solid ${semantic.border}`, borderRadius: 8, marginBottom: 10 }}><legend>{question.question}</legend>{question.choices.map((choice: string, index: number) => <label key={index} style={{ display: 'block', padding: 6 }}><input type="radio" name={question.id} checked={answers[question.id] === index} onChange={() => setAnswers((current) => ({ ...current, [question.id]: index }))} /> {choice}</label>)}</fieldset>
             : <QuestionEditor key={question.id} question={question} busy={busy} mutate={mutate} canWrite={canWrite} />)}
-            {quiz.status === 'published' && <button data-testid={`button-studyforge-quiz-submit-${quiz.id}`} disabled={busy || !canWrite || questions.some((question) => answers[question.id] === undefined)} style={buttonStyle} onClick={() => void mutate(() => moduleShellApi.studyforge.submitAttempt(quiz.id, questions.map((question) => ({ questionId: question.id, selectedIndex: answers[question.id] }))))}>Submit quiz</button>}
+            {quiz.status === 'published' && <button data-testid={`button-studyforge-quiz-submit-${quiz.id}`} disabled={busy || !canWrite || questions.length===0 || questions.some((question) => answers[question.id] === undefined)} style={buttonStyle} onClick={() => void mutate(() => moduleShellApi.studyforge.submitAttempt(quiz.id, questions.map((question) => ({ questionId: question.id, selectedIndex: answers[question.id] }))))}>Submit quiz</button>}
           </div>
         </article>;
       }) : <Empty text="No quizzes yet." />}
@@ -372,11 +372,10 @@ function QuestionEditor({ question, busy, mutate, canWrite }: {
   const [explanation, setExplanation] = useState(String(question.explanation));
   const [excerpt, setExcerpt] = useState(String(question.sourceExcerpt || ''));
   const save = async () => {
-    await mutate(() => moduleShellApi.studyforge.updateQuestion(question.id, {
+    await mutate(async () => { await moduleShellApi.studyforge.updateQuestion(question.id, {
       question: prompt, choices, correctIndex, explanation, sourceExcerpt: excerpt || null,
       expectedVersion: question.version,
-    }));
-    setEditing(false);
+    });setEditing(false); });
   };
   return (
     <div data-testid={`question-studyforge-${question.id}`} style={{ background: '#0b1020', borderRadius: 8, padding: 12, marginBottom: 10 }}>
@@ -406,6 +405,7 @@ function QuestionEditor({ question, busy, mutate, canWrite }: {
 function Plans({ data, mutate, busy, canWrite }: { data: Workspace; mutate: (action: () => Promise<unknown>) => Promise<void>; busy: boolean; canWrite: boolean }) {
   return (
     <Panel id="studyforge-plans" title="Study plans and sessions" description="Review the generated schedule, publish it, then record actual completion.">
+      <StudyForgeSessionAgenda plans={data.plans} sessions={data.sessions} busy={busy} canWrite={canWrite} onOpen={(id,version,planId)=>!busy&&openExactStudySession(data.plans,data.sessions,id,version,planId)}/>
       {data.plans.length ? data.plans.map((plan) => {
         const sessions = data.sessions.filter((session) => session.planId === plan.id);
         return <article key={plan.id} style={{ ...cardStyle, marginBottom: space.md }}><div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}><div><h3 style={{ margin: 0 }}>{plan.title}</h3><span style={{ color: '#a78bfa' }}>{plan.status} · target {plan.targetDate || 'not set'}</span></div>{!busy && lifecycle('plans', plan, mutate, canWrite)}</div>
@@ -426,14 +426,13 @@ function PlanSessionEditor({ session, editable, published, busy, mutate, canWrit
   const [minutes, setMinutes] = useState(Number(session.estimatedMinutes));
   const [scheduledFor, setScheduledFor] = useState(String(session.scheduledFor || '').slice(0, 10));
   const save = async () => {
-    await mutate(() => moduleShellApi.studyforge.updatePlanSession(session.id, {
+    await mutate(async () => { await moduleShellApi.studyforge.updatePlanSession(session.id, {
       title, focus, estimatedMinutes: minutes, scheduledFor: scheduledFor || null,
       expectedVersion: session.version,
-    }));
-    setEditing(false);
+    });setEditing(false); });
   };
   return (
-    <div data-testid={`session-studyforge-${session.id}`} style={{ background: '#0b1020', padding: 12, borderRadius: 8 }}>
+    <div data-testid={`session-studyforge-${session.id}`} data-session-version={session.version} tabIndex={-1} aria-label={'Saved study session '+session.title} style={{ background: '#0b1020', padding: 12, borderRadius: 8 }}>
       {editing ? <div style={{ display: 'grid', gap: 8 }}>
         <input aria-label="Study session title" value={title} onChange={(event) => setTitle(event.target.value)} style={inputStyle} />
         <textarea aria-label="Study session focus" value={focus} onChange={(event) => setFocus(event.target.value)} rows={2} style={inputStyle} />

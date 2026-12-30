@@ -144,6 +144,30 @@ test('Staffed adult service door prevents concurrent overfill and retains exact 
     const retained=check(await api(owner,route),200);
     assert.equal(retained.desk.status,'closed');
     assert.deepEqual(retained.receipts.map((row:{id:string})=>row.id),[closed.id,departed.id,arrived.id,opened.id]);
+    await db.update(users).set({status:'active'}).where(eq(users.id,winningAccount.id));
+    check(await api(owner,route,{action:'open',serviceVersion:changed.version,capacity:2,requestId:randomUUID()}),201);
+    const batchDoor=check(await api(owner,route),200).desk;
+    const batch={action:'admit',requestId:randomUUID(),deskId:batchDoor.id,deskVersion:batchDoor.version,confirmed:true,
+      entries:[{rosterId:personA.id,accountId:a.id,adultPresentVerified:true},{rosterId:personB.id,accountId:b.id,adultPresentVerified:true}]};
+    check(await api(a,route+'/batch',batch),403);
+    check(await api(outsider,route+'/batch',batch),403);
+    check(await api(owner,route+'/batch',{...batch,entries:[batch.entries[0],batch.entries[0]]}),409);
+    check(await api(owner,route+'/batch',{...batch,entries:[batch.entries[0],{...batch.entries[1],rosterId:unverified.id}]}),404);
+    assert.equal(check(await api(owner,route),200).inside.length,0);
+    const raceBatch=await Promise.all([api(owner,route+'/batch',batch),api(owner,route+'/batch',batch)]);
+    assert.deepEqual(raceBatch.map(r=>r.statusCode).sort(),[200,201]);
+    const committed=raceBatch[0].json().batch;assert.deepEqual(committed,raceBatch[1].json().batch);assert.equal(committed.entries.length,2);
+    const insideBatch=check(await api(owner,route),200);assert.equal(insideBatch.inside.length,2);
+    assert.equal(insideBatch.desk.version,batchDoor.version+1);
+    assert.ok(committed.entries.every((e:any)=>insideBatch.receipts.some((r:any)=>r.id===e.receiptId&&r.presenceId===e.presenceId&&r.rosterId===e.rosterId)));
+    assert.deepEqual(check(await api(owner,route+'/batch/receipt/'+batch.requestId),200).batch,committed);
+    const departBatch={action:'depart',requestId:randomUUID(),deskId:batchDoor.id,deskVersion:insideBatch.desk.version,confirmed:true,
+      entries:insideBatch.inside.map((e:any)=>({presenceId:e.id,presenceVersion:e.version,rosterId:e.rosterId,departureObserved:true}))};
+    check(await api(owner,route+'/batch',{...departBatch,entries:departBatch.entries.map((e:any,i:number)=>i?{...e,presenceVersion:e.presenceVersion+1}:e)}),409);
+    assert.equal(check(await api(owner,route),200).inside.length,2);
+    const departedBatch=check(await api(owner,route+'/batch',departBatch),201).batch;
+    assert.equal(departedBatch.entries.length,2);assert.equal(check(await api(owner,route),200).inside.length,0);
+    assert.deepEqual(check(await api(owner,route+'/batch/receipt/'+departBatch.requestId),200).batch,departedBatch);
     const visible=check(await list(),200).records as Array<{kind:string}>;
     assert.equal(visible.some(row=>row.kind.startsWith('church_adult_service')),false);
   } finally {

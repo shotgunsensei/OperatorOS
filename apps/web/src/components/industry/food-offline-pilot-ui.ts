@@ -2,10 +2,11 @@
 // controls only after an authorized disposable enrollment has been verified.
 import { beginOfflineRegisterHandoff, inspectOfflineSelection, prepareStagedOfflineRegister,
   quoteOfflineRegisterSale, readOfflineRegisterDesk, recordReceivedOfflineCash,
-  releaseSettledOfflineSelection, syncOfflineRegister, verifyOfflineRegisterShell } from './food-offline-session.js';
+  releaseSettledOfflineSelection, replaceOfflineRegisterDraft, syncOfflineRegister, verifyOfflineRegisterShell } from './food-offline-session.js';
 import { offlineRegisterLauncherPath, readStagedOfflineSetup } from './food-offline-workspace.js';
 
 type Choice=Awaited<ReturnType<typeof readOfflineRegisterDesk>>['menu'];
+type Draft=Awaited<ReturnType<typeof readOfflineRegisterDesk>>['draft'];
 type Scope=NonNullable<Awaited<ReturnType<typeof inspectOfflineSelection>>>;
 const money=(value:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(value/100);
 const element=<T extends keyof HTMLElementTagNameMap>(tag:T,text?:string)=>{
@@ -74,16 +75,18 @@ function mount(root:HTMLElement) {
     }
     if(state!=='active'&&state!=='sealed')return;
     panel.append(element('p',orderIds.length?'Saved on this device: '+orderIds.length+' · Not sent to kitchen.':'No test sales are saved.'));
-    if(state==='active'&&await verifyOfflineRegisterShell())renderEntry(current,snapshot.menu);
+    if(state==='active'&&await verifyOfflineRegisterShell())renderEntry(current,snapshot.menu,snapshot.draft);
     if(state==='sealed')
       panel.append(element('p','This batch is sealed. Do not collect more cash for this drawer. Retry the original sync to confirm its outcome.'));
-    panel.append(act(state==='sealed'?'Retry original test cash sync':orderIds.length?'Sync test cash now':'Finish empty test drawer',async()=>{
+    const sync=act(state==='sealed'?'Retry original test cash sync':orderIds.length?'Sync test cash now':'Finish empty test drawer',async()=>{
       try{await syncOfflineRegister(current,orderIds);}
       finally{await redraw();}
-    }));
+    });
+    if(state==='active'&&snapshot.draft.lines.length){sync.disabled=true;panel.append(element('p','Finish or explicitly discard the unsent test cart before syncing. No cash has been recorded for this draft.'));}
+    panel.append(sync);
   }
 
-  function renderEntry(current:Scope,menu:Choice) {
+  function renderEntry(current:Scope,menu:Choice,draft:Draft) {
     const form=element('form'),items=element('select'),variants=element('select'),choices=element('fieldset');
     const cash=element('input'),quantity=element('input'),total=element('output');
     let cartRevision=0;
@@ -110,10 +113,28 @@ function mount(root:HTMLElement) {
       total.textContent='';
     }
     items.addEventListener('change',showOptions);
-    const selection=()=>({tipCents:0,lines:[{itemId:items.value,variantId:variants.value,
-      quantity:Number(quantity.value),modifierIds:[...choices.querySelectorAll<HTMLInputElement>('input:checked')].map(input=>input.value)}]});
-    form.append(label('Menu item',items),label('Size',variants),label('Quantity',quantity),choices,
+    const line=()=>({itemId:items.value,variantId:variants.value,quantity:Number(quantity.value),modifierIds:[...choices.querySelectorAll<HTMLInputElement>('input:checked')].map(input=>input.value)});
+    function selection(){
+      if(draft.lines.length){if(items.value)throw Error('ADD_CURRENT_LINE_FIRST');return {tipCents:0,lines:draft.lines};}
+      return {tipCents:0,lines:[line()]};
+    }
+    const basket=element('section');basket.setAttribute('aria-label','Unsent test cart');
+    basket.append(element('h3','Unsent test cart'),element('p',draft.lines.length?draft.lines.length+' saved test lines. No cash recorded.':'Add configured lines to keep a multi-item test cart on this device.'));
+    for(const [i,l] of draft.lines.entries()){
+      const item=available.find(x=>x.id===l.itemId),variant=item?.variants.find(v=>v.id===l.variantId);
+      if(!item||!variant)throw Error('DRAFT_UNAVAILABLE');
+      const names=item.modifierGroups.flatMap(g=>g.options.filter(o=>l.modifierIds.includes(o.id)).map(o=>o.name));
+      basket.append(element('p',l.quantity+' × '+item.name+' / '+variant.name+(names.length?' / '+names.join(', '):'')),
+        act('Remove saved test line '+(i+1),async()=>{await replaceOfflineRegisterDraft(current,draft.revision,draft.lines.filter((_,n)=>n!==i));await redraw();}));
+    }
+    if(draft.lines.length)basket.append(act('Discard unsent test cart',async()=>{await replaceOfflineRegisterDraft(current,draft.revision,[]);await redraw();}));
+    const addLine=act('Add configured item to test cart',async()=>{
+      if(!items.value||draft.lines.length>=50){announce.textContent='Choose a configured item and keep at most 50 lines. Do not collect cash.';return;}
+      const adding=line();await replaceOfflineRegisterDraft(current,draft.revision,[...draft.lines,adding]);await redraw();
+    });
+    form.append(basket,label('Menu item',items),label('Size',variants),label('Quantity',quantity),choices,addLine,
       act('Quote test sale',async()=>{
+        if(draft.lines.length&&items.value){announce.textContent='Add the current selection to the test cart or clear it before quoting. No cash recorded.';return;}
         const revision=cartRevision;
         const quote=await quoteOfflineRegisterSale(current,selection());
         if(revision===cartRevision)total.textContent='Total '+money(quote.totalCents);
@@ -122,6 +143,7 @@ function mount(root:HTMLElement) {
         const tender=cash.value.trim();
         const amount=/^(\d{1,7})(?:\.(\d{1,2}))?$/.exec(tender);
         if(!amount){announce.textContent='Enter test cash in dollars, for example 3.00. Do not collect yet.';return;}
+        if(draft.lines.length&&items.value){announce.textContent='Add the current selection to the test cart or clear it before collecting. No cash recorded.';return;}
         const revision=cartRevision;
         const cart=selection();
         const quote=await quoteOfflineRegisterSale(current,cart);
@@ -136,7 +158,7 @@ function mount(root:HTMLElement) {
           return;
         }
         const sale={...cart,orderId:crypto.randomUUID(),expectedTotalCents:quote.totalCents,receivedCents};
-        if(await beginOfflineRegisterHandoff(current,sale)!=='collect')throw new Error('HANDOFF_PENDING');
+        if(await beginOfflineRegisterHandoff(current,sale,draft.revision)!=='collect')throw new Error('HANDOFF_PENDING');
         // The only moment we instruct a test collection, after strict durable write.
         panel.replaceChildren(element('p','Collect test cash '+money(sale.receivedCents)+' and give '+money(sale.receivedCents-sale.expectedTotalCents)+' change.'),
           act('Confirm test cash received',async()=>{try {await recordReceivedOfflineCash(current,sale);} finally {await redraw();}}));

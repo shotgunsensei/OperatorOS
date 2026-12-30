@@ -13,6 +13,7 @@ for(const receipt of ['exact','wrong-count'] as const)test('Manager phone verifi
   const writes:unknown[]=[];
   const base={tenantId:tenant,version:1,updatedAt:'2027-12-05T14:00:00Z'};
   const records:Array<Record<string,unknown>>=[
+    {...base,id:'40c32e32-aaa1-485b-8171-112233445566',kind:'service',status:'planned',title:'Synthetic Sunday',data:{date:'2027-12-06',time:'10:00',location:'North campus'}},
     {...base,id:'av-active',kind:'volunteer',status:'active',title:'Synthetic active AV',data:{team:'AV'}},
     {...base,id:'av-inactive',kind:'volunteer',status:'inactive',title:'Synthetic inactive AV',data:{team:'AV'}},
     {...base,id:'welcome',kind:'volunteer',status:'active',title:'Synthetic welcoming volunteer',data:{team:'Welcome'}},
@@ -42,6 +43,15 @@ for(const receipt of ['exact','wrong-count'] as const)test('Manager phone verifi
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
     if(url.pathname===path&&route.request().method()==='GET')return route.fulfill({json:{records,nextCursor:null,capabilities:{manager:true}}});
+    if(url.pathname===path&&route.request().method()==='POST'){
+      const body=route.request().postDataJSON();writes.push(body);const row={...base,id:'clone',...body};
+      records.push(row);return route.fulfill({status:201,json:row});
+    }
+    if(url.pathname===path+'/clone'&&route.request().method()==='PATCH'){
+      const body=route.request().postDataJSON();writes.push(body);const row=records.find(r=>r.id==='clone')!;
+      Object.assign(row,{title:body.title,version:2,data:{...row.data as Record<string,unknown>,...body.data}});
+      return route.fulfill({json:row});
+    }
     if(url.pathname===path+'/draft'&&route.request().method()==='PATCH'){
       const body=route.request().postDataJSON();writes.push(body);
       const current=records.find(row=>row.id==='draft')!;
@@ -71,4 +81,33 @@ for(const receipt of ['exact','wrong-count'] as const)test('Manager phone verifi
   expect(writes).toEqual([{status:'reviewed',expectedVersion:1,data:{audienceCount:'1',
     audienceDigest:createHash('sha256').update(JSON.stringify(['known-qualifies'])).digest('hex')}}]);
   await expect(entry.getByRole('button',{name:/send|export/i})).toHaveCount(0);
+  if(receipt==='exact'){
+    const editor=page.getByRole('form',{name:'Prepare communication draft'});
+    await editor.getByLabel('Operational message template').selectOption('service-reminder');
+    await expect(editor.getByRole('button',{name:'Save internal draft',exact:true})).toBeDisabled();
+    await editor.getByRole('button',{name:'Clear draft editor'}).click();
+    await entry.getByRole('button',{name:'Reuse text as a new internal draft'}).click();
+    await expect(editor.getByLabel('Draft text')).toHaveValue('Fictional text.');
+    await editor.getByLabel('Draft title').fill('New internal reminder');
+    await editor.getByRole('button',{name:'Save internal draft',exact:true}).click();
+    const clone=page.getByRole('article',{name:'New internal reminder'});
+    await expect(clone).toContainText('1 currently opted-in active volunteers');
+    expect(writes[1]).toEqual({kind:'communication_draft',status:'draft',title:'New internal reminder',
+      data:{team:'AV',channel:'email',message:'Fictional text.',audienceDigest:'',audienceCount:''}});
+    await clone.getByRole('button',{name:'Edit private draft'}).click();
+    await editor.getByLabel('Draft text').fill('Revised operational reminder.');
+    await editor.getByRole('button',{name:'Save revised internal draft'}).click();
+    await expect(clone).toContainText('Revised operational reminder.');
+    expect(writes[2]).toEqual({expectedVersion:1,title:'New internal reminder',
+      data:{team:'AV',channel:'email',message:'Revised operational reminder.',audienceDigest:'',audienceCount:''}});
+    await expect(entry).toContainText('Fictional text.');
+    await expect(entry).toContainText('Reviewed, not sent');
+    await editor.getByLabel('Operational message template').selectOption('service-reminder');
+    await editor.getByLabel('Exact planned service').selectOption('40c32e32-aaa1-485b-8171-112233445566');
+    await editor.getByRole('button',{name:'Fill template from selected service'}).click();
+    await expect(editor.getByLabel('Draft text')).toHaveValue(/2027-12-06 10:00 local time at North campus/);
+    await editor.getByLabel('Volunteer team').selectOption('AV');
+    await expect(editor.getByRole('button',{name:'Save internal draft',exact:true})).toBeEnabled();
+  }
+
 });

@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
-import { foodRegisterApi as api, type FoodRegisterRefundInput, type FoodRegisterRefundPage } from '@/lib/auth';
+import { foodRegisterApi as api, getActiveTenantId, type FoodRegisterRefund, type FoodRegisterRefundInput, type FoodRegisterRefundPage } from '@/lib/auth';
+import FoodTruckRefundRequest from './FoodTruckRefundRequest';
 import FoodTruckRefundSplit from './FoodTruckRefundSplit';
 import {formatFoodRefundAcknowledgment} from '@/lib/food-refund-acknowledgment';
 import { buttonStyles, semantic } from '@/lib/design-tokens';
@@ -12,7 +13,7 @@ const button={...buttonStyles.secondary,minHeight:46} satisfies CSSProperties;
 const usd=(amount:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(amount/100);
 const known=new Set([
   'REGISTER_INVALID_REFUND','REGISTER_REFUND_NOT_FOUND','REGISTER_REFUND_MANAGER_REQUIRED','REGISTER_REFUND_CONFLICT',
-  'REGISTER_REFUND_EXCEEDS_RECEIPT','REGISTER_REFUND_EXCEEDS_DRAWER_CASH','REGISTER_DRAWER_CLOSED','REGISTER_DRAWER_OFFLINE_PENDING',
+  'REGISTER_REFUND_REQUEST_PENDING','REGISTER_REFUND_EXCEEDS_RECEIPT','REGISTER_REFUND_EXCEEDS_DRAWER_CASH','REGISTER_DRAWER_CLOSED','REGISTER_DRAWER_OFFLINE_PENDING',
 ]);
 type Pending={id:string; command:FoodRegisterRefundInput};
 function errorCode(error:unknown) {
@@ -37,6 +38,7 @@ export default function FoodTruckCashRefunds({tenant,station,drawer,receipt,mana
   tenant:string;station:string;drawer:string;receipt:string;manager:boolean;onRecorded?:(receiptId:string)=>void;
 }) {
   const draftKey='food-register-refund-v1:'+tenant+':'+drawer+':'+receipt;
+  const [requestBlocked,setRequestBlocked]=useState(false);
   const [page,setPage]=useState<FoodRegisterRefundPage|null>(null);
   const [pending,setPending]=useState<Pending|null>(null);
   const [storageOk,setStorageOk]=useState(false);
@@ -85,9 +87,21 @@ export default function FoodTruckCashRefunds({tenant,station,drawer,receipt,mana
     finally{running.current=false;setBusy(false);}
   }
 
+  function exactRefund(refund:FoodRegisterRefund,entry:Pending){return getActiveTenantId()===tenant&&refund.id===entry.id&&refund.receiptId===receipt&&refund.amountCents===entry.command.amountCents&&refund.reason===entry.command.reason&&typeof refund.recordedBy==='string'&&typeof refund.recordedAt==='string'&&Number.isFinite(Date.parse(refund.recordedAt));}
+  async function checkSavedRefund(){
+    if(!manager||!pending||!storageOk||running.current||getActiveTenantId()!==tenant)return;
+    const entry=pending;running.current=true;setBusy(true);setProblem('');setStatus('');
+    try{const saved=await api.savedReceiptRefund(tenant,drawer,receipt,entry.id);
+      if(!exactRefund(saved,entry))throw Error('Receipt mismatch');
+      const original=loadPending(draftKey);if(!original||JSON.stringify(original)!==JSON.stringify(entry))throw Error('Retry reference changed');
+      sessionStorage.removeItem(draftKey);setPending(null);setPage(null);setAmount('');setReason('');setStatus('Original cash refund confirmed: '+usd(saved.amountCents)+'. No new refund was recorded or sent.');
+      try{onRecorded?.(receipt);}catch{/* Already settled. */}
+    }catch{setProblem('Original refund could not be confirmed. Keep the same reference and do not hand out cash again.');}
+    finally{running.current=false;setBusy(false);}
+  }
   async function submit(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if(!manager||!storageOk||running.current)return;
+    if(!manager||!storageOk||running.current||requestBlocked)return;
     const wasPending=Boolean(pending);
     let entry=pending;
     if(!entry){
@@ -107,6 +121,7 @@ export default function FoodTruckCashRefunds({tenant,station,drawer,receipt,mana
     ackRequest.current?.abort();setDocument(null);
     try {
       const refund=await api.recordReceiptRefund(tenant,drawer,receipt,entry.id,entry.command);
+      if(!exactRefund(refund,entry))throw Error('Original refund receipt could not be verified.');
       // Never open another entry against a stale summary after a confirmed write.
       setPage(null);setAmount('');setReason('');
       setStatus('Cash refund recorded: '+usd(refund.amountCents)+'. This did not send money.');
@@ -145,7 +160,9 @@ export default function FoodTruckCashRefunds({tenant,station,drawer,receipt,mana
       </section>}
       {page.nextCursor&&<button type="button" style={button} disabled={busy} onClick={()=>void load(page.nextCursor??undefined)}>More refunds</button>}
     </>}
-    {manager&&storageOk&&(page?.canRecord||pending)&&<form aria-label="Record cash refund" style={{display:'grid',gap:8}} onSubmit={e=>void submit(e)}>
+    {manager&&storageOk&&pending&&<button type="button" style={button} disabled={busy} onClick={()=>void checkSavedRefund()}>Check original cash refund receipt</button>}
+    <FoodTruckRefundRequest tenant={tenant} station={station} drawer={drawer} receipt={receipt} disabled={busy||!!pending} onState={setRequestBlocked} onRecorded={()=>{setPage(null);onRecorded?.(receipt);}}/>
+    {manager&&storageOk&&!requestBlocked&&(page?.canRecord||pending)&&<form aria-label="Record cash refund" style={{display:'grid',gap:8}} onSubmit={e=>void submit(e)}>
       <p>Log cash already returned from the original open drawer. This does not send money or change the original receipt.</p>
       {pending?<p>Saved reference for {usd(pending.command.amountCents)}: {pending.command.reason}. Do not hand out cash again.</p>:<>
         <label>Cash returned<input style={control} inputMode="decimal" value={amount} maxLength={10}

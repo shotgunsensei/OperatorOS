@@ -57,7 +57,7 @@ test('390px prep board clears old actions offline and rechecks the exact lane be
   });
   await page.setViewportSize({width:390,height:844});await page.goto(origin);
   await page.addScriptTag({content:code.outputFiles[0].text});
-  await page.getByLabel('Prep lane').selectOption(station+':hot');
+  await page.getByRole('combobox',{name:/^Prep lane/}).selectOption(station+':hot');
   const queue=page.getByRole('region',{name:'Hot prep queue'});
   const oldTicket=queue.getByRole('article').filter({has:page.getByRole('heading',{name:'Ticket 123456',exact:true})});
   await expect(oldTicket.getByText(/Old bowl/)).toBeVisible();
@@ -80,7 +80,7 @@ test('390px prep board clears old actions offline and rechecks the exact lane be
   await expect(queue.getByRole('heading',{name:'Ticket 222222',exact:true})).toHaveCount(0);
   await expect(queue.getByRole('button',{name:'Mark ready'})).toBeDisabled();
   const kitchen=page.getByRole('region',{name:'Kitchen',exact:true});
-  await expect(kitchen.getByLabel('Prep lane')).toBeDisabled();
+  await expect(kitchen.getByRole('combobox',{name:/^Prep lane/})).toBeDisabled();
   await expect(kitchen.getByRole('button',{name:'Refresh prep lanes'})).toBeDisabled();
   await expect(kitchen.getByRole('button',{name:'More stations'})).toBeDisabled();
   await expect(kitchen.getByText('Finish confirming the ticket action before changing prep lanes.')).toBeVisible();
@@ -94,7 +94,7 @@ test('390px prep board clears old actions offline and rechecks the exact lane be
   await expect(queue.getByText('Ticket marked ready.')).toBeVisible();
   await expect(queue.getByRole('heading',{name:'Ticket 222222',exact:true})).toBeFocused({timeout:3500});
   await queue.getByRole('button',{name:'Mark ready'}).click();
-  const lanePicker=page.getByLabel('Prep lane');
+  const lanePicker=page.getByRole('combobox',{name:/^Prep lane/});
   try{
     await expect.poll(()=>savedReady).toBe(2);
     await expect(lanePicker).toBeEnabled();
@@ -167,7 +167,7 @@ for(const wrongReceipt of [false,true]) test(wrongReceipt?
   });
   await page.setViewportSize({width:390,height:844});await page.goto(origin);
   await page.addScriptTag({content:code.outputFiles[0].text});
-  const picker=page.getByLabel('Prep lane');
+  const picker=page.getByRole('combobox',{name:/^Prep lane/});
   await picker.selectOption(station+':hot');
   const queue=page.getByRole('region',{name:'Hot prep queue'});
   const ticket=queue.getByRole('article').filter({hasText:'Ticket 123456'});
@@ -245,7 +245,7 @@ test('390px prep staff can isolate allergy-note tickets without changing queue o
   });
   await page.setViewportSize({width:390,height:844});
   await page.goto(origin);await page.addScriptTag({content:code.outputFiles[0].text});
-  await page.getByLabel('Prep lane').selectOption('station:hot');
+  await page.getByRole('combobox',{name:/^Prep lane/}).selectOption('station:hot');
   const queue=page.getByRole('region',{name:'Hot prep queue'});
   const filter=queue.getByRole('button',{name:'Show tickets with allergy notes',exact:true});
   await expect(queue.getByRole('heading',{name:/Ticket [0-9]/})).toHaveText(['Ticket 111111','Ticket 222222','Ticket 333333']);
@@ -253,7 +253,7 @@ test('390px prep staff can isolate allergy-note tickets without changing queue o
   await expect(waits.getByText('Oldest loaded ticket: 20 min waiting')).toBeVisible();
   await waits.getByRole('button',{name:'15+ min (1)',exact:true}).click();
   await expect(queue.getByRole('heading',{name:/Ticket [0-9]/})).toHaveText(['Ticket 222222']);
-  await expect(queue.getByText(/Sesame note/)).toBeVisible();
+  await expect(queue.getByRole('article').filter({has:page.getByRole('heading',{name:'Ticket 222222'})}).getByText(/Sesame note/)).toBeVisible();
   await expect(queue.getByText('2 × Side rice',{exact:true})).toBeVisible();
   await expect(queue.getByRole('button',{name:'Go to next prep ticket'})).toHaveCount(0);
   await queue.getByLabel('Find ticket on this page').fill('333333');
@@ -265,7 +265,7 @@ test('390px prep staff can isolate allergy-note tickets without changing queue o
   const item=queue.getByRole('textbox',{name:'Prep item or variant',exact:true});
   await item.fill('  MODIFIED ');
   await expect(queue.getByRole('heading',{name:/Ticket [0-9]/})).toHaveText(['Ticket 222222','Ticket 333333']);
-  await expect(queue.getByText(/Sesame note/)).toBeVisible();
+  await expect(queue.getByRole('article').filter({has:page.getByRole('heading',{name:'Ticket 222222'})}).getByText(/Sesame note/)).toBeVisible();
   await expect(queue.getByRole('button',{name:'Go to next prep ticket'})).toHaveCount(0);
   await item.fill('regular taco');
   await expect(queue.getByRole('heading',{name:/Ticket [0-9]/})).toHaveText(['Ticket 222222']);
@@ -290,7 +290,7 @@ test('390px prep staff can isolate allergy-note tickets without changing queue o
   await filter.click({timeout:3500});
   await expect(filter).toHaveAttribute('aria-pressed','true');
   await expect(queue.getByRole('heading',{name:/Ticket [0-9]/})).toHaveText(['Ticket 222222','Ticket 333333']);
-  await expect(queue.getByText('Sesame note. Check the ticket.',{exact:false})).toBeVisible();
+  await expect(queue.getByRole('article').filter({has:page.getByRole('heading',{name:'Ticket 222222'})}).getByText('Sesame note. Check the ticket.',{exact:false})).toBeVisible();
   await expect(queue.getByText('2 of 3 tickets on this page')).toBeVisible();
   await expect(queue.getByRole('button',{name:'Go to next prep ticket'})).toHaveCount(0);
   await queue.getByRole('button',{name:'Next tickets'}).click();
@@ -334,6 +334,7 @@ test('390px prep ticket number lookup is exact, page-scoped and withholds ambigu
     if(url.pathname===stations+station+'/kitchen/hot'){
       const paged=url.searchParams.has('drawerId')||url.searchParams.has('orderId');
       if(paged)expect(Object.fromEntries(url.searchParams)).toEqual({state:'active',drawerId:unique.drawerId,orderId:unique.orderId});
+      if(url.searchParams.get('ticketSuffix')==='987654')return route.fulfill({json:{tickets:[later],next:null}});
       if(url.searchParams.get('state')==='ready')return route.fulfill({json:{tickets:[],next:null}});
       return route.fulfill({json:paged?{tickets:[later],next:null}:{tickets:[first,duplicate,unique],next:{drawerId:unique.drawerId,orderId:unique.orderId}}});
     }
@@ -341,7 +342,7 @@ test('390px prep ticket number lookup is exact, page-scoped and withholds ambigu
   });
   await page.setViewportSize({width:390,height:844});await page.goto(origin);
   await page.addScriptTag({content:code.outputFiles[0].text});
-  await page.getByLabel('Prep lane').selectOption(station+':hot');
+  await page.getByRole('combobox',{name:/^Prep lane/}).selectOption(station+':hot');
   const queue=page.getByRole('region',{name:'Hot prep queue'});
   const query=queue.getByRole('textbox',{name:'Find ticket on this page',exact:true});
   const ready=queue.getByRole('button',{name:'Mark ready',exact:true});
@@ -356,13 +357,17 @@ test('390px prep ticket number lookup is exact, page-scoped and withholds ambigu
   await query.fill('abcdef');
   await expect(queue.getByRole('heading',{name:'Ticket ABCDEF'})).toBeVisible();
   await expect(ready).toHaveCount(1);
-  await expect(queue.getByText('Check sesame note',{exact:false})).toBeVisible();
+  await expect(queue.getByRole('article').filter({has:page.getByRole('heading',{name:'Ticket ABCDEF'})}).getByText('Check sesame note',{exact:false})).toBeVisible();
   await expect(queue.getByRole('button',{name:'Go to next prep ticket'})).toHaveCount(0);
   await queue.getByRole('button',{name:'Show tickets with allergy notes'}).click();
   await query.fill('987654');
   await expect(queue.getByText('No exact ticket number on this page.')).toBeVisible();
   await queue.getByRole('button',{name:'Next tickets'}).click();
   await expect(query).toHaveValue('987654');
+  await expect(queue.getByRole('heading',{name:'Ticket 987654'})).toBeVisible();
+  await expect(ready).toHaveCount(1);
+  await queue.getByRole('button',{name:'Find exact ticket across this lane'}).click();
+  await expect(queue.getByText('One exact ticket in this lane and selected status.')).toBeVisible();
   await expect(queue.getByRole('heading',{name:'Ticket 987654'})).toBeVisible();
   await expect(ready).toHaveCount(1);
   await context.setOffline(true);
@@ -413,7 +418,7 @@ for(const scenario of ['lost','conflicting','unchanged','find'])test('390px prep
  });
  await page.setViewportSize({width:390,height:844});await page.goto(origin);
  await page.addScriptTag({content:code.outputFiles[0].text});
- await page.getByLabel('Prep lane').selectOption(station+':hot');
+ await page.getByRole('combobox',{name:/^Prep lane/}).selectOption(station+':hot');
  await page.getByRole('button',{name:'Manage lane staff'}).click();
  const form=page.getByRole('form',{name:'Lane staff assignment'});
  if(scenario==='find'){
@@ -485,7 +490,7 @@ test('390px prep tally groups only plain lines and focuses the exact special tic
   });
   await page.setViewportSize({width:390,height:844});
   await page.goto(origin);await page.addScriptTag({content:code.outputFiles[0].text});
-  await page.getByLabel('Prep lane').selectOption('station:hot');
+  await page.getByRole('combobox',{name:/^Prep lane/}).selectOption('station:hot');
   const queue=page.getByRole('region',{name:'Hot prep queue'});
   await queue.getByText('Prep tally for this page',{exact:true}).click();
   const tally=queue.getByRole('region',{name:'Plain prep quantities'});
@@ -497,7 +502,9 @@ test('390px prep tally groups only plain lines and focuses the exact special tic
   await expect(headings).toHaveCount(2);
   await queue.getByRole('button',{name:/Ticket 111111 · position 2/}).click();
   await expect(headings.nth(1)).toBeFocused();
-  await expect(queue.getByText('Sesame note',{exact:false})).toBeVisible();
+  await expect(headings.nth(0).locator('..').getByText('Sesame note',{exact:false})).toBeVisible();
+  await expect(headings.nth(1).locator('..').getByText('No onions',{exact:true})).toBeVisible();
+  await expect(headings.nth(1).locator('..').getByText('Sesame note',{exact:false})).toHaveCount(0);
   await queue.getByRole('button',{name:'Show tickets with allergy notes'}).click();
   await expect(queue.getByText('Prep tally for this page')).toHaveCount(0);
   await queue.getByRole('button',{name:'Show tickets with allergy notes'}).click();
@@ -554,7 +561,7 @@ test('paid pickup window follows the exact ready action on phone and desktop wit
   });
   await page.setViewportSize({width:390,height:844});await page.goto(origin);
   await page.addScriptTag({content:code.outputFiles[0].text});
-  await page.getByLabel('Prep lane').selectOption(station+':hot');
+  await page.getByRole('combobox',{name:/^Prep lane/}).selectOption(station+':hot');
   const queue=page.getByRole('region',{name:'Hot prep queue'});
   const card=(id:string)=>queue.getByRole('article').filter({has:page.getByRole('heading',{name:'Ticket '+id,exact:true})});
   const original=card('123456');

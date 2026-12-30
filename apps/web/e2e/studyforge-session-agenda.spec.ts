@@ -1,0 +1,25 @@
+import {test,expect} from '@playwright/test';
+import {build} from 'esbuild';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+const root=resolve(import.meta.dirname,'..'),req=createRequire(resolve(root,'package.json'));
+test('390px StudyForge agenda continues the exact published session, filters actual status and rejects stale native DOM',async({page})=>{
+ const [plan,draft,first,second,third,fourth,hidden]=Array.from({length:7},(_,i)=>'00000000-0000-4000-8000-'+String(i+1).padStart(12,'0'));
+ const plans=[{id:plan,title:'Cloud architecture',status:'published'},{id:draft,title:'Draft plan',status:'draft'}];
+ const row=(id:string,title:string,scheduledFor:string|null,completedAt:string|null=null,planId=plan)=>({id,title,scheduledFor,completedAt,planId,focus:'Review retained notes',version:2,estimatedMinutes:25});
+ const sessions=[row(first,'Due networking','2027-01-04'),row(second,'Upcoming storage','2027-01-06'),row(third,'Undated compute',null),row(fourth,'Completed identity','2027-01-03','2027-01-03T16:00:00Z'),row(hidden,'Draft material','2027-01-02',null,draft)];
+ const bundle=await build({stdin:{resolveDir:root,loader:'tsx',contents:"import {createRoot} from 'react-dom/client';import {useState} from 'react';import Agenda,{openExactStudySession} from './src/components/module-shells/StudyForgeSessionAgenda';const plans="+JSON.stringify(plans)+";const sessions="+JSON.stringify(sessions)+";function App(){const[stale,setStale]=useState(false),[readonly,setReadonly]=useState(false);return <><button onClick={()=>setStale(true)}>Simulate changed native row</button><button onClick={()=>setReadonly(true)}>Read-only mode</button><Agenda plans={plans} sessions={sessions} busy={false} canWrite={!readonly} onOpen={(id,version,p)=>openExactStudySession(plans,sessions,id,version,p)}/>{sessions.map(s=><div key={s.id} tabIndex={-1} data-testid={'session-studyforge-'+s.id} data-session-version={stale?3:s.version}>{s.title}</div>)}</>}createRoot(document.getElementById('root')!).render(<App/>);"},bundle:true,write:false,outfile:'study-session-agenda.js',platform:'browser',format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"'},alias:{'@':resolve(root,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+ await page.route('**/*',route=>{const u=new URL(route.request().url());return u.hostname==='localhost'&&u.pathname==='/app'?route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'}):route.abort();});
+ await page.setViewportSize({width:390,height:844});await page.goto('http://localhost:55498/app');await page.addScriptTag({content:bundle.outputFiles[0].text});
+ const desk=page.getByRole('article',{name:'Current study session agenda'});
+ await desk.getByLabel('Review calendar date').fill('2027-01-05');await expect(desk.getByText('Draft material',{exact:true})).toHaveCount(0);
+ await expect(desk.getByText('1 matching saved sessions; 25 planned minutes (not measured study time).')).toBeVisible();
+ await desk.getByRole('button',{name:'Continue next due session'}).click();await expect(page.getByTestId('session-studyforge-'+first)).toBeFocused();
+ await desk.getByRole('button',{name:/Later scheduled/}).click();await expect(desk.getByRole('region',{name:'Study session Upcoming storage'})).toBeVisible();
+ await desk.getByRole('button',{name:'Open exact saved session'}).click();await expect(page.getByTestId('session-studyforge-'+second)).toBeFocused();
+ await desk.getByRole('button',{name:/No date set/}).click();await expect(desk.getByRole('region',{name:'Study session Undated compute'})).toBeVisible();
+ await desk.getByRole('button',{name:/Recorded completion/}).click();await expect(desk.getByText(/Recorded completed/)).toBeVisible();
+ await page.getByRole('button',{name:'Simulate changed native row'}).click();await desk.getByRole('button',{name:'Open exact saved session'}).click();await expect(desk.getByRole('status')).toContainText('no longer current');
+ await page.getByRole('button',{name:'Read-only mode'}).click();await expect(desk.getByRole('button',{name:'Review next due session'})).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});

@@ -26,6 +26,13 @@ export async function enforcePetPackageRenewal({tx,tenantId,next,current,actorId
   if(!pet)throw notFound();
   const serviceType=String(prior.data.serviceType);
   const noShowPolicy=String(prior.data.noShowPolicy);
+  // A durable pet/service policy applies to every dated successor, not only
+  // the original reviewed draft. A paused/cancelled policy never changes
+  // historical, already issued package credits or bookings.
+  const policies=await tx.select({status:items.status}).from(items).where(and(stamp(tenantId,'private_recurring_renewal_policy'),
+    sql`${items.data}->>'petId'=${petId} and ${items.data}->>'serviceType'=${serviceType}`)).limit(2).for('share');
+  if(policies.length>1||policies.some(p=>p.status!=='active'))throw badState('This pet and service has a paused or cancelled recurring renewal policy. An authorized manager must review it before issuing any successor.');
+
   const [existing]=await tx.select({id:items.id}).from(items)
     .where(and(stamp(tenantId,'package_renewal'),sql`${items.data}->>'packageId'=${prior.id}
       and ${items.status} in ('draft','paused','approved') and ${items.id}::text<> ${current?.id??''}`)).limit(1);

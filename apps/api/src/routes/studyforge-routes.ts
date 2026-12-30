@@ -166,7 +166,7 @@ async function lists(tenantId: string, userId: string, includeAnswerKey = false)
       FROM studyforge_questions WHERE tenant_id=${tenantId} AND deleted_at IS NULL ORDER BY quiz_id,position LIMIT 1000`),
     db.execute(sql`SELECT * FROM studyforge_quiz_attempts WHERE tenant_id=${tenantId} AND user_id=${userId} ORDER BY completed_at DESC LIMIT 200`),
     db.execute(sql`SELECT * FROM studyforge_plans WHERE tenant_id=${tenantId} AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 200`),
-    db.execute(sql`SELECT s.* FROM studyforge_plan_sessions s JOIN studyforge_plans p
+    db.execute(sql`SELECT s.*,s.scheduled_for::text AS scheduled_for FROM studyforge_plan_sessions s JOIN studyforge_plans p
       ON p.tenant_id=s.tenant_id AND p.id=s.plan_id
       WHERE s.tenant_id=${tenantId} AND p.deleted_at IS NULL ORDER BY s.plan_id,s.position LIMIT 1000`),
     db.execute(sql`SELECT * FROM studyforge_card_progress WHERE tenant_id=${tenantId} AND user_id=${userId} ORDER BY due_at LIMIT 1000`),
@@ -675,7 +675,7 @@ export async function registerStudyForgeRoutes(app: FastifyInstance): Promise<vo
       const quizId = String((request.params as any).id);
       const quiz = await scoped('quiz', tenantId, quizId);
       if (!quiz || quiz.status !== 'published') return notFound(reply, 'published quiz');
-      const questions = await db.execute(sql`SELECT id,correct_index FROM studyforge_questions
+      const questions = await db.execute(sql`SELECT id,correct_index,choices FROM studyforge_questions
         WHERE tenant_id=${tenantId} AND quiz_id=${quizId} AND deleted_at IS NULL ORDER BY position`);
       if (answers.length !== questions.rows.length) {
         return reply.code(400).send({ error: 'Every quiz question must be answered exactly once', code: 'STUDYFORGE_ATTEMPT_INCOMPLETE' });
@@ -684,6 +684,7 @@ export async function registerStudyForgeRoutes(app: FastifyInstance): Promise<vo
       if (answerMap.size !== answers.length || questions.rows.some((question) => !answerMap.has(String(question.id)))) {
         return reply.code(400).send({ error: 'Answers do not match this quiz', code: 'STUDYFORGE_ATTEMPT_QUESTION_MISMATCH' });
       }
+      if(questions.rows.some(q=>!Array.isArray(q.choices)||answerMap.get(String(q.id))!>=q.choices.length))return reply.code(400).send({error:'An answer is outside the current question choices',code:'STUDYFORGE_ATTEMPT_CHOICE_INVALID'});
       const graded = questions.rows.map((question) => ({
         questionId: String(question.id),
         selectedIndex: answerMap.get(String(question.id))!,
@@ -719,13 +720,16 @@ export async function registerStudyForgeRoutes(app: FastifyInstance): Promise<vo
       const { tenantId, userId } = context(request);
       const access = await resolveStudyForgeAccess(userId, tenantId);
       const cardId = String((request.params as any).id);
-      const card = await db.execute(sql`SELECT c.id FROM studyforge_cards c JOIN studyforge_decks d
+      const outcome=await db.transaction(async tx=>{
+      // Serialize concurrent first ratings and later CAS updates by exact learner/card.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${tenantId+':'+userId+':studyforge-card:'+cardId},0))`);
+      const card = await tx.execute(sql`SELECT c.id FROM studyforge_cards c JOIN studyforge_decks d
         ON d.tenant_id=c.tenant_id AND d.id=c.deck_id
         WHERE c.tenant_id=${tenantId} AND c.id=${cardId} AND c.deleted_at IS NULL AND d.deleted_at IS NULL AND d.status='published' LIMIT 1`);
-      if (!card.rows[0]) return notFound(reply, 'published card');
-      const current = await db.execute(sql`SELECT * FROM studyforge_card_progress
+      if (!card.rows[0]) return {state:'missing'} as const;
+      const current = await tx.execute(sql`SELECT * FROM studyforge_card_progress
         WHERE tenant_id=${tenantId} AND user_id=${userId} AND card_id=${cardId} LIMIT 1`);
-      if (current.rows[0] && input.expectedVersion !== Number(current.rows[0].version)) return conflict(reply, 'card progress');
+      if (current.rows[0] ? input.expectedVersion !== Number(current.rows[0].version) : input.expectedVersion!==undefined) return {state:'conflict'} as const;
       const rating = input.rating;
       const previous = current.rows[0] as Row | undefined;
       const repetitions = rating === 'again' ? 0 : Number(previous?.repetitions ?? 0) + 1;
@@ -736,15 +740,21 @@ export async function registerStudyForgeRoutes(app: FastifyInstance): Promise<vo
           : rating === 'good' ? Math.max(1, Math.round(base * 2.5)) : Math.max(2, Math.round(base * 4));
       const ease = Math.max(1300, Math.min(3000, Number(previous?.ease_milli ?? 2500) + ({ again: -200, hard: -100, good: 0, easy: 150 }[rating])));
       const dueAt = new Date(Date.now() + interval * 86_400_000);
-      const result = await db.execute(sql`INSERT INTO studyforge_card_progress
+      const result = await tx.execute(sql`INSERT INTO studyforge_card_progress
         (tenant_id,card_id,user_id,repetitions,lapses,interval_days,ease_milli,due_at,last_rating)
         VALUES (${tenantId},${cardId},${userId},${repetitions},${lapses},${interval},${ease},${dueAt},${rating})
         ON CONFLICT (tenant_id,user_id,card_id) DO UPDATE SET
           repetitions=EXCLUDED.repetitions,lapses=EXCLUDED.lapses,interval_days=EXCLUDED.interval_days,
           ease_milli=EXCLUDED.ease_milli,due_at=EXCLUDED.due_at,last_rating=EXCLUDED.last_rating,
           version=studyforge_card_progress.version+1,updated_at=NOW()
+        WHERE studyforge_card_progress.version=${input.expectedVersion??-1}
         RETURNING *`);
-      return reply.send({ progress: camel(result.rows[0] as Row) });
+      if(!result.rows[0])return {state:'conflict'} as const;
+      return {state:'saved',row:result.rows[0] as Row} as const;
+      });
+      if(outcome.state==='missing')return notFound(reply,'published card');
+      if(outcome.state==='conflict')return conflict(reply,'card progress');
+      return reply.send({ progress: camel(outcome.row) });
     } catch (error) {
       if (validation(reply, error)) return;
       throw error;
@@ -756,13 +766,27 @@ export async function registerStudyForgeRoutes(app: FastifyInstance): Promise<vo
       const input = parseSessionCompletion(request.body);
       const { tenantId, userId } = context(request);
       const id = String((request.params as any).id);
-      const result = await db.execute(sql`UPDATE studyforge_plan_sessions SET
-        completed_at=CASE WHEN ${input.completed} THEN NOW() ELSE NULL END,
-        completed_by_user_id=CASE WHEN ${input.completed} THEN ${userId} ELSE NULL END,
-        version=version+1,updated_at=NOW()
-        WHERE tenant_id=${tenantId} AND id=${id} AND version=${input.expectedVersion} RETURNING *`);
-      if (!result.rows[0]) return await scoped('session', tenantId, id) ? conflict(reply, 'study session') : notFound(reply, 'study session');
-      return reply.send({ session: camel(result.rows[0] as Row) });
+      const outcome = await db.transaction(async tx => {
+        // Lock the existing parent before completion; a draft, archived or concurrently
+        // withdrawn plan never authorizes a new completion or reopen.
+        const source = await tx.execute(sql`SELECT p.id,p.status FROM studyforge_plans p
+          JOIN studyforge_plan_sessions s ON s.tenant_id=p.tenant_id AND s.plan_id=p.id
+          WHERE p.tenant_id=${tenantId} AND s.id=${id} AND p.deleted_at IS NULL FOR SHARE OF p`);
+        if (!source.rows[0]) return {state:'missing' as const};
+        if ((source.rows[0] as Row).status !== 'published') return {state:'unpublished' as const};
+        const result = await tx.execute(sql`UPDATE studyforge_plan_sessions SET
+          completed_at=CASE WHEN ${input.completed} THEN NOW() ELSE NULL END,
+          completed_by_user_id=CASE WHEN ${input.completed} THEN ${userId} ELSE NULL END,
+          version=version+1,updated_at=NOW()
+          WHERE tenant_id=${tenantId} AND id=${id} AND version=${input.expectedVersion}
+            AND plan_id=${String((source.rows[0] as Row).id)} RETURNING *`);
+        if (!result.rows[0]) return {state:'changed' as const};
+        return {state:'saved' as const,session:camel(result.rows[0] as Row)};
+      });
+      if(outcome.state==='missing')return notFound(reply,'study session');
+      if(outcome.state==='unpublished')return conflict(reply,'study plan');
+      if(outcome.state==='changed')return conflict(reply,'study session');
+      return reply.send({session:outcome.session});
     } catch (error) {
       if (validation(reply, error)) return;
       throw error;

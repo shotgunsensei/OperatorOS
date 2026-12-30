@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { CHURCH_ROSTER_LIMIT, normalizeChurchRosterRow, planChurchRoster, type ChurchRosterRow } from '../../../../packages/sdk/src/church-roster-import.js';
 import { db } from '../db.js';
-import { activityFeed, moduleWorkflowItems as items } from '../schema.js';
+import { activityFeed, moduleWorkflowItems as items,tenantUsers,users } from '../schema.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 
 const slug='church-ops';
@@ -108,4 +108,65 @@ export async function registerChurchRosterImportRoutes(app:FastifyInstance,hasMa
       return reply.code(result.replayed?200:201).send(result);
     } catch(error) {return validation(reply,error);}
   });
+  // Team is an existing roster label, not a qualification or workspace grant.
+  // Reviewed bulk transfers preserve each roster identity and all linked facts.
+  const teamBase='/v1/modules/'+slug+'/industry-operations/roster-team-change';
+  const teamKind='industry_v1:volunteer_team_change';
+  const rowId=z.string().uuid(),rowVersion=z.number().int().positive().max(2147483646);
+  const teamPlan=z.object({team:z.string().trim().min(1).max(90),people:z.array(z.object({id:rowId,version:rowVersion}).strict()).min(1).max(12)}).strict()
+    .refine(v=>new Set(v.people.map(p=>p.id)).size===v.people.length);
+  const teamCommand=z.object({plan:teamPlan,digest:z.string().regex(/^[0-9a-f]{64}$/),requestId:rowId,confirmed:z.literal(true)}).strict();
+  const teamStale=()=>new Refusal(409,'CHURCH_ROSTER_TEAM_STALE','Current roster labels or versions changed. Review the exact selection again.');
+  function teamAuthority(req:unknown){
+    managerOnly(req);
+    const r=req as {authTokenFingerprint?:string;tenantContext?:{viaPlatformRole?:boolean;status?:string;membershipRole?:string}};
+    if(!r.authTokenFingerprint||!r.tenantContext||r.tenantContext.viaPlatformRole||r.tenantContext.status!=='active'||!['owner','admin','member'].includes(r.tenantContext.membershipRole??''))
+      throw new Refusal(403,'INDUSTRY_MANAGER_REQUIRED','A current signed Church Ops manager is required.');
+    return authority(req);
+  }
+  async function teamMembership(tx:Tx,a:Actor){
+    const found=await tx.select({id:tenantUsers.id}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(
+      eq(tenantUsers.tenantId,a.tenantId),eq(tenantUsers.userId,a.userId),inArray(tenantUsers.role,['owner','admin','member']),eq(users.status,'active'),isNull(users.deletedAt))).limit(2).for('share');
+    if(found.length!==1)throw new Refusal(403,'INDUSTRY_MANAGER_REQUIRED','No current exact organization membership.');
+    return found[0].id;
+  }
+  async function teamReview(tx:Tx,a:Actor,plan:z.infer<typeof teamPlan>,membershipId:string){
+    const normalizedTeam=normalize([{name:'Existing volunteer',team:plan.team}])[0].team;
+    const rosterLimit=5000;
+    const rows=await tx.select({id:items.id,version:items.version,name:items.title,status:items.status,team:sql<string|null>`case when jsonb_typeof(${items.data}->'team')='string' then ${items.data}->>'team' else null end`})
+      .from(items).where(and(...scope(a.tenantId,'industry_v1:volunteer'))).orderBy(items.id).limit(rosterLimit+1);
+    if(rows.length>rosterLimit)throw new Refusal(409,'CHURCH_ROSTER_SIZE','Roster exceeds safe label review limit.');
+    const chosen=plan.people.map(p=>rows.find(r=>r.id===p.id&&r.version===p.version&&r.status==='active'));
+    if(chosen.some(r=>!r||r.team===null||r.team===normalizedTeam))throw teamStale();
+    const selected=chosen as NonNullable<typeof chosen[number]>[];
+    const others=rows.filter(r=>!selected.some(p=>p.id===r.id)&&r.team!==null).map(r=>({name:r.name,team:r.team!}));
+    const proposed=planChurchRoster(normalize(selected.map(r=>({name:r.name,team:normalizedTeam}))),others);
+    if(proposed.some(r=>r.action!=='add'))throw new Refusal(409,'CHURCH_ROSTER_TEAM_DUPLICATE','The proposed team would create a duplicate name/team label. Compare the exact roster entries first; no merge is performed.');
+    const facts={team:normalizedTeam,people:selected.map(r=>({id:r.id,version:r.version,name:r.name,previousTeam:r.team!}))};
+    return {facts,digest:hash([a.tenantId,a.userId,membershipId,plan,facts])};
+  }
+  const teamLock=(tx:Tx,a:Actor)=>tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+a.tenantId+':'+slug},0))`);
+  app.post(teamBase+'/review',options,async(req,reply)=>{try{
+    const a=teamAuthority(req),p=teamPlan.parse(req.body);return await db.transaction(async tx=>{await teamLock(tx,a);const m=await teamMembership(tx,a);return teamReview(tx,a,p,m);});
+  }catch(e){return validation(reply,e);}});
+  app.post(teamBase+'/confirm',options,async(req,reply)=>{try{
+    const a=teamAuthority(req),p=teamCommand.parse(req.body);return await db.transaction(async tx=>{
+      await teamLock(tx,a);const m=await teamMembership(tx,a),commandHash=hash(p);
+      const existing=await tx.select().from(items).where(and(...scope(a.tenantId,teamKind),sql`${items.data}->>'requestId'=${p.requestId}`)).limit(2);
+      if(existing.length){if(existing.length!==1||existing[0].createdByUserId!==a.userId||existing[0].data.membershipId!==m||existing[0].data.commandHash!==commandHash)throw teamStale();return JSON.parse(String(existing[0].data.result));}
+      const checked=await teamReview(tx,a,p.plan,m);if(checked.digest!==p.digest)throw teamStale();
+      const changes=[];
+      for(const person of checked.facts.people){
+        const [saved]=await tx.update(items).set({data:sql`jsonb_set(${items.data},'{team}',to_jsonb(${checked.facts.team}::text))`,version:person.version+1,updatedAt:new Date()})
+          .where(and(...scope(a.tenantId,'industry_v1:volunteer'),eq(items.id,person.id),eq(items.version,person.version),eq(items.status,'active'))).returning({id:items.id,version:items.version});
+        if(!saved)throw teamStale();
+        changes.push({...saved,previousTeam:person.previousTeam});
+      }
+      const result={requestId:p.requestId,team:checked.facts.team,changes};
+      const [receipt]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:teamKind,title:'Reviewed volunteer team label changes',status:'recorded',createdByUserId:a.userId,data:{requestId:p.requestId,membershipId:m,commandHash,result:JSON.stringify(result)}}).returning({id:items.id});
+      await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'church-ops_roster_team_changed',entityType:teamKind,entityId:receipt.id,metadata:{moduleSlug:slug,changed:changes.length}});
+      return result;
+    });
+  }catch(e){return validation(reply,e);}});
+
 }
