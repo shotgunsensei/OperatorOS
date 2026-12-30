@@ -348,6 +348,27 @@ export function registerPetOwnerReports(app:FastifyInstance,path:string,managerG
       return followView(tx,actor.tenantId,original);
     });
   }
+
+  // Acknowledging reading is not an approval. An authorized recipient may
+  // independently accept the exact released account or request clarification.
+  // A needs-review decision starts the existing native internal follow-up
+  // queue, without changing the completed visit, original report or care facts.
+  const approvalKind='industry_v1:private_owner_report_approval';
+  const approvalChoice=z.enum(['accept_report','needs_clarification']);
+  const approvalWrite=exactCorrection.extend({choice:approvalChoice,confirmed:z.literal(true)}).strict();
+  const approvalStored=exactCorrection.extend({choice:approvalChoice,membershipId:id,accessId:id,ackId:id,recordedAt:z.string().refine(timestamp),followRequestId:id.nullable()}).strict();
+  async function approvalView(tx:Tx,t:string,original:Awaited<ReturnType<typeof currentOriginal>>){
+   const rows=await tx.select().from(items).where(and(scope(t,approvalKind),sql`${items.data}->>'releaseId'=${original.row.id}`)).limit(2);
+   const ack=await readAck(tx,t,original.row,original.d);if(!rows.length)return {tenantId:t,releaseId:original.row.id,reportDigest:original.d.reportDigest,canDecide:!!ack,approval:null};
+   const row=rows[0],p=approvalStored.safeParse(row.data);if(rows.length!==1||!p.success||!ack||row.status!=='recorded'||row.version!==1||row.createdByUserId!==original.d.recipientId||p.data.ackId!==ack.id||p.data.reportDigest!==original.d.reportDigest||p.data.membershipId!==original.d.membershipId||p.data.accessId!==original.d.accessId||p.data.recordedAt<ack.recordedAt)throw conflict();
+   if(p.data.choice==='needs_clarification'){const follow=await followView(tx,t,original);if(!follow.request||follow.request.id!==p.data.followRequestId||follow.request.topic!=='report_clarification')throw conflict();}else if(p.data.followRequestId)throw conflict();
+   return {tenantId:t,releaseId:original.row.id,reportDigest:original.d.reportDigest,canDecide:false,approval:{id:row.id,choice:p.data.choice,recordedAt:p.data.recordedAt,followRequestId:p.data.followRequestId}};
+  }
+  for(const managed of [false,true]) app.get(path+(managed?'/admin/approval':'/approval'),managed?manager:viewer,async(req,reply)=>{try{const a=managed?managerActor(req):await viewerActor(req),p=exactCorrection.parse(req.query);return await db.transaction(async tx=>{await lock(tx,a.tenantId);if(managed)await verifyCurrentManager(tx,a.tenantId,a.userId);return approvalView(tx,a.tenantId,await currentOriginal(tx,a.tenantId,p,managed?undefined:a.userId));});}catch(e){return failure(reply,req,e);}});
+  app.post(path+'/approval',viewer,async(req,reply)=>{try{const a=await viewerActor(req),p=approvalWrite.parse(req.body);return await db.transaction(async tx=>{await lock(tx,a.tenantId);const original=await currentOriginal(tx,a.tenantId,p,a.userId),prior=await approvalView(tx,a.tenantId,original);if(prior.approval){if(prior.approval.choice!==p.choice)throw conflict();return prior;}const ack=await readAck(tx,a.tenantId,original.row,original.d);if(!ack)throw conflict();let followRequestId:string|null=null;
+   if(p.choice==='needs_clarification'){const existing=await followView(tx,a.tenantId,original);if(existing.request){if(existing.request.topic!=='report_clarification'||existing.decision?.choice==='owner_withdrawn')throw conflict();followRequestId=existing.request.id;}else{const [r]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:followKind,status:'recorded',title:'Private household report clarification requested',createdByUserId:a.userId,data:followStored.parse({releaseId:p.releaseId,reportDigest:p.reportDigest,topic:'report_clarification',membershipId:original.d.membershipId,accessId:original.d.accessId,requestedAt:new Date().toISOString()})}).returning();followRequestId=r.id;}}
+   await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:approvalKind,status:'recorded',title:'Exact household report decision',createdByUserId:a.userId,data:approvalStored.parse({releaseId:p.releaseId,reportDigest:p.reportDigest,choice:p.choice,membershipId:original.d.membershipId,accessId:original.d.accessId,ackId:ack.id,recordedAt:new Date().toISOString(),followRequestId})});return approvalView(tx,a.tenantId,original);
+  });}catch(e){return failure(reply,req,e);}});
   app.get(path+'/admin/follow-up/queue',manager,async(req,reply)=>{
     try{
       const actor=managerActor(req);z.object({}).strict().parse(req.query);
