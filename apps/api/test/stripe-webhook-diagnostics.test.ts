@@ -1,3 +1,4 @@
+import { V2_LIVE_INTEGRATION } from '../src/lib/v2-live-checkout-policy.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -88,7 +89,7 @@ test('real handler differentiates failure stages and preserves responses and ide
   runInNewContext(compile(parser), { app, Buffer });
   // Bind the real pure helper without importing billing-service's DB/env setup.
   runInNewContext(compile(observation.getText(serviceTree) + '\n' + handler), {
-    app, Buffer, stripeWebhookFailureDiagnostic, exports: {},
+    app, Buffer, V2_LIVE_INTEGRATION, stripeWebhookFailureDiagnostic, exports: {},
     console: { log() {}, error(...args: unknown[]) { errors.push(args); } },
     getPaymentProviderAdapter: () => ({ status: { state: configured?'configured':'disabled' }, verifyWebhook: async (raw: Buffer, sig: string) => { step('verify'); return stripe.webhooks.constructEvent(raw,sig,secret); } }),
     isTorqueTokenStripeEvent: async () => { step('credit_classification'); return torque; },

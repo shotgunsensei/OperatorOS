@@ -1,3 +1,4 @@
+import { V2_LIVE_INTEGRATION } from '../src/lib/v2-live-checkout-policy.js';
 import './_billing-webhook-env.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -348,7 +349,7 @@ async function routeFixture() {
       async makeRequestAsync() { http++; throw new Error('offline'); } } as unknown as Stripe.HttpClient });
   const secret = 'whsec_synthetic_tool_route';
   const module = { exports: undefined as unknown as RouteHandlerMethod };
-  runInNewContext(compiled, { module, Buffer, ToolPurchaseProviderError, OperatorOsTokenBillingError: class extends Error {},
+  runInNewContext(compiled, { module, Buffer, V2_LIVE_INTEGRATION, ToolPurchaseProviderError, OperatorOsTokenBillingError: class extends Error {},
     console: { log() {}, error() {} }, stripeWebhookFailureDiagnostic: () => ({}),
     getPaymentProviderAdapter: () => ({ status: { state: 'configured' }, async verifyWebhook(raw: Buffer, signature: string) {
       calls.push('verify'); return stripe.webhooks.constructEvent(raw, signature, secret); } }),

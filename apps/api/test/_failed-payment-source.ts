@@ -1,3 +1,4 @@
+import { V2_LIVE_INTEGRATION } from '../src/lib/v2-live-checkout-policy.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -76,7 +77,7 @@ export function actualWebhookHandler(context: Record<string, unknown>) {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText;
   const module = { exports: undefined as any };
-  runInNewContext(code, { module, Buffer, console: { log() {}, warn() {}, error() {} },
+  runInNewContext(code, { module, Buffer, V2_LIVE_INTEGRATION, console: { log() {}, warn() {}, error() {} },
     CALLCOMMAND_NUMBER_FEATURE_KEY: 'managed_phone_numbers', OperatorOsTokenBillingError: class extends Error {},
     receiveVerifiedToolPurchaseEvent: async () => null, ToolPurchaseProviderError: class extends Error {},
     stripeWebhookFailureDiagnostic: () => ({}), ...context });
