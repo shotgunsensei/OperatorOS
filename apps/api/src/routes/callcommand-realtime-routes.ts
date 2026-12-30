@@ -51,6 +51,7 @@ import {
   buildRealtimeSipForCall,
   markRealtimeSipPending,
 } from './callcommand-phase35-routes.js';
+import {isManagedLineEmailAction,reviewedLineEmailForCall,sameLineEmailRecipient} from '../lib/callcommand-line-email-policy.js';
 import { classifyMspIntake } from '../lib/callcommand-msp.js';
 import { appendMspCallEvent, consumeMspRateLimit, createLocalCase, transitionMspCall } from '../lib/callcommand-msp-service.js';
 import { FIRST_CONTACT_LIMITS, firstContactChannelEnabled, unverifiedContextAllowed, firstContactEmailActions, firstContactTools, firstContactVoiceInstructions, unverifiedSupportSummary, firstContactHumanTransferAllowed, firstContactAvailableTargets } from '../lib/callcommand-first-contact.js';
@@ -626,7 +627,7 @@ async function loadRuntimeConfiguration(authority: Row) {
         AND enabled=TRUE AND deleted_at IS NULL ORDER BY priority,id LIMIT 50
     `),
     db.execute(sql`
-      SELECT id,conditions_json,actions_json FROM callcommand_automation_rules
+      SELECT id,conditions_json,actions_json,managed_key,updated_at,enabled FROM callcommand_automation_rules
       WHERE tenant_id=${authority.tenant_id} AND enabled=TRUE AND deleted_at IS NULL
       ORDER BY priority,id LIMIT 100
     `),
@@ -651,10 +652,14 @@ async function loadRuntimeConfiguration(authority: Row) {
   ]);
   const matchingRules = (rules.rows as Row[]).filter(rule =>
     callCommandAutomationRuleMatches(rule.conditions_json as Row, authority));
+  // Managed line summaries are a terminal-carrier operation, not a model
+  // tool or pre-hangup email. Preserve all unrelated and MSP actions.
+  const lineRecipient=authority.product_mode==='general'&&authority.routing_mode!=='msp'
+    ?reviewedLineEmailForCall(matchingRules,String(authority.channel_id),authority.created_at):null;
   const actions = [
-    ...matchingRules.flatMap(rule => asActions(rule.actions_json)),
+    ...matchingRules.flatMap(rule => asActions(rule.actions_json).filter(action=>!isManagedLineEmailAction(rule,action))),
     ...activeFlowActions((flow.rows[0] as Row | undefined)?.graph_json, authority),
-  ];
+  ].filter(action=>!sameLineEmailRecipient(action,lineRecipient));
   const transferEnabled = authority.live_behavior === 'ai_screen_then_transfer'
     || authority.fallback_behavior === 'transfer';
   const availableTargets=(targets.rows as Row[]).filter(target=>authority.product_mode!=='general'||authority.routing_mode==='msp'||isWithinBusinessHours(target.business_hours,new Date(),String(authority.timezone)));
