@@ -294,7 +294,7 @@ function OfferDetails({offer,manager=false}:{offer:Offer;manager?:boolean}){
   </>}
  </div>;
 }
-function OwnerCard({grant,busy,submit,respond}:{grant:Grant;busy:boolean;submit:()=>void;respond:(decision:'accept'|'decline')=>void}){
+function OwnerCard({grant,busy,submit,respond}:{grant:Grant;busy:boolean;submit:()=>void;respond:(decision:'accept'|'decline'|'withdraw_queue')=>void}){
  const [confirmed,setConfirmed]=useState(false),[offerConfirmed,setOfferConfirmed]=useState(false);
  const offer=grant.offer;
  useEffect(()=>setOfferConfirmed(false),[offer?.offerId,offer?.offerDigest,offer?.state]);
@@ -304,6 +304,8 @@ function OwnerCard({grant,busy,submit,respond}:{grant:Grant;busy:boolean;submit:
    <button style={button} disabled={!confirmed||busy} onClick={submit}>Submit exact class enrollment request</button>
   </>}
   {offer&&<OfferDetails offer={offer}/>}
+  {Object.hasOwn(grant,'offer')&&grant.request?.receipt?.decision==='waitlist'&&grant.request.receipt.currentStage==='queued'&&!offer&&<><label><input type="checkbox" checked={offerConfirmed} disabled={busy} onChange={e=>setOfferConfirmed(e.target.checked)}/> Confirm withdrawal of this pet's exact queued waitlist entry.</label><button style={button} disabled={!offerConfirmed||busy} onClick={()=>respond('withdraw_queue')}>Withdraw from waitlist</button></>}
+
   {offer?.state==='released'&&<>
    <label><input type="checkbox" checked={offerConfirmed} disabled={busy} onChange={e=>setOfferConfirmed(e.target.checked)}/> Confirm response to this exact offer for this pet and class</label>
    <button style={button} disabled={!offerConfirmed||busy||Date.now()>=Date.parse(offer.expiresAt)} onClick={()=>respond('accept')}>Accept exact seat offer</button>
@@ -314,12 +316,13 @@ export default function PetOwnerClassPortal(){
  const {user,loading:authLoading}=useAuth(),{activeTenant,activeRole,loading,tenants,switchTenant}=useTenant(),tenantId=activeTenant?.id??'';
  const proof=useScopedProof<{tenantId:string;recipientId:string;grants:Grant[]}>(tenantId,String(activeRole));
  const shown=proof.shown&&activeRole==='viewer'&&proof.shown.recipientId===user?.id?proof.shown.grants.filter(g=>Date.parse(g.expiresAt)>Date.now()):null;
- function load(grantId?:string,decision?:'accept'|'decline'){
+ function load(grantId?:string,decision?:'accept'|'decline'|'withdraw_queue'){
   const grant=shown?.find(g=>g.grantId===grantId),offer=grant?.offer;
-  if(!tenantId||!user||activeRole!=='viewer'||grantId&&!grant||decision&&(!grantId||offer?.state!=='released'||Date.now()>=Date.parse(offer.expiresAt))||!decision&&grant?.request)return;
+  if(!tenantId||!user||activeRole!=='viewer'||grantId&&!grant||decision==='withdraw_queue'&&(!grant?.request||grant.request.receipt?.decision!=='waitlist'||grant.request.receipt.currentStage!=='queued'||!!offer)||decision&&decision!=='withdraw_queue'&&(!grantId||offer?.state!=='released'||Date.now()>=Date.parse(offer.expiresAt))||!decision&&grant?.request)return;
   void proof.run(async signal=>{
    if(grantId)try{
-    if(decision&&offer?.state==='released')await api(tenantId,'/offer',signal,{grantId,offerId:offer.offerId,offerDigest:offer.offerDigest,decision,confirmed:true});
+    if(decision==='withdraw_queue'&&grant?.request)await api(tenantId,'/withdraw-queue',signal,{grantId,requestId:grant.request.id,requestDigest:grant.request.digest,confirmed:true});
+    else if(decision&&offer?.state==='released')await api(tenantId,'/offer',signal,{grantId,offerId:offer.offerId,offerDigest:offer.offerDigest,decision,confirmed:true});
     else await api(tenantId,'',signal,{grantId,confirmed:true});
    }catch{/* read exact receipt; no retry */}
    const r=await api(tenantId,'',signal) as {tenantId:string;recipientId:string;grants:Grant[]};
@@ -327,7 +330,7 @@ export default function PetOwnerClassPortal(){
     new Set(r.grants.map(g=>g.grantId)).size!==r.grants.length)throw Error();
    const result=r.grants.find(g=>g.grantId===grantId)?.offer;
    const confirmedOffer=decision&&result?.offerId===offer?.offerId&&result?.offerDigest===offer?.offerDigest&&result?.state===(decision==='accept'?'accepted':'declined');
-   return {value:r,message:decision?(confirmedOffer?'Exact offer response receipt recorded. No credit or payment confirmed.':'Offer response could not be confirmed. Reopen current authorization before retrying.'):grantId?(r.grants.some(g=>g.grantId===grantId&&g.request)?'Exact request receipt recorded. No seat or payment confirmed.':'Submission could not be confirmed. Reopen the current authorization.'):undefined};
+   return {value:r,message:decision==='withdraw_queue'?(r.grants.some(g=>g.grantId===grantId&&g.request?.receipt?.currentStage==='withdrawn')?'Exact queued waitlist withdrawal recorded; no seat or payment changed.':'Queue withdrawal could not be confirmed. Reopen current authorization.'):decision?(confirmedOffer?'Exact offer response receipt recorded. No credit or payment confirmed.':'Offer response could not be confirmed. Reopen current authorization before retrying.'):grantId?(r.grants.some(g=>g.grantId===grantId&&g.request)?'Exact request receipt recorded. No seat or payment confirmed.':'Submission could not be confirmed. Reopen the current authorization.'):undefined};
   });
  }
  return <main style={{maxWidth:'42rem',margin:'auto',padding:'clamp(12px,3vw,24px)',display:'grid',gap:16,minWidth:0}}>
