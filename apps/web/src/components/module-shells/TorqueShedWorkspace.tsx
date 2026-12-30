@@ -31,7 +31,7 @@ import { useAuth } from '@/components/AuthProvider';
 import { useTenant } from '@/components/TenantProvider';
 import { useModuleAccessLevel } from '@/components/ModuleAccessContext';
 import {
-  moduleShellApi,
+  moduleShellApi,getActiveTenantId,
   type TorqueShedDashboard,
   type TorqueShedDiagnostic,
   type TorqueShedVehicle,
@@ -1480,6 +1480,27 @@ function TorqueCreditsPanel({ diagnostics, canWrite, creditScope, platformAdmin,
     };
   }, [purchaseReference, refreshPurchaseStatus, storageReady]);
 
+  const recoveryRequest=useRef<AbortController|null>(null);
+  useEffect(()=>()=>recoveryRequest.current?.abort(),[]);
+  async function recoverOriginalPurchase(){
+    const current=intentRef.current,tenant=getActiveTenantId();
+    if(!current||current.purchaseId||!tenant||busy||recoveryRequest.current||!mounted.current||!navigator.onLine)return;
+    const c=new AbortController();recoveryRequest.current=c;setBusy('recover');setError(null);setNotice('');
+    try{
+      const response=await fetch('/api/modules/torqueshed/token-purchases/recovery',{method:'GET',credentials:'same-origin',redirect:'error',cache:'no-store',
+        headers:{'X-Tenant-Id':tenant,'Idempotency-Key':current.key},signal:c.signal});
+      if(c.signal.aborted||!mounted.current||getActiveTenantId()!==tenant||intentRef.current?.key!==current.key)return;
+      if(response.status===404){setNotice('The original purchase is not recorded at this check. Keep the exact saved request; no checkout or money movement was attempted.');return;}
+      if(!response.ok||!response.headers.get('cache-control')?.includes('no-store'))throw Error('Original purchase recovery unavailable.');
+      const v=await response.json() as TorqueTokenPurchaseStatus;
+      if(c.signal.aborted||!mounted.current||getActiveTenantId()!==tenant||intentRef.current?.key!==current.key)return;
+      if(!exactPurchaseStatus(v.purchaseId,v,current))throw Error('The original request and stored purchase did not match.');
+      // Exact request-key match is independently verified by the canonical
+      // status read before the original intent is bound or cleared.
+      await refreshPurchaseStatus(v.purchaseId);
+    }catch(e){if(!c.signal.aborted&&mounted.current)setNotice('The original purchase could not be confirmed. Keep its reference; no additional checkout was requested.');}
+    finally{if(recoveryRequest.current===c){recoveryRequest.current=null;if(mounted.current)setBusy('');}}
+  }
   const returnLocked=Boolean(purchaseReference && (!purchaseStatus || purchaseStatus.purchaseId!==purchaseReference || !purchaseStatus.terminal));
   const activeQuote=intent&&status?.packages.find(item=>item.key===intent.packageKey);
   const canResume=Boolean(intent&&activeQuote&&status?.purchaseReadiness.ready&&matchesPurchaseQuote(intent,intent.diagnosticSessionId,activeQuote,status.purchaseReadiness));
@@ -1559,6 +1580,8 @@ function TorqueCreditsPanel({ diagnostics, canWrite, creditScope, platformAdmin,
   const eligiblePackages=status?.purchaseReadiness.ready&&['test','live'].includes(status.purchaseReadiness.providerMode)?status.packages.filter(pack=>
     Number.isSafeInteger(pack.units)&&pack.units>0&&Number.isSafeInteger(pack.amountMinor)&&pack.amountMinor>=0&&typeof pack.currency==='string'&&pack.currency.toLowerCase()==='usd'):[];
 
+  const sufficientPack=shortfall!==null&&shortfall>0?eligiblePackages.filter(p=>p.units>=shortfall&&p.amountMinor>0)
+    .sort((a,b)=>a.amountMinor-b.amountMinor||a.units-b.units)[0]:undefined;
   const paymentsDisabled = !canWrite || Boolean(busy) || !storageReady || Boolean(storageError) || !creditLoadFinished || !ledger || !status?.purchaseReadiness.ready || !selectedDiagnosticExists || Boolean(intent) || returnLocked;
   const creditsLabel = (balance?: number) => balance?.toLocaleString() ?? (creditLoadFinished ? 'Unavailable' : 'Loading…');
   return (
@@ -1598,6 +1621,7 @@ function TorqueCreditsPanel({ diagnostics, canWrite, creditScope, platformAdmin,
           <p>{intent.packageKey} · {intent.units.toLocaleString()} credits · {new Intl.NumberFormat(undefined,{style:'currency',currency:intent.currency.toUpperCase()}).format(intent.amountMinor/100)}. The original diagnostic, quote and request key are retained in this browser.</p>
           <button type="button" style={button} disabled={!canWrite||Boolean(busy)||!canResume||!selectedDiagnosticExists||!ledger||!creditLoadFinished||Boolean(storageError)}
             onClick={()=>void purchase(intent.packageKey)}>{intent.purchaseId?'Resume exact checkout':'Retry exact checkout'}</button>
+          {!intent.purchaseId&&<button type="button" style={button} disabled={Boolean(busy)} onClick={()=>void recoverOriginalPurchase()}>Find original purchase by saved reference (read only)</button>}
           {(intent.purchaseId || purchaseReference) && <button type="button" style={button} disabled={Boolean(busy)} onClick={()=>void refreshPurchaseStatus(intent.purchaseId ?? purchaseReference)}>Check exact purchase status</button>}
           {!canResume && <p>Current pricing or payment mode could not be matched. Check the original status before retrying.</p>}
         </div>}
@@ -1637,8 +1661,9 @@ function TorqueCreditsPanel({ diagnostics, canWrite, creditScope, platformAdmin,
             <p style={{margin:0,color:semantic.textMuted}}>Analysis provider: {status?.provider.state==='configured'?'Configured':status?.provider.state==='test'?'Test only':status?.provider.state==='disabled'?'Disabled':'Unconfirmed'}. {status?.provider.state==='disabled'?'No analysis is available until the provider is configured.':''} Actual usage and eligibility are revalidated when an analysis is requested.</p>
             {shortfall!==null&&shortfall>0&&eligiblePackages.length>0&&<div aria-label="Read-only eligible credit pack comparison" style={{display:'grid',gap:6}}>
               {status?.purchaseReadiness.providerMode==='test'&&<small>Test prices only; no real purchase is represented.</small>}
-              {eligiblePackages.map(pack=><div key={pack.key} style={{display:'flex',justifyContent:'space-between',flexWrap:'wrap',gap:8,borderTop:`1px solid ${semantic.border}`,paddingTop:8}}><strong>{pack.name}</strong><span>{pack.units.toLocaleString()} credits · {money(pack.amountMinor)}</span><small>{pack.units>=shortfall?`${(pack.units-shortfall).toLocaleString()} credits above this estimated gap`:`${(shortfall-pack.units).toLocaleString()} credits still short`}</small></div>)}
+              {eligiblePackages.map(pack=><div key={pack.key} style={{display:'flex',justifyContent:'space-between',flexWrap:'wrap',gap:8,borderTop:`1px solid ${semantic.border}`,paddingTop:8}}><strong>{pack.name}{sufficientPack?.key===pack.key?' · Lowest priced single pack covering this estimate':''}</strong><span>{pack.units.toLocaleString()} credits · {money(pack.amountMinor)}</span><small>{pack.units>=shortfall?`${(pack.units-shortfall).toLocaleString()} credits above this estimated gap`:`${(shortfall-pack.units).toLocaleString()} credits still short`}</small></div>)}
             </div>}
+            {shortfall!==null&&shortfall>0&&eligiblePackages.length>0&&!sufficientPack&&<p>No single current pack covers the estimated gap. Recheck the estimate before choosing a purchase; nothing is ordered automatically.</p>}
             {shortfall!==null&&shortfall>0&&!eligiblePackages.length&&<p style={{margin:0,color:semantic.textMuted}}>No verified eligible pack comparison is available. Review the checkout readiness below.</p>}
           </>}
           {selectedDiagnostic&&<Link href={hrefFor(`/diagnostics/${encodeURIComponent(selectedDiagnostic.id)}/assist`)} style={{...button,justifySelf:'start',textDecoration:'none'}}>Review selected diagnostic in Torque Assist</Link>}
