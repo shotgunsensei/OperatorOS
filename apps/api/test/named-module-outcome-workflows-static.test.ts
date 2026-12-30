@@ -44,7 +44,20 @@ test('outcome handoffs preview, confirm, recover the accepted run, and return sa
 test('CallCommand simulations cannot create production connected-workflow records', () => {
   const callCommand = read('apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx');
 
-  assert.match(callCommand, /handoffReady = Boolean\(callId && completed && analyzed && canWrite && realCall\)/);
+  // The legacy fabric path still needs actual analysis; the separate operator
+  // review path cannot masquerade as analysis or reuse a completed handoff.
+  assert.match(callCommand, /handoffReady = Boolean\(callId && completed && analyzed && canWrite && realCall && !manualHandoffSaved\)/);
+  assert.match(callCommand, /manualHandoffSaved=rows\(detail\?\.actions\)\.some\(action=>action\.safeResult\?\.operatorReviewedNativeIntake===true\)/);
+  assert.match(callCommand, /\{detail && call && realCall && \(/);
+  assert.match(callCommand, /canWrite&&call\.direction==='inbound'&&hasRecordedCarrierTerminal\(call\)&&call\.providerOutcome==='completed'&&\(!analyzed\|\|rows\(detail\.actions\)\.some\(action=>action\.safeResult\?\.operatorReviewedNativeIntake===true\)\)&&<CallCommandManualNativeIntake/);
+  const manual = read('apps/api/src/routes/callcommand-manual-intake-routes.ts');
+  assert.match(manual, /preHandler:\[requireTenantMember,requireTenantModuleAccess\(slug\),requireTenantModuleWriteAccess\]/);
+  assert.match(manual, /c\.tenant_id=\$\{a\.tenantId\} AND c\.id=\$\{callId\} AND c\.provider='twilio' AND c\.direction='inbound'/);
+  assert.match(manual, /e\.source='twilio' AND e\.provider_event_id=c\.provider_call_sid\|\|':incoming' AND e\.status='processed'/);
+  assert.match(manual, /evidence\.signed_incoming===true&&evidence\.open_admission===false&&evidence\.current_line===true&&!!evidence\.terminal_reconciled_at&&evidence\.provider_outcome==='completed'/);
+  assert.match(manual, /!evidence\.analyzed_at&&evidence\.existing_work===false/);
+  assert.match(manual, /!current\.eligible\|\|current\.sourceVersion!==input\.sourceVersion\|\|current\.destination!==input\.destination\|\|current\.routeDigest!==input\.routeDigest/);
+  assert.doesNotMatch(manual, /SET analyzed_at|enqueueOutboxMessage|enqueueOutboundWebhook|processCall\(/);
   assert.match(callCommand, /Complete and analyze a verified live call/);
   assert.match(callCommand, /const realCall = isLiveProviderCall\(call\)/);
   // Commercial history includes verified real inbound and consent-gated native
