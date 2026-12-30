@@ -22,7 +22,7 @@ const lot=z.object({id:z.string().min(4).max(160),unitId:financeId,ownerReceiptI
 const target=z.object({lotId:z.string().min(4).max(160),cents:money}).strict();
 const openingBill=z.object({id:financeId,reference:opaqueRef,cents:money}).strict();
 const targets=z.array(target).min(1).max(100).refine(rows=>new Set(rows.map(r=>r.lotId)).size===rows.length);
-const chart=z.object({
+export const financeChart=z.object({
  policyRef:opaqueRef,policyDigest:financeSeal,chartVersion:z.number().int().positive(),
  openingSourceDigest:financeSeal,graceDays:z.number().int().min(0).max(365),
  allowPaymentPlans:z.boolean(),allowWaivers:z.boolean(),
@@ -35,7 +35,7 @@ const bankRow=z.object({date:financeDate,reference:opaqueRef,cents:signed.refine
 const bankImport=z.object({type:z.literal('bank-import'),accountId,statementRef:opaqueRef,openingCents:signed,endingCents:signed,
  rows:z.array(bankRow).max(500)}).strict();
 export const financeCommand=z.discriminatedUnion('type',[
- z.object({type:z.literal('open'),chart}).strict(),
+ z.object({type:z.literal('open'),chart:financeChart}).strict(),
  z.object({type:z.literal('review-open'),openingDigest:financeSeal}).strict(),
  z.object({type:z.literal('assessment'),reviewId:financeId,reviewDigest:financeSeal,installments:z.array(due).min(1).max(12)}).strict(),
  z.object({type:z.literal('receipt'),recordedOn:financeDate,method:z.enum(['cash','check']),reference:opaqueRef,allocations:targets}).strict(),
@@ -61,7 +61,7 @@ export type Scope={tenantId:string;fund:z.infer<typeof financeFund>;period:strin
 export type FinanceRole='preparer'|'reviewer';
 type Line=z.infer<typeof line>;
 type Lot=z.infer<typeof lot>;
-type Chart=z.infer<typeof chart>;
+type Chart=z.infer<typeof financeChart>;
 type BankImport=z.infer<typeof bankImport>;
 export type AssessmentSource={effectiveOn:string;reviewDigest:string;sourceKey:string;units:{unitId:string;ownerReceiptId:string}[];centsPerUnit:number};
 export type VendorSource={amountCents:number;sourceDigest:string;sourceKey:string};

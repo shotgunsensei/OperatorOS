@@ -43,7 +43,7 @@ export function propertyFinanceLedger(pool:Pick<Pool,'connect'>){
  }
  async function tx<T>(actor:PropertyActor,fund:Scope['fund'],work:(db:PoolClient,grant:Link)=>Promise<T>){
   const db=await pool.connect();
-  try{await db.query('BEGIN');const grant=await admitted(db,actor,fund);
+  try{await db.query('BEGIN');await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['hoa-finance-ledger:'+actor.tenantId]);const grant=await admitted(db,actor,fund);
    const result=await work(db,grant);await db.query('COMMIT');return result;
   }catch(error){await db.query('ROLLBACK');if((error as {code?:string})?.code==='23505')throw conflict();throw error;}finally{db.release();}
  }
