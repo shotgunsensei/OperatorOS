@@ -18,6 +18,8 @@ function subscriptionPath(plan?: string, interval?: 'month'|'year') {
 
 export default function V2PricingSection({ product }: { product?: string | string[] } = {}) {
   const inquiry = publicInquiry(product);
+  // Public copy must not promise a trial while enrollment is intentionally disabled.
+  const trialAvailable = ['1','true'].includes(String(process.env.OPERATOROS_SELF_SERVICE_TRIALS_ENABLED).toLowerCase()) && (process.env.OPERATOROS_TRIAL_IDENTITY_HMAC_SECRET?.trim().length ?? 0) >= 32;
   return <section id="build-stack" className={styles.pricing} aria-labelledby="operatoros-v2-price-heading">
     <header className={styles.hero}>
       <div className={styles.heroText}>
@@ -53,7 +55,7 @@ export default function V2PricingSection({ product }: { product?: string | strin
       <aside className={styles.info} aria-labelledby="v2-evaluation-heading">
         <span className={styles.planIcon}><Clock3 size={21} aria-hidden="true"/></span>
         <h2 id="v2-evaluation-heading">Try the workspace first</h2>
-        <p>New accounts receive a 30-day trial of the included OperatorOS platform after email verification. No card is required and the trial never starts a paid subscription automatically. Independently sold tools and billed provider services are separate.</p>
+        <p>{trialAvailable ? 'New accounts receive a 30-day trial of the included OperatorOS platform after email verification. No card is required and the trial never starts a paid subscription automatically. Independently sold tools and billed provider services are separate.' : 'Create an account to explore the available workspace and review current subscription options. Independently sold tools and billed provider services are separate.'}</p>
         <MarketingLink className={styles.secondaryAction} href="/login?mode=register&amp;next=%2Fapp">Create an account <ChevronRight size={16} aria-hidden="true"/></MarketingLink>
         <MarketingLink className={styles.textAction} href="/login?next=%2Fapp">Already have an account? Sign in</MarketingLink>
       </aside>
