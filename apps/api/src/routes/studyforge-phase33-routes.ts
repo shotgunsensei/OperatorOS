@@ -798,6 +798,7 @@ export async function registerStudyForgePhase33Routes(app: FastifyInstance): Pro
           const question = value as Row;
           if (!submitted.has(String(question.id))) throw new InputError('Every quiz question must be answered');
           const selectedIndex = submitted.get(String(question.id))!;
+          if(!Array.isArray(question.choices)||selectedIndex>=question.choices.length)throw new InputError('An answer is outside the current question choices');
           return { questionId: question.id, selectedIndex, correctIndex: Number(question.correct_index), correct: selectedIndex === Number(question.correct_index), explanation: question.explanation, sourceExcerpt: question.source_excerpt };
         });
         await consumeStudyForgeUsage({ tenantId, userId, kind: 'quiz_attempt', limit: access.limits.quizAttemptsPerMonth, executor: tx });

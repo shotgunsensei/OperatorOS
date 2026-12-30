@@ -842,6 +842,10 @@ export async function registerFaultlineLabRoutes(app: FastifyInstance): Promise<
           `),
         );
         if (existing) {
+          const sameMode=existing.mode===mode, sameChallenge=mode==='daily'||mode==='assignment'||String(existing.challengeId)===faultlineId(input.challengeId,'challengeId'),
+            sameAssignment=mode!=='assignment'||String(existing.assignmentId)===faultlineId(input.assignmentId,'assignmentId'),
+            sameChaos=mode!=='chaos'||Number(existing.chaosSettings?.intensity)===Number(faultlineChaosSettings(input.chaosIntensity).intensity);
+          if(!sameMode||!sameChallenge||!sameAssignment||!sameChaos)throw new FaultlineValidationError('Session key already used for different settings','FAULTLINE_IDEMPOTENCY_CONFLICT',409);
           const bundle = await sessionBundle(request, String(existing.id));
           return reply.code(200).send(bundle);
         }
@@ -1013,25 +1017,13 @@ export async function registerFaultlineLabRoutes(app: FastifyInstance): Promise<
         if (!['command', 'event', 'ticket', 'hint'].includes(kind)) {
           throw new FaultlineValidationError('Invalid action kind', 'FAULTLINE_ACTION_INVALID', 400, 'kind');
         }
+        const exactTarget=kind==='command'?faultlineText(input.target,'target',200,{required:true,min:1,singleLine:true})!:kind==='hint'?String(integer(input.target,'target',1,4)):faultlineId(input.target,'target');
         await db.transaction(async (tx) => {
-          const duplicate = faultlineFirst(
-            await tx.execute(sql`
-              SELECT id FROM faultlinelab_session_actions
-              WHERE tenant_id=${tenant(request)} AND session_id=${sessionId}
-                AND client_action_id=${clientActionId}
-              LIMIT 1
-            `),
-          );
-          if (duplicate) return;
-          const session = faultlineFirst(
-            await tx.execute(sql`
-              SELECT * FROM faultlinelab_sessions
-              WHERE tenant_id=${tenant(request)} AND id=${sessionId}
-                AND user_id=${user(request)}
-              FOR UPDATE
-            `),
-          );
-          if (!session) throw new FaultlineValidationError('Session not found', 'FAULTLINE_NOT_FOUND', 404);
+          // Authorize and lock first; a concurrent exact retry must observe the committed action.
+          const session = faultlineFirst(await tx.execute(sql`SELECT * FROM faultlinelab_sessions WHERE tenant_id=${tenant(request)} AND id=${sessionId} AND user_id=${user(request)} FOR UPDATE`));
+          if(!session)throw new FaultlineValidationError('Session not found','FAULTLINE_NOT_FOUND',404);
+          const duplicate=faultlineFirst(await tx.execute(sql`SELECT kind,target_key,user_id FROM faultlinelab_session_actions WHERE tenant_id=${tenant(request)} AND session_id=${sessionId} AND client_action_id=${clientActionId} LIMIT 1`));
+          if(duplicate){if(duplicate.kind!==kind||duplicate.targetKey!==exactTarget||duplicate.userId!==user(request))throw new FaultlineValidationError('Action key already used for different input','FAULTLINE_IDEMPOTENCY_CONFLICT',409);return;}
           if (session.state !== 'active') {
             throw new FaultlineValidationError('Session is no longer active', 'FAULTLINE_SESSION_CLOSED', 409);
           }
@@ -1153,29 +1145,13 @@ export async function registerFaultlineLabRoutes(app: FastifyInstance): Promise<
         })!;
         const proofNote = faultlineText(input.proofNote, 'proofNote', 5000);
         await db.transaction(async (tx) => {
-          const duplicate = faultlineFirst(
-            await tx.execute(sql`
-              SELECT s.session_id FROM faultlinelab_submissions s
-              WHERE s.tenant_id=${tenant(request)} AND s.user_id=${user(request)}
-                AND s.client_submission_id=${clientSubmissionId}
-              LIMIT 1
-            `),
-          );
-          if (duplicate) {
-            if (String(duplicate.sessionId) !== sessionId) {
-              throw new FaultlineValidationError('Submission key already used', 'FAULTLINE_IDEMPOTENCY_CONFLICT', 409);
-            }
-            return;
+          const session=faultlineFirst(await tx.execute(sql`SELECT * FROM faultlinelab_sessions WHERE tenant_id=${tenant(request)} AND id=${sessionId} AND user_id=${user(request)} FOR UPDATE`));
+          if(!session)throw new FaultlineValidationError('Session not found','FAULTLINE_NOT_FOUND',404);
+          const duplicate=faultlineFirst(await tx.execute(sql`SELECT session_id,hypothesis,selected_root_cause_id,evidence_ids,remediation,proof_note FROM faultlinelab_submissions WHERE tenant_id=${tenant(request)} AND user_id=${user(request)} AND client_submission_id=${clientSubmissionId} LIMIT 1`));
+          if(duplicate){
+           if(String(duplicate.sessionId)!==sessionId||duplicate.hypothesis!==hypothesis||duplicate.selectedRootCauseId!==selectedRootCauseId||JSON.stringify(duplicate.evidenceIds)!==JSON.stringify(evidenceIds)||duplicate.remediation!==remediation||(duplicate.proofNote??null)!==(proofNote??null))throw new FaultlineValidationError('Submission key already used for different input','FAULTLINE_IDEMPOTENCY_CONFLICT',409);
+           return;
           }
-          const session = faultlineFirst(
-            await tx.execute(sql`
-              SELECT * FROM faultlinelab_sessions
-              WHERE tenant_id=${tenant(request)} AND id=${sessionId}
-                AND user_id=${user(request)}
-              FOR UPDATE
-            `),
-          );
-          if (!session) throw new FaultlineValidationError('Session not found', 'FAULTLINE_NOT_FOUND', 404);
           if (session.state !== 'active') {
             throw new FaultlineValidationError('Session is no longer active', 'FAULTLINE_SESSION_CLOSED', 409);
           }

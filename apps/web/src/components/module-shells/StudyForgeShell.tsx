@@ -319,10 +319,9 @@ function CardEditor({ card, editable, busy, mutate, progress, published, canWrit
   const [answer, setAnswer] = useState(String(card.answer));
   const [excerpt, setExcerpt] = useState(String(card.sourceExcerpt || ''));
   const save = async () => {
-    await mutate(() => moduleShellApi.studyforge.updateCard(card.id, {
+    await mutate(async () => { await moduleShellApi.studyforge.updateCard(card.id, {
       question, answer, sourceExcerpt: excerpt || null, expectedVersion: card.version,
-    }));
-    setEditing(false);
+    });setEditing(false); });
   };
   return (
     <div data-testid={`card-studyforge-${card.id}`} style={{ background: '#0b1020', borderRadius: 8, padding: 12 }}>
@@ -355,7 +354,7 @@ function Quizzes({ data, mutate, busy, canWrite }: { data: Workspace; mutate: (a
           <div style={{ marginTop: 12 }}>{questions.map((question) => quiz.status === 'published'
             ? <fieldset key={question.id} style={{ border: `1px solid ${semantic.border}`, borderRadius: 8, marginBottom: 10 }}><legend>{question.question}</legend>{question.choices.map((choice: string, index: number) => <label key={index} style={{ display: 'block', padding: 6 }}><input type="radio" name={question.id} checked={answers[question.id] === index} onChange={() => setAnswers((current) => ({ ...current, [question.id]: index }))} /> {choice}</label>)}</fieldset>
             : <QuestionEditor key={question.id} question={question} busy={busy} mutate={mutate} canWrite={canWrite} />)}
-            {quiz.status === 'published' && <button data-testid={`button-studyforge-quiz-submit-${quiz.id}`} disabled={busy || !canWrite || questions.some((question) => answers[question.id] === undefined)} style={buttonStyle} onClick={() => void mutate(() => moduleShellApi.studyforge.submitAttempt(quiz.id, questions.map((question) => ({ questionId: question.id, selectedIndex: answers[question.id] }))))}>Submit quiz</button>}
+            {quiz.status === 'published' && <button data-testid={`button-studyforge-quiz-submit-${quiz.id}`} disabled={busy || !canWrite || questions.length===0 || questions.some((question) => answers[question.id] === undefined)} style={buttonStyle} onClick={() => void mutate(() => moduleShellApi.studyforge.submitAttempt(quiz.id, questions.map((question) => ({ questionId: question.id, selectedIndex: answers[question.id] }))))}>Submit quiz</button>}
           </div>
         </article>;
       }) : <Empty text="No quizzes yet." />}
@@ -373,11 +372,10 @@ function QuestionEditor({ question, busy, mutate, canWrite }: {
   const [explanation, setExplanation] = useState(String(question.explanation));
   const [excerpt, setExcerpt] = useState(String(question.sourceExcerpt || ''));
   const save = async () => {
-    await mutate(() => moduleShellApi.studyforge.updateQuestion(question.id, {
+    await mutate(async () => { await moduleShellApi.studyforge.updateQuestion(question.id, {
       question: prompt, choices, correctIndex, explanation, sourceExcerpt: excerpt || null,
       expectedVersion: question.version,
-    }));
-    setEditing(false);
+    });setEditing(false); });
   };
   return (
     <div data-testid={`question-studyforge-${question.id}`} style={{ background: '#0b1020', borderRadius: 8, padding: 12, marginBottom: 10 }}>
@@ -428,11 +426,10 @@ function PlanSessionEditor({ session, editable, published, busy, mutate, canWrit
   const [minutes, setMinutes] = useState(Number(session.estimatedMinutes));
   const [scheduledFor, setScheduledFor] = useState(String(session.scheduledFor || '').slice(0, 10));
   const save = async () => {
-    await mutate(() => moduleShellApi.studyforge.updatePlanSession(session.id, {
+    await mutate(async () => { await moduleShellApi.studyforge.updatePlanSession(session.id, {
       title, focus, estimatedMinutes: minutes, scheduledFor: scheduledFor || null,
       expectedVersion: session.version,
-    }));
-    setEditing(false);
+    });setEditing(false); });
   };
   return (
     <div data-testid={`session-studyforge-${session.id}`} data-session-version={session.version} tabIndex={-1} aria-label={'Saved study session '+session.title} style={{ background: '#0b1020', padding: 12, borderRadius: 8 }}>

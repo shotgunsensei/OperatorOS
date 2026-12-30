@@ -195,7 +195,8 @@ export default function NinjaLaunchKitShell({
       setError(READ_ONLY_MESSAGE);
       return;
     }
-    if (busy) return;
+    if (busy||!selected||['launched','archived'].includes(selected.status))return;
+    if(task.status==='complete'&&!window.confirm('Reopen this completed checklist task?'))return;
     setBusy(`task:${task.id}`);
     setError(null);
     try {
@@ -595,7 +596,7 @@ export default function NinjaLaunchKitShell({
                         key={task.id}
                         data-testid={`button-launchkit-task-${task.id}`}
                         onClick={() => void toggleTask(task)}
-                        disabled={!canWrite || busy === `task:${task.id}`}
+                        disabled={!canWrite || !!busy || ['launched','archived'].includes(selected.status)}
                         aria-pressed={task.status === 'complete'}
                         style={{
                           display: 'flex',
