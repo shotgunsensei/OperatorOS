@@ -1,4 +1,5 @@
 'use client';
+import ConsignorRecipientLookup from './ConsignorRecipientLookup';
 
 import Link from 'next/link';
 import {useEffect,useRef,useState} from 'react';
@@ -148,6 +149,7 @@ export function ConsignorRelease({tenant,statement}:{tenant:string;statement:Ind
  return <section aria-label="Private consignor document release" style={panel}>
   <h4 style={{margin:0}}>Consignor portal authorization</h4>
   <p style={{margin:0}}>One existing viewer account with no shop access. Review every page of the complete statement and up to 500 valid active stock items. The exact authorization expires in seven days or stops if the source, date or membership changes. Nothing is sent.</p>
+  <ConsignorRecipientLookup key={tenant+':'+statement.id} tenant={tenant} disabled={busy} onSelect={setRecipient}/>
   <label>Verified consignor account user ID<input style={field} value={recipient} maxLength={36} autoComplete="off" disabled={busy} onChange={e=>setRecipient(e.target.value)}/></label>
   <button type="button" style={secondary} disabled={busy||!p} onClick={()=>void run('review')}>Review consignor account and document</button>
   {currentView&&<>

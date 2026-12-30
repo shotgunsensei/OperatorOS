@@ -3,8 +3,8 @@ import {createHash} from 'node:crypto';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {and,desc,eq,inArray,isNull,or,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
-import {moduleWorkflowItems as items} from '../../schema.js';
-import {requireTenantMember,requireTenantModuleAccess} from '../tenant-auth.js';
+import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../tenant-auth.js';
 import {computeConsignmentBlindClose,readEmptyDrawerVoid} from './consignment-cash-shift.js';
 import {readConsignmentCheckoutLines} from './consignment.js';
 
@@ -137,7 +137,8 @@ const projection=(close:{id:string;version:number;createdByUserId:string;data:Da
   const {shiftOn,closedOn,openingCents,recordedCashCents,expectedCents,countedCents,varianceCents,receiptCount}=a;
   return {id:close.id,version:close.version,archive:{shiftOn,closedOn,openingCents,recordedCashCents,expectedCents,countedCents,varianceCents,receiptCount}};
 };
-export function registerConsignmentDrawerSourceReview(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean){
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+export function registerConsignmentDrawerSourceReview(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean,lock?: (tx:Tx,t:string)=>Promise<void>){
   const opts={preHandler:[requireTenantMember,requireTenantModuleAccess(slug)]};
   const path='/v1/modules/consignment/industry-operations/drawer-source-review';
   registerDailyDrawerReview(app,hasManagerAccess);
@@ -183,6 +184,43 @@ export function registerConsignmentDrawerSourceReview(app:FastifyInstance,hasMan
     reply.header('X-Consignment-Journal-Digest',result.journal.preview.journalDigest);
     return reply.type('text/csv; charset=utf-8').send(consignmentDrawerJournalCsv(result.journal));
   }
+  const handoffKind='sealed_cash_handoff_v1',handoffLane='consignment-drawer-handoff-private';
+  const handoffEnabled=()=>!!lock&&process.env.OPERATOROS_CONSIGNMENT_DRAWER_HANDOFF==='1';
+  const handoffScope=(t:string)=>[eq(items.tenantId,t),eq(items.moduleSlug,handoffLane),eq(items.itemType,handoffKind),isNull(items.deletedAt)];
+  async function handoffSource(tx:Tx,t:string,closeId:string){
+    const scope=lane(t),[close]=await tx.select().from(items).where(and(...scope,eq(items.itemType,closeType),eq(items.id,closeId),eq(items.status,'closed'))).limit(1);
+    const shape=close&&archiveShape(close);if(!close||!shape)return null;
+    const [shift]=await tx.select().from(items).where(and(...scope,eq(items.itemType,shiftType),eq(items.id,shape.shiftId))).limit(1),receipts=await tx.select().from(items).where(and(...scope,eq(items.itemType,receiptType),sql`${items.data}->>'drawerShiftId'=${shape.shiftId}`)).limit(max+1);
+    const journal=readConsignmentDrawerJournal(close,shift,receipts);return journal?{close,shape,proof:journal.preview}:null;
+  }
+  async function readHandoff(tx:Tx,t:string,closeId:string){
+    const rows=await tx.select().from(items).where(and(...handoffScope(t),sql`${items.data}->>'closeId'=${closeId}`)).limit(2);
+    if(rows.length>1)throw Error('HANDOFF');if(!rows.length)return null;
+    const row=rows[0],d=row.data;
+    if(row.version!==1||row.status!=='recorded'||d.closeId!==closeId||!id(d.commandId)||!id(d.bagReference)||!id(d.evidenceReference)||!day(d.receivedOn)||!id(row.createdByUserId)||!isVersion(d.closeVersion)||!isDigest(d.receiptDigest)||!isDigest(d.journalDigest)||!cents(d.countedCents))throw Error('HANDOFF');
+    const digest=createHash('sha256').update(JSON.stringify([t,row.createdByUserId,closeId,d.closeVersion,d.receiptDigest,d.journalDigest,d.commandId,d.bagReference,d.evidenceReference,d.receivedOn,d.countedCents])).digest('hex');
+    const evidence=await tx.select({metadata:activityFeed.metadata}).from(activityFeed).where(and(eq(activityFeed.tenantId,t),eq(activityFeed.entityType,handoffKind),eq(activityFeed.entityId,row.id),eq(activityFeed.userId,row.createdByUserId),eq(activityFeed.action,'consignment_drawer_handoff_received'))).limit(2);
+    if(d.digest!==digest||evidence.length!==1||evidence[0].metadata?.digest!==digest)throw Error('HANDOFF');
+    return {id:row.id,version:row.version,receiverId:row.createdByUserId,closeId,closeVersion:d.closeVersion,receiptDigest:d.receiptDigest,journalDigest:d.journalDigest,commandId:d.commandId,bagReference:d.bagReference,evidenceReference:d.evidenceReference,receivedOn:d.receivedOn,countedCents:d.countedCents,digest};
+  }
+  app.get(path+'/:id/handoff',opts,async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');if(!hasManagerAccess(request))return reply.code(403).send({error:'Manager access required.'});
+    const t=tenant(request),{id:closeId}=request.params as {id:string},u=(request as unknown as {user:{id:string}}).user.id;if(!id(closeId))return reply.code(404).send({error:'Exact closed drawer unavailable.'});
+    try{const result=await db.transaction(async tx=>{const s=await handoffSource(tx,t,closeId);if(!s)return null;const recorded=await readHandoff(tx,t,closeId);if(recorded&&(recorded.closeVersion!==s.proof.closeVersion||recorded.receiptDigest!==s.proof.receiptDigest||recorded.journalDigest!==s.proof.journalDigest||recorded.countedCents!==s.shape.countedCents||recorded.receiverId===s.close.createdByUserId))throw Error('HANDOFF');return {closeId,closeVersion:s.proof.closeVersion,receiptDigest:s.proof.receiptDigest,journalDigest:s.proof.journalDigest,countedCents:s.shape.countedCents,closedOn:s.shape.closedOn,writeEnabled:handoffEnabled()&&u!==s.close.createdByUserId&&!recorded,recorded};},{isolationLevel:'repeatable read',accessMode:'read only'});return result??reply.code(404).send({error:'Exact sealed cash journal unavailable.'});}catch{return reply.code(409).send({error:'Retained handoff evidence is inconsistent; no replacement is allowed.'});}
+  });
+  app.post(path+'/:id/handoff',{preHandler:[...opts.preHandler,requireTenantModuleWriteAccess],bodyLimit:1200},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');if(!hasManagerAccess(request)||!lock)return reply.code(403).send({error:'Independent manager access required.'});const t=tenant(request),u=(request as unknown as {user:{id:string}}).user.id,{id:closeId}=request.params as {id:string};
+    const b=request.body as Record<string,unknown>,keys=['closeVersion','receiptDigest','journalDigest','commandId','bagReference','evidenceReference','receivedOn','countedCents','reviewed'];if(!id(closeId)||!b||Object.keys(b).length!==keys.length||!keys.every(k=>Object.hasOwn(b,k))||!isVersion(b.closeVersion)||!isDigest(b.receiptDigest)||!isDigest(b.journalDigest)||!id(b.commandId)||!id(b.bagReference)||!id(b.evidenceReference)||!day(b.receivedOn)||b.receivedOn>new Date().toISOString().slice(0,10)||!cents(b.countedCents)||b.reviewed!==true)return reply.code(400).send({error:'Confirm exact sealed drawer, actual received count and opaque custody references.'});
+    const d={closeId,closeVersion:b.closeVersion,receiptDigest:b.receiptDigest,journalDigest:b.journalDigest,commandId:b.commandId,bagReference:b.bagReference,evidenceReference:b.evidenceReference,receivedOn:b.receivedOn,countedCents:b.countedCents};
+    try{const result=await db.transaction(async tx=>{await lock(tx,t);const s=await handoffSource(tx,t,closeId);if(!s||s.close.createdByUserId===u||s.proof.closeVersion!==b.closeVersion||s.proof.receiptDigest!==b.receiptDigest||s.proof.journalDigest!==b.journalDigest||s.shape.countedCents!==b.countedCents||String(b.receivedOn)<s.shape.closedOn)throw Error('HANDOFF');
+      const digest=createHash('sha256').update(JSON.stringify([t,u,closeId,d.closeVersion,d.receiptDigest,d.journalDigest,d.commandId,d.bagReference,d.evidenceReference,d.receivedOn,d.countedCents])).digest('hex');
+      const prior=await readHandoff(tx,t,closeId);if(prior){if(prior.receiverId!==u||prior.digest!==digest)throw Error('HANDOFF');return {receipt:prior,replay:true};}if(!handoffEnabled())throw Error('HANDOFF');
+      const duplicate=await tx.select({id:items.id}).from(items).where(and(...handoffScope(t),or(sql`${items.data}->>'commandId'=${d.commandId}`,sql`${items.data}->>'bagReference'=${d.bagReference}`,sql`${items.data}->>'evidenceReference'=${d.evidenceReference}`))).limit(1);if(duplicate.length)throw Error('HANDOFF');
+      const [row]=await tx.insert(items).values({tenantId:t,moduleSlug:handoffLane,itemType:handoffKind,status:'recorded',createdByUserId:u,title:'Sealed cash received by independent manager',data:{...d,digest}}).returning();
+      await tx.insert(activityFeed).values({tenantId:t,userId:u,entityType:handoffKind,entityId:row.id,action:'consignment_drawer_handoff_received',metadata:{moduleSlug:slug,digest}});
+      const receipt=await readHandoff(tx,t,closeId);if(!receipt)throw Error('HANDOFF');return {receipt,replay:false};
+    });return reply.code(result.replay?200:201).send(result.receipt);}catch{return reply.code(409).send({error:'Exact independent receipt refused. If physical cash differs, use the existing discrepancy and independent recount; no money or cash totals changed.'});}
+  });
   app.get(path+'/:id/journal',opts,(request,reply)=>journal(request,reply,false));
   app.get(path+'/:id/journal.csv',opts,(request,reply)=>journal(request,reply,true));
   app.get(path+'/:id',opts,async(request,reply)=>{

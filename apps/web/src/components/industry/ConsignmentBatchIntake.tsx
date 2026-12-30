@@ -6,6 +6,7 @@ import {getActiveTenantId,industryOperationsApi} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {intakeBatchPreview,similarBatchDraft} from './consignment-intake-price-preview';
 import ConsignmentIntakeCustodyLabels from './ConsignmentIntakeCustodyLabels';
+import ConsignmentBatchPhotoCoverage from './ConsignmentBatchPhotoCoverage';
 import ConsignmentIntakeReceiptDownload from './ConsignmentIntakeReceiptDownload';
 import ConsignmentIntakeIssueAgenda from './ConsignmentIntakeIssueAgenda';
 import ConsignmentIntakeReview from './ConsignmentIntakeReview';
@@ -236,6 +237,7 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
           {row.sku} · {row.title} · {usd.format(row.askingCents/100)} · {conditions[row.condition]} · {row.category}
         </li>)}</ul>
         <ConsignmentIntakeReceiptDownload key={receipt.tenantId+':'+receipt.id+':'+receipt.version} receipt={receipt}/>
+        {canEdit&&<ConsignmentBatchPhotoCoverage key={receipt.tenantId+':'+receipt.id+':'+receipt.version} tenantId={tenantId} batch={receipt} records={ops.records} canEdit={!ops.refreshRequired}/>}
         {canEdit&&<ConsignmentIntakeCustodyLabels key={receipt.tenantId+':'+receipt.id+':'+receipt.version} batch={receipt} records={ops.records} canEdit={canEdit&&!ops.refreshRequired}/>}
         {canEdit&&<ConsignmentIntakeReview ops={ops} batch={receipt} canEdit={canEdit} onOpenMatched={onOpenMatched}/>}
       </details>)}

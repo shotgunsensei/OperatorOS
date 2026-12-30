@@ -181,6 +181,7 @@ import {registerConsignmentPickupBatch,consignmentDonationBatchEnabled} from '..
 import {registerConsignmentIntakeFloorBatch} from '../lib/industry/consignment-intake-floor-batch.js';
 import {registerConsignmentOverrideReview} from '../lib/industry/consignment-override-review.js';
 import { registerConsignmentReturnQuarantine } from '../lib/industry/consignment-return-quarantine.js';
+import {registerConsignmentReturnFinanceCase} from '../lib/industry/consignment-return-finance-case.js';
 import { recordReturnMediumReview } from '../lib/industry/consignment-return-medium-review.js';
 import { recordConsignmentCheckoutLineReturn } from '../lib/industry/consignment-checkout-line-return.js';
 import { assertConsignmentBatchSkuAvailable,recordConsignmentBatchIntake,registerConsignmentBatchIntakePreparation } from '../lib/industry/consignment-batch-intake.js';
@@ -447,7 +448,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentMarkdownBatchWithdrawal(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentCashShift(app,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentDrawerReview(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
-  registerConsignmentDrawerSourceReview(app,hasManagerAccess);
+  registerConsignmentDrawerSourceReview(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentPeriodJournal(app,hasManagerAccess);
   registerConsignmentDrawerRecount(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentIntakeResolutionCohort(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
@@ -466,6 +467,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentPhysicalHandback(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentPosException(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentReturnQuarantine(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
+  registerConsignmentReturnFinanceCase(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentPosNativeLine(app,hasManagerAccess);
   registerConsignmentDocumentPreview(app,hasManagerAccess);
   registerConsignorPortal(app,hasManagerAccess);

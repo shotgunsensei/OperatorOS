@@ -1,8 +1,8 @@
-import {createHash} from 'node:crypto';
+import {createHash,randomBytes} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
-import {moduleWorkflowItems as rows} from '../../schema.js';
+import {moduleWorkflowItems as rows,activityFeed} from '../../schema.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../tenant-auth.js';
 import {code,historyCap,nextCredit,parseCommand,uuid,type Entry} from './consignment-store-credit-rules.js';
 
@@ -38,6 +38,7 @@ function validateCreditHistory(records:Array<typeof rows.$inferSelect>){
 export function registerConsignmentStoreCredit(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean){
  const guards=[requireTenantMember,requireTenantModuleAccess('consignment')];
  registerCreditReconciliation(app,hasManagerAccess);
+ registerCreditAccountDirectory(app,hasManagerAccess);
  app.get(path,{preHandler:guards},async(request,reply)=>{
    reply.header('Cache-Control','private, no-store');
    if(!hasManagerAccess(request))return reply.code(403).send({error:'Store credit requires manager access.'});
@@ -120,4 +121,76 @@ function registerCreditReconciliation(app:FastifyInstance,manager:(r:unknown)=>b
   reply.header('X-Consignment-Credit-Digest',result.digest);reply.header('Content-Disposition',`attachment; filename="consignment-credit-${from}-${through}.csv"`);return reply.type('text/csv; charset=utf-8').send(report.map(r=>r.join(',')).join('\r\n')+'\r\n');
  }
  app.get(path,opts,(request,reply)=>run(request,reply,false));app.get(path+'.csv',opts,(request,reply)=>run(request,reply,true));
+}
+
+const accountLane='consignment-credit-accounts-private',accountKind='registered_external_credit_account_v1';
+const accountPath='/v1/modules/consignment/industry-operations/store-credit-accounts';
+const accountScope=(tenant:string)=>and(eq(rows.tenantId,tenant),eq(rows.moduleSlug,accountLane),eq(rows.itemType,accountKind),isNull(rows.deletedAt));
+const accountEnabled=()=>process.env.OPERATOROS_CONSIGNMENT_CREDIT_ACCOUNT_DIRECTORY==='1';
+type AccountCommand={requestId:string;externalReference:string;reviewedNoBalance:true};
+const accountCommand=(v:unknown):AccountCommand|null=>{
+ if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).sort().join(',')!=='externalReference,requestId,reviewedNoBalance')return null;
+ const c=v as Record<string,unknown>;return uuid(c.requestId)&&uuid(c.externalReference)&&c.reviewedNoBalance===true?{requestId:c.requestId,externalReference:c.externalReference,reviewedNoBalance:true}:null;
+};
+const accountDigest=(tenant:string,user:string,c:AccountCommand,accountCode:string)=>createHash('sha256').update(JSON.stringify([tenant,user,c,accountCode])).digest('hex');
+async function checkAccount(tx:Tx,tenant:string,r:typeof rows.$inferSelect){
+ const {accountCode,requestId,externalReference,commandDigest}=r.data,c=accountCommand({requestId,externalReference,reviewedNoBalance:true});
+ if(r.status!=='registered'||r.version!==1||!uuid(r.id)||!uuid(r.createdByUserId)||!code(accountCode)||!c||r.data.reviewedNoBalance!==true||r.data.openingCents!==0||commandDigest!==accountDigest(tenant,r.createdByUserId,c,accountCode))return null;
+ const audit=await tx.select({metadata:activityFeed.metadata}).from(activityFeed).where(and(eq(activityFeed.tenantId,tenant),eq(activityFeed.entityId,r.id),eq(activityFeed.entityType,accountKind),eq(activityFeed.action,'consignment_external_credit_account_registered'),eq(activityFeed.userId,r.createdByUserId))).limit(2);
+ if(audit.length!==1||audit[0].metadata?.digest!==commandDigest)return null;
+ return {id:r.id,accountCode,requestId:c.requestId,externalReference:c.externalReference,registeredAt:r.createdAt.toISOString(),openingCents:0};
+}
+async function accountDirectory(tx:Tx,tenant:string){
+ const entries=await tx.select().from(rows).where(scoped(tenant)).limit(reportBound+1),registered=await tx.select().from(rows).where(accountScope(tenant)).limit(accountBound+1);
+ if(entries.length>reportBound||registered.length>accountBound||entries.some(r=>!code(r.data.account))||new Set(entries.map(r=>r.data.reference)).size!==entries.length)return null;
+ const known=[];
+ for(const r of registered){const checked=await checkAccount(tx,tenant,r);if(!checked)return null;known.push(checked);}
+ if(new Set(known.map(r=>r.accountCode)).size!==known.length||new Set(known.map(r=>r.requestId)).size!==known.length||new Set(known.map(r=>r.externalReference)).size!==known.length)return null;
+ const codes=[...new Set([...entries.map(r=>String(r.data.account)),...known.map(r=>r.accountCode)])].sort();
+ if(codes.length>accountBound)return null;
+ const result=[];
+ for(const accountCode of codes){const verified=validateCreditHistory(entries.filter(r=>r.data.account===accountCode));if(!verified)return null;
+  const record=known.find(r=>r.accountCode===accountCode);
+  result.push({accountCode,revision:verified.revision,recordedBalance:verified.balance,registered:!!record,registeredAt:record?.registeredAt??null});
+ }
+ return result;
+}
+type AccountReceipt=NonNullable<Awaited<ReturnType<typeof checkAccount>>>;
+async function originalAccount(tx:Tx,tenant:string,user:string,requestId:string):Promise<AccountReceipt|null>{
+ const all=await tx.select().from(rows).where(and(accountScope(tenant),sql`${rows.data}->>'requestId'=${requestId}`)).limit(2);
+ return all.length===1&&all[0].createdByUserId===user?checkAccount(tx,tenant,all[0]):null;
+}
+/** Manager registers a zero-opening-balance opaque reference; this does not
+ * issue credit, authenticate a customer, authorize redemptions, or move money. */
+function registerCreditAccountDirectory(app:FastifyInstance,manager:(r:unknown)=>boolean){
+ const read=[requireTenantMember,requireTenantModuleAccess('consignment')],write=[...read,requireTenantModuleWriteAccess];
+ app.get(accountPath,{preHandler:read},async(r,reply)=>{
+  reply.header('Cache-Control','private, no-store');if(!manager(r))return reply.code(403).send({error:'Credit account directory requires manager access.'});
+  const q=(r.query??{}) as Record<string,unknown>,{tenantId,actorId}=actor(r);
+  if(Object.hasOwn(q,'requestId')){if(Object.keys(q).length!==1||!uuid(q.requestId))return reply.code(400).send({error:'Choose the original account registration reference.'});
+   const result=await db.transaction(tx=>originalAccount(tx,tenantId,actorId,q.requestId as string),{isolationLevel:'repeatable read',accessMode:'read only'});
+   return result??reply.code(404).send({error:'Exact original account registration unavailable.'});}
+  if(Object.keys(q).length)return reply.code(400).send({error:'Open the exact opaque account directory.'});
+  const result=await db.transaction(tx=>accountDirectory(tx,tenantId),{isolationLevel:'repeatable read',accessMode:'read only'});
+  return result?{accounts:result,writeEnabled:accountEnabled()}:reply.code(409).send({error:'The bounded credit directory cannot be fully verified. No account balances or partial list were provided.'});
+ });
+ app.post(accountPath,{preHandler:write,bodyLimit:800},async(r,reply)=>{
+  reply.header('Cache-Control','private, no-store');if(!manager(r))return reply.code(403).send({error:'Credit account registration requires manager access.'});
+  const c=accountCommand(r.body),{tenantId,actorId}=actor(r);if(!c)return reply.code(400).send({error:'Confirm a unique opaque reference and no opening credit.'});
+  try{const result=await db.transaction(async tx=>{
+   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'consignment-credit-v1:'+tenantId},0))`);
+   const previous=await originalAccount(tx,tenantId,actorId,c.requestId);
+   if(previous)return previous.externalReference===c.externalReference?{status:200 as const,receipt:previous}:null;
+   const occupied=await tx.select({id:rows.id}).from(rows).where(and(accountScope(tenantId),sql`(${rows.data}->>'requestId'=${c.requestId} OR ${rows.data}->>'externalReference'=${c.externalReference})`)).limit(1);
+   const directory=await accountDirectory(tx,tenantId);
+   if(!accountEnabled()||occupied.length||!directory||directory.length>=accountBound)return null;
+   const accountCode='CR-'+randomBytes(8).toString('hex').toUpperCase();
+   if(directory.some(r=>r.accountCode===accountCode))return null;
+   const commandDigest=accountDigest(tenantId,actorId,c,accountCode);
+   const [r]=await tx.insert(rows).values({tenantId,createdByUserId:actorId,moduleSlug:accountLane,itemType:accountKind,title:'Registered external credit account reference',status:'registered',data:{...c,accountCode,openingCents:0,commandDigest}}).returning();
+   await tx.insert(activityFeed).values({tenantId,userId:actorId,action:'consignment_external_credit_account_registered',entityType:accountKind,entityId:r.id,metadata:{moduleSlug:'consignment',digest:commandDigest}});
+   const receipt=await checkAccount(tx,tenantId,r);if(!receipt)throw Error('CREDIT_ACCOUNT_NOT_CONFIRMED');return {status:201 as const,receipt};
+  });return result?reply.code(result.status).send(result.receipt):reply.code(409).send({error:'Original reference already exists, directory changed, or registration is not enabled. No account was registered.'});}
+  catch{return reply.code(503).send({error:'Original account not confirmed. Check the registration reference before creating another.'});}
+ });
 }
