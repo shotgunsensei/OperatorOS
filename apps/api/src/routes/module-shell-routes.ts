@@ -98,6 +98,7 @@ import {
   parseTechDeckTicketListQuery,
   parseTechDeckTicketPatch,
   parseTechDeckTicketStatus,
+  splitTechDeckTicketRevision,
   TechDeckTicketValidationError,
 } from '../lib/techdeck-tickets.js';
 import {
@@ -2500,6 +2501,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
     '/v1/modules/techdeck/tickets',
     { preHandler: [...techdeckGuards] },
     async (request, reply) => {
+      reply.header('Cache-Control','private, no-store');
       let query;
       try {
         query = parseTechDeckTicketListQuery(request.query);
@@ -2527,9 +2529,12 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
       }
       if (query.search) {
         const pattern = `%${query.search}%`;
+        const numberText=query.search.replace(/^#/, '');
+        const ticketNumber=/^\d{1,9}$/.test(numberText)?Number(numberText):null;
         conditions.push(or(
           ilike(techdeckTickets.title, pattern),
           ilike(techdeckTickets.description, pattern),
+          ...(ticketNumber===null?[]:[eq(techdeckTickets.number,ticketNumber)]),
         )!);
       }
 
@@ -2547,6 +2552,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
     '/v1/modules/techdeck/tickets/:id',
     { preHandler: [...techdeckGuards] },
     async (request, reply) => {
+      reply.header('Cache-Control','private, no-store');
       const { id } = request.params as { id: string };
       const ctx = (request as any).tenantContext as { tenantId: string };
       const [ticket] = await db
@@ -2630,9 +2636,12 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
     '/v1/modules/techdeck/tickets/:id',
     { preHandler: [...techdeckWriteGuards] },
     async (request, reply) => {
-      let patch;
+      reply.header('Cache-Control','private, no-store');
+      let patch, expectedVersion: number | undefined;
       try {
-        patch = parseTechDeckTicketPatch(request.body);
+        const revision=splitTechDeckTicketRevision(request.body);
+        expectedVersion=revision.expectedVersion;
+        patch = parseTechDeckTicketPatch(revision.fields);
       } catch (err) {
         if (handleTechDeckValidation(reply, err)) return;
         throw err;
@@ -2657,6 +2666,8 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
       if (!before) {
         return reply.code(404).send({ error: 'Ticket not found', code: 'TICKET_NOT_FOUND' });
       }
+
+      if (expectedVersion !== undefined && before.version !== expectedVersion) return reply.code(409).send({error:'Ticket changed. Refresh the current record before editing.', code:'TICKET_VERSION_CONFLICT'});
 
       if ('assignedToUserId' in patch && !await validateTechDeckAssignee(
         request,
@@ -2709,7 +2720,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
             code: 'TICKET_ASSIGNMENT_CHANGED',
           });
         }
-        return reply.code(404).send({ error: 'Ticket not found', code: 'TICKET_NOT_FOUND' });
+        return reply.code(409).send({ error: 'Ticket changed. Refresh the current record before editing.', code: 'TICKET_VERSION_CONFLICT' });
       }
       return ticket;
     },
@@ -2719,9 +2730,12 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
     '/v1/modules/techdeck/tickets/:id/status',
     { preHandler: [...techdeckWriteGuards] },
     async (request, reply) => {
-      let status;
+      reply.header('Cache-Control','private, no-store');
+      let status, expectedVersion: number | undefined;
       try {
-        status = parseTechDeckTicketStatus(request.body);
+        const revision=splitTechDeckTicketRevision(request.body);
+        expectedVersion=revision.expectedVersion;
+        status = parseTechDeckTicketStatus(revision.fields);
       } catch (err) {
         if (handleTechDeckValidation(reply, err)) return;
         throw err;
@@ -2742,6 +2756,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
       if (!before) {
         return reply.code(404).send({ error: 'Ticket not found', code: 'TICKET_NOT_FOUND' });
       }
+      if (expectedVersion !== undefined && before.version !== expectedVersion) return reply.code(409).send({error:'Ticket changed. Refresh the current record before transitioning.', code:'TICKET_VERSION_CONFLICT'});
       if (status === before.status) return before;
 
       const now = new Date();
@@ -2797,7 +2812,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
         return updated;
       });
       if (!ticket) {
-        return reply.code(404).send({ error: 'Ticket not found', code: 'TICKET_NOT_FOUND' });
+        return reply.code(409).send({ error: 'Ticket changed. Refresh the current record before transitioning.', code: 'TICKET_VERSION_CONFLICT' });
       }
       return ticket;
     },
@@ -2810,13 +2825,18 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
       const { id } = request.params as { id: string };
       const user = (request as any).user as { id: string };
       const ctx = (request as any).tenantContext as { tenantId: string };
+      reply.header('Cache-Control','private, no-store');
+      const raw=(request.query as {expectedVersion?:string})?.expectedVersion;
+      const expectedVersion=raw===undefined?undefined:Number(raw);
+      if(raw!==undefined&&(!/^\d+$/.test(raw)||!Number.isInteger(expectedVersion)||(expectedVersion??0)<1||(expectedVersion??0)>2147483646))return reply.code(400).send({error:'Invalid expectedVersion',code:'TICKET_VERSION_INVALID'});
       const ticket = await db.transaction(async (tx) => {
         const [deleted] = await tx
           .update(techdeckTickets)
-          .set({ deletedAt: new Date(), updatedAt: new Date() })
+          .set({ deletedAt: new Date(), updatedAt: new Date(), version: sql`${techdeckTickets.version} + 1` })
           .where(and(
             eq(techdeckTickets.id, id),
             eq(techdeckTickets.tenantId, ctx.tenantId),
+            ...(expectedVersion===undefined?[]:[eq(techdeckTickets.version,expectedVersion)]),
             isNull(techdeckTickets.deletedAt),
           ))
           .returning();
@@ -2832,7 +2852,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
         return deleted;
       });
       if (!ticket) {
-        return reply.code(404).send({ error: 'Ticket not found', code: 'TICKET_NOT_FOUND' });
+        return reply.code(expectedVersion===undefined?404:409).send({ error: 'Ticket not available or changed; refresh current records.', code: expectedVersion===undefined?'TICKET_NOT_FOUND':'TICKET_VERSION_CONFLICT' });
       }
       return { ok: true };
     },

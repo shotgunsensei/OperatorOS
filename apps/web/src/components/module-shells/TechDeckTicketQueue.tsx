@@ -24,7 +24,7 @@ import {
   UserMinus,
 } from 'lucide-react';
 import {
-  moduleShellApi,
+  moduleShellApi, getActiveTenantId,
   type TechDeckTicket,
   type TechDeckTicketPriority,
   type TechDeckTicketStatus,
@@ -162,6 +162,10 @@ export default function TechDeckTicketQueue({
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [reloadVersion, setReloadVersion] = useState(0);
   const [search, setSearch] = useState('');
+  const [serverSearch,setServerSearch]=useState('');
+  const activeMutation=useRef(false);
+  const renderedScope=useRef('');renderedScope.current=tenantKey+':'+currentUserId;
+  useEffect(()=>{const t=window.setTimeout(()=>setServerSearch(search.trim().slice(0,100)),250);return()=>window.clearTimeout(t);},[search]);
   const [statusFilter, setStatusFilter] = useState<TechDeckTicketStatus | 'all'>('all');
   const [priorityFilter, setPriorityFilter] = useState<TechDeckTicketPriority | 'all'>('all');
   const [assignmentFilter, setAssignmentFilter] = useState<AssignmentFilter>('all');
@@ -175,14 +179,14 @@ export default function TechDeckTicketQueue({
   function openComposer(){if(composeRef.current)composeRef.current.open=true;titleInputRef.current?.focus();}
   const requestedTicketId = recordId ?? routeTicketId();
 
+  useEffect(()=>{setTickets([]);setActionError(null);setForm(initialForm);setUpdatingId(null);setSubmitting(false);},[tenantKey,currentUserId]);
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setLoadError(null);
-    setActionError(null);
 
     Promise.all([
-      moduleShellApi.techdeck.list(),
+      moduleShellApi.techdeck.list({...(serverSearch?{search:serverSearch}:{}),...(statusFilter!=='all'?{status:statusFilter}:{}),...(priorityFilter!=='all'?{priority:priorityFilter}:{}),...(assignmentFilter!=='all'?{assignment:assignmentFilter}:{})}),
       requestedTicketId
         ? moduleShellApi.techdeck.get(requestedTicketId)
           .then((ticket) => ({ ticket, unavailable: false }))
@@ -190,8 +194,9 @@ export default function TechDeckTicketQueue({
         : Promise.resolve({ ticket: null, unavailable: false }),
     ])
       .then(([response, requested]) => {
-        if (cancelled) return;
-        const listed = Array.isArray(response?.tickets) ? response.tickets : [];
+        if (cancelled||getActiveTenantId()!==tenantKey) return;
+        const listed = Array.isArray(response?.tickets) ? response.tickets.filter(t=>t.tenantId===tenantKey) : [];
+        if(requested.ticket?.tenantId!==tenantKey)requested.ticket=null;
         // The exact requested native record wins over its list summary.
         // Keep it first in the current queue; do not claim it was opened on failure.
         setTickets(requested.ticket
@@ -211,7 +216,7 @@ export default function TechDeckTicketQueue({
     return () => {
       cancelled = true;
     };
-  }, [reloadVersion, requestedTicketId, tenantKey]);
+  }, [reloadVersion, requestedTicketId, tenantKey,currentUserId,serverSearch,statusFilter,priorityFilter,assignmentFilter]);
 
   useEffect(() => {
     const refresh = () => setNow(Date.now());
@@ -237,7 +242,7 @@ export default function TechDeckTicketQueue({
   }, [tickets, now,currentUserId]);
 
   const visibleTickets = useMemo(() => {
-    const needle = search.trim().toLowerCase();
+    const needle = search.trim().toLowerCase().replace(/^#(?=\d+$)/,'');
     return lanes[queueFocus].filter((ticket) => {
       if (statusFilter !== 'all' && ticket.status !== statusFilter) return false;
       if (priorityFilter !== 'all' && ticket.priority !== priorityFilter) return false;
@@ -272,13 +277,15 @@ export default function TechDeckTicketQueue({
 
   async function createTicket(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canWriteTickets || submitting || !form.title.trim()) return;
+    if (!canWriteTickets || submitting || !form.title.trim() || activeMutation.current || getActiveTenantId()!==tenantKey) return;
+    const scope=tenantKey+':'+currentUserId;
+    activeMutation.current=true;
 
     const responseDeadline = toIso(form.responseDeadline);
     const resolutionDeadline = toIso(form.resolutionDeadline);
     if (responseDeadline && resolutionDeadline && new Date(responseDeadline) > new Date(resolutionDeadline)) {
       setActionError({ message: 'The response deadline must be before the resolution deadline.' });
-      return;
+      activeMutation.current=false;return;
     }
 
     setSubmitting(true);
@@ -292,85 +299,53 @@ export default function TechDeckTicketQueue({
         responseDeadline,
         resolutionDeadline,
       });
+      if(renderedScope.current!==scope||getActiveTenantId()!==tenantKey)return;
+      if(created.tenantId!==tenantKey||!created.id||created.status!=='open')throw Error('Created ticket could not be verified. Refresh before trying again.');
       setTickets((current) => [created, ...current]);
-      setForm(initialForm);
+      setForm(initialForm);setReloadVersion(v=>v+1);
     } catch (requestError) {
-      setActionError({ message: errorMessage(requestError, 'Could not create the ticket.') });
+      if(renderedScope.current===scope&&getActiveTenantId()===tenantKey)setActionError({ message: errorMessage(requestError, 'Could not create the ticket. Refresh before retrying.') });
     } finally {
-      setSubmitting(false);
+      activeMutation.current=false;if(renderedScope.current===scope)setSubmitting(false);
     }
   }
 
-  async function updateStatus(ticket: TechDeckTicket, status: TechDeckTicketStatus) {
-    if (!canWriteTickets || ticket.status === status || updatingId || resolutionBlocked) return;
-    setUpdatingId(ticket.id);
-    setActionError(null);
-    try {
-      const updated = await moduleShellApi.techdeck.updateStatus(ticket.id, status);
-      setTickets((current) => current.map((item) => item.id === updated.id ? updated : item));
-    } catch (requestError) {
-      setActionError({
-        ticketId: ticket.id,
-        message: errorMessage(requestError, 'Could not update the ticket status.'),
-      });
-    } finally {
-      setUpdatingId(null);
-    }
+  async function exactMutation(ticket:TechDeckTicket,fields:Partial<Pick<TechDeckTicket,'status'|'priority'|'assignedToUserId'>>,archive=false){
+    if(!canWriteTickets||archive&&!canManageTickets||activeMutation.current||resolutionBlocked||ticket.tenantId!==tenantKey||getActiveTenantId()!==tenantKey)return;
+    if(!Number.isInteger(ticket.version)||ticket.version<1)return;
+    const scope=tenantKey+':'+currentUserId;
+    activeMutation.current=true;setUpdatingId(ticket.id);setActionError(null);
+    try{
+      const path='/api/modules/techdeck/tickets/'+encodeURIComponent(ticket.id)+(archive?'?expectedVersion='+ticket.version:'status'in fields?'/status':'');
+      const response=await fetch(path,{method:archive?'DELETE':'PATCH',credentials:'include',cache:'no-store',redirect:'error',
+        headers:{'X-Tenant-Id':tenantKey,'Content-Type':'application/json'},...(!archive?{body:JSON.stringify({...fields,expectedVersion:ticket.version})}:{})});
+      const saved=await response.json();
+      if(!response.ok)throw Error(typeof saved?.error==='string'?saved.error:'Ticket change could not be verified.');
+      if(renderedScope.current!==scope||getActiveTenantId()!==tenantKey)return;
+      if(archive){if(saved?.ok!==true)throw Error('Archive response was not verified. Refresh the queue.');setTickets(rows=>rows.filter(r=>r.id!==ticket.id));}
+      else {
+        if(saved?.tenantId!==tenantKey||saved?.id!==ticket.id||saved.version!==ticket.version+1||Object.entries(fields).some(([k,v])=>saved[k]!==v))throw Error('Exact saved ticket revision did not match. Refresh the queue.');
+        setTickets(rows=>rows.map(r=>r.id===ticket.id&&r.version<=saved.version?saved:r));
+      }
+      // Re-read current server filters and SLA/assignment state, not stale queue data.
+      setReloadVersion(v=>v+1);
+    }catch(e){if(renderedScope.current===scope&&getActiveTenantId()===tenantKey){setActionError({ticketId:ticket.id,message:errorMessage(e,'Ticket change could not be verified. Refresh before retrying.')});setReloadVersion(v=>v+1);}}
+    finally{activeMutation.current=false;if(renderedScope.current===scope)setUpdatingId(null);}
   }
-
-  async function updatePriority(ticket: TechDeckTicket, priority: TechDeckTicketPriority) {
-    if (!canWriteTickets || ticket.priority === priority || updatingId || resolutionBlocked) return;
-    setUpdatingId(ticket.id);
-    setActionError(null);
-    try {
-      const updated = await moduleShellApi.techdeck.update(ticket.id, { priority });
-      setTickets((current) => current.map((item) => item.id === updated.id ? updated : item));
-    } catch (requestError) {
-      setActionError({
-        ticketId: ticket.id,
-        message: errorMessage(requestError, 'Could not update the ticket priority.'),
-      });
-    } finally {
-      setUpdatingId(null);
-    }
+  async function updateStatus(ticket:TechDeckTicket,status:TechDeckTicketStatus){
+    if(ticket.status===status)return;
+    if((status==='closed'||status==='resolved'||['resolved','closed'].includes(ticket.status))&&!window.confirm('Change ticket #'+ticket.number+' from '+ticket.status.replaceAll('_',' ')+' to '+status.replaceAll('_',' ')+'? Only record the actual work outcome.'))return;
+    await exactMutation(ticket,{status});
   }
-
-  async function updateAssignment(ticket: TechDeckTicket) {
-    if (!canWriteTickets || updatingId) return;
-    setUpdatingId(ticket.id);
-    setActionError(null);
-    const assignedToUserId = ticket.assignedToUserId === currentUserId ? null : currentUserId;
-    try {
-      const updated = await moduleShellApi.techdeck.update(ticket.id, { assignedToUserId });
-      setTickets((current) => current.map((item) => item.id === updated.id ? updated : item));
-    } catch (requestError) {
-      setActionError({
-        ticketId: ticket.id,
-        message: errorMessage(requestError, 'Could not update the ticket assignment.'),
-      });
-    } finally {
-      setUpdatingId(null);
-    }
+  async function updatePriority(ticket:TechDeckTicket,priority:TechDeckTicketPriority){
+    if(ticket.priority!==priority)await exactMutation(ticket,{priority});
   }
-
-  async function archiveTicket(ticket: TechDeckTicket) {
-    if (updatingId || !canManageTickets) return;
-    const confirmed = window.confirm(`Archive TechDeck ticket #${ticket.number}: ${ticket.title}?`);
-    if (!confirmed) return;
-
-    setUpdatingId(ticket.id);
-    setActionError(null);
-    try {
-      await moduleShellApi.techdeck.delete(ticket.id);
-      setTickets((current) => current.filter((item) => item.id !== ticket.id));
-    } catch (requestError) {
-      setActionError({
-        ticketId: ticket.id,
-        message: errorMessage(requestError, 'Could not archive the ticket.'),
-      });
-    } finally {
-      setUpdatingId(null);
-    }
+  async function updateAssignment(ticket:TechDeckTicket){
+    await exactMutation(ticket,{assignedToUserId:ticket.assignedToUserId===currentUserId?null:currentUserId});
+  }
+  async function archiveTicket(ticket:TechDeckTicket){
+    if(!canManageTickets||!window.confirm('Archive TechDeck ticket #'+ticket.number+': '+ticket.title+'?'))return;
+    await exactMutation(ticket,{},true);
   }
 
   return (
@@ -381,6 +356,7 @@ export default function TechDeckTicketQueue({
         <div>
           <div className="techdeck-ticket-eyebrow">TECHDECK / TECHNICIAN WORKBENCH</div>
           <h2>Technician Ticket Queue</h2>
+          <small>Queue counts reflect the current scoped result (up to 100). Search and filters query the organization, including older tickets.</small>
           <p>
             Work the exact ticket first: triage, confirm ownership, record the work, and review the resolution. Native follow-ups and runbooks remain attached to their current ticket.
           </p>
@@ -533,7 +509,8 @@ export default function TechDeckTicketQueue({
             value={search}
             maxLength={100}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder="Search ticket number, title, or description"
+            maxLength={100}
+            placeholder="Search all organization tickets by number, title, or description"
             data-testid="techdeck-ticket-search"
           />
         </label>
