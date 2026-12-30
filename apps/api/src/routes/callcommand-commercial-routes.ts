@@ -57,6 +57,7 @@ import {
   isOperatorOSProductionArtifactTestEnvironment,
   safeFailureCode,
 } from '../lib/shared-service-safety.js';
+import { lineEmailMode } from '../lib/callcommand-line-email-policy.js';
 import { validateCallCommandAutomationActions } from '../lib/callcommand-automation-policy.js';
 
 const MODULE_SLUG = 'callcommand-ai';
@@ -2791,15 +2792,24 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
       if (!channel.rows[0]) {
         throw new CallCommandCommercialError('Phone number was not found', 'CALLCOMMAND_NUMBER_NOT_FOUND', 404);
       }
-      const actions = await validateCallCommandAutomationActions({
+      const validated = await validateCallCommandAutomationActions({
         tenantId: tenant(request), actions: value.actions ?? [], allowEmpty: true,
       });
-      if (actions.some(action => !['email', 'slack', 'webhook'].includes(String(action.actionType)))) {
+      if (validated.some(action => !['email', 'slack', 'webhook'].includes(String(action.actionType)))) {
         throw new CallCommandCommercialError(
           'Commercial workflow alerts support email, Slack, and signed webhooks only',
           'CALLCOMMAND_COMMERCIAL_ALERT_ACTION_INVALID',
         );
       }
+      if(validated.filter(action=>action.actionType==='email').length>1)throw new CallCommandCommercialError('Choose one exact email recipient for this phone line','CALLCOMMAND_EMAIL_RECIPIENT_AMBIGUOUS',400);
+      // An older browser or custom API caller may preserve configuration but
+      // cannot authorize the new automatic post-call send without the exact
+      // reviewed line+rule versions and affirmative confirmation.
+      const actions:Row[]=validated.map((action):Row=>{
+        if(action.actionType!=='email')return action;
+        const {deliveryMode:ignored,...rest}=action;
+        return {...rest,...(reviewed&&action.enabled===true?{deliveryMode:lineEmailMode}:{})};
+      });
       const managedKey = `commercial_channel_alerts:${channelId}`;
       const enabled = actions.some(action => action.enabled !== false);
       const rule = await db.transaction(async tx => {

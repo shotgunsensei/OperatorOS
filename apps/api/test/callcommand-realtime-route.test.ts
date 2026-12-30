@@ -21,6 +21,7 @@ import type {
   VerifiedOpenAiIncomingCall,
 } from '../src/lib/callcommand-realtime.js';
 import { closeCallCommandRealtimeSideband } from '../src/lib/callcommand-realtime-session-registry.js';
+import { queueCallCommandTerminalLineEmail } from '../src/lib/callcommand-line-email.js';
 import { processOutboxBatch, setOutboundAdapterResolverForTests } from '../src/lib/shared-notification-outbox.js';
 import {
   cleanupModule,
@@ -304,6 +305,12 @@ before(async () => {
         ${owner.currentTenantId},${owner.id},'Server-owned email route',1,TRUE,
         ${JSON.stringify({ channelId: activeChannelId })}::jsonb,
         ${JSON.stringify([{ actionType: 'email', enabled: true, destination: 'private-client@example.test' }])}::jsonb,
+        NULL
+      ),
+      (
+        ${owner.currentTenantId},${owner.id},'Reviewed terminal-only line email',2,TRUE,
+        ${JSON.stringify({ channelId: activeChannelId })}::jsonb,
+        ${JSON.stringify([{ actionType: 'email', enabled: true, destination: 'terminal-summary@example.test',deliveryMode:'redacted-terminal-v1' }])}::jsonb,
         ${`commercial_channel_alerts:${activeChannelId}`}
       ),
       (
@@ -456,7 +463,7 @@ test('signed incoming call accepts once, replay is idempotent, conflict is fail-
   assert.deepEqual(acceptedConfig.tools.map(tool => tool.name).sort(), ['end_call', 'send_email', 'transfer_call']);
   assert.deepEqual([...sidebands[0].allowedToolNames].sort(), ['end_call', 'send_email', 'transfer_call']);
   const clientVisibleConfiguration = JSON.stringify({ acceptedConfig, allowed: sidebands[0].allowedToolNames });
-  assert.doesNotMatch(clientVisibleConfiguration, /private-client@example\.test/);
+  assert.doesNotMatch(clientVisibleConfiguration, /private-client@example\.test|terminal-summary@example\.test/);
   assert.doesNotMatch(clientVisibleConfiguration, /\+15559876543/);
   assert.doesNotMatch(clientVisibleConfiguration, /"to"\s*:/);
 
@@ -705,6 +712,25 @@ test('concurrent repeated summary tools and call end enqueue exactly one durable
     const recorded=(await db.execute(sql`SELECT status,attempt_count FROM shared_outbox_messages WHERE id=${queued.rows[0].id} AND tenant_id=${owner.currentTenantId}`)).rows[0];
     assert.equal(recorded.status,'recorded');assert.equal(Number(recorded.attempt_count),2);
   } finally {setOutboundAdapterResolverForTests(null);}
+  // The generic explicit tool retains its existing race/retry contract.
+  // Managed post-call email is separate, does not expose a model tool, and
+  // waits for authoritative carrier completion.
+  const managedCall=await createCall({channelId:activeChannelId,marker:'terminal-line-email'});
+  assert.equal(await queueCallCommandTerminalLineEmail({tenantId:owner.currentTenantId,callId:managedCall}),null);
+  await db.execute(sql`UPDATE callcommand_calls SET status='completed',provider_outcome='completed',terminal_reconciled_at=NOW(),ended_at=NOW(),summary='PRIVATE-SYNTHETIC-CALLER-DETAIL'
+    WHERE tenant_id=${owner.currentTenantId} AND id=${managedCall}`);
+  const terminalResults=await Promise.all([queueCallCommandTerminalLineEmail({tenantId:owner.currentTenantId,callId:managedCall}),queueCallCommandTerminalLineEmail({tenantId:owner.currentTenantId,callId:managedCall})]);
+  assert.equal(terminalResults.filter(result=>result?.duplicate===false).length,1);assert.equal(terminalResults.filter(result=>result?.duplicate===true).length,1);
+  const managedMessages=await db.execute(sql`SELECT id,destination,body,status FROM shared_outbox_messages WHERE tenant_id=${owner.currentTenantId} AND context_json->>'callId'=${managedCall}`);
+  assert.equal(managedMessages.rows.length,1);assert.equal(managedMessages.rows[0].destination,'terminal-summary@example.test');assert.equal(managedMessages.rows[0].status,'pending');
+  assert.doesNotMatch(String(managedMessages.rows[0].body),/PRIVATE-SYNTHETIC-CALLER-DETAIL/);
+  assert.ok(String(managedMessages.rows[0].body).includes('https://callcommand-ai.operatoros.net/calls/'+managedCall));
+  setOutboundAdapterResolverForTests(async()=>({status:{kind:'email',name:'synthetic-terminal',state:'test'},async send(input){return {providerMessageId:'test:'+input.idempotencyKey,externalDelivery:false};}}));
+  try{
+    await processOutboxBatch({workerId:'callcommand-terminal-line-email-test',limit:20});
+    const recorded=(await db.execute(sql`SELECT status,attempt_count FROM shared_outbox_messages WHERE tenant_id=${owner.currentTenantId} AND id=${managedMessages.rows[0].id}`)).rows[0];
+    assert.equal(recorded.status,'recorded');assert.equal(Number(recorded.attempt_count),1);
+  }finally{setOutboundAdapterResolverForTests(null);}
   closeCallCommandRealtimeSideband(callId);
 });
 

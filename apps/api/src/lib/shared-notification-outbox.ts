@@ -12,6 +12,7 @@ import {
   safeFailureCode,
   sanitizeSharedMetadata,
 } from './shared-service-safety.js';
+import { lineEmailDeliveryRefusal } from './callcommand-line-email-policy.js';
 import { isOperatorOsSmsRevoked } from './operatoros-messaging-compliance.js';
 
 type Executor = Pick<typeof db, 'execute'>;
@@ -380,6 +381,18 @@ export async function processOutboxMessage(row: Record<string, unknown>, executo
           last_error_code='OPERATOROS_SMS_CONSENT_REVOKED',updated_at=NOW()
         WHERE id=${String(row.id)} AND tenant_id=${String(row.tenant_id)}
           AND status='processing' AND lease_owner=${String(row.lease_owner)}
+      `);
+      return;
+    }
+
+    const refusal=await lineEmailDeliveryRefusal(row,executor);
+    if(refusal){
+      const stopped=refusal==='CALLCOMMAND_EMAIL_CONFIGURATION_CHANGED';
+      await recordNotificationAttempt(row,{adapterName:'operatoros-callcommand',externalDelivery:false,resultState:stopped?'suppressed':'dead_letter',errorCode:refusal},executor);
+      await executor.execute(sql`
+        UPDATE shared_outbox_messages SET status=${stopped?'cancelled':'dead_letter'},attempt_count=attempt_count+1,
+          lease_owner=NULL,lease_expires_at=NULL,last_error_code=${refusal},updated_at=NOW()
+        WHERE id=${String(row.id)} AND tenant_id=${String(row.tenant_id)} AND status='processing' AND lease_owner=${String(row.lease_owner)}
       `);
       return;
     }
