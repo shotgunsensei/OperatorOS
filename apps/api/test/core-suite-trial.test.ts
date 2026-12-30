@@ -159,6 +159,12 @@ test('new public signup auto-reserves, verification activates full 720-hour mana
   assert.equal(await ownerSummary(user.id,tenantId),null);
   assert.equal((await getCoreSuiteTrialStatus(user.id)).showConversion,false);
   assert.equal((await resolveTenantModuleAccess(user.id,tenantId,'techdeck')).source,'plan');
+  // A durable manual V2 historical conversion cannot revive trial nudges,
+  // even when no current paid entitlement is granted.
+  await db.update(subscriptions).set({ scopeType:'operatoros-v2', status:'canceled' })
+    .where(and(eq(subscriptions.userId,user.id),eq(subscriptions.tenantId,tenantId)));
+  assert.equal(await ownerSummary(user.id,tenantId),null);
+  assert.equal((await getCoreSuiteTrialStatus(user.id)).showConversion,false);
 
   // A verified changed email does not create a second identity eligibility.
   const changedEmail=`changed-${email}`;
