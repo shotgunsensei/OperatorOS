@@ -29,6 +29,10 @@ import {nextMatchedIntakeStock} from './consignment-handoff-tag';
 import ConsignmentOwnedIntake from './ConsignmentOwnedIntake';
 import ConsignmentBatchIntake from './ConsignmentBatchIntake';
 import ConsignmentOverrideReview from './ConsignmentOverrideReview';
+import ConsignmentNativeCashDrops from './ConsignmentNativeCashDrops';
+import ConsignmentCashDropPlanning from './ConsignmentCashDropPlanning';
+import ConsignmentCreditTenderReadiness from './ConsignmentCreditTenderReadiness';
+import ConsignmentRoleMatrix from './ConsignmentRoleMatrix';
 import {ConsignmentReturnFinanceQueue} from './ConsignmentReturnFinanceCase';
 import ConsignmentSplitException from './ConsignmentSplitException';
 import ConsignmentCheckoutRecovery,{type CheckoutRecoveryAttempt} from './ConsignmentCheckoutRecovery';
@@ -599,6 +603,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     </nav>
     <div className="cs-work-area-name"><strong>{tab}</strong><small>{tabDescriptions[tab]}</small></div>
     {(pendingCheckout||recoveryUnreadable||checkoutInFlight)&&tab!=='Checkout'&&<section className="cs-recovery-banner" role="status"><strong>Original checkout requires review.</strong><span>Do not take a second tender to resolve it.</span><button type="button" style={buttonStyles.secondary} disabled={basketCancelling||batchHolding} onClick={()=>setTab('Checkout')}>Review original checkout</button></section>}
+    {!ops.loading&&!ops.error&&tab==='Day desk'&&<ConsignmentRoleMatrix key={'ConsignmentRoleMatrix:'+tenantId} tenantId={tenantId} manager={ops.canManage}/>}
     {!ops.loading&&!ops.error&&tab==='Day desk'&&<ConsignmentDayDesk key={'ConsignmentDayDesk:'+tenantId} tenantId={tenantId} records={ops.records} manager={ops.canManage} canEdit={canEdit&&getActiveTenantId()===tenantId} checkoutPending={checkoutBlocked||Boolean(restoreBasket)} releaseBlocked={!!draft.tender||draft.verified} basketCount={basketIds.length} onOpen={job=>{
       if(getActiveTenantId()!==tenantId||basketCancelling)return;
       if(job==='receive'){goCounter('receive');return;}
@@ -630,6 +635,8 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Override reviews'&&<ConsignmentReturnFinanceQueue key={'ConsignmentReturnFinanceQueue:'+tenantId} tenantId={tenantId} canEdit={canEdit} onCorrection={source=>{if(getActiveTenantId()!==tenantId||!source.statementId)return;const matches=ops.records.filter(r=>r.tenantId===tenantId&&r.kind==='period_statement'&&r.id===source.statementId&&r.version===source.statementVersion&&r.data.consignorId===source.consignorId);if(matches.length!==1)return;setSettlementConsignor(source.consignorId);setCorrectionStatement(source.statementId);setCorrectionSale(source.stockId);setTab('Settlements');}}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Store credit'&&<ConsignmentStoreCredit key={'ConsignmentStoreCredit:'+tenantId} tenantId={tenantId} canEdit={canEdit}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Period journal'&&<ConsignmentPeriodJournal key={'ConsignmentPeriodJournal:'+tenantId} tenantId={tenantId}/>}
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Drawer reviews'&&<ConsignmentNativeCashDrops key={'ConsignmentNativeCashDrops:'+tenantId} tenantId={tenantId} manager canEdit={canEdit}/>}
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Drawer reviews'&&<ConsignmentCashDropPlanning key={'ConsignmentCashDropPlanning:'+tenantId} tenantId={tenantId} canEdit={canEdit}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Drawer reviews'&&<ConsignmentDrawerReview key={'ConsignmentDrawerReview:'+tenantId} tenantId={tenantId} canEdit={canEdit}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Batch intake'&&<ConsignmentOwnedIntake key={'ConsignmentOwnedIntake:'+tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Batch intake'&&<ConsignmentBatchIntake key={'ConsignmentBatchIntake:'+tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit} initialConsignorId={batchConsignor?.tenantId===tenantId?batchConsignor.id:undefined}
@@ -855,6 +862,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     {!ops.loading&&!ops.error&&tab==='Checkout'&&<div className="cs-work-columns" style={grid}>
       <section style={panel} aria-label="Recorded tender checkout">
         <div className="cs-section-heading"><span>Counter</span><h2 style={{margin:0}}>Scan and stage a basket</h2><small>{basket.length} staged item{basket.length===1?'':'s'}{basket.length>0?' · listed ' + money(listedProceeds):''}</small></div>
+        {ops.canManage&&basket.length>0&&<ConsignmentCreditTenderReadiness key={'ConsignmentCreditTenderReadiness:'+tenantId} tenantId={tenantId} basket={basket} disabled={!canEdit||checkoutBlocked||Boolean(restoreBasket)||!!draft.tender||draft.verified||reviewDraft.enabled}/>}
         {canWrite&&<ConsignmentCashShift key={'ConsignmentCashShift:'+tenantId} tenantId={tenantId} canEdit={canEdit&&!checkoutBlocked} setActive={setCashShift}/>}
         <p>Find an exact tag, review the item, and add up to eight items. Each stays held for 15 minutes. This checkout only records an already accepted full external tender. It does not authorize, charge, collect tax, or pay anyone.</p>
         {restoreBasket&&!checkoutBlocked&&<section aria-label="Restore unpaid basket" style={panel}>

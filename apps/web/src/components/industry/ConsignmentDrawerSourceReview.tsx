@@ -10,14 +10,14 @@ const path='/api/modules/consignment/industry-operations/drawer-source-review';
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
 const money=(v:number)=>usd.format(v/100);
 type Archive={shiftOn:string;closedOn:string;openingCents:number;recordedCashCents:number;expectedCents:number;
-  countedCents:number;varianceCents:number;receiptCount:number;receiptDigest?:string};
+  countedCents:number;varianceCents:number;receiptCount:number;receiptDigest?:string;cashDropCount?:number;cashDropCents?:number};
 type Closed={id:string;version:number;archive:Archive|null};
 type List={records:Closed[];nextOffset:number|null};
 type Proof={archive:Closed;proof:{status:'verified'|'archive_unavailable'|'shift_unavailable'|'sources_missing'|'source_mismatch'|'source_limit';
   foundCount:number;receiptCount:number|null;missingCount:number|null;nextOffset:number|null;
   lines:Array<{id:string;recordedOn:string;tenderReference:string|null;cents:number}>;
 }};
-const labels={verified:'Original retained cash receipt IDs and amounts match the seal.',
+const labels={verified:'Original retained cash receipt IDs, amounts, and any confirmed custody drops match the seal.',
   archive_unavailable:'Original archive facts are incomplete.',shift_unavailable:'Original drawer opening or shift facts are incomplete.',
   sources_missing:'Fewer retained cash receipts were found than the close sealed.',
   source_mismatch:'Retained sources do not match the original sealed facts.',
@@ -30,7 +30,7 @@ function sameListedClose(expected:Closed,actual:Closed|undefined){
   if(!a)return b===null;
   return !!b&&isDigest(b.receiptDigest)&&a.shiftOn===b.shiftOn&&a.closedOn===b.closedOn&&
     a.openingCents===b.openingCents&&a.recordedCashCents===b.recordedCashCents&&a.expectedCents===b.expectedCents&&
-    a.countedCents===b.countedCents&&a.varianceCents===b.varianceCents&&a.receiptCount===b.receiptCount;
+    a.countedCents===b.countedCents&&a.varianceCents===b.varianceCents&&a.receiptCount===b.receiptCount&&a.cashDropCount===b.cashDropCount&&a.cashDropCents===b.cashDropCents;
 }
 function validProofPage({archive,proof}:Proof,offset:number){
   if(!proof||!Object.hasOwn(labels,proof.status)||!Array.isArray(proof.lines))return false;
@@ -115,6 +115,7 @@ export default function ConsignmentDrawerSourceReview({tenantId,exact}:{tenantId
       <h3 ref={proofTitle} tabIndex={-1}>Sealed drawer receipt proof</h3>
       {archive&&<ul>
         <li>Opening float: {money(archive.openingCents)}</li><li>Recorded cash: {money(archive.recordedCashCents)}</li>
+        {archive.cashDropCount!==undefined&&<li>Confirmed custody drops: {money(archive.cashDropCents??0)} · {archive.cashDropCount} bag(s)</li>}
         <li>Expected at close: {money(archive.expectedCents)}</li><li>Actually counted: {money(archive.countedCents)}</li>
         <li>Over or short: {money(archive.varianceCents)}</li>
       </ul>}

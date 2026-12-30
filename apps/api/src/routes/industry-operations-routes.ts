@@ -181,6 +181,9 @@ import {registerConsignmentPickupBatch,consignmentDonationBatchEnabled} from '..
 import {registerConsignmentIntakeFloorBatch} from '../lib/industry/consignment-intake-floor-batch.js';
 import {registerConsignmentOverrideReview} from '../lib/industry/consignment-override-review.js';
 import { registerConsignmentReturnQuarantine } from '../lib/industry/consignment-return-quarantine.js';
+import {registerConsignmentNativeCashDrop} from '../lib/industry/consignment-native-cash-drop.js';
+import {registerConsignmentCashDropPlanning} from '../lib/industry/consignment-cash-drop-proposal.js';
+import {registerConsignmentRoleMatrix} from '../lib/industry/consignment-role-matrix.js';
 import {registerConsignmentReturnFinanceCase} from '../lib/industry/consignment-return-finance-case.js';
 import { recordReturnMediumReview } from '../lib/industry/consignment-return-medium-review.js';
 import { recordConsignmentCheckoutLineReturn } from '../lib/industry/consignment-checkout-line-return.js';
@@ -448,6 +451,9 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentMarkdownBatchWithdrawal(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentCashShift(app,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentDrawerReview(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
+  registerConsignmentRoleMatrix(app,hasManagerAccess);
+  registerConsignmentNativeCashDrop(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
+  registerConsignmentCashDropPlanning(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentDrawerSourceReview(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentPeriodJournal(app,hasManagerAccess);
   registerConsignmentDrawerRecount(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));

@@ -1,10 +1,10 @@
 import {createHash,randomBytes} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
-import {and,eq,isNull,sql} from 'drizzle-orm';
+import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {moduleWorkflowItems as rows,activityFeed} from '../../schema.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../tenant-auth.js';
-import {code,historyCap,nextCredit,parseCommand,uuid,type Entry} from './consignment-store-credit-rules.js';
+import {code,creditCap,historyCap,nextCredit,parseCommand,uuid,type Entry} from './consignment-store-credit-rules.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 const lane='consignment-store-credit-private', type='internal_customer_credit_entry_v1';
@@ -39,6 +39,7 @@ export function registerConsignmentStoreCredit(app:FastifyInstance,hasManagerAcc
  const guards=[requireTenantMember,requireTenantModuleAccess('consignment')];
  registerCreditReconciliation(app,hasManagerAccess);
  registerCreditAccountDirectory(app,hasManagerAccess);
+ registerNativeCreditReadiness(app,hasManagerAccess);
  app.get(path,{preHandler:guards},async(request,reply)=>{
    reply.header('Cache-Control','private, no-store');
    if(!hasManagerAccess(request))return reply.code(403).send({error:'Store credit requires manager access.'});
@@ -192,5 +193,36 @@ function registerCreditAccountDirectory(app:FastifyInstance,manager:(r:unknown)=
    const receipt=await checkAccount(tx,tenantId,r);if(!receipt)throw Error('CREDIT_ACCOUNT_NOT_CONFIRMED');return {status:201 as const,receipt};
   });return result?reply.code(result.status).send(result.receipt):reply.code(409).send({error:'Original reference already exists, directory changed, or registration is not enabled. No account was registered.'});}
   catch{return reply.code(503).send({error:'Original account not confirmed. Check the registration reference before creating another.'});}
+ });
+}
+
+/** The current checkout wire supports only already-accepted external cash/card.
+ * This manager-only review pins a proposed full-credit basket without reducing
+ * balance, reserving credit, modifying holds, or conferring customer authority. */
+function registerNativeCreditReadiness(app:FastifyInstance,manage:(r:unknown)=>boolean){
+ const read=[requireTenantMember,requireTenantModuleAccess('consignment'),requireTenantModuleWriteAccess];
+ app.post(path+'/native-tender-readiness',{preHandler:read,bodyLimit:5000},async(r,reply)=>{
+  reply.header('Cache-Control','private, no-store');if(!manage(r))return reply.code(403).send({error:'Manager review required.'});
+  const {account}=r.params as {account:string},c=r.body as Record<string,unknown>,{tenantId,actorId}=actor(r),keys=['selection','taxCents','holderEvidenceReference','taxEvidenceReference','reviewed'];
+  if(!code(account)||!c||Object.keys(c).length!==keys.length||!keys.every(k=>Object.hasOwn(c,k))||!Array.isArray(c.selection)||!c.selection.length||c.selection.length>8||typeof c.taxCents!=='number'||!Number.isSafeInteger(c.taxCents)||c.taxCents<0||c.taxCents>creditCap||!uuid(c.holderEvidenceReference)||!uuid(c.taxEvidenceReference)||c.holderEvidenceReference===c.taxEvidenceReference||c.reviewed!==true)return reply.code(400).send({error:'Pin exact original held stock, proposed tax and separate external evidence references.'});
+  const selection:{id:string;version:number;sku:string;askingPriceCents:number;holdUntil:string}[]=[];
+  for(const v of c.selection){if(!v||typeof v!=='object'||Object.keys(v).length!==5||!uuid(v.id)||!Number.isSafeInteger(v.version)||v.version<1||v.version>=2147483647||typeof v.sku!=='string'||!v.sku.trim()||v.sku.length>48||!Number.isSafeInteger(v.askingPriceCents)||v.askingPriceCents<1||v.askingPriceCents>99999999||typeof v.holdUntil!=='string'||!Number.isFinite(Date.parse(v.holdUntil))||new Date(v.holdUntil).toISOString()!==v.holdUntil)return reply.code(400).send({error:'Exact held basket is required.'});selection.push({id:v.id,version:v.version,sku:v.sku,askingPriceCents:v.askingPriceCents,holdUntil:v.holdUntil});}
+  if(new Set(selection.map(v=>v.id)).size!==selection.length||new Set(selection.map(v=>v.sku.trim().toUpperCase())).size!==selection.length)return reply.code(400).send({error:'Each physical tag must be unique.'});
+  const proposedTaxCents=c.taxCents,holderEvidenceReference=c.holderEvidenceReference,taxEvidenceReference=c.taxEvidenceReference;
+  try{const result=await db.transaction(async tx=>{
+   const current=await history(tx,tenantId,account),registered=await tx.select().from(rows).where(and(accountScope(tenantId),sql` ${rows.data}->>'accountCode'=${account} `)).limit(2);
+   if(!current||registered.length!==1||!await checkAccount(tx,tenantId,registered[0]))return null;
+   const available=await tx.select().from(rows).where(and(eq(rows.tenantId,tenantId),eq(rows.moduleSlug,'consignment'),eq(rows.itemType,'industry_v1:stock_item'),eq(rows.status,'held'),isNull(rows.deletedAt),inArray(rows.id,selection.map(v=>v.id)))).limit(9);
+   if(available.length!==selection.length)return null;
+   const asOf=new Date();
+   for(const p of selection){const item=available.find(v=>v.id===p.id);if(!item||item.version!==p.version||item.data.holdBy!==actorId||item.data.holdUntil!==p.holdUntil||Date.parse(p.holdUntil)<=+asOf||item.data.sku!==p.sku||item.data.askingPriceCents!==p.askingPriceCents)return null;
+    const duplicate=await tx.select({id:rows.id}).from(rows).where(and(eq(rows.tenantId,tenantId),eq(rows.moduleSlug,'consignment'),isNull(rows.deletedAt),inArray(rows.itemType,['industry_v1:stock_item','industry_v1:owned_stock_item']),sql`upper(btrim(${rows.data}->>'sku'))=upper(btrim(${p.sku}))`)).limit(2);if(duplicate.length!==1||duplicate[0].id!==p.id)return null;
+   }
+   const listedCents=selection.reduce((n,v)=>n+v.askingPriceCents,0),proposedTenderCents=listedCents+proposedTaxCents;
+   const policyGates=['account_holder_authentication','cashier_delegation','tax_and_split_tender_policy','atomic_sale_credit_link','refund_reciprocity','finance_approval'];
+   const sourceDigest=createHash('sha256').update(JSON.stringify([tenantId,actorId,registered[0].id,account,current.revision,selection,proposedTaxCents,holderEvidenceReference,taxEvidenceReference])).digest('hex');
+   return {account,registeredAccountId:registered[0].id,ledgerRevision:current.revision,listedCents,proposedTaxCents,proposedTenderCents,recordedBalance:current.balance,balanceAfterProposedTender:current.balance-proposedTenderCents,amountFits:proposedTenderCents<=creditCap&&proposedTenderCents<=current.balance&&current.revision<historyCap,sourceDigest,expiresAt:new Date(Math.min(...selection.map(v=>Date.parse(v.holdUntil)))).toISOString(),policyGates,canPost:false};
+  },{isolationLevel:'repeatable read',accessMode:'read only'});return result??reply.code(409).send({error:'Account or held basket changed; no proposal or tender was committed.'});}
+  catch{return reply.code(503).send({error:'Native tender readiness unavailable. No account or stock changes.'});}
  });
 }

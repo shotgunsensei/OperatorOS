@@ -3,6 +3,7 @@ import {and,eq,isNull,or,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {moduleWorkflowItems as items} from '../../schema.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../tenant-auth.js';
+import {verifyClosedCashDrop} from './consignment-native-cash-drop.js';
 import {readDrawerDiscrepancy} from './consignment-drawer-review.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -21,7 +22,7 @@ export function recountEvidence(source:Pick<Source,'cashierId'|'countedCents'|'e
 async function load(tx:Tx,tenantId:string,closeId:string){
  const native=scope(tenantId,slug);
  const [closed]=await tx.select().from(items).where(and(...native,eq(items.id,closeId),eq(items.itemType,'industry_v1:cash_shift_close'),eq(items.status,'closed'))).limit(1);
- const source=closed?readDrawerDiscrepancy(closed):null;
+ const source=closed&&await verifyClosedCashDrop(tx,tenantId,closed)?readDrawerDiscrepancy(closed):null;
  if(!source)return null;
  const reviews=await tx.select().from(items).where(and(...native,eq(items.itemType,'industry_v1:cash_drawer_discrepancy_review'),
    eq(items.status,'reviewed'),sql`${items.data}->>'closeId'=${closeId}`)).limit(2);
