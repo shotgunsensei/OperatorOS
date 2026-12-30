@@ -110,18 +110,23 @@ function publicStatus(args: {
 }
 
 /** Exact tenant commercial evidence suppresses conversion; never infer a paid
- * subscription from a free account or this ledger. Historic null-scope rows
+ * subscription from a free account or this ledger. The canonical V2 subscription
+ * scope/settled provider history preserves conversion after cancellation,
+ * while incomplete checkout attempts do not consume a trial. Historic null-scope rows
  * for the owner only suppress promotion in their own personal workspace. */
 async function hasCommercialAccess(database: TrialDatabase, userId: string, tenantId: string): Promise<boolean> {
   const result = await database.execute(sql`SELECT (
     EXISTS (
       SELECT 1 FROM subscriptions s JOIN subscription_plans p ON p.id = s.plan_id
       WHERE (s.tenant_id = ${tenantId} OR (s.tenant_id IS NULL AND s.user_id = ${userId}))
-        AND s.status IN ('active','trialing','past_due','canceling')
-        AND (p.price > 0 OR s.stripe_subscription_id IS NOT NULL)
+        AND (s.status IN ('active','trialing','past_due','canceling')
+          OR (s.status IN ('canceled','expired')
+            AND (s.scope_type = 'operatoros-v2' OR s.stripe_subscription_id IS NOT NULL)))
+        AND (p.price > 0 OR s.scope_type = 'operatoros-v2' OR s.stripe_subscription_id IS NOT NULL)
     ) OR EXISTS (
       SELECT 1 FROM tenant_application_subscriptions s WHERE s.tenant_id = ${tenantId}
-        AND s.status IN ('active','trialing','past_due','canceling')
+        AND (s.status IN ('active','trialing','past_due','canceling')
+          OR (s.status IN ('canceled','expired') AND s.stripe_subscription_id IS NOT NULL))
     ) OR EXISTS (
       SELECT 1 FROM addon_subscriptions s
       WHERE (s.tenant_id = ${tenantId} OR (s.tenant_id IS NULL AND s.user_id = ${userId}))
