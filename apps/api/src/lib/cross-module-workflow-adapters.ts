@@ -621,6 +621,12 @@ async function callAnalysisToDestination(
   context: FabricDeliveryContext,
   allowedDestinations: readonly CallWorkflowDestination[],
 ): Promise<FabricAdapterResult> {
+  await context.executor.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-native-reviewed-request:'+context.tenantId+':'+context.aggregateId},0))`);
+  const priorManual=await context.executor.execute(sql`SELECT 1 FROM callcommand_action_runs WHERE tenant_id=${context.tenantId} AND call_id=${context.aggregateId}
+    AND provider='operatoros' AND status='completed' AND reservation_status='completed'
+    AND ((action_type='task' AND safe_result->>'callerRequestedFollowup'='true' AND safe_result->>'callerNativeDestination' IS NOT NULL) OR
+      (action_type IN ('ticket','lead') AND idempotency_key=call_id::text||':operator-reviewed-native-intake:v1' AND safe_result->>'operatorReviewedNativeIntake'='true' AND safe_result->>'manualNativeRecordId' IS NOT NULL)) LIMIT 1`);
+  if(priorManual.rows.length)fabricError('FABRIC_DESTINATION_CONFLICT','An original reviewed call intake already created native work. Open the original saved receipt first.');
   const result = await context.executor.execute(sql`
     SELECT * FROM callcommand_calls WHERE tenant_id=${context.tenantId} AND id=${context.aggregateId}
       AND analyzed_at IS NOT NULL AND status='completed' LIMIT 1

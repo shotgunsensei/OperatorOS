@@ -46,7 +46,7 @@ overrides:
   sharp: 0.35.5
   shell-quote: 1.11.0
   source-map-js: 1.2.2
-  '@capacitor/cli>tar': 8.0.2
+  '@capacitor/cli>tar': 8.1.5
   tsx>esbuild: '>=0.28.1'
   uuid@<11.1.1: 11.1.1
   vite: 7.3.8
@@ -6587,8 +6587,8 @@ packages:
     resolution: {integrity: sha512-uxc/zpqFg6x7C8vOE7lh6Lbda8eEL9zmVm/PLeTPBRhh1xCgdWaQ+J1CUieGpIfm2HdtsUpRv+HshiasBMcc6A==}
     engines: {node: '>=6'}
 
-  tar@8.0.2:
-    resolution: {integrity: sha512-1keL/dBVXwzliTinVjILeV/qZ2K3NNVFpg4JM1h3REOUJFamSLZmzVbCJXS6mF91//NwSaCbQ0gqmNwzE+ExCA==}
+  tar@8.1.5:
+    resolution: {integrity: sha512-59kJNNa8gqGzB/R+qFijxZx6HY0ItDoEutkEG9BY00b4vbJ9F3QdP4jLg9LkP6sG0fPSBL9wVSCrEhFRHEbjaA==}
     engines: {node: '>=22'}
 
   terminal-link@2.1.1:
@@ -7630,7 +7630,7 @@ snapshots:
       prompts: 2.4.2
       rimraf: 6.1.4
       semver: 7.8.5
-      tar: 8.0.2
+      tar: 8.1.5
       tslib: 2.8.1
       xml2js: 0.6.2
     transitivePeerDependencies:
@@ -13799,7 +13799,7 @@ snapshots:
 
   tapable@2.3.3: {}
 
-  tar@8.0.2: {}
+  tar@8.1.5: {}
 
   terminal-link@2.1.1:
     dependencies:

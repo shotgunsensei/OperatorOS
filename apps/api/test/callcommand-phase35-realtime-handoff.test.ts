@@ -240,10 +240,31 @@ test('signed legacy voicemail refuses disabled or unconsented recording and pres
     assert.equal(unconsented.statusCode,200,unconsented.body);assert.doesNotMatch(unconsented.body,/<Record\b/);
     assert.equal((await callBySid(callSid('2'))).error_code,'CALLCOMMAND_VOICEMAIL_RECORDING_NOT_ALLOWED');
     await db.execute(sql`UPDATE callcommand_channels SET after_hours_behavior='forward',forward_phone_e164=${phone(84)} WHERE tenant_id=${owner.currentTenantId} AND id=${incompatibleAfterHoursChannelId}`);
+    const unavailableSid='CA'+randomBytes(16).toString('hex'),unavailablePayload={CallSid:unavailableSid,From:phone(85),To:phone(4)};
+    const unverifiedForward=await injectSigned(INCOMING_PATH,unavailablePayload);
+    assert.equal(unverifiedForward.statusCode,200,unverifiedForward.body);assert.doesNotMatch(unverifiedForward.body,/<Dial|<Gather|<Record\b/);assert.match(unverifiedForward.body,/forwarding destination is currently unavailable/);
+    const unavailableCall=await callBySid(unavailableSid);assert.equal(unavailableCall.error_code,'CALLCOMMAND_DIRECT_FORWARD_UNAVAILABLE');assert.equal(unavailableCall.recording_status,'disabled');
+    const verifiedDirect=(await db.execute(sql`INSERT INTO callcommand_transfer_targets(tenant_id,created_by_user_id,label,kind,phone_e164,verified_at,status,business_hours)
+      VALUES(${owner.currentTenantId},${owner.id},'Synthetic verified direct human destination','external',${phone(84)},NOW(),'active','{"always":true}'::jsonb) RETURNING id`)).rows[0].id;
+    assert.doesNotMatch((await injectSigned(INCOMING_PATH,unavailablePayload)).body,/<Dial/);
     const forwarded=await injectSigned(INCOMING_PATH,{CallSid:callSid('4'),From:phone(85),To:phone(4)});
     assert.equal(forwarded.statusCode,200,forwarded.body);assert.match(forwarded.body,/<Dial>/);assert.doesNotMatch(forwarded.body,/<Gather|<Record\b/);
     const forwardedCall=await callBySid(callSid('4'));assert.equal(forwardedCall.recording_status,'disabled');
     await injectSigned(`/v1/modules/callcommand-ai/twilio/voice/status?call_id=${forwardedCall.id}`,{CallSid:callSid('4'),CallStatus:'completed',SequenceNumber:'1',CallDuration:'5'});
+    await db.execute(sql`UPDATE callcommand_transfer_targets SET business_hours='{"always":false}'::jsonb WHERE tenant_id=${owner.currentTenantId} AND id=${verifiedDirect}`);
+    const closedTargetSid='CA'+randomBytes(16).toString('hex'),closedTarget=await injectSigned(INCOMING_PATH,{CallSid:closedTargetSid,From:phone(85),To:phone(4)});
+    assert.equal(closedTarget.statusCode,200,closedTarget.body);assert.doesNotMatch(closedTarget.body,/<Dial|<Record\b/);assert.equal((await callBySid(closedTargetSid)).error_code,'CALLCOMMAND_DIRECT_FORWARD_UNAVAILABLE');
+    await db.execute(sql`UPDATE callcommand_transfer_targets SET business_hours='{"always":true}'::jsonb,status='archived' WHERE tenant_id=${owner.currentTenantId} AND id=${verifiedDirect}`);
+    const revokedTargetSid='CA'+randomBytes(16).toString('hex'),revokedTarget=await injectSigned(INCOMING_PATH,{CallSid:revokedTargetSid,From:phone(85),To:phone(4)});
+    assert.equal(revokedTarget.statusCode,200,revokedTarget.body);assert.doesNotMatch(revokedTarget.body,/<Dial|<Record\b/);assert.equal((await callBySid(revokedTargetSid)).error_code,'CALLCOMMAND_DIRECT_FORWARD_UNAVAILABLE');
+    // Explicit verified business-hours direct forwarding is preserved too.
+    await db.execute(sql`UPDATE callcommand_transfer_targets SET status='active' WHERE tenant_id=${owner.currentTenantId} AND id=${verifiedDirect}`);
+    await db.execute(sql`UPDATE callcommand_channels SET forward_phone_e164=${phone(84)} WHERE tenant_id=${owner.currentTenantId} AND id=${incompatibleLiveChannelId}`);
+    const directLiveSid='CA'+randomBytes(16).toString('hex'),directLive=await injectSigned(INCOMING_PATH,{CallSid:directLiveSid,From:phone(85),To:phone(3)});
+    assert.equal(directLive.statusCode,200,directLive.body);assert.match(directLive.body,/<Dial>/);assert.doesNotMatch(directLive.body,/<Record\b/);
+    const directLiveCall=await callBySid(directLiveSid);await injectSigned(`/v1/modules/callcommand-ai/twilio/voice/status?call_id=${directLiveCall.id}`,{CallSid:directLiveSid,CallStatus:'completed',SequenceNumber:'1',CallDuration:'5'});
+    await db.execute(sql`UPDATE callcommand_channels SET forward_phone_e164=NULL WHERE tenant_id=${owner.currentTenantId} AND id=${incompatibleLiveChannelId}`);
+    await db.execute(sql`DELETE FROM callcommand_transfer_targets WHERE tenant_id=${owner.currentTenantId} AND id=${verifiedDirect}`);
     await db.execute(sql`UPDATE callcommand_channels SET after_hours_behavior='hangup' WHERE tenant_id=${owner.currentTenantId} AND id=${incompatibleAfterHoursChannelId}`);
     const hungUp=await injectSigned(INCOMING_PATH,{CallSid:callSid('5'),From:phone(86),To:phone(4)});
     assert.equal(hungUp.statusCode,200,hungUp.body);assert.match(hungUp.body,/<Hangup\/>/);assert.doesNotMatch(hungUp.body,/<Gather|<Record\b|<Dial>/);

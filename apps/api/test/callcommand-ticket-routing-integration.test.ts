@@ -8,6 +8,8 @@ import {activityFeed,moduleWorkflowItems,tenantModules,tenantUsers,tenantUserMod
 import {cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady} from './_setup.js';
 import {signToken} from '../src/lib/auth.js';
 import {registerCallCommandTicketRoutingRoutes} from '../src/routes/callcommand-ticket-routing-routes.js';
+import {registerCallCommandManualIntakeRoutes} from '../src/routes/callcommand-manual-intake-routes.js';
+import {randomUUID} from 'node:crypto';
 import {registerCallCommandPhase35Routes} from '../src/routes/callcommand-phase35-routes.js';
 import {createOutboundWebhookEndpoint,processOutboundWebhook} from '../src/lib/shared-outbound-webhooks.js';
 
@@ -18,7 +20,7 @@ test('signed preferred published workflow route and reviewed external ticket que
  try{
   await db.insert(tenantModules).values([{tenantId:tenant,moduleId:cc.id,status:'enabled',source:'admin',allowAllMembers:true},{tenantId:foreign.currentTenantId,moduleId:cc.id,status:'enabled',source:'admin',allowAllMembers:true},{tenantId:tenant,moduleId:td.id,status:'enabled',source:'admin',allowAllMembers:true}]);
   await db.insert(tenantUsers).values({tenantId:tenant,userId:staff.id,role:'member'});await db.insert(tenantUserModuleAccess).values({tenantId:tenant,userId:staff.id,moduleId:cc.id,accessLevel:'user'});
-  await app.register(cookie);await registerCallCommandPhase35Routes(app);registerCallCommandTicketRoutingRoutes(app);await app.ready();
+  await app.register(cookie);await registerCallCommandPhase35Routes(app);registerCallCommandTicketRoutingRoutes(app);registerCallCommandManualIntakeRoutes(app);await app.ready();
   const base='/v1/modules/callcommand-ai/product',route='/ticket-routing';
   const call=(method:'GET'|'POST'|'PUT'|'PATCH',path:string,expected:number,payload?:object,user=owner,target=tenant)=>app.inject({method,url:base+path,payload,headers:{authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),'x-tenant-id':target}}).then(r=>{assert.equal(r.statusCode,expected,r.body);return r.json();});
   const profile=(await call('POST','/profiles',201,{name:'Synthetic ticket receptionist',mode:'receptionist',productMode:'general',greeting:'Synthetic greeting',intakeSchema:[],escalationRules:[]})).profile.id;
@@ -31,6 +33,27 @@ test('signed preferred published workflow route and reviewed external ticket que
   await call('GET',f,403,undefined,staff);await call('GET',f,404,undefined,foreign,foreign.currentTenantId);await call('GET',route+'/flows/'+flowId+'/2',404);
   assert.equal((await call('GET',f,200)).configuration.destination,'none');await call('PUT',f,403,config(0,'techdeck'),staff);
   assert.equal((await call('PUT',f,200,config(0,'techdeck'))).configuration.destination,'techdeck');assert.equal((await call('GET',c,200,undefined,staff)).destination,'techdeck');
+  await call('PATCH','/channels/'+channel,200,{activeFlowId:flowId});
+  const manualSid='CA'+'d'.repeat(32),manualCall=String((await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key,terminal_reconciled_at,provider_outcome)
+    SELECT tenant_id,id,profile_id,${'c'.repeat(64)},'***0081','+15550000081','inbound','support','twilio',${manualSid},'completed',${'manual-review:'+manualSid},NOW(),'completed' FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${channel} RETURNING id`)).rows[0].id);
+  const manualPath='/failure-followup/'+manualCall+'/manual-native-intake';
+  assert.equal((await call('GET',manualPath,200)).eligible,false);
+  await db.execute(sql`INSERT INTO callcommand_ingestion_events(tenant_id,source,provider_event_id,payload_sha256,call_id,status,processed_at) VALUES(${tenant},'twilio',${manualSid+':incoming'},${'d'.repeat(64)},${manualCall},'processed',NOW())`);
+  const manualReview=await call('GET',manualPath,200);assert.equal(manualReview.eligible,true);assert.equal(manualReview.destination,'techdeck');
+  const manualInput={sourceVersion:manualReview.sourceVersion,destination:'techdeck',routeDigest:manualReview.routeDigest,note:'Operator observed a service access issue requiring review.',priority:'high',confirmed:true,operationsOnlyApproved:false};
+  await call('POST',manualPath,409,{...manualInput,routeDigest:'0'.repeat(64)});
+  await call('POST',manualPath,404,manualInput,foreign,foreign.currentTenantId);
+  const manualOutboxCount=async()=>Number((await db.execute(sql`SELECT count(*)::int n FROM shared_outbox_messages WHERE tenant_id=${tenant}`)).rows[0].n);
+  const externalBeforeManual=await manualOutboxCount();const manualSaved=await call('POST',manualPath,200,manualInput);
+  assert.equal(manualSaved.receipt.destination,'techdeck');assert.equal(manualSaved.receipt.operatorReviewedOnly,true);assert.equal(manualSaved.receipt.externalDelivery,false);
+  assert.deepEqual(await call('POST',manualPath,200,manualInput),manualSaved);await call('POST',manualPath,409,{...manualInput,note:'Changed note'});
+  const manualNative=(await db.execute(sql`SELECT title,description,status FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${manualSaved.receipt.recordId}`)).rows[0];assert.equal(manualNative.title,'Operator-reviewed inbound call');assert.match(String(manualNative.description),/Operator-authored review/);assert.match(String(manualNative.description),/service access issue/);assert.equal(manualNative.status,'open');
+  const intactSource=(await db.execute(sql`SELECT analyzed_at,summary,status FROM callcommand_calls WHERE tenant_id=${tenant} AND id=${manualCall}`)).rows[0];assert.deepEqual(intactSource,{analyzed_at:null,summary:null,status:'completed'});assert.equal(await manualOutboxCount(),externalBeforeManual);
+  // Later analysis and fabric cannot create duplicate native work from this original.
+  const later=(await db.execute(sql`UPDATE callcommand_calls SET analyzed_at=NOW(),updated_at=NOW(),summary='Later recorded analysis' WHERE tenant_id=${tenant} AND id=${manualCall} RETURNING updated_at`)).rows[0];
+  const {deliverNativeWorkflow}=await import('../src/lib/cross-module-workflow-adapters.js');
+  await assert.rejects(()=>db.transaction(executor=>deliverNativeWorkflow('callcommand.analysis_to_techdeck',{tenantId:tenant,actorUserId:owner.id,eventId:randomUUID(),workflowRunId:randomUUID(),sourceModuleId:cc.id,destinationModuleId:td.id,aggregateId:manualCall,sourceCanReviewAll:false,payload:{destinationType:'techdeck_ticket',expectedSourceVersion:new Date(String(later.updated_at)).toISOString()},executor})),/original reviewed call intake already created native work/i);
+  assert.equal((await call('GET',manualPath,200)).receipt.recordId,manualSaved.receipt.recordId);
   await call('PUT',f,409,config(0,'email','intake@example.invalid'));await call('PUT',f,200,config(1,'email','intake@example.invalid'));
   const selected=await call('GET',c,200);assert.equal(selected.destination,'email');assert.equal(selected.canExternalReview,true);assert.equal((await call('GET',c,200,undefined,staff)).canExternalReview,false);await call('GET',route+'/calls/'+sim,404);await call('GET',c,404,undefined,foreign,foreign.currentTenantId);
   let data={text:'Redacted synthetic ticket request',sourceVersion:selected.sourceVersion};const count=async()=>Number((await db.execute(sql`SELECT count(*)::int n FROM shared_outbox_messages WHERE tenant_id=${tenant}`)).rows[0].n);
@@ -78,5 +101,5 @@ test('signed preferred published workflow route and reviewed external ticket que
   assert.deepEqual(await call('GET',c+'/receipt',200),saved);
   assert.equal((await db.execute(sql`SELECT status FROM callcommand_profiles WHERE tenant_id=${tenant} AND id=${profile}`)).rows[0].status,'archived');
   assert.equal((await db.execute(sql`SELECT count(*)::int n FROM callcommand_flow_versions WHERE tenant_id=${tenant} AND flow_id=${flowId}`)).rows[0].n,1);
- }finally{await app.close();for(const u of people){const t=u.currentTenantId;await db.delete(activityFeed).where(eq(activityFeed.tenantId,t));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,t));for(const table of ['shared_delivery_attempts','shared_webhook_deliveries','shared_outbox_messages','shared_webhook_endpoints','shared_secret_references','callcommand_calls','callcommand_channels','callcommand_flow_versions','callcommand_flows','callcommand_profiles','shared_activity_events','shared_usage_events'])await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id=${t}`);await db.delete(tenantUserModuleAccess).where(eq(tenantUserModuleAccess.tenantId,t));await db.delete(tenantModules).where(eq(tenantModules.tenantId,t));}await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),inArray(tenantUsers.userId,[staff.id])));for(const u of people)await cleanupUser(u.id);for(const id of created)await cleanupModule(id);await databasePool.end();}
+ }finally{await app.close();for(const u of people){const t=u.currentTenantId;await db.delete(activityFeed).where(eq(activityFeed.tenantId,t));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,t));for(const table of ['shared_delivery_attempts','shared_webhook_deliveries','shared_outbox_messages','shared_webhook_endpoints','shared_secret_references','techdeck_tickets','techdeck_ticket_sequences','callcommand_action_runs','callcommand_ingestion_events','callcommand_calls','callcommand_channels','callcommand_flow_versions','callcommand_flows','callcommand_profiles','shared_activity_events','shared_usage_events'])await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id=${t}`);await db.delete(tenantUserModuleAccess).where(eq(tenantUserModuleAccess.tenantId,t));await db.delete(tenantModules).where(eq(tenantModules.tenantId,t));}await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),inArray(tenantUsers.userId,[staff.id])));for(const u of people)await cleanupUser(u.id);for(const id of created)await cleanupModule(id);await databasePool.end();}
 });
