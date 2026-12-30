@@ -37,7 +37,7 @@ test.beforeAll(async () => {
   plugins:[{name:'synthetic-boundaries',setup(plugin){
     plugin.onResolve({filter:/AuthProvider$|TenantProvider$|^@\/lib\/auth$|^next\/link$|^next\/navigation$/},args=>({path:args.path,namespace:'fixture'}));
     plugin.onLoad({filter:/.*/,namespace:'fixture'},args=>({loader:'jsx',contents:
-      args.path.endsWith('AuthProvider')?'export const useAuth=()=>({user:window.user,loading:false});':
+      args.path.endsWith('AuthProvider')?'const captureIdentity=user=>()=>window.user?.id===user?.id;export const useAuth=()=>({user:window.user,loading:false,captureIdentity});':
       args.path.endsWith('TenantProvider')?'export const useTenant=()=>({activeTenant:{id:window.tenant}});':
       args.path==='next/navigation'?'export const usePathname=()=>window.path??location.pathname;':
       args.path==='next/link'?'import React from "react";export default props=><a {...props}/>;':
@@ -54,7 +54,7 @@ async function setup(page:Page,module:'pulse'|'trade'){
     const w=window as any;w.module=module;w.user={id:'actor-a'};w.tenant='tenant-a';w.hidden=false;w.overrides={};w.pending=[];w.calls=[];w.holds=[];w.errors=[];
     window.addEventListener('error',e=>w.errors.push(e.message));
     w.props=module==='pulse'?{tenantKey:'tenant-a',view:'tickets',canWriteModule:true,canManageModule:true,showWorkday:false}:{tenantKey:'tenant-a',view:'jobs',canWrite:true,canManage:true};
-    w.ticket=(id:string)=>({id,humanId:id===A?'PD-A':'PD-B',summary:id===A?'Alpha request':'Beta request',description:'Synthetic operational detail',status:'triage',priority:'normal',version:1,sla:{state:'healthy'},ticketTypeKey:'service_request',category:'other'});
+    w.ticket=(id:string)=>({id,tenantId:w.tenant,humanId:id===A?'PD-A':'PD-B',summary:id===A?'Alpha request':'Beta request',description:'Synthetic operational detail',status:'triage',priority:'normal',version:1,sla:{state:'healthy'},ticketTypeKey:'service_request',category:'other'});
     w.detail=(id:string)=>({ticket:w.ticket(id),capabilities:{canViewInternal:true,canManage:true},messages:[],events:[]});
     w.job=(id:string)=>({id,title:id===A?'Alpha job':'Beta job',number:id===A?1:2,version:1,status:'scheduled',priority:'normal'});
     w.settings=(prefix='JOB')=>({jobPrefix:prefix,jobNumberPadding:4});
@@ -113,7 +113,7 @@ for(const scope of ['tenant','view','unmount'])for(const reject of [false,true])
   await settle(page,'getServiceTicket',0,reject);await expect(page.getByTestId('pulsedesk-ticket-workspace')).toHaveCount(0);await expect(page.getByText('STALE FAILURE')).toHaveCount(0);
 });
 test('Pulse mutation after selection change cannot reopen old record',async({page})=>{
-  await setup(page,'pulse');await open(page,A);await expect(page.getByTestId('pulsedesk-ticket-workspace')).toContainText('Alpha request');await holds(page,['transitionServiceTicket']);await page.getByRole('button',{name:'Resolve',exact:true}).click();await count(page,'transitionServiceTicket',1);await open(page,B);await expect(page.getByTestId('pulsedesk-ticket-workspace')).toContainText('Beta request');await settle(page,'transitionServiceTicket');await expect(page.getByTestId('pulsedesk-ticket-workspace')).toContainText('Beta request');
+  await setup(page,'pulse');await open(page,A);await expect(page.getByTestId('pulsedesk-ticket-workspace')).toContainText('Alpha request');await holds(page,['transitionServiceTicket']);page.once('dialog',dialog=>dialog.accept());await page.getByRole('button',{name:'Resolve',exact:true}).click();await count(page,'transitionServiceTicket',1);await open(page,B);await expect(page.getByTestId('pulsedesk-ticket-workspace')).toContainText('Beta request');await settle(page,'transitionServiceTicket');await expect(page.getByTestId('pulsedesk-ticket-workspace')).toContainText('Beta request');
   expect(await page.evaluate(A=>(window as any).calls.filter((c:any)=>c.kind==='getServiceTicket'&&c.args[0]===A).length,A)).toBe(1);
 });
 for(const reject of [false,true])test(`Trade newer filter wins over late ${reject?'error':'success'}`,async({page})=>{

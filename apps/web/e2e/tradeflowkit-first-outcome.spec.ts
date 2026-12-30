@@ -187,9 +187,10 @@ for (const [index, width] of [1440, 390].entries()) {
         quoteRow.getByRole('button', { name: 'Mark as sent', exact: true }), 'It does not email or deliver the quote.'), 200);
       await save(page, `/quotes/${quote.id}/transition`, () => recordedAction(page,
         quoteRow.getByRole('button', { name: 'Record customer acceptance', exact: true }), 'does not contact the customer or independently prove acceptance.'), 200);
-      const job = await save(page, `/quotes/${quote.id}/job`, () => quoteRow.getByRole('button', { name: 'Create job', exact: true }).click(), 201);
-      await expect(quoteRow.getByRole('button', { name: 'Create job', exact: true })).toHaveCount(0);
-      const invoice = await save<Invoice>(page, `/quotes/${quote.id}/invoice`, () => quoteRow.getByRole('button', { name: 'Create invoice', exact: true }).click(), 201);
+      const job = await save(page, `/quotes/${quote.id}/job`, () => quoteRow.getByRole('button', { name: 'Create linked job', exact: true }).click(), 201);
+      await expect(quoteRow.getByRole('button', { name: 'Create linked job', exact: true })).toHaveCount(0);
+      await expect(quoteRow.getByRole('link', {name:'Open linked job'})).toHaveAttribute('href',new RegExp('/jobs/'+job.id+'$'));
+      const invoice = await save<Invoice>(page, `/quotes/${quote.id}/invoice`, () => recordedAction(page, quoteRow.getByRole('button', { name: 'Prepare draft invoice', exact: true }), 'This does not send or charge the customer.'), 201);
       expect(invoice).toMatchObject({ customerId: customer.id, jobId: job.id, sourceQuoteId: quote.id, totalCents: 25000, status: 'draft' });
 
       const invoicePath = `/invoices/${invoice.id}`;

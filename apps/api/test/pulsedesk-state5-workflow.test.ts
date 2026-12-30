@@ -643,10 +643,25 @@ test('PulseDesk exact equipment issue creation locks recorded asset identity and
  check(await inject('POST',path,member,{...input,locationLabel:'Room B'}),409);
  const foreign=await inject('POST',path,ownerB,input);assert.ok([404,409].includes(foreign.statusCode),foreign.body);
  check(await inject('POST',path,viewer,input),403);
- const saved=check(await inject('POST',path,member,input),201);assert.equal(saved.tenantId,t);assert.equal(saved.assetId,asset.id);assert.equal(saved.locationLabel,'Room A');assert.equal(saved.version,1);
+ const command={...input,requestId:randomUUID()};
+ const saved=check(await inject('POST',path,member,command),201);assert.equal(saved.createRequestId,command.requestId);assert.equal(saved.tenantId,t);assert.equal(saved.assetId,asset.id);assert.equal(saved.locationLabel,'Room A');assert.equal(saved.version,1);
  const writes=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.assetId,asset.id));assert.equal(writes.length,1);assert.equal(writes[0].createdByUserId,member.id);
  const updated=check(await inject('PATCH','/v1/modules/pulsedesk/assets/'+asset.id,member,{expectedVersion:asset.version,locationLabel:'Room C',phiAcknowledged:true}),200);
  assert.equal(updated.version,asset.version+1);check(await inject('POST',path,member,input),409);
+ const replay=check(await inject('POST',path,member,command),200);assert.equal(replay.id,saved.id);assert.equal(replay.replayed,true);
+ const receiptPath=path+'/creation/'+command.requestId;
+ const receipt=check(await inject('GET',receiptPath,member),200);assert.equal(receipt.ticket.id,saved.id);assert.equal(receipt.createRequestId,command.requestId);
+ check(await inject('POST',path,member,{...command,summary:'Changed request summary'}),409);
+ check(await inject('GET',receiptPath,ownerA),404);
+ check(await inject('GET',receiptPath,ownerB),404);
+ check(await inject('GET',receiptPath,viewer),403);
+ const privateDetail=check(await inject('GET',path+'/'+saved.id,member),200);
+ assert.ok(privateDetail.events.every((event:any)=>!event.metadata?.createReceipt));
+ const done=check(await inject('POST',path+'/'+saved.id+'/actions/resolve',member,{expectedVersion:saved.version}),200);
+ const closed=check(await inject('POST',path+'/'+saved.id+'/actions/close',member,{expectedVersion:done.version}),200);
+ const reopened=check(await inject('POST',path+'/'+saved.id+'/transitions',member,{expectedVersion:closed.version,toStatus:'triage'}),200);
+ assert.equal(reopened.status,'triage');assert.equal(reopened.resolvedAt,null);assert.equal(reopened.closedAt,null);assert.ok(reopened.reopenedAt);
+
  const unchanged=await db.select().from(pulsedeskRequests).where(eq(pulsedeskRequests.assetId,asset.id));assert.equal(unchanged.length,1);assert.equal(unchanged[0].locationLabel,'Room A');
 });
 test('PulseDesk linked facility intake exact native ticket command and actor recovery',async()=>{

@@ -153,6 +153,13 @@ test('quote-to-invoice-to-payment stays tenant-scoped and updates the linked job
   });
   assert.equal(idempotent.statusCode, 200, idempotent.body);
   assert.equal(idempotent.json().id, invoice.id);
+  const wrongLineage=await app.inject({
+    method:'PATCH',url:`/v1/modules/tradeflowkit/invoices/${invoice.id}`,
+    headers:headers(ownerA,ownerA.currentTenantId),payload:{expectedVersion:invoice.version,customerId:customer.id,jobId:null,
+      taxRateBps:750,discountCents:500,lineItems:[{description:'Equipment and installation',quantity:2,unitPriceCents:10000}]},
+  });
+  assert.equal(wrongLineage.statusCode,409,wrongLineage.body);
+  assert.equal(wrongLineage.json().code,'INVOICE_SOURCE_LINEAGE_CONFLICT');
 
   const invoiceSent = await app.inject({
     method: 'POST', url: `/v1/modules/tradeflowkit/invoices/${invoice.id}/transition`,
