@@ -249,14 +249,35 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       return;
     }
     if(counterFocus==='consignor'){
-      if(tab==='Consignors')consignorNameInput.current?.focus();
-      setCounterFocus(null);
-      return;
+      if(tab!=='Consignors'||!canWrite){setCounterFocus(null);return;}
+      const input=consignorNameInput.current;
+      // The work area is mounted by the tab change. Do not let the browser's
+      // default focus scroll race that layout (especially the phone layout).
+      if(!input){if(!ops.loading)setCounterFocus(null);return;}
+      const reveal=()=>input.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+      let settled=0;
+      const frame=window.requestAnimationFrame(()=>{
+        if(!input.isConnected||consignorNameInput.current!==input){setCounterFocus(null);return;}
+        input.focus({preventScroll:true});
+        reveal();
+        settled=window.requestAnimationFrame(()=>{
+          // Only correct a remaining clipped focused field after the first
+          // layout settles; never pull a user back after changing focus.
+          if(input.isConnected&&document.activeElement===input){
+            const bounds=input.getBoundingClientRect(),viewport=window.visualViewport;
+            const top=viewport?.offsetTop??0,left=viewport?.offsetLeft??0;
+            if(bounds.top<top||bounds.bottom>top+(viewport?.height??window.innerHeight)||
+               bounds.left<left||bounds.right>left+(viewport?.width??window.innerWidth))reveal();
+          }
+          setCounterFocus(null);
+        });
+      });
+      return()=>{window.cancelAnimationFrame(frame);if(settled)window.cancelAnimationFrame(settled);};
     }
     if(tab!=='Inventory')return;
     const input=counterFocus==='scan'?scanInput.current:receiveInput.current;
     input?.focus();setCounterFocus(null);
-  },[tab,counterFocus]);
+  },[tab,counterFocus,canWrite,ops.loading]);
   const [formError,setFormError]=useState('');
   const consignors=ops.records.filter(r=>r.kind==='consignor');
   const agreements=ops.records.filter(record=>record.kind==='consignor_agreement');
