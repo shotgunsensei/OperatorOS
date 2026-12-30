@@ -488,11 +488,13 @@ export function registerConstructionHomeownerPortal(app:FastifyInstance,manager:
   z.object({action:z.literal('release'),recipientId:uuid,grantId:uuid,commandId:uuid,pin:filePin,confirmed:z.literal(true)}).strict(),
   z.object({action:z.literal('revoke'),recipientId:uuid,grantId:uuid,releaseId:uuid,commandId:uuid,confirmed:z.literal(true)}).strict()
  ]);
- const fileStored=z.object({projectId:uuid,grantId:uuid,recipientId:uuid,membershipId:uuid,accessId:uuid,pin:filePin,commandId:uuid,revokeCommandId:uuid.optional()}).strict();
+ // Native industry workflow metadata accepts scalar fields only. Reconstruct
+ // the exact pin for API readback and authorization without altering its values.
+ const fileStored=z.object({projectId:uuid,grantId:uuid,recipientId:uuid,membershipId:uuid,accessId:uuid,pinId:uuid,pinVersion:version,pinAttachmentVersion:version,pinSha256:digest,commandId:uuid,revokeCommandId:uuid.optional()}).strict();
  async function fileRows(tx:Tx,s:Scope,grantId:string,g:Grant){
   const rows=await tx.select().from(items).where(and(base(s),eq(items.itemType,fileGrantType),sql`${items.data}->>'grantId'=${grantId}`)).limit(33);
   if(rows.length>32)throw releaseChanged();
-  return rows.map(row=>{const p=fileStored.safeParse(row.data);if(!p.success||p.data.projectId!==s.projectId||p.data.grantId!==grantId||p.data.recipientId!==g.recipientId||p.data.membershipId!==g.membershipId||p.data.accessId!==g.accessId||!['released','revoked'].includes(row.status))throw releaseChanged();return {row,d:p.data};});
+  return rows.map(row=>{const p=fileStored.safeParse(row.data);if(!p.success||p.data.projectId!==s.projectId||p.data.grantId!==grantId||p.data.recipientId!==g.recipientId||p.data.membershipId!==g.membershipId||p.data.accessId!==g.accessId||!['released','revoked'].includes(row.status))throw releaseChanged();const {pinId,pinVersion,pinAttachmentVersion,pinSha256,...rest}=p.data;return {row,stored:p.data,d:{...rest,pin:{id:pinId,version:pinVersion,attachmentVersion:pinAttachmentVersion,sha256:pinSha256}}};});
  }
  async function filesView(tx:Tx,s:Scope,grantId:string,g:Grant,managerView:boolean){
   const releases=[];for(const {row,d} of await fileRows(tx,s,grantId,g)){
@@ -510,13 +512,13 @@ export function registerConstructionHomeownerPortal(app:FastifyInstance,manager:
     if(c.action==='revoke'){
      const found=rows.find(x=>x.row.id===c.releaseId);if(!found)throw unavailable();
      if(found.row.status==='revoked'){if(found.d.revokeCommandId!==c.commandId)throw releaseChanged();}
-     else{await tx.update(items).set({status:'revoked',version:found.row.version+1,updatedAt:new Date(),data:{...found.d,revokeCommandId:c.commandId}}).where(and(base(s),eq(items.id,found.row.id),eq(items.version,found.row.version)));}
+     else{await tx.update(items).set({status:'revoked',version:found.row.version+1,updatedAt:new Date(),data:{...found.stored,revokeCommandId:c.commandId}}).where(and(base(s),eq(items.id,found.row.id),eq(items.version,found.row.version)));}
     }else{
      const prior=rows.find(x=>x.d.commandId===c.commandId);
      if(prior){if(hash(prior.d.pin)!==hash(c.pin)||prior.row.createdByUserId!==s.actorId)throw releaseChanged();}
      else{if(rows.length>=32||rows.some(x=>x.row.status==='released'&&x.d.pin.id===c.pin.id)||!await currentHomeownerDocument(tx,s,c.pin))throw releaseChanged();
       await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:fileGrantType,title:'Private homeowner document authorization',status:'released',createdByUserId:s.actorId,
-       data:{projectId:s.projectId,grantId:c.grantId,recipientId:c.recipientId,membershipId:d.membershipId,accessId:d.accessId,pin:c.pin,commandId:c.commandId}});
+       data:{projectId:s.projectId,grantId:c.grantId,recipientId:c.recipientId,membershipId:d.membershipId,accessId:d.accessId,pinId:c.pin.id,pinVersion:c.pin.version,pinAttachmentVersion:c.pin.attachmentVersion,pinSha256:c.pin.sha256,commandId:c.commandId}});
      }
     }return {grantId:c.grantId,recipientId:c.recipientId,releases:await filesView(tx,s,c.grantId,d,true)};
   });}catch(e){return failure(r,reply,e);}
@@ -716,7 +718,12 @@ const defectTriage=z.object({action:z.literal('triage'),grantId:uuid,recipientId
 const defectCallback=z.object({action:z.literal('callback'),grantId:uuid,recipientId:uuid,reportId:uuid,reportDigest:digest,reviewId:uuid,commandId:uuid,
  title:z.string().trim().min(2).max(160),contact:z.string().trim().min(1).max(120),note:defectText,due:z.string().refine(day),confirmed:z.literal(true)}).strict();
 const defectManagerCommand=z.discriminatedUnion('action',[defectRelease,defectRevoke,defectTriage,defectCallback]);
-const defectReviewSchema=defectTriage.omit({action:true,confirmed:true}).extend({projectId:uuid,recordedAt:instant}).strict();
+// Store the optional photo decision as two bounded scalar fields; older
+// text-only reports omit both. Reject an incomplete pair on read.
+const defectReviewSchema=defectTriage.omit({action:true,confirmed:true,photoReview:true}).extend({projectId:uuid,recordedAt:instant,
+ photoReviewDecision:z.enum(['reviewed_clean_files','text_only_withheld_files']).optional(),photoReviewNote:z.string().trim().min(4).max(300).optional()}).strict()
+ .refine(v=>(v.photoReviewDecision===undefined)===(v.photoReviewNote===undefined))
+ .transform(({photoReviewDecision,photoReviewNote,...rest})=>({...rest,...(photoReviewDecision&&photoReviewNote?{photoReview:{decision:photoReviewDecision,note:photoReviewNote}}:{})}));
 const defectHandoffSchema=defectCallback.omit({action:true,confirmed:true,title:true,contact:true,note:true,due:true}).extend({projectId:uuid,
  callbackId:uuid,callbackFingerprint:digest,commandSalt:digest,commandDigest:digest,recordedAt:instant}).strict();
 type DefectGrant=z.infer<typeof defectGrantSchema>;
@@ -867,7 +874,7 @@ export function registerConstructionHomeownerDefects(app:FastifyInstance,manager
      }
     }else if(i.photoReview)throw releaseChanged();
     await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:defectReviewType,title:'Private homeowner defect triage',status:'recorded',createdByUserId:s.actorId,
-     data:{...common,disposition:i.disposition,...(i.photoReview?{photoReview:i.photoReview}:{})}});return {state:i.disposition};
+     data:{...common,disposition:i.disposition,...(i.photoReview?{photoReviewDecision:i.photoReview.decision,photoReviewNote:i.photoReview.note}:{})}});return {state:i.disposition};
    }
    return createReferredHomeownerCallback(tx,s,i,report,at);
   });}catch(e){return fail(reply,e);}
