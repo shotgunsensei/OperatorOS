@@ -814,6 +814,9 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
 
   app.post('/v1/modules/outcall/phone-verification/start', { preHandler: writeGuards }, async (request, reply) => {
     try {
+      if ((request as any).moduleAccess?.source === 'trial') {
+        return reply.code(403).send({ error: 'Trial access includes workspace setup; phone verification requires paid access.', code: 'OUTCALL_PAID_TELEPHONY_REQUIRED' });
+      }
       const input = parsePhoneVerificationStart(request.body);
       const { tenantId, userId } = context(request);
       if(!await outCallSafetyAccepted(tenantId,userId))return safetyRequired(reply);
@@ -913,6 +916,9 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
 
   app.post('/v1/modules/outcall/calls', { preHandler: writeGuards }, async (request, reply) => {
     try {
+      if ((request as any).moduleAccess?.source === 'trial') {
+        return reply.code(403).send({ error: 'Trial access includes workspace setup; placing or scheduling paid calls requires paid access.', code: 'OUTCALL_PAID_TELEPHONY_REQUIRED' });
+      }
       const identity = parseScheduleIdentity(request.body);
       const reviewedProfileRevision=reviewedOutCallProfileRevision(identity.idempotencyKey);
       const reviewedPhone=parseOutCallReviewedPhone(request.body);
