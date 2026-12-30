@@ -4,6 +4,7 @@ import {ConstructionPacketReviewWorkday} from './ConstructionPacketReviewWorkday
 import {ConstructionPermitConditions} from './ConstructionPermitConditions';
 import {ConstructionProjectResponsibility,ConstructionProjectResponsibilityQueue} from './ConstructionProjectResponsibility';
 import {ConstructionProjectSelections} from './ConstructionProjectSelections';
+import {ConstructionJobDocuments} from './ConstructionJobDocuments';
 import {ConstructionSiteContacts} from './ConstructionSiteContacts';
 import {ConstructionTurnoverKit} from './ConstructionTurnoverKit';
 import {ConstructionTurnoverFieldWork} from './ConstructionTurnoverFieldWork';
@@ -440,6 +441,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           {waiting.length>6&&<button type="button" style={buttonStyles.secondary} aria-expanded={showAllCommitments} onClick={()=>setShowAllCommitments(value=>!value)}>{showAllCommitments?'Show first six':'Show all '+waiting.length}</button>}
         </section>
       </div>
+      <ConstructionJobDocuments key={'job-documents:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} sourceRevision={String(selected.version)}/>
       <nav aria-label="Construction workspaces" className={workflow.stageNav}>
         {([['crew','Crew milestones',HardHat],['field', 'Permits & inspections',ClipboardList], ['closeout', 'Turnover checklist',FileCheck2], ['warranty', 'Warranty callbacks',Wrench], ['estimates','Job estimates',FolderOpen]] as const).filter(([key])=>key!=='estimates'||canManage).map(([key, label, Icon]) => <button key={key} type="button" aria-pressed={tab === key} className={workflow.stageButton} style={tab === key ? buttonStyles.primary : buttonStyles.secondary} onClick={() => setTab(key)}><Icon size={18} aria-hidden="true"/><span>{label}</span></button>)}
       </nav>

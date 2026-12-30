@@ -1,3 +1,4 @@
+import {registerConstructionJobDocuments} from './construction-job-document-routes.js';
 import {turnoverFieldCommand,readTurnoverFieldWork,saveTurnoverFieldWork,listMyTurnoverFieldWork,listTurnoverPreparationReview,turnoverAssignmentGroupCommand,readTurnoverAssignmentGroup,applyTurnoverAssignmentGroup,turnoverSubmitGroupCommand,applyTurnoverSubmitGroup,turnoverReviewGroupCommand,applyTurnoverReviewGroup} from '../lib/industry/construction-turnover-field-work.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {z} from 'zod';
@@ -55,6 +56,7 @@ export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManage
   registerConstructionHomeownerPortal(app,hasManagerAccess);
   registerConstructionHomeownerDefects(app,hasManagerAccess);
   registerConstructionCorrectionRoutes(app,hasManagerAccess,options);
+  registerConstructionJobDocuments(app,hasManagerAccess);
   const privateProof=constructionPrivateProofAccess(options);
   registerConstructionIntakeRoutes(app,hasManagerAccess);
   registerConstructionProjectHold(app,hasManagerAccess);
