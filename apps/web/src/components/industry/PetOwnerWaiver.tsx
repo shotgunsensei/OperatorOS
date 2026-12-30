@@ -8,6 +8,7 @@ import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import type {IndustryRecord} from './useIndustryRecords';
 import PetHouseholdEntry from './PetHouseholdEntry';
+import {PetWaiverAgreement} from './PetWaiverAgreement';
 
 const endpoint='/api/modules/pet-service-manager/industry-operations/owner-waiver';
 const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
@@ -115,6 +116,7 @@ export function PetWaiverRelease({household,intake,waiver,ready}:{
   {v&&<>
    {v.recipient&&v.preview&&<><p>Recipient: {v.recipient.name} · {v.recipient.email}</p><Terms value={v.preview}/></>}
    {v.grant&&<p>Reading authorization: {v.state} · Expires {v.grant.expiresAt}</p>}
+   {v.state==='released'&&v.grant&&<PetWaiverAgreement key={v.grant.id+v.grant.sourceDigest} tenantId={tenant} grantId={v.grant.id} sourceDigest={v.grant.sourceDigest} manager/>}
    {v.grant?.receipt&&<p>Authenticated household account read this exact edition on {v.grant.receipt.recordedAt}. Receipt {v.grant.receipt.id}. Intake status remains separate.</p>}
    {v.canRelease&&<><label><input type="checkbox" checked={confirmed} disabled={busy||!ready} onChange={e=>setConfirmed(e.target.checked)}/>
     I verified this account belongs to this exact household and approve sharing only these terms and pets.</label>
@@ -178,6 +180,7 @@ export default function PetOwnerWaiver(){
     <label><input type="checkbox" disabled={busy} checked={checked===row.grantId} onChange={e=>setChecked(e.target.checked?row.grantId:null)}/>
      I read these exact terms for these pets using my signed household account.</label>
     <button type="button" style={secondary} disabled={busy||checked!==row.grantId} onClick={()=>void load(row)}>Acknowledge reading</button></>}
+   <PetWaiverAgreement key={row.grantId+row.sourceDigest} tenantId={tenant} grantId={row.grantId} sourceDigest={row.sourceDigest} manager={false}/>
   </article>)}
   <PetHouseholdEntry exclude="waiver"/><Link href="/app">Return to OperatorOS</Link>
  </main>;
