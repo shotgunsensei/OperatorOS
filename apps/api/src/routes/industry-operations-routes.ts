@@ -9,6 +9,7 @@ import {registerPetPracticeProposal} from './pet-practice-proposal-routes.js';
 import {registerPetMakeupCohort} from './pet-makeup-cohort-routes.js';
 import {registerPetFindVisitSlot} from './pet-find-visit-slot-routes.js';
 import {registerPetDelegatedDesk} from './pet-delegated-desk-routes.js';
+import {registerPetRenewalPolicy} from './pet-renewal-policy-routes.js';
 import {registerPetHouseholdCancellation} from './pet-household-cancellation-routes.js';
 import {registerPetGoalSuccessor} from './pet-goal-successor-routes.js';
 import {registerPropertyAssetIntake} from './property-asset-intake-routes.js';
@@ -672,6 +673,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           try{await enforce(tx,tenantId,slug,'service_booking',kinds.service_booking,next,actorId,current,true);}
           catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
+      registerPetRenewalPolicy(app,path+'/renewal-policy',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetDelegatedDesk(app,path+'/delegated-desk',readGuards,writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next)=>{try{await enforce(tx,tenantId,slug,'service_booking',kinds.service_booking,next,actorId,undefined,true);}
           catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});
