@@ -382,6 +382,8 @@ async function createTicket(request: FastifyRequest, reply: FastifyReply) {
     const result = await db.transaction(async (tx) => {
       if(commandId){
         await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'pulsedesk-create:'+tenantId+':'+actorId+':'+commandId},0))`);
+        if(membership){const current=await tx.execute<{id:string}>(sql`SELECT m.id FROM tenant_users m JOIN users u ON u.id=m.user_id JOIN tenants t ON t.id=m.tenant_id WHERE m.id=${membership.id} AND m.tenant_id=${tenantId} AND m.user_id=${actorId} AND u.status='active' AND u.deleted_at IS NULL AND t.status='active' FOR SHARE OF m,u,t`);if(current.rows.length!==1)throw new PulseDeskServiceDeskError('Current tenant account changed','PULSEDESK_INTERNAL_ACCESS_REQUIRED','requestId',403);}
+
         const prior=await tx.select().from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,tenantId),eq(pulsedeskRequestEvents.actorUserId,actorId),eq(pulsedeskRequestEvents.eventType,'created'),eq(pulsedeskRequestEvents.visibility,'internal'),
           sql`${pulsedeskRequestEvents.metadata}->>'createReceipt'='true'`,sql`${pulsedeskRequestEvents.metadata}->>'commandId'=${commandId}`)).limit(2);
         if(prior.length){
@@ -426,15 +428,18 @@ async function readCreateReceipt(request:FastifyRequest,reply:FastifyReply){
  const {commandId}=p.data,t=tenant(request),actor=user(request),membership=await getTenantMembership(actor,t),platform=(request as any).tenantContext?.viaPlatformRole===true;
  const authority=membership?.id??(platform?'platform:'+actor:null);
  if(!authority)return reply.code(404).send({error:'No current original request receipt',code:'PULSEDESK_NOT_FOUND'});
- return db.transaction(async tx=>{
+ const receipt=await db.transaction(async tx=>{
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'pulsedesk-create:'+t+':'+actor+':'+commandId},0))`);
+  if(membership){const current=await tx.execute<{id:string}>(sql`SELECT m.id FROM tenant_users m JOIN users u ON u.id=m.user_id JOIN tenants t ON t.id=m.tenant_id WHERE m.id=${membership.id} AND m.tenant_id=${t} AND m.user_id=${actor} AND u.status='active' AND u.deleted_at IS NULL AND t.status='active' FOR SHARE OF m,u,t`);if(current.rows.length!==1)return null;}
+
   const rows=await tx.select().from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,t),eq(pulsedeskRequestEvents.actorUserId,actor),eq(pulsedeskRequestEvents.eventType,'created'),eq(pulsedeskRequestEvents.visibility,'internal'),
    sql`${pulsedeskRequestEvents.metadata}->>'createReceipt'='true'`,sql`${pulsedeskRequestEvents.metadata}->>'commandId'=${commandId}`)).limit(2);
-  if(rows.length!==1||rows[0].metadata?.authority!==authority)return reply.code(404).send({error:'No current original request receipt',code:'PULSEDESK_NOT_FOUND'});
+  if(rows.length!==1||rows[0].metadata?.authority!==authority)return null;
   const [ticket]=await tx.select().from(pulsedeskRequests).where(and(eq(pulsedeskRequests.tenantId,t),eq(pulsedeskRequests.id,rows[0].requestId),eq(pulsedeskRequests.createdByUserId,actor))).limit(1);
-  if(!ticket)return reply.code(404).send({error:'No current original request',code:'PULSEDESK_NOT_FOUND'});
+  if(!ticket)return null;
   return {ticket:ticketView(ticket),createRequestId:commandId};
  });
+ if(!receipt)return reply.code(404).send({error:'No current original request receipt',code:'PULSEDESK_NOT_FOUND'});return receipt;
 }
 
 async function updateTicket(request: FastifyRequest, reply: FastifyReply) {

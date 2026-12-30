@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { usePathname } from 'next/navigation';
+import {useAuth} from '@/components/AuthProvider';
 import {
   Activity, AlertTriangle, Archive, ArrowLeft, ArrowRight, Building2, CheckCircle2, ClipboardList, MessageSquare, UserRound,
   Clock3, FileUp, Filter, Inbox, PackageCheck, Plus, RefreshCw, Search,
@@ -105,6 +106,8 @@ async function base64File(file: File): Promise<string> {
 
 export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModule, canManageModule, view, requestHref, routeHref, showWorkday = true }: { tenantKey: string; canWriteModule: boolean; canManageModule: boolean; view: PulseDeskServiceView; requestHref: (id: string) => string; routeHref: (path: string) => string; showWorkday?: boolean }) {
   const pathname = usePathname();
+  const {user:currentUser,captureIdentity}=useAuth();
+  const ownIdentity=useMemo(()=>captureIdentity(currentUser),[captureIdentity,currentUser]);
   const deepLinkIntent = useRef('');
   const [dashboard, setDashboard] = useState<PulseDeskServiceDashboard | null>(null);
   const [configuration, setConfiguration] = useState<PulseDeskServiceConfiguration | null>(null);
@@ -144,7 +147,7 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
   const [busy, setBusy] = useState('');
   const pendingCreate=useRef<{id:string;payload:string;tenant:string}|null>(null);
   const [createReference,setCreateReference]=useState<string|null>(null);
-  const createStorageKey='pulsedesk:request-create:'+tenantKey;
+  const createStorageKey='pulsedesk:request-create:'+tenantKey+':'+(currentUser?.id??'no-user');
   useEffect(()=>{pendingCreate.current=null;try{const saved=sessionStorage.getItem(createStorageKey);setCreateReference(saved&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(saved)?saved:null);}catch{setCreateReference(null);}},[createStorageKey]);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -152,7 +155,7 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
   const [detailError, setDetailError] = useState('');
   const [detailLoading, setDetailLoading] = useState(false);
   const lifetime = useRef({ mounted: true, reads: 0, detail: 0, write: 0, writing: false, selectedId: '' });
-  const scope = JSON.stringify([tenantKey, pathname, view, filters, sort, canWriteModule, canManageModule]);
+  const scope = JSON.stringify([tenantKey,currentUser?.id,pathname,view,filters,sort,canWriteModule,canManageModule]);
   const currentScope = useRef(scope);
   currentScope.current = scope;
   useEffect(() => {
@@ -214,7 +217,7 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
 
   const loadTicket = useCallback(async (id: string) => {
     const request = ++lifetime.current.detail;
-    const isCurrent = () => lifetime.current.mounted && currentScope.current === scope && lifetime.current.detail === request;
+    const isCurrent = () => lifetime.current.mounted && currentScope.current === scope && ownIdentity() && lifetime.current.detail === request;
     lifetime.current.selectedId = id;
     setDetail(null); setAttachments([]); setAttachmentsLoading(false); setAttachmentFailures([]);
     setDetailLoading(true); setDetailError('');
@@ -227,7 +230,7 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
       void loadAttachments(next, request);
     } catch (nextError) { if (isCurrent()) setDetailError(errorMessage(nextError, 'Could not load the selected ticket.')); }
     finally { if (isCurrent()) setDetailLoading(false); }
-  }, [loadAttachments, scope,tenantKey]);
+  }, [loadAttachments, scope,tenantKey,ownIdentity]);
 
   function openFromDesk(id:string) {
     requestedDetailFocus.current={id,scope};
@@ -323,13 +326,13 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
       setError('This access level can review PulseDesk records but cannot change them.');
       return;
     }
-    if (lifetime.current.writing||getActiveTenantId()!==tenantKey) return;
+    if (lifetime.current.writing||!ownIdentity()||getActiveTenantId()!==tenantKey) return;
     lifetime.current.writing = true;
     const write = ++lifetime.current.write;
     const selection = lifetime.current.detail;
     const reads = lifetime.current.reads;
     const ownsWrite = () => lifetime.current.mounted && lifetime.current.write === write;
-    const isCurrent = () => ownsWrite() && currentScope.current === scope&&getActiveTenantId()===tenantKey;
+    const isCurrent = () => ownsWrite() && currentScope.current === scope&&ownIdentity()&&getActiveTenantId()===tenantKey;
     const sameSelection = () => lifetime.current.detail === selection;
     setBusy(label); setError(''); setNotice('');
     try {
@@ -363,7 +366,7 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
     return !p||!!a&&p.tenantId===tenantKey&&p.id===a.id&&p.version===a.version&&p.organization===String(a.directoryOrganizationId??'')&&p.site===String(a.directorySiteId??'')&&p.department===String(a.departmentId??'')&&p.location===String(a.locationLabel??'');
   }
   async function createTicket(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); if(lifetime.current.writing||!canWriteModule||getActiveTenantId()!==tenantKey)return;
+    event.preventDefault(); if(lifetime.current.writing||!canWriteModule||!ownIdentity()||getActiveTenantId()!==tenantKey)return;
     const form = event.currentTarget; const data = new FormData(form);
     if(assetIssueDeepLink&&!exactIssueAsset){setEquipmentPrepNotice('The linked equipment could not be verified. Review the loaded asset or explicitly continue without it.');return;}
     if(equipmentPrep&&(!equipmentPrepCurrent()||data.get('assetId')!==equipmentPrep.id||String(data.get('directoryOrganizationId')??'')!==equipmentPrep.organization||String(data.get('directorySiteId')??'')!==equipmentPrep.site||String(data.get('departmentId')??'')!==equipmentPrep.department||String(data.get('locationLabel')??'')!==equipmentPrep.location)){setEquipmentPrepNotice('Exact equipment details changed. Refresh and review current equipment before saving this request.');return;}
@@ -390,18 +393,18 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
      if(saved.tenantId!==tenantKey||saved.createRequestId!==commandId||!saved.id||!Number.isInteger(saved.version)||saved.version<1)throw Error('Exact original creation receipt not verified. Check the original request before retrying.');
      if(!saved.replayed&&(saved.version!==1||saved.status!=='new'||saved.summary!==String(input.summary??'').trim().replace(/\s+/g,' ')))throw Error('Exact created ticket could not be verified. Check the original request receipt.');
      if(!saved.replayed&&equipmentPrep&&((saved as PulseDeskServiceTicket&{tenantId?:string}).tenantId!==tenantKey||!saved.id||saved.version!==1||saved.status!=='new'||saved.assetId!==equipmentPrep.id||saved.directoryOrganizationId!==(equipmentPrep.organization||null)||saved.directorySiteId!==(equipmentPrep.site||null)||saved.departmentId!==(equipmentPrep.department||null)||saved.locationLabel!==(equipmentPrep.location||null)))throw Error('Exact saved equipment issue could not be confirmed. Refresh the current ticket queue before submitting again.');
-    if(currentScope.current===scope&&getActiveTenantId()===tenantKey){setEquipmentPrep(null);setEquipmentPrepNotice('');pendingCreate.current=null;setCreateReference(null);try{sessionStorage.removeItem(createStorageKey);}catch{}}return saved;}, { reset: form,openCreated:true });
+    if(currentScope.current===scope&&ownIdentity()&&getActiveTenantId()===tenantKey){setEquipmentPrep(null);setEquipmentPrepNotice('');pendingCreate.current=null;setCreateReference(null);try{sessionStorage.removeItem(createStorageKey);}catch{}}return saved;}, { reset: form,openCreated:true });
   }
 
 
   async function recoverCreated(){
-    if(!createReference||lifetime.current.writing||getActiveTenantId()!==tenantKey)return;
+    if(!createReference||lifetime.current.writing||!ownIdentity()||getActiveTenantId()!==tenantKey)return;
     const ref=createReference;
     await mutate('Original ticket lookup',async()=>{
       const r=await fetch('/api/modules/pulsedesk/tickets/creation/'+encodeURIComponent(ref),{credentials:'include',cache:'no-store',redirect:'error',headers:{'X-Tenant-Id':tenantKey}});
       if(!r.ok){if(r.status===404)throw Error('No current original receipt was found. Retry only the identical prepared request, or explicitly clear the reference after checking the queue.');throw Error('Original request receipt unavailable.');}
       const v=await r.json();if(v.createRequestId!==ref||!v.ticket?.id||v.ticket.tenantId!==tenantKey)throw Error('Exact original creation receipt did not match.');
-      if(currentScope.current===scope&&getActiveTenantId()===tenantKey){pendingCreate.current=null;setCreateReference(null);try{sessionStorage.removeItem(createStorageKey);}catch{}}
+      if(currentScope.current===scope&&ownIdentity()&&getActiveTenantId()===tenantKey){pendingCreate.current=null;setCreateReference(null);try{sessionStorage.removeItem(createStorageKey);}catch{}}
       return v.ticket;
     },{openCreated:true});
   }

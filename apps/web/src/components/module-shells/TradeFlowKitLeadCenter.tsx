@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowRight, Loader2, Mail, MessageSquare, Plus, Search, Trash2, UserRound } from 'lucide-react';
 import { moduleShellApi, getActiveTenantId } from '@/lib/auth';
+import {useAuth} from '@/components/AuthProvider';
 import TradeFlowKitLeadOperations from './TradeFlowKitLeadOperations';
 
 type LeadStatus = 'new' | 'contacted' | 'qualified' | 'follow_up' | 'converted' | 'lost';
@@ -82,6 +83,8 @@ export default function TradeFlowKitLeadCenter({
   view?: 'leads' | 'settings';
   routePrefix?: string;
 }) {
+  const {user:currentUser,captureIdentity}=useAuth();
+  const ownIdentity=useMemo(()=>captureIdentity(currentUser),[captureIdentity,currentUser]);
   const [leads, setLeads] = useState<TradeFlowKitLead[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -92,6 +95,7 @@ export default function TradeFlowKitLeadCenter({
   const [messagingId, setMessagingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const converting=useRef(false),scope=useRef(tenantKey);scope.current=tenantKey;
+  useEffect(()=>{setLeads([]);setNotice(null);setError(null);},[tenantKey,currentUser?.id]);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<LeadStatus | 'all'>('all');
   const deepLeadId = recordId ?? (typeof window === 'undefined' ? '' : window.location.pathname.match(/\/leads\/([a-z0-9-]+)$/i)?.[1] || '');
@@ -109,7 +113,7 @@ export default function TradeFlowKitLeadCenter({
         : Promise.resolve({ lead: null, unavailable: false }),
     ])
       .then(([response, requested]) => {
-        if (cancelled||getActiveTenantId()!==tenantKey) return;
+        if (cancelled||!ownIdentity()||getActiveTenantId()!==tenantKey) return;
         const listed = Array.isArray((response as any)?.leads) ? ((response as any).leads as TradeFlowKitLead[]).filter(lead=>lead.tenantId===tenantKey) : [];
         setLeads(requested.lead?.tenantId===tenantKey
           ? [requested.lead, ...listed.filter(lead=>lead.id!==requested.lead?.id)]
@@ -125,7 +129,7 @@ export default function TradeFlowKitLeadCenter({
         if (!cancelled) setLoading(false);
       });
     return () => { cancelled = true; };
-  }, [deepLeadId, tenantKey]);
+  }, [deepLeadId, tenantKey,ownIdentity]);
 
   const visibleLeads = useMemo(() => {
     const needle = search.trim().toLowerCase();
@@ -208,9 +212,9 @@ export default function TradeFlowKitLeadCenter({
   }
 
   async function convertLead(lead:TradeFlowKitLead){
-    if(!canWrite||updatingId||converting.current||lead.status==='converted'||lead.status==='lost'||!Number.isInteger(lead.version)||lead.tenantId!==tenantKey||getActiveTenantId()!==tenantKey)return;
+    if(!canWrite||updatingId||converting.current||lead.status==='converted'||lead.status==='lost'||!Number.isInteger(lead.version)||lead.tenantId!==tenantKey||!ownIdentity()||getActiveTenantId()!==tenantKey)return;
     converting.current=true;setUpdatingId(lead.id);setError(null);setNotice(null);
-    const current=()=>scope.current===tenantKey&&getActiveTenantId()===tenantKey;
+    const current=()=>scope.current===tenantKey&&ownIdentity()&&getActiveTenantId()===tenantKey;
     try {
       const response=await fetch('/api/modules/tradeflowkit/leads/'+encodeURIComponent(lead.id)+'/convert',{method:'POST',credentials:'include',cache:'no-store',redirect:'error',
         headers:{'X-Tenant-Id':tenantKey,'Content-Type':'application/json','Idempotency-Key':'lead-convert:'+lead.id},body:JSON.stringify({expectedVersion:lead.version})});
