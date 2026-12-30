@@ -17,12 +17,12 @@ test('attachment recovery keeps the draft; saved queue views recall the exact fi
     plugins: [{ name: 'pulsedesk-ticket-fixture', setup(plugin) {
       plugin.onResolve({ filter: /^@\/lib\/auth$|^@\/components\/AuthProvider$|^next\/(navigation|link)$|^\.\/OutcomeWorkflowAction$/ }, args => ({ path: args.path, namespace: 'fixture' }));
       plugin.onLoad({ filter: /.*/, namespace: 'fixture' }, args => {
-        if (args.path === '@/components/AuthProvider') return { contents: 'export const useAuth=()=>({user:{id:"fixture-agent"},captureIdentity:()=>()=>true})' };
+        if (args.path === '@/components/AuthProvider') return { contents: 'const user={id:"fixture-agent"},captureIdentity=()=>()=>true;export const useAuth=()=>({user,captureIdentity})' };
         if (args.path === 'next/navigation') return { contents: 'export function usePathname(){return "/pulsedesk/tickets"}' };
         if (args.path === 'next/link') return { contents: 'export default function Link(props){return <a {...props}/>}', loader: 'jsx', resolveDir: web };
         if (args.path === './OutcomeWorkflowAction') return { contents: 'export default function Action(){return null}' };
         return { contents: `
-          const ticket = {id:'fixture', humanId:'PD-47', summary:'Replace the office scanner', category:'equipment', ticketTypeKey:'service_request', locationLabel:null, status:'assigned', version:1, priority:'high', sla:{state:'healthy'}};
+          const ticket = {id:'fixture',tenantId:'synthetic', humanId:'PD-47', summary:'Replace the office scanner', category:'equipment', ticketTypeKey:'service_request', locationLabel:null, status:'assigned', version:1, priority:'high', sla:{state:'healthy'}};
           const filteredTicket = { ...ticket,id:'waiting',humanId:'PD-51',summary:'Check overnight facilities handoff',status:'in_progress' };
           let attempts=0;
           export const getActiveTenantId=()=> 'synthetic'; export const moduleShellApi={pulsedesk:{
@@ -39,7 +39,7 @@ test('attachment recovery keeps the draft; saved queue views recall the exact fi
               if(id!==ticket.id||version!==ticket.version||action!=='in_progress')throw Error('unexpected transition');
               ticket.status=action;ticket.version++;window.fixtureStatusChanges=(window.fixtureStatusChanges||0)+1;return {...ticket};
             },
-            getServiceTicket: async () => ({ ticket, capabilities:{canViewInternal:true}, messages:[
+            getServiceTicket: async id => ({ ticket:id==='waiting'?filteredTicket:ticket, capabilities:{canViewInternal:true}, messages:[
               {id:'message', visibility:'requester', body:'Paper feeder fails after page two.'}
             ], events:[] }),
             listTicketAttachments: async (id, group) => {

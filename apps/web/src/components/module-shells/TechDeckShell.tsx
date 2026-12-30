@@ -250,7 +250,7 @@ const techDeckRouteCss = `
   [data-testid="techdeck-module-shell"]:before { content:""; position:fixed; inset:0; z-index:-1; pointer-events:none; background:radial-gradient(circle at 12% 0%,rgba(56,189,248,.14),transparent 30rem),repeating-linear-gradient(90deg,transparent 0 89px,rgba(56,189,248,.018) 90px 91px); }
   .techdeck-brand { display:flex; align-items:center; gap:10px; color:#e5eefc; text-decoration:none; }
   .techdeck-brand>span { width:38px; height:38px; display:grid; place-items:center; color:#38bdf8; border:1px solid rgba(56,189,248,.42); border-radius:7px; background:#08111e; box-shadow:inset 0 0 18px rgba(56,189,248,.09); }
-  .techdeck-brand .techdeck-brand-mark {background:#08111e url(/app-logos/techdeck.png) center/contain no-repeat;}
+  .techdeck-brand .techdeck-brand-mark {background:#08111e url(/app-brand/techdeck-mark.svg) center/contain no-repeat;}
   [data-testid="techdeck-module-shell"] [data-testid="tenant-messenger-toggle"] {min-height:44px;border:1px solid #60a9cf;background:#13384f;color:#e0f2fe;font-weight:850;white-space:normal;}
   [data-testid="techdeck-module-shell"] [data-testid="tenant-messenger-toggle"]:focus-visible {outline:2px solid #bae6fd;outline-offset:2px;}
   .techdeck-brand strong { font:800 17px var(--module-font-heading); letter-spacing:-.03em; }

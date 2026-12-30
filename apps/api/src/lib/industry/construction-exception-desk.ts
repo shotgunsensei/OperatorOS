@@ -255,3 +255,29 @@ export async function acceptExceptionHandoff(s:Scope,id:string,c:HandoffAccept){
  const [saved]=await tx.update(items).set({status:'released',version:row.version+1,updatedAt:now,data:{...row.data,handoffSuccessorId:next.id,handoffAcceptanceId:receipt.id,finishedBy:s.actorId,finishedAt:now.toISOString(),finishedFromVersion:row.version,outcome:'Accepted by another existing manager; internal action continued in successor.'}}).where(and(followScope(s),eq(items.id,id),eq(items.status,'open'),eq(items.version,row.version))).returning();
  if(!saved)throw Error('Current internal action changed during handoff acceptance.');return {state:'saved',receipt:revisionView(receipt)} as const;
 });}
+
+// A native in-app reminder is deduplicated per current owned plan revision and
+// UTC workday. Acknowledging it neither completes nor reschedules the action.
+const reminderType='construction_exception_daily_reminder_v1';
+const reminderScope=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,'permit-warranty'),eq(items.itemType,reminderType),eq(items.createdByUserId,s.actorId),isNull(items.deletedAt));
+async function exactReminderManager(tx:Tx,s:Scope){
+ const {rows}=await tx.execute<{id:string;role:string}>(sql`SELECT m.id,m.role FROM tenant_users m JOIN users u ON u.id=m.user_id WHERE m.tenant_id=${s.tenantId} AND m.user_id=${s.actorId} AND m.role IN ('owner','admin','member') AND u.status='active' AND u.deleted_at IS NULL AND u.platform_role='user' FOR SHARE OF m,u`);
+ const a=await resolveTenantModuleAccess(s.actorId,s.tenantId,'permit-warranty',{requireTenantGrants:true});
+ return rows.length===1&&a.hasAccess&&!a.viaPlatformRole&&(a.accessLevel==='manager'||a.accessLevel==='user'&&['owner','admin'].includes(rows[0].role))?rows[0].id:null;
+}
+async function reminderView(tx:Tx,s:Scope,membershipId:string){
+ const [{today}]= (await tx.execute<{today:string}>(sql`SELECT to_char(statement_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD') AS today`)).rows;
+ const plans=await tx.select().from(items).where(and(followScope(s),eq(items.status,'open'),eq(items.createdByUserId,s.actorId),sql`coalesce(${items.data}->>'currentFollowDue',${items.data}->>'followDue')<=${today}`)).orderBy(sql`coalesce(${items.data}->>'currentFollowDue',${items.data}->>'followDue')`,items.id).limit(101);
+ const receipts=await tx.select().from(items).where(and(reminderScope(s),sql`${items.data}->>'day'=${today} AND ${items.data}->>'membershipId'=${membershipId}`)).limit(201);
+ if(receipts.length>200)return null;
+ return {day:today,truncated:plans.length>100,reminders:plans.slice(0,100).map(p=>{const due=String(followCurrent(p).followDue),r=receipts.find(v=>v.data.planId===p.id&&v.data.planVersion===p.version&&v.data.followDue===due);
+  return {planId:p.id,planVersion:p.version,followDue:due,jobTitle:String(p.data.jobTitle),sourceTitle:String(p.data.sourceTitle),note:String(followCurrent(p).note),acknowledged:!!r,receiptId:r?.id??null};})};
+}
+export async function readDailyExceptionReminders(s:Scope){return db.transaction(async tx=>{await followLock(tx,s);const m=await exactReminderManager(tx,s);return m?reminderView(tx,s,m):null;});}
+export async function acknowledgeDailyExceptionReminder(s:Scope,c:{planId:string;planVersion:number;followDue:string;day:string}){
+ return db.transaction(async tx=>{await followLock(tx,s);const m=await exactReminderManager(tx,s);if(!m)return null;const v=await reminderView(tx,s,m),r=v?.reminders.find(r=>r.planId===c.planId&&r.planVersion===c.planVersion&&r.followDue===c.followDue);
+  if(!v||v.day!==c.day||!r)return null;
+  if(!r.acknowledged)await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:'permit-warranty',itemType:reminderType,status:'acknowledged',title:'Daily internal reminder acknowledged',createdByUserId:s.actorId,data:{...c,membershipId:m}});
+  return reminderView(tx,s,m);
+ });
+}

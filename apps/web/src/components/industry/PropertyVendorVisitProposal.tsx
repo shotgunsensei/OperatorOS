@@ -1,4 +1,5 @@
 'use client';
+import PropertyGovernanceReview from './PropertyGovernanceReview';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {PropertyResidentAvailabilityManager} from './PropertyResidentAvailability';
@@ -110,6 +111,7 @@ function DeskBody({tenantId,jobId}:Props){
    <label><input type="checkbox" required/> Record this as an internal proposal only.</label>
    <div><button type="submit" disabled={busy||needsRefresh||!!cancelDraft}>Record proposed window</button></div>
   </form>}
+  {desk?.current&&<PropertyGovernanceReview tenantId={tenantId} kind="visit" sourceId={jobId} sourceVersion={desk.current.revision}/>}
   {desk?.current&&<p>Current internal proposal: {desk.current.localStart} to {desk.current.localEnd} ({desk.current.zone}).</p>}
   {desk?.current&&!cancelDraft&&<form aria-label="Withdraw current internal vendor window" onSubmit={submitCancellation} style={{display:'grid',gap:8,minWidth:0}}>
    <p>Withdraw this exact future internal coordination window and free its internal slot. Prior vendor acknowledgment remains historical; no booking, notice or vendor assignment is changed.</p>

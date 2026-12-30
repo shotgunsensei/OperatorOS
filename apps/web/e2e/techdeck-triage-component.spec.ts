@@ -18,7 +18,7 @@ test('mobile TechDeck triage separates active breaches and keeps counts current'
       plugin.onLoad({filter:/.*/,namespace:'fixture'},args=>{
         if(args.path==='./OutcomeWorkflowAction') return {contents:'export default function Outcome(){return null;}'};
         return {contents: `
-          const ticket = values => ({priority:'medium', status:'open', assignedToUserId:'tech', version:1, createdAt:'2026-12-06T08:00:00Z', ...values});
+          const ticket = values => ({tenantId:'test-site',priority:'medium', status:'open', assignedToUserId:'tech', version:1, createdAt:'2026-12-06T08:00:00Z', ...values});
           let fixtures = [
             ticket({id:'later', number:3, title:'Meeting room tablet', responseDeadline:'2026-12-06T11:59:00Z'}),
             ticket({id:'closed', number:4, title:'Closed printer restore', status:'resolved', priority:'critical', responseDeadline:'2026-12-06T09:00:00Z', assignedToUserId:null}),
@@ -26,13 +26,19 @@ test('mobile TechDeck triage separates active breaches and keeps counts current'
             ticket({id:'waiting', number:5, title:'Awaiting rack photos', status:'waiting_on_client'}),
             ticket({id:'soon', number:6, title:'Website follow-up', responseDeadline:'2026-12-06T12:00:30Z'}),
           ];
-          export const moduleShellApi = {techdeck:{
-            list: async () => ({tickets:fixtures}),
-            updateStatus: async (id, status) => {
-              fixtures = fixtures.map(ticket => ticket.id === id ? {...ticket,status} : ticket);
-              return fixtures.find(ticket => ticket.id === id);
-            },
-          }};
+          export const getActiveTenantId=()=> 'test-site';
+          const previousFetch=window.fetch;
+          window.fetch=async(path,options)=>{
+            if(!String(path).startsWith('/api/modules/techdeck/tickets/'))return previousFetch(path,options);
+            const id=String(path).split('/')[5],body=JSON.parse(options.body);
+            const row=fixtures.find(ticket=>ticket.id===id);
+            window.lastTicketWrite={id,body,tenant:options.headers['X-Tenant-Id']};
+            if(!row||body.expectedVersion!==row.version||options.headers['X-Tenant-Id']!=='test-site')return {ok:false,json:async()=>({error:'Ticket changed'})};
+            fixtures=fixtures.map(ticket=>ticket.id===id?{...ticket,status:body.status,version:ticket.version+1}:ticket);
+            return {ok:true,json:async()=>fixtures.find(ticket=>ticket.id===id)};
+          };
+          window.confirm=()=>true;
+          export const moduleShellApi = {techdeck:{list: async () => ({tickets:fixtures})}};
         `};
       });
     }}],
@@ -64,6 +70,7 @@ test('mobile TechDeck triage separates active breaches and keeps counts current'
   await expect(list.getByRole('heading')).toHaveText(['#2 Core backup follow-up','#3 Meeting room tablet']);
   await page.getByTestId('techdeck-ticket-status-old').selectOption('resolved');
   await expect(lanes.getByRole('button',{name:'Overdue 1'})).toHaveAttribute('aria-pressed','true');
+  expect(await page.evaluate(()=>(window as any).lastTicketWrite)).toEqual({id:'old',body:{status:'resolved',expectedVersion:1},tenant:'test-site'});
   await expect(list.getByRole('heading')).toHaveText(['#3 Meeting room tablet']);
   await page.clock.fastForward(60_000);
   await expect(list.getByRole('heading')).toHaveText(['#3 Meeting room tablet','#6 Website follow-up']);

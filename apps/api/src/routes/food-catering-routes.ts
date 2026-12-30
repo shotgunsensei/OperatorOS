@@ -9,7 +9,7 @@ import {CateringReadinessError,readCateringReadiness,recordCateringReadiness,rec
 import {CateringHandoffError,listCateringPrepHandoffs,recordCateringPrepHandoff,prepHandoffInput,verifyFoodCateringPrepHandoff,prepHandoffBatchInput,recordCateringPrepHandoffBatch,cateringDispatchInput,readCateringDispatch,recordCateringDispatch,cateringCloseoutInput,readCateringCloseout,recordCateringCloseout} from '../lib/industry/food-catering-prep-handoff.js';
 import {cateringApproval,cateringId,cateringInquiry} from '../lib/industry/food-catering-shape.js';
 
-import {CateringWitnessError,cateringWitnessInput,readCateringWitnessedAcceptance,recordCateringWitnessedAcceptance,verifyFoodCateringWitnessedAcceptance,readCateringInvoiceDraft} from '../lib/industry/food-catering-witnessed-acceptance.js';
+import {CateringWitnessError,cateringWitnessInput,readCateringWitnessedAcceptance,recordCateringWitnessedAcceptance,verifyFoodCateringWitnessedAcceptance,readCateringInvoiceDraft,cateringDepositReceiptInput,readCateringDepositReceipts,recordCateringDepositReceipt} from '../lib/industry/food-catering-witnessed-acceptance.js';
 
 const slug='food-truck-ops',root='/v1/modules/'+slug+'/register/catering';
 const inquiry=z.object({id:cateringId}).strict();
@@ -242,6 +242,21 @@ export async function registerFoodCateringRoutes(app:FastifyInstance){
     if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
     try{return await readCateringWitnessedAcceptance({...s,inquiry:p.data.id,quote:p.data.quoteId});}catch(e){return fail(request,reply,e);}
   });
+  const depositReceiptsPath=root+'/:id/quotes/:quoteId/deposit-receipts';
+  if(witnessedAcceptanceEnabled&&depositPlanEnabled){
+    app.get(depositReceiptsPath,guard,async(request,reply)=>{
+      const s=scope(request);if(!s)return forbidden(reply);
+      const p=readiness.safeParse(request.params);if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+      try{return await readCateringDepositReceipts({...s,inquiry:p.data.id,quote:p.data.quoteId});}catch(e){return fail(request,reply,e);}
+    });
+    app.put(depositReceiptsPath+'/:commandId',guard,async(request,reply)=>{
+      const s=scope(request);if(!s)return forbidden(reply);
+      const p=depositAction.safeParse(request.params),b=cateringDepositReceiptInput.safeParse(request.body);
+      if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+      try{const r=await recordCateringDepositReceipt({...s,inquiry:p.data.id,quote:p.data.quoteId},p.data.commandId,b.data);
+        return reply.code(r.created?201:200).send(r.value);}catch(e){return fail(request,reply,e);}
+    });
+  }
   if(witnessedAcceptanceEnabled)app.get(invoiceDraftPath,guard,async(request,reply)=>{
     const s=scope(request);if(!s)return forbidden(reply);
     const p=readiness.safeParse(request.params),q=empty.extend({reviewDigest:z.string().regex(/^[a-f0-9]{64}$/).optional()}).safeParse(request.query);

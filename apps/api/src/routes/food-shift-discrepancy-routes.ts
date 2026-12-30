@@ -2,7 +2,7 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {readShiftDiscrepancy,recordShiftDiscrepancy,ShiftDiscrepancyError} from '../lib/industry/food-shift-discrepancy.js';
-import {readShiftJournal,recordShiftJournal,shiftJournalInput,ShiftJournalError,readShiftHandoff,receiveShiftHandoff,shiftHandoffInput,receiveShiftHandoffBatch,shiftHandoffBatchInput,readShiftHandoffFollowups,recordShiftHandoffFollowup,shiftHandoffFollowupInput,readCashCustodyManifest,recordCashCustodyManifest,cashCustodyManifestInput} from '../lib/industry/food-shift-journal.js';
+import {readShiftJournal,recordShiftJournal,shiftJournalInput,ShiftJournalError,readShiftHandoff,receiveShiftHandoff,shiftHandoffInput,receiveShiftHandoffBatch,shiftHandoffBatchInput,readShiftHandoffFollowups,recordShiftHandoffFollowup,shiftHandoffFollowupInput,readCashCustodyManifest,recordCashCustodyManifest,cashCustodyManifestInput,readCashDepositEvidence,recordCashDepositEvidence,cashDepositEvidenceInput} from '../lib/industry/food-shift-journal.js';
 import {discrepancyReview} from '../lib/industry/food-shift-discrepancy-basis.js';
 
 import {listFoodSafeDrops,readFoodSafeDropCommand,recordFoodSafeDrop,SafeDropError,safeDropInput,summarizeFoodSafeDropHandoffs} from '../lib/industry/food-safe-drop-receipt.js';
@@ -96,6 +96,18 @@ export async function registerFoodShiftDiscrepancyRoutes(app:FastifyInstance){
     const p=review.safeParse(request.params),b=cashCustodyManifestInput.safeParse(request.body);if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
     const s=scope(request,p.data.stationId,p.data.drawerId);if(!s?.manager)return fail(request,reply,new ShiftJournalError('SHIFT_JOURNAL_NOT_FOUND'));
     try{const out=await recordCashCustodyManifest(s,p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return fail(request,reply,e);}
+  });
+  const deposits=manifest+'/external-deposit-evidence';
+  app.get(deposits,read,async(request,reply)=>{
+    const p=base.safeParse(request.params);if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=scope(request,p.data.stationId,p.data.drawerId);if(!s?.manager)return fail(request,reply,new ShiftJournalError('SHIFT_JOURNAL_NOT_FOUND'));
+    try{return await readCashDepositEvidence(s);}catch(e){return fail(request,reply,e);}
+  });
+  app.put(deposits+'/:commandId',write,async(request,reply)=>{
+    const p=review.safeParse(request.params),b=cashDepositEvidenceInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=scope(request,p.data.stationId,p.data.drawerId);if(!s?.manager)return fail(request,reply,new ShiftJournalError('SHIFT_JOURNAL_NOT_FOUND'));
+    try{const out=await recordCashDepositEvidence(s,p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return fail(request,reply,e);}
   });
   app.put('/v1/modules/'+slug+'/register/stations/:stationId/history/drawer-handoff-batches/:commandId',{...write,bodyLimit:8192},async(request,reply)=>{
     const p=z.object({stationId:id,commandId:id}).strict().safeParse(request.params),b=shiftHandoffBatchInput.safeParse(request.body);

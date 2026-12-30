@@ -1,4 +1,5 @@
 'use client';
+import PropertyGovernanceReview from './PropertyGovernanceReview';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import PropertyArcDecisionRound from './PropertyArcDecisionRound';
@@ -172,6 +173,7 @@ function Desk({tenantId,residentIntake}:{tenantId:string;residentIntake:boolean}
     </form>}
     {current&&!editing&&<section style={card} aria-label="Selected architectural request">
       <h3 style={wrap}>{current.title}</h3>
+      <PropertyGovernanceReview tenantId={tenantId} kind="guideline" sourceId={current.id} sourceVersion={current.revision}/>
       <p>Version {current.revision} · {statuses[current.status]}</p>
       <p style={wrap}>Unit: {options?.units.find(unit=>unit.id===current.unitId)?.name??current.unitId}</p>
       {current.summary&&<p style={wrap}>{current.summary}</p>}

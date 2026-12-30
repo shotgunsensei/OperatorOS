@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useRef,useState,type CSSProperties} from 'react';
 import {foodRegisterApi as api,getActiveTenantId,type FoodRegisterStation,type FoodKitchenLane} from '@/lib/auth';
+import FoodTruckOfflineIncident from './FoodTruckOfflineIncident';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 const panel={...cardStyle,display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'} satisfies CSSProperties;
 const button={...buttonStyles.secondary,minHeight:44,whiteSpace:'normal'} satisfies CSSProperties;
@@ -42,6 +43,7 @@ export default function FoodTruckShiftWorkboard({tenant,canManage,onRegister,onK
        <small>{s.station.assignedToYou?'You are the assigned cashier.':canManage?'Manager review only; assigned cashier takes payment.':'Read-only station access.'}</small>
        {(s.station.assignedToYou||canManage)&&<button type="button" style={button} onClick={()=>{if(getActiveTenantId()===tenant)onRegister(s.id,false);}}>{s.station.assignedToYou?(s.station.activeDrawer?'Resume exact register':'Open exact register'):'Open station manager desk'}</button>}
        {canManage&&<button type="button" style={button} onClick={()=>{if(getActiveTenantId()===tenant)onRegister(s.id,true);}}>Review this station’s closed shifts</button>}
+       {canManage&&s.station.activeDrawer&&<FoodTruckOfflineIncident key={s.station.activeDrawer.id} tenant={tenant} station={s.id} drawer={s.station.activeDrawer.id}/>}
       </>}
       {s.lanes.length>0&&<><strong>Authorized paid-ticket prep lanes</strong>{s.lanes.map(l=><button key={l.lane} type="button" style={button} onClick={()=>{if(getActiveTenantId()===tenant)onKitchen(l);}}>Open {l.lane==='hot'?'hot':'cold'} prep for this truck</button>)}</>}
     </article>)}

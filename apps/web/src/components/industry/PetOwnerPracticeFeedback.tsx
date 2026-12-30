@@ -3,6 +3,7 @@ import {useEffect,useRef,useState} from 'react';
 import {useAuth} from '@/components/AuthProvider';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle} from '@/lib/design-tokens';
+import {PetPracticeCalendar} from './PetPracticeCalendar';
 type Pin={releaseId:string;reportDigest:string;purpose:'homework';grantId:string;sourceDigest:string};
 type Choice='practiced'|'not_yet'|'need_help';
 type Disposition='reviewed'|'follow_up_needed';
@@ -50,6 +51,7 @@ export function PetOwnerPracticeFeedback({tenantId,manager,pin}:{tenantId:string
  }
  return <section aria-label={manager?'Daily household practice review':'Daily at-home practice log'} style={panel}>
   <h5 style={{margin:0}}>{manager?'Daily household practice review':'Daily at-home practice log'}</h5>
+  <PetPracticeCalendar tenantId={tenantId} manager={manager} pin={pin}/>
   <p>Only the recipient of this acknowledged approved edition may record one self-report per UTC day while the release is current. The household may correct today's unreviewed entry once; the original remains recorded. These choices never count as measured training progress or medical outcomes.</p>
   <button type="button" style={button} disabled={busy} onClick={()=>void run()}>Check practice log</button>
   {current&&<><p>Today (UTC): {current.today}</p>{current.entries.map(e=><article key={e.id} style={panel}><strong>{e.day}: {choices[e.choice]}</strong>{e.correction&&<p>Corrected from: {choices[e.correction.originalChoice]}</p>}<p>{e.review?dispositions[e.review.disposition]:'Awaiting manager review'}</p>

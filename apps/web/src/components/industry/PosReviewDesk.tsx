@@ -11,6 +11,7 @@ import PosMappedBatchDesk from './PosMappedBatchDesk';
 import PosExceptionDisposition from './PosExceptionDisposition';
 import PosExceptionBatch from './PosExceptionBatch';
 import PosUnknownResolution,{PosUnknownResolutionBatch} from './PosUnknownResolution';
+import PosOverlapReview from './PosOverlapReview';
 import PosHeaderMapping from './PosHeaderMapping';
 import type {PosHeaderMap} from './pos-header-mapping';
 import {CONSIGNMENT_MAPPED_POS_MAPPING,decodeConsignmentPosEvidence} from '@operatoros/sdk/consignment-pos-evidence';
@@ -128,6 +129,7 @@ export default function PosReviewDesk({ops,canEdit}:{ops:Ops;canEdit:boolean}){
     <div style={grid}><div style={box}><strong>1. Choose your file</strong><label>Normalized POS CSV (USD)<input type="file" accept=".csv,text/csv" disabled={ops.working} onChange={e=>void load(e.target.files?.[0])}/></label><small>Read on this device only. Up to 1,000 lines and 1 MB. No automatic connection to a register.</small><details><summary>Show required columns and format</summary><p style={{overflowWrap:'anywhere'}}><code>{HEADER}</code></p><p>One sale or refund per line. Use YYYY-MM-DD dates and positive gross and tax amounts (tax may be zero). Refunds reference the original transaction and line. SKU must match a single consigned inventory tag exactly. Native tags with spaces or slashes require separate transaction and line IDs; shop-owned items remain outside the consigned register reconciliation.</p></details></div>
     <div style={box}><strong>2. Reconcile exceptions</strong><p>Compare the reviewed basis, excluding tax, against your register. An unmatched SKU, missing original, changed line or invalid date needs review. Repeats in this file count once; this does not check a historical sales ledger.</p></div>
     <div style={box}><strong>3. Save a review receipt</strong><p>Save the confirmed standard mapping, file fingerprint, row numbers, classifications, and matched amounts. Managers can reopen that evidence without uploading the raw file.</p></div></div>
+    <PosOverlapReview disabled={!canEdit||ops.working}/>
     <PosHeaderMapping disabled={!canEdit||ops.working} onReset={clearMappedReview} onPreview={acceptMapped}/>
     {busy&&<p role="status">Reading your register export…</p>}{err&&<p role="alert">{err}</p>}{notice&&<p role="status">{notice}</p>}
     {state&&p&&<section style={box} aria-label="Register preview"><h3>Review results</h3>

@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {listPermitExceptions,permitExceptionUrgency,recheckPermitFollowup,recordExceptionTriage,readExceptionTriage,listExceptionFollowthrough,takeExceptionFollowthrough,finishExceptionFollowthrough,reviseExceptionFollowthrough,readExceptionFollowthroughRevision,offerExceptionHandoff,acceptExceptionHandoff} from '../lib/industry/construction-exception-desk.js';
+import {listPermitExceptions,permitExceptionUrgency,recheckPermitFollowup,recordExceptionTriage,readExceptionTriage,listExceptionFollowthrough,takeExceptionFollowthrough,finishExceptionFollowthrough,reviseExceptionFollowthrough,readExceptionFollowthroughRevision,offerExceptionHandoff,acceptExceptionHandoff,readDailyExceptionReminders,acknowledgeDailyExceptionReminder} from '../lib/industry/construction-exception-desk.js';
 
 const slug='permit-warranty';
 const day=z.string().regex(/^20\d{2}-\d{2}-\d{2}$/).refine(value=>{
@@ -36,6 +36,13 @@ export function registerConstructionExceptionRoutes(app:FastifyInstance,manager:
   const finish=z.object({expectedVersion:z.number().int().positive(),action:z.enum(['complete','release']),outcome:z.string().trim().min(6).max(750)}).strict();
   const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
   const noQuery=z.object({}).strict();
+  app.get(follow+'/daily-reminders',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+   if(!canFollow(r)||!noQuery.safeParse(r.query).success)return reply.code(404).send({error:'Internal reminders unavailable.'});const result=await readDailyExceptionReminders(scope(r));return result??reply.code(404).send({error:'Internal reminders unavailable.'});
+  });
+  app.post(follow+'/daily-reminders',{onRequest:noStore,preHandler:write,bodyLimit:1024},async(r,reply)=>{
+   if(!canFollow(r)||!noQuery.safeParse(r.query).success)return reply.code(404).send({error:'Internal reminders unavailable.'});const c=z.object({planId:uuid,planVersion:z.number().int().positive(),followDue:day,day,confirmed:z.literal(true)}).strict().safeParse(r.body);
+   if(!c.success)return denied(reply);const {confirmed,...value}=c.data;const result=await acknowledgeDailyExceptionReminder(scope(r),value);return result??reply.code(409).send({error:'The exact reminder or workday changed. Reload current internal actions.'});
+  });
   app.get(follow,{onRequest:noStore,preHandler:read},async(r,reply)=>{if(!canFollow(r))return reply.code(404).send({error:'Internal follow-through not found.'});if(!noQuery.safeParse(r.query).success)return denied(reply);return listExceptionFollowthrough(scope(r));});
   app.post(follow,{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{if(!canFollow(r))return reply.code(404).send({error:'Internal follow-through not found.'});const c=take.safeParse(r.body);if(!c.success||!noQuery.safeParse(r.query).success)return denied(reply);const result=await takeExceptionFollowthrough(scope(r),c.data);return result.state==='saved'?reply.code(result.replayed?200:201).send(result.task):reply.code(409).send({error:'The exact source changed or another manager owns its current follow-through.'});});
   const revise=z.object({requestId:uuid,expectedVersion:z.number().int().positive(),expectedFollowDue:day,expectedNote:z.string().trim().min(6).max(750),followDue:day,note:z.string().trim().min(6).max(750),reason:z.string().trim().min(6).max(400)}).strict();

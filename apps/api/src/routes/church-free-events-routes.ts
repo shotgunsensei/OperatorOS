@@ -1,3 +1,4 @@
+import {registerChurchPublicDirectoryRoutes} from './church-public-directory-routes.js';
 import {createHash} from 'node:crypto';
 import {churchContract} from '../lib/industry/church.js';
 import {churchRegistrationSeatCount} from '../lib/industry/church-free-event-seats.js';
@@ -145,6 +146,7 @@ async function findReduction(tx:Tx,actor:Actor,eventId:string,req:string){
 }
 export async function registerChurchFreeEventRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
   await registerChurchFreeEventReadinessRoutes(app,hasManagerAccess);
+  registerChurchPublicDirectoryRoutes(app,hasManagerAccess);
   const noStore=async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');};
   const platformSession=async (request:unknown,reply:FastifyReply)=>{
     const {authSession}=request as {authSession?:{sessionType:string;moduleId?:string}};

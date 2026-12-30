@@ -2,11 +2,12 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import ChurchGivingAggregateClose from './ChurchGivingAggregateClose';
 import {churchGivingCents} from './church-giving-deposit-count';
 import {expectedGivingComparisonEvidence,givingEvidencePath,verifyGivingComparisonEvidence,type VerifiedGivingComparison} from './church-giving-comparison-evidence';
 
 type Role='prepare'|'review'|'both'|'none';
-type Access={admin:boolean;role:Role;fundCodes:string[]};
+type Access={admin:boolean;role:Role;fundCodes:string[];aggregateCloseEnabled?:true};
 type Allocation={fundCode:string;cashCents:number;checkCents:number};
 type Line={fundCode:string;cash:string;checks:string};
 type Draft={date:string;source:'manual'|'aggregate-csv';allocations:Allocation[]};
@@ -322,6 +323,9 @@ export default function ChurchGivingLedger({tenantId}:{tenantId:string}){
      <label style={field}>Deposit total (USD)<input inputMode="decimal" required style={input} maxLength={10} disabled={locked} value={deposit} onChange={e=>setDeposit(e.target.value)}/></label>
      <button style={primary} disabled={locked}>Record deposit comparison</button>
     </form>}
+    {access?.aggregateCloseEnabled===true&&<ChurchGivingAggregateClose key={tenantId+':'+batch.batchId+':'+revision.version} tenantId={tenantId} batchId={batch.batchId} version={revision.version}
+     basis={revision.review?.matches&&revision.reconciliation&&revision.reconciliation.varianceCents===0?{version:revision.version,sourceEventId:revision.eventId,reviewEventId:revision.review.eventId,reconciliationEventId:revision.reconciliation.eventId}:null}
+     canClose={review&&!revision.preparedByYou} disabled={locked}/>}
     {prepare&&<button style={secondary} type="button" disabled={locked} onClick={()=>{
      setCorrection('allocation-error');setDate(revision.draft.date);setSource('manual');setLines(revision.draft.allocations.map(a=>({fundCode:a.fundCode,cash:usd(a.cashCents),checks:usd(a.checkCents)})));
     }}>Prepare immutable correction</button>}

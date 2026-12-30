@@ -1,4 +1,5 @@
 'use client';
+import PropertyGovernanceReview from './PropertyGovernanceReview';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import PropertyBoardCloseBundle from './PropertyBoardCloseBundle';
 import {getActiveTenantId} from '@/lib/auth';
@@ -261,6 +262,7 @@ function Desk({tenantId}:{tenantId:string}){
     </form>}
     {current&&!editing&&<section style={card} aria-label="Current minutes">
       <h3 style={wrap}>{current.title}</h3>
+      {current.signedAt&&<PropertyGovernanceReview tenantId={tenantId} kind="term" sourceId={current.meetingId} sourceVersion={current.revision}/>}
       <p>{current.meetingOn} · Version {current.revision} · {current.signedAt?'Signed minutes':'Draft minutes'}</p>
       <p style={wrap}>Snapshot digest: {current.digest}</p>
       {current.supersedesRevision&&<p style={wrap}>{current.signedAt?'Supersedes':'Proposes superseding'} version {current.supersedesRevision}: {current.correctionReason}</p>}

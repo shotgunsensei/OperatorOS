@@ -249,6 +249,15 @@ test('StudyForge persists subjects, private sources, grounded AI drafts, review 
   });
   assert.equal(review.statusCode, 200, review.body);
   assert.equal(review.json().progress.intervalDays, 3);
+  // Two browser tabs submit a rating against the same persisted version.
+  // Exactly one advances the spaced-repetition state, the other must reload.
+  const expectedVersion=review.json().progress.version;
+  const sameProgress=()=>app.inject({method:'POST',url:`/v1/modules/studyforge-ai/cards/${card.id}/reviews`,
+    headers:headers(ownerA,ownerA.currentTenantId),payload:{rating:'good',expectedVersion}});
+  const concurrent=await Promise.all([sameProgress(),sameProgress()]);
+  assert.deepEqual(concurrent.map(r=>r.statusCode).sort(),[200,409]);
+  assert.equal(concurrent.find(r=>r.statusCode===200)!.json().progress.version,expectedVersion+1);
+
   const usage = await db.execute(sql`SELECT units FROM shared_usage_events
     WHERE tenant_id=${ownerA.currentTenantId} AND module_id=${moduleRow.id}
       AND operation='studyforge.ai_generation'`);

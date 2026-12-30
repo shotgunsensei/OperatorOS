@@ -6,6 +6,7 @@ import { db } from '../db.js';
 import { moduleWorkflowItems as items,tenantUsers,users } from '../schema.js';
 import { churchCivilClock } from '@operatoros/sdk/church-campus-civil';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
+import {tenantHasModuleEntitlement,resolveTenantModuleAccess} from '../lib/tenant-entitlements.js';
 
 const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations/adult-service-door';
 const deskKind='church_adult_service_door',presenceKind='church_adult_service_presence',receiptKind='church_adult_service_door_receipt';
@@ -216,6 +217,176 @@ export async function registerChurchAdultServiceDoorRoutes(app:FastifyInstance,h
     eq(tenantUsers.userId,accountId),inArray(tenantUsers.role,['owner','admin','member']))).limit(2).for('share');
   if(links.length!==1||memberships.length!==1||links[0].data.userId!==accountId||links[0].data.membershipId!==memberships[0].id)throw missing();
  }
+
+ // Named, staffed adult service desk grant, not an anonymous kiosk or child
+ // pickup authority. No new module role and no access to generic workspace.
+ // A coordinator explicitly delegates one actual opened desk to a currently
+ // linked adult; only confirmed role holders at this exact service are visible.
+ const scopedKind='church_adult_service_door_staff_grant';
+ const enabled=()=>process.env.OPERATOROS_CHURCH_SCOPED_DOOR_PILOT_ENABLED==='1';
+ const exactTenant=()=>process.env.OPERATOROS_CHURCH_SCOPED_DOOR_PILOT_TENANT_ID;
+ const scopeOptions={...opts,preHandler:[requireTenantMember]};
+ const grantCommand=z.discriminatedUnion('action',[
+  z.object({action:z.literal('grant'),requestId:id,deskId:id,serviceVersion:version,operatorAccountId:id,operatorRosterId:id,confirmed:z.literal(true)}).strict(),
+  z.object({action:z.literal('revoke'),requestId:id,grantId:id,grantVersion:version,confirmed:z.literal(true)}).strict(),
+ ]);
+ const dutyCommand=z.discriminatedUnion('action',[
+  z.object({action:z.literal('admit'),requestId:id,grantId:id,grantVersion:version,deskId:id,deskVersion:version,rosterId:id,accountId:id,adultPresentVerified:z.literal(true)}).strict(),
+  z.object({action:z.literal('depart'),requestId:id,grantId:id,grantVersion:version,deskId:id,deskVersion:version,presenceId:id,presenceVersion:version,departureObserved:z.literal(true)}).strict(),
+ ]);
+ async function scopedMember(req:unknown,tx:Tx){
+  const r=req as {authTokenFingerprint?:string;authSession?:{sessionType:string;moduleId?:string};tenantContext:{status:string;viaPlatformRole?:boolean;membershipRole?:string}};
+  const a=auth(req);
+  if(!enabled()||!id.safeParse(exactTenant()).success||a.tenantId!==exactTenant()||!r.authTokenFingerprint||
+    r.tenantContext.status!=='active'||r.tenantContext.viaPlatformRole||!['owner','admin','member'].includes(r.tenantContext.membershipRole??'')||
+    !r.authSession||r.authSession.sessionType!=='platform'&&(r.authSession.sessionType!=='module'||r.authSession.moduleId!==slug)||
+    !await tenantHasModuleEntitlement(a.tenantId,slug))throw missing();
+  const members=await tx.select({id:tenantUsers.id}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(
+    eq(tenantUsers.tenantId,a.tenantId),eq(tenantUsers.userId,a.userId),inArray(tenantUsers.role,['owner','admin','member']),
+    eq(users.status,'active'),eq(users.platformRole,'user'),isNull(users.deletedAt))).limit(2).for('share');
+  if(members.length!==1)throw missing();return {...a,membershipId:members[0].id};
+ }
+ async function pinAdult(tx:Tx,a:Actor,accountId:string,rosterId:string){
+  await exactAdult(tx,a,accountId,rosterId);
+  const rows=await tx.select().from(items).where(and(...scope(a,'volunteer_identity_link'),eq(items.status,'active'),
+    eq(field('userId'),accountId),eq(field('volunteerId'),rosterId))).limit(2).for('share');
+  if(rows.length!==1||typeof rows[0].data.membershipId!=='string')throw missing();
+  return {accountId,rosterId,linkId:rows[0].id,linkVersion:rows[0].version,membershipId:rows[0].data.membershipId};
+ }
+ async function grantDesk(tx:Tx,a:Actor,service:Row,deskId:string){
+  const rows=await tx.select().from(items).where(and(...scope(a,deskKind),eq(items.id,deskId),
+    eq(items.status,'open'),eq(field('serviceId'),service.id))).limit(2);
+  if(rows.length!==1||service.status!=='planned'||rows[0].data.serviceVersion!==service.version)throw missing();
+  return rows[0];
+ }
+ function grantProjection(g:Row){return {id:g.id,version:g.version,status:g.status,serviceId:g.data.serviceId,serviceVersion:g.data.serviceVersion,
+  deskId:g.data.deskId,operatorRosterId:g.data.operatorRosterId,expiresAt:g.data.expiresAt};}
+ async function requireGrant(tx:Tx,a:Actor&{membershipId:string},s:Row,grantId:string,grantVersion:number){
+  const [g]=await tx.select().from(items).where(and(...scope(a,scopedKind),eq(items.id,grantId),eq(items.version,grantVersion),eq(items.status,'active'))).limit(1);
+  if(!g||g.data.operatorAccountId!==a.userId||g.data.membershipId!==a.membershipId||g.data.serviceId!==s.id||
+    g.data.serviceVersion!==s.version||typeof g.data.expiresAt!=='string'||!Number.isFinite(Date.parse(g.data.expiresAt))||
+    Date.parse(g.data.expiresAt)<=Date.now()||typeof g.data.operatorRosterId!=='string')throw missing();
+  if(!g.createdByUserId||typeof g.data.managerMembershipId!=='string')throw missing();
+  const sponsors=await tx.select({id:tenantUsers.id,role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(
+   eq(tenantUsers.tenantId,a.tenantId),eq(tenantUsers.id,g.data.managerMembershipId),eq(tenantUsers.userId,g.createdByUserId),inArray(tenantUsers.role,['owner','admin','member']),
+   eq(users.status,'active'),eq(users.platformRole,'user'),isNull(users.deletedAt))).limit(2).for('share');
+  const sponsorAccess=await resolveTenantModuleAccess(g.createdByUserId,a.tenantId,slug);
+  if(sponsors.length!==1||!sponsorAccess.hasAccess||sponsorAccess.viaPlatformRole||!(sponsorAccess.accessLevel==='manager'||sponsorAccess.accessLevel==='user'&&['owner','admin'].includes(sponsors[0].role)))throw missing();
+  const pin=await pinAdult(tx,a,a.userId,g.data.operatorRosterId);
+  if(pin.linkId!==g.data.linkId||pin.linkVersion!==g.data.linkVersion||pin.membershipId!==a.membershipId)throw missing();
+  if(typeof g.data.deskId!=='string')throw missing();
+  const desk=await grantDesk(tx,a,s,g.data.deskId);await confirmServiceDate(tx,a,s);
+  return {g,desk};
+ }
+ async function confirmedAdults(tx:Tx,a:Actor,serviceId:string){
+  const rows=await tx.select().from(items).where(and(...scope(a,'coverage'),eq(field('serviceId'),serviceId),eq(items.status,'confirmed'))).limit(301);
+  if(rows.length>300)throw conflict('The service needs a coordinator roster review.');
+  const rosterIds=new Set(rows.filter(row=>typeof row.data.volunteerId==='string').map(row=>String(row.data.volunteerId)));
+  const linked=await linkedAdults(tx,a);
+  const result=[];
+  for(const entry of linked)if(rosterIds.has(entry.rosterId)){
+    try{await pinAdult(tx,a,entry.accountId,entry.rosterId);result.push(entry);}catch(e){if(!(e instanceof Refusal))throw e;}
+  }
+  return result;
+ }
+ app.get(base+'/:serviceId/staff-grants',opts,async(req,reply)=>{try{
+  manager(req);const {serviceId}=params.parse(req.params);
+  return await db.transaction(async tx=>{const actor=auth(req);await lock(tx,actor.tenantId);const a=await scopedMember(req,tx);const s=await source(tx,a,serviceId);
+   const rows=await tx.select().from(items).where(and(...scope(a,scopedKind),eq(field('serviceId'),s.id))).orderBy(desc(items.createdAt),desc(items.id)).limit(101);
+   if(rows.length>100)throw conflict('Grant history reached its review limit.');
+   return {serviceId:s.id,serviceVersion:s.version,grants:rows.map(grantProjection)};
+  });
+ }catch(e){return fail(reply,e);}});
+ app.post(base+'/:serviceId/staff-grants',opts,async(req,reply)=>{try{
+  manager(req);const {serviceId}=params.parse(req.params),p=grantCommand.parse(req.body);
+  return await db.transaction(async tx=>{const actor=auth(req);await lock(tx,actor.tenantId);const a=await scopedMember(req,tx);const s=await source(tx,a,serviceId);
+   const commandDigest=hashBatch(p),prior=await tx.select().from(items).where(and(...scope(a,scopedKind),orRequest(p.requestId))).limit(2);
+   if(prior.length>1)throw conflict('The grant command reference is ambiguous.');
+   if(prior[0]){const r=prior[0];if(r.data.serviceId!==s.id||
+    (p.action==='grant'?(r.createdByUserId!==a.userId||r.data.managerMembershipId!==a.membershipId||r.data.commandDigest!==commandDigest):
+     (r.data.revokedBy!==a.userId||r.data.revokeMembershipId!==a.membershipId||r.data.revokeDigest!==commandDigest)))throw conflict('That grant reference was used with different terms.');return {grant:grantProjection(r)};}
+   if(p.action==='revoke'){
+    const [g]=await tx.select().from(items).where(and(...scope(a,scopedKind),eq(items.id,p.grantId),eq(items.version,p.grantVersion),eq(items.status,'active'),eq(field('serviceId'),s.id))).limit(1);
+    if(!g)throw missing();
+    const [saved]=await tx.update(items).set({status:'revoked',version:g.version+1,updatedAt:new Date(),data:{...g.data,revokeRequestId:p.requestId,revokeDigest:commandDigest,revokedBy:a.userId,revokeMembershipId:a.membershipId}}).where(eq(items.id,g.id)).returning();
+    return {grant:grantProjection(saved)};
+   }
+   if(s.version!==p.serviceVersion||p.operatorAccountId===a.userId)throw conflict('Review the exact service and delegate to a different linked adult.');
+   await grantDesk(tx,a,s,p.deskId);await confirmServiceDate(tx,a,s);
+   const pin=await pinAdult(tx,a,p.operatorAccountId,p.operatorRosterId);
+   const current=await tx.select().from(items).where(and(...scope(a,scopedKind),eq(items.status,'active'),eq(field('serviceId'),s.id),
+    eq(sql<string>`${items.data}->>'operatorAccountId'`,p.operatorAccountId))).limit(2);
+   if(current.some(g=>Date.parse(String(g.data.expiresAt))>Date.now()))throw conflict('Revoke the existing service grant before issuing another.');
+   const [g]=await tx.insert(items).values({tenantId:a.tenantId,createdByUserId:a.userId,moduleSlug:slug,itemType:'industry_v1:'+scopedKind,
+    title:'Named adult-only service desk grant',status:'active',data:{serviceId:s.id,serviceVersion:s.version,deskId:p.deskId,
+     operatorAccountId:pin.accountId,operatorRosterId:pin.rosterId,membershipId:pin.membershipId,linkId:pin.linkId,linkVersion:pin.linkVersion,
+     requestId:p.requestId,managerMembershipId:a.membershipId,commandDigest,expiresAt:new Date(Date.now()+8*3600000).toISOString()}}).returning();
+   return {grant:grantProjection(g)};
+  });
+ }catch(e){return fail(reply,e);}});
+ function orRequest(requestId:string){return sql`(${items.data}->>'requestId'=${requestId} OR ${items.data}->>'revokeRequestId'=${requestId})`;}
+ app.get(base+'/staffed/my-grants',scopeOptions,async(req,reply)=>{try{
+  return await db.transaction(async tx=>{const actor=auth(req);await lock(tx,actor.tenantId);const a=await scopedMember(req,tx);
+   const rows=await tx.select().from(items).where(and(...scope(a,scopedKind),eq(items.status,'active'),
+    eq(sql<string>`${items.data}->>'operatorAccountId'`,a.userId),eq(sql<string>`${items.data}->>'membershipId'`,a.membershipId))).limit(31);
+   if(rows.length>30)throw missing();const grants=[];
+   for(const row of rows){try{const s=await source(tx,a,String(row.data.serviceId));await requireGrant(tx,a,s,row.id,row.version);
+    grants.push({...grantProjection(row),serviceTitle:s.title,date:s.data.date,time:s.data.time});}catch(e){if(!(e instanceof Refusal))throw e;}}
+   return {tenantId:a.tenantId,grants};
+  });
+ }catch(e){return fail(reply,e);}});
+ const scopeRead=z.object({grantId:id,grantVersion:z.coerce.number().int().positive().max(2147483646)}).strict();
+ app.get(base+'/staffed/:serviceId',scopeOptions,async(req,reply)=>{try{
+  const {serviceId}=params.parse(req.params),q=scopeRead.parse(req.query);
+  return await db.transaction(async tx=>{const actor=auth(req);await lock(tx,actor.tenantId);const a=await scopedMember(req,tx);const s=await source(tx,a,serviceId);
+   const {g,desk}=await requireGrant(tx,a,s,q.grantId,q.grantVersion),linked=await confirmedAdults(tx,a,s.id),room=await occupancy(tx,a,desk.id);
+   if(room.length>300)throw conflict('The coordinator must reconcile this occupancy.');
+   const allowed=new Set(linked.map(row=>row.rosterId));
+   return {tenantId:a.tenantId,grant:grantProjection(g),desk:projectDesk(desk),available:Math.max(0,Number(desk.data.capacity)-room.length),linked,
+    inside:room.filter(r=>allowed.has(String(r.data.rosterId))).map(r=>({id:r.id,version:r.version,rosterId:r.data.rosterId,
+     name:linked.find(l=>l.rosterId===r.data.rosterId)?.name??'Verified adult'}))};
+  });
+ }catch(e){return fail(reply,e);}});
+ app.get(base+'/staffed/:serviceId/receipt/:requestId',scopeOptions,async(req,reply)=>{try{
+  const {serviceId,requestId}=z.object({serviceId:id,requestId:id}).strict().parse(req.params),q=scopeRead.parse(req.query);
+  return await db.transaction(async tx=>{const actor=auth(req);await lock(tx,actor.tenantId);const a=await scopedMember(req,tx);const s=await source(tx,a,serviceId);
+   const {g}=await requireGrant(tx,a,s,q.grantId,q.grantVersion);
+   const rows=await tx.select().from(items).where(and(...scope(a,receiptKind),eq(field('requestId'),requestId),eq(items.createdByUserId,a.userId))).limit(2);
+   const r=rows[0];if(rows.length!==1||r.data.serviceId!==s.id||r.data.grantId!==g.id||r.data.grantVersion!==g.version||r.data.membershipId!==a.membershipId)throw missing();
+   return {receipt:projectReceipt(r)};
+  });
+ }catch(e){return fail(reply,e);}});
+ app.post(base+'/staffed/:serviceId',scopeOptions,async(req,reply)=>{try{
+  const {serviceId}=params.parse(req.params),p=dutyCommand.parse(req.body);
+  const result=await db.transaction(async tx=>{const actor=auth(req);await lock(tx,actor.tenantId);const a=await scopedMember(req,tx);const s=await source(tx,a,serviceId);
+   const {g,desk}=await requireGrant(tx,a,s,p.grantId,p.grantVersion);
+   const digest=hashBatch(p),prior=await tx.select().from(items).where(and(...scope(a,receiptKind),eq(field('requestId'),p.requestId))).limit(2);
+   if(prior.length>1)throw conflict('Original command reference is ambiguous.');
+   if(prior[0]){
+    const r=prior[0];if(r.createdByUserId!==a.userId||r.data.grantId!==g.id||r.data.grantVersion!==g.version||r.data.membershipId!==a.membershipId||
+     r.data.commandDigest!==digest||r.data.serviceId!==s.id)throw conflict('That command reference was already used.');
+    return {receipt:projectReceipt(r),replayed:true};}
+   if(desk.id!==p.deskId||desk.version!==p.deskVersion)throw conflict('The staffed door changed. Reload exact occupancy.');
+   const linked=await confirmedAdults(tx,a,s.id),room=await occupancy(tx,a,desk.id);if(room.length>300)throw conflict('The coordinator must reconcile this occupancy.');
+   let presence:Row;
+   if(p.action==='admit'){
+    if(!linked.some(row=>row.rosterId===p.rosterId&&row.accountId===p.accountId))throw missing();
+    if(room.length>=Number(desk.data.capacity)||room.some(r=>r.data.accountId===p.accountId||r.data.rosterId===p.rosterId))throw conflict('Capacity is full or this adult is already inside.');
+    [presence]=await tx.insert(items).values({tenantId:a.tenantId,createdByUserId:a.userId,moduleSlug:slug,itemType:'industry_v1:'+presenceKind,
+     title:'Private staffed adult presence',status:'inside',data:{deskId:desk.id,accountId:p.accountId,rosterId:p.rosterId}}).returning();
+   }else{
+    const exact=room.find(r=>r.id===p.presenceId&&r.version===p.presenceVersion);
+    if(!exact||!linked.some(l=>l.rosterId===exact.data.rosterId&&l.accountId===exact.data.accountId))throw missing();
+    [presence]=await tx.update(items).set({status:'departed',version:exact.version+1,updatedAt:new Date()}).where(and(eq(items.id,exact.id),eq(items.version,exact.version))).returning();
+   }
+   const [updated]=await tx.update(items).set({version:desk.version+1,updatedAt:new Date()}).where(and(eq(items.id,desk.id),eq(items.version,desk.version))).returning();
+   if(!presence||!updated)throw conflict('The staffed door changed.');
+   const [r]=await tx.insert(items).values({tenantId:a.tenantId,createdByUserId:a.userId,moduleSlug:slug,itemType:'industry_v1:'+receiptKind,
+    title:'Private adult desk staff action receipt',status:'recorded',data:{...p,serviceId:s.id,resultVersion:updated.version,resultRosterId:presence.data.rosterId,
+     resultPresenceId:presence.id,membershipId:a.membershipId,commandDigest:digest}}).returning();
+   return {receipt:projectReceipt(r),replayed:false};
+  });return reply.code(result.replayed?200:201).send(result);
+ }catch(e){return fail(reply,e);}});
  app.post(base+'/:serviceId/batch',{...opts,bodyLimit:16384},async(request,reply)=>{
   try {
    const {serviceId}=params.parse(request.params),input=batchCommand.parse(request.body);

@@ -3,6 +3,7 @@ import {sql} from 'drizzle-orm';
 import {z} from 'zod';
 import {db} from '../../db.js';
 import {drawerHasOfflineHold} from './food-register-offline-hold.js';
+import {exactRegisterDiscountBasisSQL} from './food-register-discount-basis.js';
 import {exactStopRefundCategories} from './food-stop-refund-evidence.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -65,9 +66,10 @@ async function source(tx:Tx,s:Scope,close:Awaited<ReturnType<typeof authorizatio
   if(await drawerHasOfflineHold(tx,s.tenant,s.drawer))throw fail('SHIFT_JOURNAL_UNVERIFIED');
   const scoped=sql`tenant_id=${s.tenant} AND drawer_id=${s.drawer}`;
   if((await tx.execute(sql`SELECT 1 FROM food_register_orders WHERE ${scoped} AND remaining_cents>0 AND voided_at IS NULL LIMIT 1`)).rows.length)throw fail('SHIFT_JOURNAL_UNVERIFIED');
-  const sales=(await tx.execute<{receiptId:string;orderId:string;issuedAt:Date|string;quote:unknown;matches:boolean;total:number}>(sql`
+  const sales=(await tx.execute<{receiptId:string;orderId:string;issuedAt:Date|string;quote:unknown;matches:boolean;total:number;discountSplitAllowed:boolean}>(sql`
     SELECT p.receipt_id AS "receiptId",o.id AS "orderId",p.posted_at AS "issuedAt",p.receipt_quote AS quote,o.total_cents AS total,
-      (p.receipt_quote=o.quote AND o.remaining_cents=0 AND o.voided_at IS NULL AND o.station_id=${s.station} AND o.menu_id IS NOT NULL)::boolean AS matches
+      (p.receipt_quote=o.quote AND o.remaining_cents=0 AND o.voided_at IS NULL AND o.station_id=${s.station} AND o.menu_id IS NOT NULL)::boolean AS matches,
+      ${sql.raw(exactRegisterDiscountBasisSQL)} AS "discountSplitAllowed"
     FROM food_register_cash_postings p JOIN food_register_orders o ON o.tenant_id=p.tenant_id AND o.drawer_id=p.drawer_id AND o.id=p.order_id
     WHERE p.tenant_id=${s.tenant} AND p.drawer_id=${s.drawer} AND p.receipt_id IS NOT NULL ORDER BY p.receipt_id LIMIT 501`)).rows;
   const postings=(await tx.execute<z.infer<typeof posting>>(sql`SELECT operation_id AS "operationId",order_id AS "orderId",receipt_id AS "receiptId",received_cents AS "receivedCents",
@@ -84,8 +86,12 @@ async function source(tx:Tx,s:Scope,close:Awaited<ReturnType<typeof authorizatio
     if(!q.success||r.matches!==true||!timely(issuedAt)||q.data.totalCents!==r.total||q.data.subtotalCents-q.data.discountCents!==q.data.taxableCents||
       q.data.taxableCents+q.data.taxCents+q.data.tipCents!==r.total)throw fail('SHIFT_JOURNAL_UNVERIFIED');
     const paid=postings.filter(p=>p.orderId===r.orderId);
-    let remainder=r.total;
-    for(const p of paid){remainder-=p.appliedCents;if(remainder!==p.remainingCents||p.receivedCents<p.appliedCents||p.appliedCents<=0)throw fail('SHIFT_JOURNAL_UNVERIFIED');}
+    // Preserve historic one-tender discounted seals, but require exact
+    // immutable discount lineage before accepting multiple adjusted postings.
+    if(q.data.discountCents>0&&paid.length>1&&!r.discountSplitAllowed)throw fail('SHIFT_JOURNAL_UNVERIFIED');
+    let remainder=r.total,version=q.data.discountCents>0?2:1;
+    for(const p of paid){remainder-=p.appliedCents;if(p.version!==version++||remainder!==p.remainingCents||p.receivedCents<p.appliedCents||p.appliedCents<=0||
+      remainder>0&&(p.receivedCents!==p.appliedCents||p.receiptId!==null))throw fail('SHIFT_JOURNAL_UNVERIFIED');}
     if(remainder!==0||paid.at(-1)?.receiptId!==r.receiptId||paid.at(-1)?.postedAt!==issuedAt||paid.filter(p=>p.receiptId!==null).length!==1)throw fail('SHIFT_JOURNAL_UNVERIFIED');
     const refunded=refunds.filter(f=>f.receiptId===r.receiptId);
     if(refunded.some(f=>f.recordedAt<issuedAt||f.amountCents<1)||refunded.reduce((n,f)=>n+f.amountCents,0)>r.total)throw fail('SHIFT_JOURNAL_UNVERIFIED');
@@ -346,4 +352,90 @@ export async function recordCashCustodyManifest(s:Scope,commandId:string,input:M
  const row=(await tx.execute<Row>(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
    VALUES(${commandId},${s.tenant},${s.actor},'food-truck-ops',${manifestKind},'Internal cash custody preparation manifest','prepared',${JSON.stringify(data)}::jsonb,1) ON CONFLICT DO NOTHING RETURNING ${fields}`)).rows[0];
  if(!row)throw fail('SHIFT_JOURNAL_CONFLICT');return {created:true,value:readManifestRecord(row)};
+});}
+
+// Independent observation of outside deposit receipts, against a verified
+// immutable custody preparation. No bank call or money movement occurs here.
+const depositKind='private_food_external_deposit_evidence_v1';
+const depositDate=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v=>{
+ const date=new Date(v+'T00:00:00.000Z');return Number.isFinite(date.valueOf())&&date.toISOString().slice(0,10)===v;
+});
+export const cashDepositEvidenceInput=z.object({expectedActorId:id,manifestId:id,basis:digest,reference,
+ amountCents:cents.min(1),observedUtcDate:depositDate,note:handoffNote.refine(v=>v.length>=5),reviewed:z.literal(true)}).strict();
+type DepositInput=z.infer<typeof cashDepositEvidenceInput>;
+const depositRecord=cashDepositEvidenceInput.omit({reviewed:true,expectedActorId:true}).extend({
+ stationId:id,drawerId:id,actorId:id,sequence:z.number().int().min(1).max(100),
+ preparedCents:total,remainingCents:total,recordedAt:at,verification:z.literal('manager-observed-external-receipt')
+}).strict();
+type DepositReceipt=z.infer<typeof depositRecord>&{id:string};
+type SavedManifest=NonNullable<Awaited<ReturnType<typeof currentManifest>>>;
+const depositScope=(s:Scope)=>sql`tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${depositKind} AND deleted_at IS NULL`;
+const depositBasis=(manifest:SavedManifest,prior:DepositReceipt[])=>createHash('sha256').update(JSON.stringify([
+ manifest.id,manifest.basis,manifest.snapshot.preparedCents,...prior.map(p=>[p.id,p.reference,p.amountCents,p.remainingCents,p.sequence,p.actorId,p.observedUtcDate,p.note,p.recordedAt])
+])).digest('hex');
+function parseDeposit(row:Row):DepositReceipt{
+ const parsed=depositRecord.safeParse(row.data);
+ if(!parsed.success||row.version!==1||row.status!=='observed'||row.actorId!==parsed.data.actorId)throw fail('SHIFT_JOURNAL_UNVERIFIED');
+ return {id:row.id,...parsed.data};
+}
+const earliestDeposit=(manifest:SavedManifest)=>[manifest.snapshot.remainingDrawer.receivedAt,...manifest.snapshot.drops.map(d=>d.acceptedAt)]
+ .reduce((a,b)=>a>b?a:b).slice(0,10);
+async function verifiedDepositManifest(tx:Tx,s:Scope,close:Awaited<ReturnType<typeof authorization>>){
+ const manifest=await currentManifest(tx,s);
+ if(!manifest)throw fail('SHIFT_JOURNAL_NOT_FOUND');
+ const current=await manifestSource(tx,s,close);
+ if(!current.snapshot||manifestHash(current.snapshot)!==manifest.basis)throw fail('SHIFT_JOURNAL_UNVERIFIED');
+ return manifest;
+}
+async function depositHistory(tx:Tx,s:Scope,manifest:SavedManifest,cashierId:string){
+ const rows=(await tx.execute<Row>(sql`SELECT ${fields} FROM module_workflow_items WHERE ${depositScope(s)}
+   AND data->>'drawerId'=${s.drawer} ORDER BY (data->>'sequence')::int LIMIT 101`)).rows.map(parseDeposit);
+ if(rows.length>100)throw fail('SHIFT_JOURNAL_UNVERIFIED');
+ const prior:DepositReceipt[]=[],references=new Set([manifest.reference,manifest.snapshot.remainingDrawer.reference,...manifest.snapshot.drops.map(d=>d.reference)]);
+ let remaining=manifest.snapshot.preparedCents;
+ for(const row of rows){
+  if(row.stationId!==s.station||row.drawerId!==s.drawer||row.manifestId!==manifest.id||row.actorId===cashierId||
+    row.actorId===manifest.actorId||row.sequence!==prior.length+1||row.basis!==depositBasis(manifest,prior)||
+    row.preparedCents!==manifest.snapshot.preparedCents||row.amountCents>remaining||row.remainingCents!==remaining-row.amountCents||
+    row.recordedAt<manifest.recordedAt||row.observedUtcDate<earliestDeposit(manifest)||row.observedUtcDate>row.recordedAt.slice(0,10)||
+    references.has(row.reference))throw fail('SHIFT_JOURNAL_UNVERIFIED');
+  prior.push(row);references.add(row.reference);remaining=row.remainingCents;
+ }
+ return {prior,remaining,references};
+}
+export async function readCashDepositEvidence(s:Scope){return db.transaction(async tx=>{
+ const close=await authorization(tx,s,false),manifest=await verifiedDepositManifest(tx,s,close);
+ if(!close.cashierId)throw fail('SHIFT_JOURNAL_UNVERIFIED');
+ const {prior,remaining}=await depositHistory(tx,s,manifest,close.cashierId);
+ return {stationId:s.station,drawerId:s.drawer,manifestId:manifest.id,actorId:s.actor,basis:depositBasis(manifest,prior),
+  preparedCents:manifest.snapshot.preparedCents,remainingCents:remaining,earliestUtcDate:earliestDeposit(manifest),
+  canRecord:s.actor!==manifest.actorId&&s.actor!==close.cashierId&&remaining>0&&prior.length<100,reviews:prior};
+},{isolationLevel:'repeatable read'});}
+export async function recordCashDepositEvidence(s:Scope,commandId:string,input:DepositInput){return db.transaction(async tx=>{
+ if(input.expectedActorId!==s.actor)throw fail('SHIFT_JOURNAL_NOT_FOUND');
+ const close=await authorization(tx,s,true),manifest=await verifiedDepositManifest(tx,s,close);
+ if(!close.cashierId)throw fail('SHIFT_JOURNAL_UNVERIFIED');
+ if(s.actor===manifest.actorId)throw fail('SHIFT_JOURNAL_INDEPENDENT');
+ const {prior,remaining,references}=await depositHistory(tx,s,manifest,close.cashierId);
+ const replay=prior.find(r=>r.id===commandId);
+ if(replay){if(replay.actorId!==s.actor||replay.manifestId!==input.manifestId||replay.basis!==input.basis||replay.reference!==input.reference||
+   replay.amountCents!==input.amountCents||replay.observedUtcDate!==input.observedUtcDate||replay.note!==input.note)throw fail('SHIFT_JOURNAL_CONFLICT');
+  return {created:false,value:replay};}
+ if(input.manifestId!==manifest.id||input.basis!==depositBasis(manifest,prior)||input.amountCents>remaining||
+   prior.length>=100||input.observedUtcDate<earliestDeposit(manifest)||input.observedUtcDate>new Date().toISOString().slice(0,10))throw fail('SHIFT_JOURNAL_CHANGED');
+ if(references.has(input.reference))throw fail('SHIFT_JOURNAL_CONFLICT');
+ // Serialize a tenant's external receipt references across different drawers.
+ // This lock does not authorize the receipt or touch bank/payment tables.
+ await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${depositKind+':'+s.tenant+':'+input.reference},0))`);
+ if((await tx.execute(sql`SELECT id FROM module_workflow_items WHERE ${depositScope(s)}
+   AND data->>'reference'=${input.reference} LIMIT 1`)).rows.length)throw fail('SHIFT_JOURNAL_CONFLICT');
+ const data=depositRecord.parse({stationId:s.station,drawerId:s.drawer,actorId:s.actor,manifestId:manifest.id,basis:input.basis,
+   reference:input.reference,amountCents:input.amountCents,observedUtcDate:input.observedUtcDate,note:input.note,
+   sequence:prior.length+1,preparedCents:manifest.snapshot.preparedCents,remainingCents:remaining-input.amountCents,
+   recordedAt:new Date().toISOString(),verification:'manager-observed-external-receipt'});
+ const row=(await tx.execute<Row>(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+   VALUES(${commandId},${s.tenant},${s.actor},'food-truck-ops',${depositKind},'Private external deposit receipt observation','observed',${JSON.stringify(data)}::jsonb,1)
+   ON CONFLICT DO NOTHING RETURNING ${fields}`)).rows[0];
+ if(!row)throw fail('SHIFT_JOURNAL_CONFLICT');
+ return {created:true,value:parseDeposit(row)};
 });}

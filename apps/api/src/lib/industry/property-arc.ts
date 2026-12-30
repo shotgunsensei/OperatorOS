@@ -203,6 +203,15 @@ export function propertyArcService(pool:Pick<Pool,'connect'>){
     return result.rows.length===1;
   }
   return{
+    async governanceSource(db:PoolClient,actor:PropertyActor,id:string){
+      const c=await arc(db,actor.tenantId,id,true),p=await latest(db,actor.tenantId,id);
+      if(!p||!c.author_id||!c.unit_id||!p.reviewer_id||p.recused_at||!p.summary.startsWith(guidelinePrefix)||![c.author_id,p.reviewer_id].includes(actor.userId)||!await eligible(db,actor,c,p.reviewer_id))throw missing();
+      await unit(db,actor.tenantId,c.unit_id);
+      await verifyPacketGuideline(db,actor.tenantId,p);
+      const pin=JSON.parse(p.summary.split('\n')[0].slice(guidelinePrefix.length)) as Guideline;
+      await guidelineRow(db,actor.tenantId,pin,true);
+      return {digest:digest(c,p),revision:p.revision,authorId:c.author_id,reviewerId:p.reviewer_id,unitId:c.unit_id,policy:pin};
+    },
     queue(actor:PropertyActor){
       return managed(actor,async db=>{
         // List routing metadata only; packet evidence is restricted to author/current named reviewer.

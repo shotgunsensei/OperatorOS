@@ -61,6 +61,35 @@ async function checkTime({tx,tenantId,badState}:Input,serviceId:string,data:Chur
   const zones=await timeZones(tx,tenantId,[data,...comparison.map(row=>row.data)]);
   const window=windowFor(data,zones,badState);
   await enforceChurchQualificationWindows({tx,tenantId,requirements,from:window.from,through:window.through,badState});
+
+  // A deliberately tenant-specific, default-off policy. This is consent to
+  // consider an already verified adult for the exact role code, not clearance.
+  if(process.env.OPERATOROS_CHURCH_SCHEDULING_CONSENT_PILOT_ENABLED==='1'&&process.env.OPERATOROS_CHURCH_SCHEDULING_CONSENT_PILOT_TENANT_ID===tenantId){
+    const end=Date.parse(window.through+'T00:00:00Z')+2*day;
+    for(const requirement of requirements){
+      const rows=await tx.execute<{id:string}>(sql`SELECT c.id FROM module_workflow_items c
+       JOIN module_workflow_items l ON l.id::text=c.data->>'linkId' AND l.tenant_id=c.tenant_id AND l.module_slug='church-ops' AND l.item_type='industry_v1:volunteer_identity_link'
+       JOIN module_workflow_items v ON v.id::text=c.data->>'rosterId' AND v.tenant_id=c.tenant_id AND v.module_slug='church-ops' AND v.item_type='industry_v1:volunteer'
+       JOIN module_workflow_items q ON q.id::text=c.data->>'qualificationId' AND q.tenant_id=c.tenant_id AND q.module_slug='church-ops' AND q.item_type='industry_v1:volunteer_qualification'
+       JOIN tenant_users m ON m.id::text=c.data->>'membershipId' AND m.tenant_id=c.tenant_id AND m.user_id=c.created_by_user_id
+       JOIN users u ON u.id=m.user_id
+       WHERE c.tenant_id=${tenantId} AND c.module_slug='church-ops' AND c.item_type='industry_v1:private_adult_schedule_consent' AND c.status='active' AND c.deleted_at IS NULL
+       AND c.data->>'consentEdition'='adult-role-scheduling-consent-v1' AND c.data->>'adultConfirmed'='true' AND c.data->>'consentConfirmed'='true'
+       AND c.data->>'rosterId'=${requirement.volunteerId} AND c.data->>'code'=${requirement.code}
+       AND c.data->>'expiresAt'>=${new Date(end).toISOString()} AND c.data->>'expiresAt'>${new Date().toISOString()}
+       AND l.status='active' AND l.deleted_at IS NULL AND l.version::text=c.data->>'linkVersion' AND l.data->>'userId'=c.created_by_user_id::text
+       AND l.data->>'membershipId'=m.id::text AND l.data->>'volunteerId'=v.id::text
+       AND NOT EXISTS(SELECT 1 FROM module_workflow_items other_link WHERE other_link.tenant_id=c.tenant_id AND other_link.module_slug='church-ops'
+        AND other_link.item_type='industry_v1:volunteer_identity_link' AND other_link.status='active' AND other_link.deleted_at IS NULL AND other_link.id<>l.id
+        AND (other_link.data->>'volunteerId'=v.id::text OR other_link.data->>'userId'=u.id::text))
+       AND v.status='active' AND v.deleted_at IS NULL AND v.version::text=c.data->>'rosterVersion'
+       AND q.status='verified' AND q.deleted_at IS NULL AND q.version::text=c.data->>'qualificationVersion' AND q.data->>'volunteerId'=v.id::text AND q.data->>'code'=${requirement.code}
+       AND q.data->>'from'<=${window.from} AND q.data->>'through'>=${window.through}
+       AND m.role IN ('owner','admin','member') AND u.status='active' AND u.deleted_at IS NULL AND u.platform_role='user'
+       LIMIT 2 FOR SHARE OF l,v,q,m,u`);
+      if(rows.rows.length!==1)throw badState('The pilot requires current explicit adult scheduling consent for this exact role over the full service window. Review consent and qualification; do not infer either.');
+    }
+  }
   const unavailable=await tx.select({id:items.id}).from(items).where(and(
     ...group(tenantId,'volunteer_blackout'),eq(items.status,'blocked'),
     inArray(sql<string>`${items.data} ->> 'volunteerId'`,volunteerIds),

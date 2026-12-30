@@ -13,10 +13,10 @@ test('independent manager seals exact native shift journal, preserves pending ev
     createRoot(document.getElementById('root')).render(<Register tenantId={tenant} canWrite={true} canManage={true}/>);
   `},bundle:true,write:false,outfile:'food-shift-journal.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},alias:{'@':resolve(web,'src')}});
-  const server=spawn(process.execPath,['--import','tsx','test/fixtures/serve-food-register-browser.ts','--pickup-disposition'],{cwd:resolve(web,'../api'),
+  const server=spawn(process.execPath,['--import','tsx','test/fixtures/serve-food-register-browser.ts','--pickup-disposition','--deposit-evidence'],{cwd:resolve(web,'../api'),
     env:{...process.env,OPERATOROS_FOOD_CASH_REFUND_SPLIT_ENABLED:'1'},stdio:['ignore','pipe','pipe']});
   try{
-    const f=await new Promise<{url:string;tenant:string;station:string;menu:string;session:string;managerSession:string;foreignSession:string;foreignTenant:string;cookieName:string;completedReleaseSteps:number}>((ready,reject)=>{
+    const f=await new Promise<{url:string;tenant:string;station:string;menu:string;session:string;managerSession:string;depositManagerSession:string;foreignSession:string;foreignTenant:string;cookieName:string;completedReleaseSteps:number}>((ready,reject)=>{
       let errors='';server.stderr?.on('data',d=>errors+=String(d));server.once('error',reject);server.once('exit',code=>reject(Error('Fixture exited '+code+': '+errors.slice(-1500))));
       createInterface({input:server.stdout!}).on('line',l=>{if(l.startsWith('register-fixture-ready '))ready(JSON.parse(l.slice('register-fixture-ready '.length)));});
     });
@@ -204,6 +204,26 @@ test('independent manager seals exact native shift journal, preserves pending ev
     const retainedManifest=(await call('GET',pkgManifest,undefined,f.managerSession)).wire.receipt;expect(retainedManifest).toEqual(originalManifest);
     expect((await call('PUT',pkgManifest+'/'+retainedManifest.id,pkgInput,f.managerSession)).wire).toEqual(retainedManifest);
     expect((await call('PUT',pkgManifest+'/'+randomUUID(),pkgInput,f.managerSession)).status).toBe(409);
+    // Independent external receipt evidence is cumulative, never a cash posting.
+    const deposits=pkgManifest+'/external-deposit-evidence',original=await call('GET',deposits,undefined,f.depositManagerSession);
+    expect(original.status).toBe(200);expect(original.wire).toMatchObject({manifestId:retainedManifest.id,preparedCents:1000,remainingCents:1000,canRecord:true,reviews:[]});
+    const preparer=await call('GET',deposits,undefined,f.managerSession);expect(preparer.wire.canRecord).toBe(false);
+    expect((await call('GET',deposits)).status).toBe(404);
+    expect((await call('GET',deposits,undefined,f.foreignSession,f.foreignTenant)).status).toBe(404);
+    const depositInput={expectedActorId:original.wire.actorId,manifestId:retainedManifest.id,basis:original.wire.basis,
+      reference:'BANK-SYN-001',amountCents:600,observedUtcDate:original.wire.earliestUtcDate,note:'External receipt independently observed',reviewed:true};
+    expect((await call('PUT',deposits+'/'+randomUUID(),{...depositInput,expectedActorId:preparer.wire.actorId},f.managerSession)).status).toBe(403);
+    const depositId=randomUUID(),deposit=await call('PUT',deposits+'/'+depositId,depositInput,f.depositManagerSession);
+    expect(deposit.status).toBe(201);expect(deposit.wire).toMatchObject({id:depositId,sequence:1,amountCents:600,remainingCents:400,verification:'manager-observed-external-receipt'});
+    expect((await call('PUT',deposits+'/'+depositId,depositInput,f.depositManagerSession)).wire).toEqual(deposit.wire);
+    const next=(await call('GET',deposits,undefined,f.depositManagerSession)).wire;
+    expect(next.remainingCents).toBe(400);
+    expect((await call('PUT',deposits+'/'+randomUUID(),{...depositInput,basis:next.basis,amountCents:400},f.depositManagerSession)).status).toBe(409);
+    expect((await call('PUT',deposits+'/'+randomUUID(),{...depositInput,basis:next.basis,reference:'BANK-SYN-002',amountCents:401},f.depositManagerSession)).status).toBe(409);
+    const finalDeposit=await call('PUT',deposits+'/'+randomUUID(),{...depositInput,basis:next.basis,reference:'BANK-SYN-002',amountCents:400},f.depositManagerSession);
+    expect(finalDeposit.status).toBe(201);expect(finalDeposit.wire).toMatchObject({sequence:2,remainingCents:0});
+    expect((await call('GET',deposits,undefined,f.depositManagerSession)).wire).toMatchObject({remainingCents:0,canRecord:false,reviews:[deposit.wire,finalDeposit.wire]});
+    expect((await call('GET',pkgManifest,undefined,f.managerSession)).wire.receipt).toEqual(retainedManifest);
     expect((await call('GET',root+'/drawers/'+packageDrawer+'/close',undefined,f.managerSession)).wire).toMatchObject({countedCents:900,expectedCents:900,varianceCents:0});
     expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   }finally{if(server.exitCode===null){const done=once(server,'exit');server.kill('SIGTERM');await done;}}

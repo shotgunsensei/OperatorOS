@@ -138,3 +138,69 @@ export async function recordCateringWitnessedAcceptance(s:Scope,key:string,input
     return {created:true,value:toWire(saved)};
   });
 }
+
+// Signed internal observations only; no money is collected or applied.
+const receiptKind='private_food_catering_deposit_receipt_v1';
+const depositScope=(s:Scope)=>sql`tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${receiptKind} AND deleted_at IS NULL`;
+export const cateringDepositReceiptInput=z.object({expectedActorId:cateringId,basis:z.string().regex(/^[a-f0-9]{64}$/),
+  reference,observedCents:cents,observedAt:instant,method:z.enum(['external_bank','external_processor','external_cash_receipt']),
+  witnessedExternalReceipt:z.literal(true)}).strict();
+type DepositInput=z.infer<typeof cateringDepositReceiptInput>;
+const depositRecord=cateringDepositReceiptInput.omit({expectedActorId:true,witnessedExternalReceipt:true}).extend({
+  inquiryId:cateringId,quoteId:cateringId,actorId:cateringId,acceptanceId:cateringId,planRevision:z.number().int().positive(),
+  planTargetCents:cents,quoteSubtotalCents:cents,recordedAt:instant}).strict();
+type DepositRow={id:string;actorId:string;status:string;version:number;data:unknown};
+const depositFields=sql`id,created_by_user_id AS "actorId",status,version,data`;
+function depositWire(row:DepositRow){
+  const r=depositRecord.safeParse(row.data);
+  if(!r.success||r.data.actorId!==row.actorId||row.status!=='recorded'||row.version!==1)throw fail('INVOICE_DRAFT_CHANGED');
+  return {id:row.id,...r.data};
+}
+async function depositDesk(tx:Tx,s:Scope,write:boolean){
+ const q=await exactQuote(tx,s,write);
+ const accepted=(await tx.execute<Stored>(sql`SELECT ${cols} FROM food_catering_witnessed_acceptances WHERE ${scope(s)}`)).rows[0];
+ if(!accepted?.witnessActorId)throw fail('INVOICE_DRAFT_NOT_READY');
+ confirmSnapshot(accepted,q);
+ const plan=(await tx.execute<{revision:number;targetCents:number;subtotal:number;reference:string;actorId:string|null;dueAt:Date|string;recordedAt:Date|string}>(sql`
+  SELECT revision,deposit_target_cents AS "targetCents",quote_subtotal_cents AS subtotal,reference,actor_id AS "actorId",due_at AS "dueAt",recorded_at AS "recordedAt"
+  FROM food_catering_deposit_plan WHERE ${scope(s)} ORDER BY revision DESC LIMIT 1`)).rows[0];
+ if(!plan?.actorId||plan.subtotal!==q.subtotal||!cents.safeParse(plan.targetCents).success||plan.targetCents>q.subtotal||
+   !reference.safeParse(plan.reference).success||!Number.isInteger(plan.revision)||plan.revision<1||
+   iso(plan.dueAt)<=iso(plan.recordedAt)||iso(plan.dueAt)>=iso(q.serviceAt))throw fail('INVOICE_DRAFT_NOT_READY');
+ const entries=(await tx.execute<DepositRow>(sql`SELECT ${depositFields} FROM module_workflow_items WHERE ${depositScope(s)}
+  AND data->>'quoteId'=${s.quote} ORDER BY created_at,id LIMIT 101`)).rows.map(depositWire);
+ if(entries.length>100||entries.some(r=>r.inquiryId!==s.inquiry||r.quoteId!==s.quote||r.acceptanceId!==accepted.commandId||
+   r.planRevision!==plan.revision||r.planTargetCents!==plan.targetCents||r.quoteSubtotalCents!==q.subtotal||
+   r.actorId===accepted.witnessActorId||r.observedAt<iso(accepted.recordedAt)||r.observedAt>r.recordedAt))throw fail('INVOICE_DRAFT_CHANGED');
+ const observedCents=entries.reduce((n,r)=>n+r.observedCents,0);
+ if(observedCents>plan.targetCents||new Set(entries.map(r=>r.reference)).size!==entries.length)throw fail('INVOICE_DRAFT_CHANGED');
+ const basis=createHash('sha256').update(JSON.stringify([s.inquiry,s.quote,q.fingerprint,accepted.commandId,accepted.witnessActorId,plan.revision,
+  plan.targetCents,plan.reference,iso(plan.dueAt),iso(plan.recordedAt),entries.map(r=>r.id).sort()])).digest('hex');
+ return {inquiryId:s.inquiry,quoteId:s.quote,actorId:s.actor,acceptanceId:accepted.commandId,basis,
+  quoteSubtotalCents:q.subtotal,planRevision:plan.revision,planTargetCents:plan.targetCents,acceptedAt:iso(accepted.recordedAt),asOf:iso(q.asOf),
+  observedCents,unobservedTargetCents:plan.targetCents-observedCents,subtotalLessObservedCents:q.subtotal-observedCents,
+  actualOutstandingCents:null,canRecord:s.actor!==accepted.witnessActorId&&entries.length<100&&observedCents<plan.targetCents,entries};
+}
+export async function readCateringDepositReceipts(s:Scope){return db.transaction(tx=>depositDesk(tx,s,false),{isolationLevel:'repeatable read'});}
+export async function recordCateringDepositReceipt(s:Scope,key:string,input:DepositInput){return db.transaction(async tx=>{
+ if(s.actor!==input.expectedActorId)throw fail('WITNESS_NOT_FOUND');
+ // Same tenant external reference is exclusive, and quote lock serializes all plan/witness changes.
+ await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${s.tenant+':catering-deposit-receipts'},0))`);
+ const desk=await depositDesk(tx,s,true);
+ const prior=(await tx.execute<DepositRow>(sql`SELECT ${depositFields} FROM module_workflow_items WHERE ${depositScope(s)} AND id=${key}`)).rows[0];
+ if(prior){const r=depositWire(prior);if(r.actorId!==s.actor||r.inquiryId!==s.inquiry||r.quoteId!==s.quote||r.basis!==input.basis||
+   r.reference!==input.reference||r.observedCents!==input.observedCents||r.observedAt!==input.observedAt||r.method!==input.method)throw fail('WITNESS_CONFLICT');
+  return {created:false,value:r};}
+ if(!desk.canRecord||desk.basis!==input.basis||input.observedCents>desk.unobservedTargetCents||
+   input.observedAt<desk.acceptedAt||input.observedAt>desk.asOf)throw fail('INVOICE_DRAFT_CHANGED');
+ if((await tx.execute(sql`SELECT 1 FROM module_workflow_items WHERE ${depositScope(s)} AND data->>'reference'=${input.reference} LIMIT 1`)).rows.length)
+   throw fail('WITNESS_CONFLICT');
+ const data=depositRecord.parse({basis:input.basis,reference:input.reference,observedCents:input.observedCents,observedAt:input.observedAt,
+   method:input.method,inquiryId:s.inquiry,quoteId:s.quote,actorId:s.actor,acceptanceId:desk.acceptanceId,
+   planRevision:desk.planRevision,planTargetCents:desk.planTargetCents,quoteSubtotalCents:desk.quoteSubtotalCents,recordedAt:desk.asOf});
+ const row=(await tx.execute<DepositRow>(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+  VALUES(${key},${s.tenant},${s.actor},'food-truck-ops',${receiptKind},'Private external catering deposit observation','recorded',${JSON.stringify(data)}::jsonb,1)
+  ON CONFLICT DO NOTHING RETURNING ${depositFields}`)).rows[0];
+ if(!row)throw fail('WITNESS_CONFLICT');
+ return {created:true,value:depositWire(row)};
+});}

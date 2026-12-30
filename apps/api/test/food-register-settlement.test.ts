@@ -73,4 +73,11 @@ test('partial payment issues no receipt; another key at the stale version cannot
   f.row.drawerOpen = false;
   await assert.rejects(postRegisterCash(f.tx, merchant, { ...request, operationId: 'other-key', expectedVersion: 2 }), { code: 'REGISTER_DRAWER_CLOSED' });
   assert.equal(f.commitResults.length, 1);
+  // An adjusted row without the exact signed native repricing basis remains
+  // full-only; preserve the old negative while the real native fixture proves split.
+  const legacy=fixture();legacy.row.discounted=true;legacy.row.version=2;
+  await assert.rejects(postRegisterCash(legacy.tx,merchant,{...request,expectedVersion:2,receivedCents:200}),{code:'REGISTER_DISCOUNT_REQUIRES_FULL_TENDER'});
+  assert.equal(legacy.commitResults.length,0);assert.equal(legacy.row.remainingCents,500);
+  const full=await postRegisterCash(legacy.tx,merchant,{...request,expectedVersion:2,receivedCents:700});
+  assert.equal(full.remainingCents,0);assert.equal(full.changeCents,200);
 });

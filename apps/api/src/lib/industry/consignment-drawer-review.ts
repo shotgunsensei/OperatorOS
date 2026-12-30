@@ -2,6 +2,7 @@ import type {FastifyInstance} from 'fastify';
 import {and,desc,eq,inArray,isNull,or,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
+import {cashDropFacts,verifyClosedCashDrop} from './consignment-native-cash-drop.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../tenant-auth.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -31,10 +32,10 @@ export function parseDrawerDiscrepancyReview(raw:unknown){
     varianceCents:r.countedCents-r.expectedCents,receiptDigest:r.receiptDigest,outcome:r.outcome,reference,reason};
 }
 export function readDrawerDiscrepancy(row:{id:string;version:number;createdByUserId:string;data:Data}){
-  const d=row.data,shiftOn=day(d.shiftOn),closedOn=day(d.closedOn);
-  if(!isId(row.id)||!isId(row.createdByUserId)||!version(row.version)||!isId(d.shiftId)||!digest(d.receiptDigest)||!shiftOn||!closedOn||
+  const d=row.data,shiftOn=day(d.shiftOn),closedOn=day(d.closedOn),drop=cashDropFacts(d);
+  if(!drop||!isId(row.id)||!isId(row.createdByUserId)||!version(row.version)||!isId(d.shiftId)||!digest(d.receiptDigest)||!shiftOn||!closedOn||
     closedOn<shiftOn||!amount(d.openingCents)||!amount(d.recordedCashCents)||!amount(d.expectedCents)||!amount(d.countedCents)||
-    d.expectedCents!==d.openingCents+d.recordedCashCents||d.varianceCents!==d.countedCents-d.expectedCents||d.varianceCents===0||
+    d.expectedCents!==d.openingCents+d.recordedCashCents-drop.cashDropCents||d.varianceCents!==d.countedCents-d.expectedCents||d.varianceCents===0||
     typeof d.receiptCount!=='number'||!Number.isSafeInteger(d.receiptCount)||d.receiptCount<0||d.receiptCount>5000)return null;
   return {id:row.id,version:row.version,cashierId:row.createdByUserId,shiftId:d.shiftId,shiftOn,closedOn,expectedCents:d.expectedCents,
     countedCents:d.countedCents,varianceCents:d.countedCents-d.expectedCents,receiptCount:d.receiptCount,receiptDigest:d.receiptDigest,
@@ -67,7 +68,7 @@ export function registerConsignmentDrawerReview(app:FastifyInstance,hasManagerAc
       const result=await db.transaction(async tx=>{
         const lane=scope(tenantId);
         const [row]=await tx.select().from(items).where(and(...lane,eq(items.id,closeId),eq(items.itemType,closeType),eq(items.status,'closed'))).limit(1);
-        const closed=row?readDrawerDiscrepancy(row):null;
+        const closed=row&&await verifyClosedCashDrop(tx,tenantId,row)?readDrawerDiscrepancy(row):null;
         if(!closed||closed.version!==expectedVersion||closed.receiptDigest!==expectedDigest)return null;
         const reviews=await tx.select().from(items).where(and(...lane,eq(items.itemType,reviewType),sql`${items.data}->>'closeId'=${closeId}`)).limit(2);
         if(reviews.length>1)return null;
@@ -90,11 +91,11 @@ export function registerConsignmentDrawerReview(app:FastifyInstance,hasManagerAc
       const page=raw.slice(0,pageSize),ids=page.map(row=>row.id);
       const reviews=ids.length?await tx.select({id:items.id,data:items.data}).from(items).where(and(...lane,
         eq(items.itemType,reviewType),inArray(sql<string>`${items.data}->>'closeId'`,ids))):[];
-      return {records:page.map(row=>{
-        const closed=readDrawerDiscrepancy(row);
+      return {records:await Promise.all(page.map(async row=>{
+        const closed=await verifyClosedCashDrop(tx,tenantId,row)?readDrawerDiscrepancy(row):null;
         const review=reviews.find(item=>item.data.closeId===row.id);
         return {id:row.id,closed,review:review?{id:review.id,...review.data}:null,canReview:Boolean(closed&&!review&&closed.cashierId!==actorId)};
-      }),nextOffset:raw.length>pageSize?Number(offset)+pageSize:null};
+      })),nextOffset:raw.length>pageSize?Number(offset)+pageSize:null};
     },{isolationLevel:'repeatable read',accessMode:'read only'});
   });
   app.post(path,{preHandler:[...read,requireTenantModuleWriteAccess],bodyLimit:4096},async(request,reply)=>{
@@ -108,7 +109,7 @@ export function registerConsignmentDrawerReview(app:FastifyInstance,hasManagerAc
       const lane=scope(tenantId);
       const [row]=await tx.select().from(items).where(and(...lane,eq(items.id,command.closeId),eq(items.itemType,closeType),eq(items.status,'closed'))).limit(1);
       if(!row)return fault(404,'Original closed drawer not found.');
-      const source=readDrawerDiscrepancy(row);
+      const source=await verifyClosedCashDrop(tx,tenantId,row)?readDrawerDiscrepancy(row):null;
       if(!source)return fault(409,'The original close is balanced or its discrepancy evidence is incomplete.');
       if(source.cashierId===actorId)return fault(409,'A different manager must review this cashier count.');
       if(!matchesDrawerDiscrepancy(command,source,actorId))return fault(409,'The closed drawer amounts, version or receipt digest did not match.');

@@ -275,6 +275,14 @@ export default function SnapProofFieldWorkspace({
           && identity.user?.id === binding.scope.userId
           && identity.user?.currentTenantId === binding.scope.tenantId;
       }, async item => {
+        const encoded=item.payload.contentBase64;
+        if(typeof encoded!=='string'||!encoded.length)throw Error('Queued original bytes are unavailable.');
+        // The server may strip JPEG APP1. Verify the original source fingerprint,
+        // not merely the shape of its transformed attachment checksum.
+        const raw=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
+        let originalSha:string;
+        try{originalSha=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',raw.buffer as ArrayBuffer)),x=>x.toString(16).padStart(2,'0')).join('');}finally{raw.fill(0);}
+        if(!binding.current()||!currentWrite.current||!navigator.onLine)throw Error('Capture ownership changed before upload.');
         const response = await moduleShellApi.snapproofos.uploadJobFile(item.jobId, {
           ...item.payload,
           ...(item.guideRecovery?{guideStep:item.guideRecovery.reviewed,guideRecovery:{originalGuide:item.guideRecovery.original,confirmed:true}}:{}),
@@ -290,7 +298,7 @@ export default function SnapProofFieldWorkspace({
             (matchingCaptureGuide(file.privacyMetadata?.captureGuide,item.guideRecovery.reviewed)&&matchingCaptureGuide(file.privacyMetadata?.captureGuideRecovery,item.guideRecovery.original))||
             (response.replayed===true&&matchingCaptureGuide(file.privacyMetadata?.captureGuide,item.guideRecovery.original)&&!file.privacyMetadata?.captureGuideRecovery):
             matchingCaptureGuide(file.privacyMetadata?.captureGuide,item.payload.guideStep)))||
-          file.deletedAt !== null || typeof file.attachmentSha256 !== 'string' ||
+          file.deletedAt !== null || file.privacyMetadata?.sourceSha256!==originalSha || typeof file.attachmentSha256 !== 'string' ||
           !/^[0-9a-f]{64}$/i.test(file.attachmentSha256)) {
           receiptMismatch = true;
           throw new Error('The exact evidence receipt could not be verified.');
@@ -1098,8 +1106,17 @@ function Capture({
       setHeldReview(null);setHeldSelection('');await reconcile();setLocalRevision(n=>n+1);
     }catch{if(binding.current())setCaptureError('Exact held capture recovery could not be confirmed. Original file and replay key remain on this device.');}finally{setHeldBusy(false);}
   }
+  const chooseOriginal=(event:React.ChangeEvent<HTMLInputElement>)=>{
+    const selected=event.target.files?.[0];event.target.value='';
+    if(!selected||capturing||!captureJobId)return;
+    const allowed=['image/jpeg','image/png','image/webp','application/pdf','text/plain','text/csv','audio/wav','audio/x-wav','audio/mpeg','audio/mp4'];
+    if(!allowed.includes(selected.type)||selected.size<1||selected.size>25*1024*1024){setCaptureError('Choose a nonempty JPEG, PNG, WebP, PDF, TXT, CSV, WAV, MP3 or M4A file up to 25 MiB. The configured server upload limit may be lower.');return;}
+    if(selected.name.length>240){setCaptureError('The original filename is too long. Rename the file locally before capturing.');return;}
+    setFile(selected);setDraftJobId(captureJobId);setCaptureError(null);
+  };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if(title.trim().length<1||title.trim().length>200||caption.length>500){setCaptureError('Enter a title up to 200 characters and an optional caption up to 500.');return;}
     if (!canWrite || capturing || !file || !captureJobId || !exactJob || draftJobId!==captureJobId || (stepKey&&!currentPin)) return;
     const binding = bindCapture();
     if (!binding?.current()) return;
@@ -1210,25 +1227,18 @@ function Capture({
         {selectedStep&&<p role="status">Selected capture step: {steps.find(x=>x.key===stepKey)?.label} <button type="button" style={quiet} disabled={capturing} onClick={()=>setSelectedStep(null)}>Remove step association</button></p>}
         <Text name="Title" value={title} set={setTitle} required />
         <Text name="Caption" value={caption} set={setCaption} />
-        <Label name="Camera, file, or voice note">
-          <input
-            aria-label="Camera, file, or voice note"
-            ref={fileInput}
-            type="file"
-            capture="environment"
-            accept="image/*,.pdf,.txt,.csv,audio/wav,audio/mpeg,audio/mp4"
-            required
-            onChange={(event) => {setFile(event.target.files?.[0] || null);setDraftJobId(captureJobId);}}
-            style={input}
-          />
-        </Label>
+        <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(210px,100%),1fr))',gap:8}}>
+          <Label name="Take a new job photo"><input aria-label="Take a new job photo" type="file" capture="environment" accept="image/jpeg,image/png,image/webp" disabled={capturing||!captureJobId} onChange={chooseOriginal} style={input}/></Label>
+          <Label name="Choose a saved photo, document or voice note"><input aria-label="Camera, file, or voice note" ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp,.pdf,.txt,.csv,audio/wav,audio/x-wav,audio/mpeg,audio/mp4" disabled={capturing||!captureJobId} onChange={chooseOriginal} style={input}/></Label>
+        </div>
+        <small style={{color:colors.muted}}>Files remain in the exact selected job draft until you tap Secure capture. Mobile camera and existing-document selection use distinct controls.</small>
         {file&&draftJobId===captureJobId&&exactJob&&<section aria-label="Review local capture draft" style={{...card,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
           <strong><ClipboardCheck size={16} aria-hidden="true"/> Review your original file</strong>
           {previewUrl&&<img src={previewUrl} alt="Local draft photo preview" style={{display:'block',maxWidth:'100%',width:'100%',maxHeight:260,objectFit:'contain',background:'#111317',borderRadius:6}}/>}
           <span>{file.name} / {Math.ceil(file.size/1024)} KB</span><span>{exactJob.title} {currentPin?'/ '+steps.find(step=>step.key===currentPin.stepKey)?.label:'/ No guide step selected'}</span>
           <small style={{color:colors.muted}}>Original device file only. Not uploaded, scanned, or independently approved yet. Secure capture preserves the original replay identity.</small>
         </section>}
-        <Submit saving={saving || capturing} disabled={!captureJobId||!exactJob||!!stepKey&&!currentPin||!!file&&draftJobId!==captureJobId} label="Secure capture" />
+        <Submit saving={saving || capturing} disabled={!file||!captureJobId||!exactJob||!!stepKey&&!currentPin||draftJobId!==captureJobId} label="Secure capture" />
         <button type="button" style={quiet} disabled={capturing} onClick={()=>{setTitle('');setCaption('');setFile(null);setSelectedStep(null);setDraftJobId(undefined);if(fileInput.current)fileInput.current.value='';setCaptureError(null);}}>Clear capture draft</button>
       </Form>}
       <State>

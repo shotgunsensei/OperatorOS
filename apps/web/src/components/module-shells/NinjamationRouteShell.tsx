@@ -200,7 +200,7 @@ export default function NinjamationRouteShell({
       navigation={navigation}
       brand={
         <Link href={hrefFor('/dashboard')} className={styles.brand} aria-label="Script Ops dashboard">
-          <Image src="/app-logos/ninjamation.png" alt="" width={42} height={42} priority/>
+          <Image src="/app-brand/ninjamation-mark.svg" alt="" width={42} height={42} priority/>
           <span><strong>SCRIPT <b>OPS</b></strong><small>Reviewed automation</small></span>
         </Link>
       }

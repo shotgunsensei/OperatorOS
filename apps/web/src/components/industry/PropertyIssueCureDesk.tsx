@@ -1,4 +1,5 @@
 'use client';
+import PropertyGovernanceReview from './PropertyGovernanceReview';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
@@ -467,6 +468,7 @@ function Desk({tenantId}:{tenantId:string}){
     </form>}
     {current&&details&&<section style={card} aria-label="Selected issue timeline">
       <h3 style={wrap}>{current.title}</h3>
+      <PropertyGovernanceReview tenantId={tenantId} kind="hearing" sourceId={current.id} sourceVersion={current.revision}/>
       <p>{labels[current.status]} · Version {current.revision} · Follow up {current.dueOn}</p>
       {current.summary&&<p style={wrap}>{current.summary}</p>}
       {current.ownerReceiptId&&<p style={wrap}>Verified owner designation as of {current.representedOn}: {current.ownerReceiptId}</p>}

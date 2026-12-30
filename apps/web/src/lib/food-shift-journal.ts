@@ -30,3 +30,10 @@ export type FoodCashCustodyManifestInput={expectedActorId:string;basis:string;re
 export type FoodCashCustodyManifestReceipt={id:string;stationId:string;drawerId:string;actorId:string;basis:string;reference:string;note:string;recordedAt:string;snapshot:FoodCashCustodyManifestSnapshot};
 export type FoodCashCustodyManifestDesk={stationId:string;drawerId:string;actorId:string;state:'awaiting-drawer-custody'|'custody-difference'|'awaiting-safe-drops'|'duplicate-reference'|'ready';
   snapshot:FoodCashCustodyManifestSnapshot|null;waitingDrops:number|null;basis:string|null;canPrepare:boolean;receipt:FoodCashCustodyManifestReceipt|null};
+
+export type FoodCashDepositEvidenceInput={expectedActorId:string;manifestId:string;basis:string;reference:string;amountCents:number;
+ observedUtcDate:string;note:string;reviewed:true};
+export type FoodCashDepositEvidenceReceipt=Omit<FoodCashDepositEvidenceInput,'expectedActorId'|'reviewed'>&{id:string;stationId:string;drawerId:string;
+ actorId:string;sequence:number;preparedCents:number;remainingCents:number;recordedAt:string;verification:'manager-observed-external-receipt'};
+export type FoodCashDepositEvidenceDesk={stationId:string;drawerId:string;manifestId:string;actorId:string;basis:string;
+ preparedCents:number;remainingCents:number;earliestUtcDate:string;canRecord:boolean;reviews:FoodCashDepositEvidenceReceipt[]};

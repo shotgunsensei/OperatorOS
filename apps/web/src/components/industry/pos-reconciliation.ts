@@ -130,3 +130,24 @@ export function negativePosReferences(bytes:Uint8Array,inventorySkus:readonly st
  const preview=previewPos(bytes,inventorySkus),[, ...input]=rows(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
  return preview.lines.filter(line=>line.flag==='reviewed'&&line.basis<0).map(line=>({rowNumber:line.line,sku:line.sku,basisCents:line.basis,sourceRefundOn:input[line.line-2][3],refundReference:input[line.line-2][0],originalReference:input[line.line-2][8]}));
 }
+
+/** Compare two explicitly selected originals from the same register/account.
+ * Row positions only leave this pure in-memory comparison. This is not a
+ * historical ledger and does not authorize reposting or deleting transactions. */
+export function comparePosOriginals(first:Uint8Array,second:Uint8Array){
+ function index(bytes:Uint8Array){
+  if(!bytes.length||bytes.length>MAX_BYTES)fail('Choose a nonempty normalized original of at most 1 MB.');
+  const [header,...input]=rows(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+  if(!header||header.join(',')!==HEADER||!input.length)fail('Both originals must use normalized POS CSV v1.');
+  const matches=new Map<string,{line:number;signature:string|null}[]>();let invalid=0;
+  for(const [i,r] of input.entries()){
+   const key=ident.test(r[0]??'')&&ident.test(r[1]??'')?r[0]+'/'+r[1]:null;
+   let signature:string|null=null;try{signature=JSON.stringify(parse(r));}catch{invalid++;}
+   if(key){const group=matches.get(key)??[];group.push({line:i+2,signature});matches.set(key,group);}
+  }
+  return {matches,invalid,rowCount:input.length};
+ }
+ const a=index(first),b=index(second),overlap:{firstRows:number[];secondRows:number[];classification:'identical_source_line'|'changed_or_ambiguous'}[]=[];
+ for(const [key,left] of a.matches){const right=b.matches.get(key);if(!right)continue;const all=[...left,...right],signature=all[0].signature;overlap.push({firstRows:left.map(x=>x.line),secondRows:right.map(x=>x.line),classification:signature!==null&&all.every(x=>x.signature===signature)?'identical_source_line':'changed_or_ambiguous'});}
+ return {overlap,firstCount:a.rowCount,secondCount:b.rowCount,firstInvalid:a.invalid,secondInvalid:b.invalid};
+}

@@ -164,6 +164,8 @@ test('TradeFlowKit shell exposes the live lead API with loading, empty, error, a
   assert.match(leadCenter, /tradeflowkit-lead-error/);
   assert.match(leadCenter, /@media \(max-width: 700px\)/);
   assert.match(leadCenter, /Capture, qualify, and convert leads into shared customer records and numbered jobs/);
-  assert.match(leadCenter, /moduleShellApi\.tradeflowkit\.convertLead/);
+  assert.match(leadCenter, /\/api\/modules\/tradeflowkit\/leads\//);
+  assert.match(leadCenter, /expectedVersion:lead\.version/);
+  assert.match(leadCenter, /'Idempotency-Key':'lead-convert:'/);
   assert.match(client, /\/modules\/tradeflowkit\/leads/);
 });

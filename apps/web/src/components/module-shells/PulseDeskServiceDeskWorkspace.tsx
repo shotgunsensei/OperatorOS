@@ -3,13 +3,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { usePathname } from 'next/navigation';
+import {useAuth} from '@/components/AuthProvider';
 import {
   Activity, AlertTriangle, Archive, ArrowLeft, ArrowRight, Building2, CheckCircle2, ClipboardList, MessageSquare, UserRound,
   Clock3, FileUp, Filter, Inbox, PackageCheck, Plus, RefreshCw, Search,
   Settings, ShieldAlert, Tag, UsersRound, Wrench,
 } from 'lucide-react';
 import {
-  moduleShellApi,
+  moduleShellApi, getActiveTenantId,
   type DirectoryContact,
   type DirectoryOrganization,
   type DirectorySite,
@@ -105,6 +106,8 @@ async function base64File(file: File): Promise<string> {
 
 export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModule, canManageModule, view, requestHref, routeHref, showWorkday = true }: { tenantKey: string; canWriteModule: boolean; canManageModule: boolean; view: PulseDeskServiceView; requestHref: (id: string) => string; routeHref: (path: string) => string; showWorkday?: boolean }) {
   const pathname = usePathname();
+  const {user:currentUser,captureIdentity}=useAuth();
+  const ownIdentity=useMemo(()=>captureIdentity(currentUser),[captureIdentity,currentUser]);
   const deepLinkIntent = useRef('');
   const [dashboard, setDashboard] = useState<PulseDeskServiceDashboard | null>(null);
   const [configuration, setConfiguration] = useState<PulseDeskServiceConfiguration | null>(null);
@@ -142,13 +145,17 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
   const loadedQueueScope = useRef('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
+  const pendingCreate=useRef<{id:string;payload:string;tenant:string}|null>(null);
+  const [createReference,setCreateReference]=useState<string|null>(null);
+  const createStorageKey='pulsedesk:request-create:'+tenantKey+':'+(currentUser?.id??'no-user');
+  useEffect(()=>{pendingCreate.current=null;try{const saved=sessionStorage.getItem(createStorageKey);setCreateReference(saved&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(saved)?saved:null);}catch{setCreateReference(null);}},[createStorageKey]);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [readError, setReadError] = useState('');
   const [detailError, setDetailError] = useState('');
   const [detailLoading, setDetailLoading] = useState(false);
   const lifetime = useRef({ mounted: true, reads: 0, detail: 0, write: 0, writing: false, selectedId: '' });
-  const scope = JSON.stringify([tenantKey, pathname, view, filters, sort, canWriteModule, canManageModule]);
+  const scope = JSON.stringify([tenantKey,currentUser?.id,pathname,view,filters,sort,canWriteModule,canManageModule]);
   const currentScope = useRef(scope);
   currentScope.current = scope;
   useEffect(() => {
@@ -210,19 +217,20 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
 
   const loadTicket = useCallback(async (id: string) => {
     const request = ++lifetime.current.detail;
-    const isCurrent = () => lifetime.current.mounted && currentScope.current === scope && lifetime.current.detail === request;
+    const isCurrent = () => lifetime.current.mounted && currentScope.current === scope && ownIdentity() && lifetime.current.detail === request;
     lifetime.current.selectedId = id;
     setDetail(null); setAttachments([]); setAttachmentsLoading(false); setAttachmentFailures([]);
     setDetailLoading(true); setDetailError('');
     try {
       const next = await moduleShellApi.pulsedesk.getServiceTicket(id);
       if (!isCurrent()) return;
+      if(next.ticket.id!==id||(next.ticket as PulseDeskServiceTicket&{tenantId?:string}).tenantId!==tenantKey||getActiveTenantId()!==tenantKey)throw Error('Exact current request could not be verified.');
       detailResponseScope.current = scope;
       setDetail(next);
       void loadAttachments(next, request);
     } catch (nextError) { if (isCurrent()) setDetailError(errorMessage(nextError, 'Could not load the selected ticket.')); }
     finally { if (isCurrent()) setDetailLoading(false); }
-  }, [loadAttachments, scope]);
+  }, [loadAttachments, scope,tenantKey,ownIdentity]);
 
   function openFromDesk(id:string) {
     requestedDetailFocus.current={id,scope};
@@ -313,28 +321,29 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
     }
   }, [canManageModule, canWriteModule, loadTicket, pathname, tenantKey, view]);
 
-  async function mutate(label: string, operation: () => Promise<unknown>, options: { detailId?: string; reset?: HTMLFormElement } = {}) {
+  async function mutate(label: string, operation: () => Promise<unknown>, options: { detailId?: string; reset?: HTMLFormElement; openCreated?:true } = {}) {
     if (!canWriteModule) {
       setError('This access level can review PulseDesk records but cannot change them.');
       return;
     }
-    if (lifetime.current.writing) return;
+    if (lifetime.current.writing||!ownIdentity()||getActiveTenantId()!==tenantKey) return;
     lifetime.current.writing = true;
     const write = ++lifetime.current.write;
     const selection = lifetime.current.detail;
     const reads = lifetime.current.reads;
     const ownsWrite = () => lifetime.current.mounted && lifetime.current.write === write;
-    const isCurrent = () => ownsWrite() && currentScope.current === scope;
+    const isCurrent = () => ownsWrite() && currentScope.current === scope&&ownIdentity()&&getActiveTenantId()===tenantKey;
     const sameSelection = () => lifetime.current.detail === selection;
     setBusy(label); setError(''); setNotice('');
     try {
-      await operation();
+      const result=await operation();
       if (!isCurrent() || !sameSelection()) return;
       options.reset?.reset();
       setNotice(`${label} completed.`);
       if (lifetime.current.reads === reads) await loadAll();
-      if (isCurrent() && sameSelection() && options.detailId && lifetime.current.selectedId === options.detailId) await loadTicket(options.detailId);
-    } catch (nextError) { if (isCurrent() && sameSelection()) setError(errorMessage(nextError, `${label} failed.`)); }
+      if(isCurrent()&&sameSelection()&&options.openCreated&&typeof result==='object'&&result&&'id'in result&&typeof result.id==='string')await openFromDesk(result.id);
+      else if (isCurrent() && sameSelection() && options.detailId && lifetime.current.selectedId === options.detailId) await loadTicket(options.detailId);
+    } catch (nextError) { if (isCurrent() && sameSelection()){setError(errorMessage(nextError, `${label} failed. Refresh current record before retrying.`));if(options.detailId&&lifetime.current.selectedId===options.detailId)await loadTicket(options.detailId);} }
     finally {
       if (ownsWrite()) { lifetime.current.writing = false; setBusy(''); }
     }
@@ -357,10 +366,11 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
     return !p||!!a&&p.tenantId===tenantKey&&p.id===a.id&&p.version===a.version&&p.organization===String(a.directoryOrganizationId??'')&&p.site===String(a.directorySiteId??'')&&p.department===String(a.departmentId??'')&&p.location===String(a.locationLabel??'');
   }
   async function createTicket(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); const form = event.currentTarget; const data = new FormData(form);
+    event.preventDefault(); if(lifetime.current.writing||!canWriteModule||!ownIdentity()||getActiveTenantId()!==tenantKey)return;
+    const form = event.currentTarget; const data = new FormData(form);
     if(assetIssueDeepLink&&!exactIssueAsset){setEquipmentPrepNotice('The linked equipment could not be verified. Review the loaded asset or explicitly continue without it.');return;}
     if(equipmentPrep&&(!equipmentPrepCurrent()||data.get('assetId')!==equipmentPrep.id||String(data.get('directoryOrganizationId')??'')!==equipmentPrep.organization||String(data.get('directorySiteId')??'')!==equipmentPrep.site||String(data.get('departmentId')??'')!==equipmentPrep.department||String(data.get('locationLabel')??'')!==equipmentPrep.location)){setEquipmentPrepNotice('Exact equipment details changed. Refresh and review current equipment before saving this request.');return;}
-    await mutate('Ticket creation', async () => {const saved=await moduleShellApi.pulsedesk.createServiceTicket({
+    const input={
       summary: data.get('summary'), description: data.get('description'), category: data.get('category'),
       priority: data.get('priority'), ticketTypeKey: data.get('ticketTypeKey'), locationLabel: data.get('locationLabel'),
       directoryOrganizationId: data.get('directoryOrganizationId') || null, directorySiteId: data.get('directorySiteId') || null,
@@ -368,8 +378,39 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
       assetId: data.get('assetId') || null, ...(equipmentPrep?{expectedAssetVersion:equipmentPrep.version}:{}), queueId: data.get('queueId') || null, teamId: data.get('teamId') || null,
       slaPolicyId: data.get('slaPolicyId') || null,
       isPatientImpacting: data.get('isPatientImpacting') === 'on', phiAcknowledged: data.get('phiAcknowledged') === 'on',
-    });if(equipmentPrep&&((saved as PulseDeskServiceTicket&{tenantId?:string}).tenantId!==tenantKey||!saved.id||saved.version!==1||saved.status!=='new'||saved.assetId!==equipmentPrep.id||saved.directoryOrganizationId!==(equipmentPrep.organization||null)||saved.directorySiteId!==(equipmentPrep.site||null)||saved.departmentId!==(equipmentPrep.department||null)||saved.locationLabel!==(equipmentPrep.location||null)))throw Error('Exact saved equipment issue could not be confirmed. Refresh the current ticket queue before submitting again.');
-    if(currentScope.current===scope){setEquipmentPrep(null);setEquipmentPrepNotice('');}return saved;}, { reset: form });
+    };
+    const payload=JSON.stringify(input),prior=pendingCreate.current;
+    if(createReference&&!prior){setError('Check the original request receipt before creating another ticket.');return;}
+    if(prior&&(prior.tenant!==tenantKey||prior.payload!==payload)){setError('The earlier creation is unconfirmed. Check its receipt before editing or creating a different request.');return;}
+    const commandId=prior?.id??crypto.randomUUID();pendingCreate.current={id:commandId,payload,tenant:tenantKey};setCreateReference(commandId);try{sessionStorage.setItem(createStorageKey,commandId);}catch{/* in-memory reference still retained */}
+    await mutate('Ticket creation',async()=>{
+     let saved:PulseDeskServiceTicket&{tenantId?:string;createRequestId?:string;replayed?:boolean};
+     try{saved=await moduleShellApi.pulsedesk.createServiceTicket({...input,requestId:commandId}) as typeof saved;}
+     catch(e){const status=typeof e==='object'&&e&&'status'in e?Number(e.status):0;
+      if(status===400&&currentScope.current===scope&&getActiveTenantId()===tenantKey){pendingCreate.current=null;setCreateReference(null);try{sessionStorage.removeItem(createStorageKey);}catch{}}
+      throw e;
+     }
+     if(saved.tenantId!==tenantKey||saved.createRequestId!==commandId||!saved.id||!Number.isInteger(saved.version)||saved.version<1)throw Error('Exact original creation receipt not verified. Check the original request before retrying.');
+     if(!saved.replayed&&(saved.version!==1||saved.status!=='new'||saved.summary!==String(input.summary??'').trim().replace(/\s+/g,' ')))throw Error('Exact created ticket could not be verified. Check the original request receipt.');
+     if(!saved.replayed&&equipmentPrep&&((saved as PulseDeskServiceTicket&{tenantId?:string}).tenantId!==tenantKey||!saved.id||saved.version!==1||saved.status!=='new'||saved.assetId!==equipmentPrep.id||saved.directoryOrganizationId!==(equipmentPrep.organization||null)||saved.directorySiteId!==(equipmentPrep.site||null)||saved.departmentId!==(equipmentPrep.department||null)||saved.locationLabel!==(equipmentPrep.location||null)))throw Error('Exact saved equipment issue could not be confirmed. Refresh the current ticket queue before submitting again.');
+    if(currentScope.current===scope&&ownIdentity()&&getActiveTenantId()===tenantKey){setEquipmentPrep(null);setEquipmentPrepNotice('');pendingCreate.current=null;setCreateReference(null);try{sessionStorage.removeItem(createStorageKey);}catch{}}return saved;}, { reset: form,openCreated:true });
+  }
+
+
+  async function recoverCreated(){
+    if(!createReference||lifetime.current.writing||!ownIdentity()||getActiveTenantId()!==tenantKey)return;
+    const ref=createReference;
+    await mutate('Original ticket lookup',async()=>{
+      const r=await fetch('/api/modules/pulsedesk/tickets/creation/'+encodeURIComponent(ref),{credentials:'include',cache:'no-store',redirect:'error',headers:{'X-Tenant-Id':tenantKey}});
+      if(!r.ok){if(r.status===404)throw Error('No current original receipt was found. Retry only the identical prepared request, or explicitly clear the reference after checking the queue.');throw Error('Original request receipt unavailable.');}
+      const v=await r.json();if(v.createRequestId!==ref||!v.ticket?.id||v.ticket.tenantId!==tenantKey)throw Error('Exact original creation receipt did not match.');
+      if(currentScope.current===scope&&ownIdentity()&&getActiveTenantId()===tenantKey){pendingCreate.current=null;setCreateReference(null);try{sessionStorage.removeItem(createStorageKey);}catch{}}
+      return v.ticket;
+    },{openCreated:true});
+  }
+  function clearUnconfirmedCreation(){
+    if(!createReference||busy||!window.confirm('Clear the local reference only after checking the ticket queue? This does not delete any ticket and a new submission could be a duplicate.'))return;
+    pendingCreate.current=null;setCreateReference(null);try{sessionStorage.removeItem(createStorageKey);}catch{}setNotice('Local reference cleared only; no ticket changed.');
   }
 
   async function updateTicket(event: FormEvent<HTMLFormElement>) {
@@ -392,10 +433,11 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
   async function transition(action: string) {
     if (!detail) return;
     const prior=detail.ticket;
+    if(['resolve','close','reopen','archive'].includes(action)&&!window.confirm(action[0].toUpperCase()+action.slice(1)+' '+prior.humanId+'? Record only the actual operational outcome.'))return;
     await mutate('Ticket '+action, async()=>{
       const saved=await moduleShellApi.pulsedesk.transitionServiceTicket(prior.id,action,prior.version);
       const expected=action==='reopen'?'triage':action==='resolve'?'resolved':action==='close'?'closed':action==='archive'?prior.status:action;
-      if(saved.id!==prior.id||saved.version!==prior.version+1||saved.status!==expected||action==='archive'&&!saved.archivedAt)
+      if(saved.id!==prior.id||(saved as PulseDeskServiceTicket&{tenantId?:string}).tenantId!==tenantKey||saved.version!==prior.version+1||saved.status!==expected||action==='archive'&&!saved.archivedAt||action==='reopen'&&(saved.resolvedAt||saved.closedAt))
         throw new Error('Exact ticket change could not be verified. Refresh before another action.');
       return saved;
     }, { detailId: prior.id });
@@ -530,7 +572,8 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
             </CoreSuiteSection>
             <label className="pds-check"><input type="checkbox" name="isPatientImpacting" /> Patient-care operations impacted (no patient details)</label>
             <label className="pds-ack"><input type="checkbox" name="phiAcknowledged" required /> I confirm this contains operational information only and no patient data or unnecessary PHI.</label>
-            <button disabled={Boolean(busy)||assetIssueDeepLink&&!exactIssueAsset||!!equipmentPrep&&!equipmentPrepCurrent()}><Plus size={14} /> Create ticket</button>
+            {createReference&&<section aria-label="Recover original request" className="pds-warning"><div><strong>Earlier creation needs confirmation</strong><span>Check the original saved request before sending a different ticket.</span></div><button type="button" disabled={Boolean(busy)} onClick={()=>void recoverCreated()}>Check original receipt</button><button type="button" disabled={Boolean(busy)} onClick={clearUnconfirmedCreation}>Clear reference after checking queue</button></section>}
+            <button disabled={Boolean(busy)||!!createReference&&!pendingCreate.current||assetIssueDeepLink&&!exactIssueAsset||!!equipmentPrep&&!equipmentPrepCurrent()}><Plus size={14} /> Create ticket</button>
           </form> : <section className="pds-card"><Empty text="Ask a PulseDesk user or manager to create an operational ticket." /></section>}
 
         </div>

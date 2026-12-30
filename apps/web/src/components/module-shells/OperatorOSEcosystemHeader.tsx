@@ -66,7 +66,7 @@ export default function OperatorOSEcosystemHeader({
       <style>{`
         .operatoros-ecosystem-header { background:#121820; color:#f1f5f9; border-bottom:1px solid #2b3746; padding:10px 18px; position:relative; z-index:20; }
         .operatoros-ecosystem-header__row { max-width:1320px; margin:0 auto; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
-        .operatoros-ecosystem-header[data-brand-motif] { border-top:2px solid var(--module-accent); background:linear-gradient(100deg,color-mix(in srgb,var(--module-ground) 66%,#10151d),#121820 74%); }
+        .operatoros-ecosystem-header[data-brand-motif] { border-top:2px solid var(--module-accent); border-bottom-color:color-mix(in srgb,var(--module-accent) 27%,#2b3746); background:linear-gradient(110deg,color-mix(in srgb,var(--module-ground) 88%,#08111c),#121c2b 72%); box-shadow:inset 0 1px 0 #d6f2ff19,0 4px 15px #050c174d; }
         .operatoros-ecosystem-header__product { display:inline-flex;align-items:center;gap:8px;min-width:0; }
         .operatoros-ecosystem-header__product strong { color:var(--module-accent,#f1f5f9);font-family:var(--module-font,inherit);font-size:1rem;letter-spacing:-.025em; }
         .operatoros-ecosystem-header__spot { display:none; }
@@ -82,7 +82,7 @@ export default function OperatorOSEcosystemHeader({
         .operatoros-ecosystem-header__messenger-slot { display:contents; }
         .operatoros-ecosystem-header__nav { display:flex; align-items:center; gap:5px; flex-wrap:wrap; }
         .operatoros-ecosystem-header__link { display:inline-flex; align-items:center; gap:5px; min-height:40px; padding:8px 10px; color:#dbe4ee; border:1px solid transparent; border-radius:7px; background:transparent; font:inherit; font-size:12px; font-weight:650; text-decoration:none; cursor:pointer; }
-        .operatoros-ecosystem-header__link:hover, .operatoros-ecosystem-header__link:focus-visible { color:#fff; background:#202b38; border-color:#435269; }
+        .operatoros-ecosystem-header__link:hover, .operatoros-ecosystem-header__link:focus-visible { color:#fff; background:linear-gradient(145deg,#2b4057,#172638); border-color:var(--module-accent,#8bb9ff); box-shadow:inset 0 1px 0 #e0f4ff25; }
         .operatoros-ecosystem-header__link:disabled { cursor:wait; opacity:.6; }
         .operatoros-ecosystem-header__error { max-width:1320px; margin:8px auto 0; color:#fca5a5; font-size:12px; }
         .operatoros-ecosystem-header__link { min-height:44px; }

@@ -2609,17 +2609,22 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(check(await call('GET',offerPath,cashier),200).remainingCents,1720);
     assert.equal(check(await call('POST',offerPath+'/cash',cashier,{operationId:'old-undiscounted',expectedVersion:1,receivedCents:2500}),409).code,
       'REGISTER_VERSION_CONFLICT');
-    assert.equal(check(await call('POST',offerPath+'/cash',cashier,{operationId:'discount-split',expectedVersion:2,receivedCents:500}),409).code,
-      'REGISTER_DISCOUNT_REQUIRES_FULL_TENDER');
+    const firstOffer={operationId:'discount-split',expectedVersion:2,receivedCents:500};
+    const installment=check(await call('POST',offerPath+'/cash',cashier,firstOffer),200);
+    assert.equal(installment.version,3);assert.equal(installment.remainingCents,1220);assert.equal(installment.receiptId,null);
+    assert.deepEqual(check(await call('POST',offerPath+'/cash',cashier,firstOffer),200),installment);
+    assert.equal(check(await call('POST',offerPath+'/cash',cashier,{operationId:'stale-discount-split',expectedVersion:2,receivedCents:1500}),409).code,
+      'REGISTER_VERSION_CONFLICT');
     const stillUnpaid=check(await call('GET',offerPath,cashier),200);
-    assert.equal(stillUnpaid.version,2);assert.equal(stillUnpaid.remainingCents,1720);
+    assert.equal(stillUnpaid.version,3);assert.equal(stillUnpaid.remainingCents,1220);assert.equal(stillUnpaid.discountSplitAllowed,true);
     const settledOffer=check(await call('POST',offerPath+'/cash',cashier,
-      {operationId:'discount-full',expectedVersion:2,receivedCents:2000}),200);
+      {operationId:'discount-full',expectedVersion:3,receivedCents:1500}),200);
     assert.equal(settledOffer.changeCents,280);
     const saleReceiptPath=offerDesk+'/receipts/'+settledOffer.receiptId;
     const saleReceipt=check(await call('GET',saleReceiptPath,cashier),200);
     assert.deepEqual(saleReceipt.quote,approved.discountedQuote);
     assert.equal(saleReceipt.totalCents,1720);
+    assert.deepEqual(saleReceipt.tenders.map((t:any)=>[t.receivedCents,t.appliedCents,t.changeCents]),[[500,500,0],[1500,1220,280]]);
     assert.equal(JSON.stringify(saleReceipt).includes(offer.reason),false);
     assert.deepEqual(check(await call('GET',offerPath+'/discount',manager),200),approved);
     check(await call('GET',offerPath+'/discount',cashier),403);
@@ -2660,15 +2665,16 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.deepEqual(compApproval.originalQuote,compHeld.quote);
     assert.deepEqual(compApproval.discountedQuote,{...compHeld.quote,compLineIndex:compIndex,discountCents:2000,taxableCents:500,taxCents:40,totalCents:540});
     check(await call('PUT',compRef,manager,{...offer,amountCents:2000,reason:compInput.reason}),409);
-    const compMoney={operationId:'one-comp-full',expectedVersion:2,receivedCents:600};
-    check(await call('POST',compPath+'/cash',cashier,{...compMoney,receivedCents:100}),409);
+    const compMoney={operationId:'one-comp-full',expectedVersion:3,receivedCents:500};
+    const compPartial=check(await call('POST',compPath+'/cash',cashier,{operationId:'one-comp-part',expectedVersion:2,receivedCents:100}),200);
+    assert.equal(compPartial.remainingCents,440);assert.equal(compPartial.receiptId,null);
     const compPaid=check(await call('POST',compPath+'/cash',cashier,compMoney),200);
     assert.equal(compPaid.changeCents,60);
     assert.deepEqual(check(await call('POST',compPath+'/cash',cashier,compMoney),200),compPaid);
     const compReceiptUrl=compBase+'/receipts/'+compPaid.receiptId;
     const compReceipt=check(await call('GET',compReceiptUrl,cashier),200);
     assert.deepEqual(compReceipt.quote,compApproval.discountedQuote);
-    assert.equal(compReceipt.tenders.length,1);
+    assert.deepEqual(compReceipt.tenders.map((t:any)=>[t.receivedCents,t.appliedCents,t.changeCents]),[[100,100,0],[500,440,60]]);
     assert.equal(JSON.stringify(compReceipt).includes(compInput.reason),false);
     check(await call('PUT',compReceiptUrl+'/cash-refunds/'+randomUUID(),manager,{amountCents:40,reason:'Separate unallocated cashier refund'}),201);
     assert.deepEqual(check(await call('GET',compReceiptUrl,cashier),200),compReceipt);

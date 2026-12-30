@@ -96,6 +96,14 @@ async function launch(tenantId: string, id: string, executor: Executor = db): Pr
   return (result.rows[0] as Row | undefined) ?? null;
 }
 
+async function lockEditableLaunch(executor:Executor,tenantId:string,id:string,reply:FastifyReply){
+  const locked=await executor.execute(sql`SELECT * FROM launchkit_launches WHERE tenant_id=${tenantId} AND id=${id} AND deleted_at IS NULL FOR UPDATE`);
+  const row=locked.rows[0] as Row|undefined;
+  if(!row){notFound(reply,'launch');return null;}
+  if(['launched','archived'].includes(String(row.status))){reply.code(409).send({error:'This launch is closed. Reopen it before changing its checklist or artifacts.',code:'LAUNCHKIT_LAUNCH_CLOSED'});return null;}
+  return row;
+}
+
 async function activeMember(tenantId: string, userId: string | null | undefined, executor: Executor = db) {
   if (!userId) return true;
   const result = await executor.execute(sql`
@@ -242,13 +250,14 @@ async function assertDependency(
   taskId: string | null,
   dependencyId: string | null,
   reply: FastifyReply,
+  executor: Executor = db,
 ) {
   if (!dependencyId) return true;
   if (dependencyId === taskId) {
     reply.code(400).send({ error: 'A task cannot depend on itself', code: 'LAUNCHKIT_TASK_DEPENDENCY_INVALID' });
     return false;
   }
-  const dependency = await db.execute(sql`
+  const dependency = await executor.execute(sql`
     SELECT id,depends_on_task_id FROM launchkit_tasks
     WHERE tenant_id=${tenantId} AND launch_id=${launchId} AND id=${dependencyId} AND deleted_at IS NULL LIMIT 1
   `);
@@ -264,7 +273,7 @@ async function assertDependency(
       return false;
     }
     seen.add(cursor);
-    const dependencyResult: Awaited<ReturnType<typeof db.execute>> = await db.execute(sql`
+    const dependencyResult: Awaited<ReturnType<typeof db.execute>> = await executor.execute(sql`
       SELECT depends_on_task_id FROM launchkit_tasks
       WHERE tenant_id=${tenantId} AND launch_id=${launchId} AND id=${cursor} AND deleted_at IS NULL LIMIT 1
     `);
@@ -383,10 +392,12 @@ export async function registerNinjaLaunchKitRoutes(app: FastifyInstance) {
       const input = parseLaunchPatch(request.body);
       const { tenantId } = context(request);
       const id = String((request.params as any).id);
-      const current = await launch(tenantId, id);
+      return await db.transaction(async tx=>{
+      const locked=await tx.execute(sql`SELECT * FROM launchkit_launches WHERE tenant_id=${tenantId} AND id=${id} AND deleted_at IS NULL FOR UPDATE`);
+      const current=locked.rows[0] as Row|undefined;
       if (!current) return notFound(reply, 'launch');
       const ownerUserId = input.ownerUserId === undefined ? current.owner_user_id : input.ownerUserId;
-      if (!await requireOwner(tenantId, ownerUserId as string | null, reply)) return;
+      if (!await requireOwner(tenantId, ownerUserId as string | null, reply,tx)) return;
       const merged = {
         title: input.title ?? current.title,
         productType: input.productType ?? current.product_type,
@@ -406,7 +417,7 @@ export async function registerNinjaLaunchKitRoutes(app: FastifyInstance) {
         ownerUserId,
       };
       if (merged.status === 'launched') {
-        const evidence = await readiness(tenantId, current);
+        const evidence = await readiness(tenantId, current,tx);
         if (evidence.score !== 100 || evidence.blocked) {
           return reply.code(409).send({
             error: 'Launch cannot be marked launched until every readiness rule passes',
@@ -421,7 +432,7 @@ export async function registerNinjaLaunchKitRoutes(app: FastifyInstance) {
           });
         }
       }
-      const updated = await db.execute(sql`
+      const updated = await tx.execute(sql`
         UPDATE launchkit_launches SET
           owner_user_id=${merged.ownerUserId},title=${merged.title},product_type=${merged.productType},
           summary=${merged.summary},audience=${merged.audience},pain_point=${merged.painPoint},
@@ -433,13 +444,14 @@ export async function registerNinjaLaunchKitRoutes(app: FastifyInstance) {
         RETURNING *
       `);
       if (!updated.rows[0]) return conflict(reply, 'launch');
-      await activity(request, 'launch.updated', 'launchkit_launch', id, 'Launch workspace updated.', {
+      const modId=await moduleId(tx); if(modId)await appendActivityEvent({tenantId,moduleId:modId,actorUserId:context(request).userId,objectType:'launchkit_launch',objectId:id,eventType:'launch.updated',summary:'Launch workspace updated.',metadata:{
         status: merged.status,
         externalLaunchConfirmed: merged.status === 'launched' ? input.externalLaunchConfirmed === true : undefined,
         externalLaunchEvidence: merged.status === 'launched' ? input.externalLaunchEvidence : undefined,
         externalActionPerformedByOperatorOS: false,
+      }},tx);
+      return { launch: camel(updated.rows[0] as Row), readiness: await readiness(tenantId, updated.rows[0] as Row,tx) };
       });
-      return reply.send({ launch: camel(updated.rows[0] as Row), readiness: await readiness(tenantId, updated.rows[0] as Row) });
     } catch (error) {
       if (validation(reply, error)) return;
       throw error;
@@ -514,14 +526,15 @@ export async function registerNinjaLaunchKitRoutes(app: FastifyInstance) {
       const input = parsePlanItem(request.body, 'task');
       const { tenantId } = context(request);
       const launchId = String((request.params as any).id);
-      if (!await launch(tenantId, launchId)) return notFound(reply, 'launch');
-      if (!await requireOwner(tenantId, input.ownerUserId, reply)) return;
+      const payload=await db.transaction(async tx=>{
+      if(!await lockEditableLaunch(tx,tenantId,launchId,reply))return null;
+      if (!await requireOwner(tenantId, input.ownerUserId, reply,tx)) return;
       if (input.milestoneId) {
-        const milestone = await db.execute(sql`SELECT 1 FROM launchkit_milestones WHERE tenant_id=${tenantId} AND launch_id=${launchId} AND id=${input.milestoneId} AND deleted_at IS NULL`);
+        const milestone = await tx.execute(sql`SELECT 1 FROM launchkit_milestones WHERE tenant_id=${tenantId} AND launch_id=${launchId} AND id=${input.milestoneId} AND deleted_at IS NULL`);
         if (!milestone.rows[0]) return notFound(reply, 'milestone');
       }
-      if (!await assertDependency(tenantId, launchId, null, input.dependsOnTaskId, reply)) return;
-      const inserted = await db.execute(sql`
+      if (!await assertDependency(tenantId, launchId, null, input.dependsOnTaskId, reply,tx)) return;
+      const inserted = await tx.execute(sql`
         INSERT INTO launchkit_tasks (
           tenant_id,launch_id,milestone_id,depends_on_task_id,owner_user_id,position,
           title,description,due_date,required
@@ -530,8 +543,9 @@ export async function registerNinjaLaunchKitRoutes(app: FastifyInstance) {
           ${input.position},${input.title},${input.description},${input.dueDate},${input.required}
         ) RETURNING *
       `);
-      await activity(request, 'task.created', 'launchkit_launch', launchId, 'Launch task created.', { taskId: inserted.rows[0].id });
-      return reply.code(201).send({ task: camel(inserted.rows[0] as Row) });
+      const modId=await moduleId(tx);if(modId)await appendActivityEvent({tenantId,moduleId:modId,actorUserId:context(request).userId,eventType:'task.created',objectType:'launchkit_launch',objectId:launchId,summary:'Launch task created.',metadata:{taskId:inserted.rows[0].id}},tx);
+      return {task:camel(inserted.rows[0] as Row)};
+      });if(payload&&!reply.sent)return reply.code(201).send(payload);
     } catch (error) {
       if (validation(reply, error)) return;
       throw error;
@@ -589,17 +603,22 @@ export async function registerNinjaLaunchKitRoutes(app: FastifyInstance) {
       const input = parseTaskPatch(request.body);
       const { tenantId } = context(request);
       const id = String((request.params as any).id);
-      const currentResult = await db.execute(sql`
+      return await db.transaction(async tx=>{
+      const pointer=await tx.execute(sql`SELECT launch_id FROM launchkit_tasks WHERE tenant_id=${tenantId} AND id=${id} AND deleted_at IS NULL LIMIT 1`);
+      if(!pointer.rows[0])return notFound(reply,'task');
+      const launchId=String(pointer.rows[0].launch_id),locked=await tx.execute(sql`SELECT status FROM launchkit_launches WHERE tenant_id=${tenantId} AND id=${launchId} AND deleted_at IS NULL FOR UPDATE`);
+      if(!locked.rows[0]||['launched','archived'].includes(String(locked.rows[0].status)))return reply.code(409).send({error:'This launch plan is closed. Reopen the launch explicitly before changing its tasks.',code:'LAUNCHKIT_LAUNCH_CLOSED'});
+      const currentResult = await tx.execute(sql`
         SELECT * FROM launchkit_tasks WHERE tenant_id=${tenantId} AND id=${id} AND deleted_at IS NULL LIMIT 1
       `);
       const current = currentResult.rows[0] as Row | undefined;
       if (!current) return notFound(reply, 'task');
       const ownerUserId = input.ownerUserId === undefined ? current.owner_user_id : input.ownerUserId;
-      if (!await requireOwner(tenantId, ownerUserId, reply)) return;
+      if (!await requireOwner(tenantId, ownerUserId, reply,tx)) return;
       const dependencyId = input.dependsOnTaskId === undefined ? current.depends_on_task_id : input.dependsOnTaskId;
-      if (!await assertDependency(tenantId, String(current.launch_id), id, dependencyId, reply)) return;
+      if (!await assertDependency(tenantId, String(current.launch_id), id, dependencyId, reply,tx)) return;
       if (input.status === 'complete' && dependencyId) {
-        const dependency = await db.execute(sql`
+        const dependency = await tx.execute(sql`
           SELECT status FROM launchkit_tasks
           WHERE tenant_id=${tenantId} AND launch_id=${String(current.launch_id)}
             AND id=${dependencyId} AND deleted_at IS NULL LIMIT 1
@@ -608,7 +627,11 @@ export async function registerNinjaLaunchKitRoutes(app: FastifyInstance) {
           return reply.code(409).send({ error: 'Complete the dependent task first', code: 'LAUNCHKIT_TASK_DEPENDENCY_INCOMPLETE' });
         }
       }
-      const updated = await db.execute(sql`
+      if(current.status==='complete'&&input.status!=='complete'){
+        const dependent=await tx.execute(sql`SELECT id FROM launchkit_tasks WHERE tenant_id=${tenantId} AND launch_id=${launchId} AND depends_on_task_id=${id} AND status='complete' AND deleted_at IS NULL LIMIT 1`);
+        if(dependent.rows[0])return reply.code(409).send({error:'Reopen the completed downstream dependent task first.',code:'LAUNCHKIT_TASK_DEPENDENT_COMPLETE'});
+      }
+      const updated = await tx.execute(sql`
         UPDATE launchkit_tasks SET status=${input.status},owner_user_id=${ownerUserId},
           due_date=${input.dueDate === undefined ? current.due_date : input.dueDate},
           depends_on_task_id=${dependencyId},
@@ -618,11 +641,9 @@ export async function registerNinjaLaunchKitRoutes(app: FastifyInstance) {
         RETURNING *
       `);
       if (!updated.rows[0]) return conflict(reply, 'task');
-      await activity(request, 'task.updated', 'launchkit_launch', String(current.launch_id), 'Launch task status updated.', {
-        taskId: id,
-        status: input.status,
+      const modId=await moduleId(tx);if(modId)await appendActivityEvent({tenantId,moduleId:modId,actorUserId:context(request).userId,objectType:'launchkit_launch',objectId:launchId,eventType:'task.updated',summary:'Launch task status updated.',metadata:{taskId:id,status:input.status}},tx);
+      return {task:camel(updated.rows[0] as Row)};
       });
-      return { task: camel(updated.rows[0] as Row) };
     } catch (error) {
       if (validation(reply, error)) return;
       throw error;
@@ -634,15 +655,17 @@ export async function registerNinjaLaunchKitRoutes(app: FastifyInstance) {
       const input = parseArtifactCreate(request.body);
       const { tenantId, userId } = context(request);
       const launchId = String((request.params as any).id);
-      if (!await launch(tenantId, launchId)) return notFound(reply, 'launch');
-      const inserted = await db.execute(sql`
+      const payload=await db.transaction(async tx=>{
+      if(!await lockEditableLaunch(tx,tenantId,launchId,reply))return null;
+      const inserted = await tx.execute(sql`
         INSERT INTO launchkit_artifacts
           (tenant_id,launch_id,created_by_user_id,kind,title,body,status,required)
         VALUES (${tenantId},${launchId},${userId},${input.kind},${input.title},${input.body},'draft',${input.required})
         RETURNING *
       `);
-      await activity(request, 'artifact.created', 'launchkit_launch', launchId, 'Draft launch artifact created.', { artifactId: inserted.rows[0].id, kind: input.kind });
-      return reply.code(201).send({ artifact: camel(inserted.rows[0] as Row), reviewRequired: true });
+      const modId=await moduleId(tx);if(modId)await appendActivityEvent({tenantId,moduleId:modId,actorUserId:userId,eventType:'artifact.created',objectType:'launchkit_launch',objectId:launchId,summary:'Draft launch artifact created.',metadata:{artifactId:inserted.rows[0].id,kind:input.kind}},tx);
+      return {artifact:camel(inserted.rows[0] as Row),reviewRequired:true};
+      });if(payload&&!reply.sent)return reply.code(201).send(payload);
     } catch (error) {
       if (validation(reply, error)) return;
       if (String((error as any)?.code) === '23505') return reply.code(409).send({ error: 'An active artifact of this kind already exists', code: 'LAUNCHKIT_ARTIFACT_EXISTS' });
@@ -655,7 +678,11 @@ export async function registerNinjaLaunchKitRoutes(app: FastifyInstance) {
       const input = parseArtifactPatch(request.body);
       const { tenantId } = context(request);
       const id = String((request.params as any).id);
-      const currentResult = await db.execute(sql`SELECT * FROM launchkit_artifacts WHERE tenant_id=${tenantId} AND id=${id} AND deleted_at IS NULL LIMIT 1`);
+      return await db.transaction(async tx=>{
+      const pointer=await tx.execute(sql`SELECT launch_id FROM launchkit_artifacts WHERE tenant_id=${tenantId} AND id=${id} AND deleted_at IS NULL LIMIT 1`);
+      if(!pointer.rows[0])return notFound(reply,'artifact');
+      const parent=await lockEditableLaunch(tx,tenantId,String(pointer.rows[0].launch_id),reply);if(!parent)return;
+      const currentResult = await tx.execute(sql`SELECT * FROM launchkit_artifacts WHERE tenant_id=${tenantId} AND id=${id} AND deleted_at IS NULL LIMIT 1`);
       const current = currentResult.rows[0] as Row | undefined;
       if (!current) return notFound(reply, 'artifact');
       const targetStatus = input.status ?? current.status;
@@ -668,18 +695,18 @@ export async function registerNinjaLaunchKitRoutes(app: FastifyInstance) {
       if (!transitions[String(current.status)]?.includes(targetStatus)) {
         return reply.code(409).send({ error: `Cannot move artifact from ${current.status} to ${targetStatus}`, code: 'LAUNCHKIT_ARTIFACT_TRANSITION_INVALID' });
       }
-      const updated = await db.execute(sql`
+      const contentChanged=(input.title!==undefined&&input.title!==current.title)||(input.body!==undefined&&input.body!==current.body);
+      if(contentChanged&&targetStatus!=='draft')return reply.code(409).send({error:'Changed artifact wording must return to draft and be independently reviewed again.',code:'LAUNCHKIT_ARTIFACT_REVIEW_REQUIRED'});
+      const updated = await tx.execute(sql`
         UPDATE launchkit_artifacts SET title=${input.title ?? current.title},body=${input.body ?? current.body},
           status=${targetStatus},version=version+1,updated_at=NOW()
         WHERE tenant_id=${tenantId} AND id=${id} AND deleted_at IS NULL AND version=${input.expectedVersion}
         RETURNING *
       `);
       if (!updated.rows[0]) return conflict(reply, 'artifact');
-      await activity(request, 'artifact.updated', 'launchkit_launch', String(current.launch_id), 'Launch artifact updated.', {
-        artifactId: id,
-        status: targetStatus,
+      const modId=await moduleId(tx);if(modId)await appendActivityEvent({tenantId,moduleId:modId,actorUserId:context(request).userId,eventType:'artifact.updated',objectType:'launchkit_launch',objectId:String(current.launch_id),summary:'Launch artifact updated.',metadata:{artifactId:id,status:targetStatus}},tx);
+      return {artifact:camel(updated.rows[0] as Row),readiness:await readiness(tenantId,parent,tx)};
       });
-      return { artifact: camel(updated.rows[0] as Row), readiness: await readiness(tenantId, await launch(tenantId, String(current.launch_id)) as Row) };
     } catch (error) {
       if (validation(reply, error)) return;
       throw error;
@@ -694,6 +721,8 @@ export async function registerNinjaLaunchKitRoutes(app: FastifyInstance) {
       const launchId = String((request.params as any).id);
       const current = await launch(tenantId, launchId);
       if (!current) return notFound(reply, 'launch');
+      if(['launched','archived'].includes(String(current.status)))return reply.code(409).send({error:'Reopen the launch before generating draft artifacts.',code:'LAUNCHKIT_LAUNCH_CLOSED'});
+      const originalArtifacts=await db.execute(sql`SELECT id,version FROM launchkit_artifacts WHERE tenant_id=${tenantId} AND launch_id=${launchId} AND deleted_at IS NULL ORDER BY id`);
       const modId = await moduleId();
       if (!modId) return notFound(reply, 'module');
       const safeRequest = {
@@ -739,6 +768,9 @@ export async function registerNinjaLaunchKitRoutes(app: FastifyInstance) {
       });
       const artifacts = parseGeneratedArtifacts(completion.text);
       const response = await db.transaction(async (tx) => {
+        const locked=await tx.execute(sql`SELECT version,status FROM launchkit_launches WHERE tenant_id=${tenantId} AND id=${launchId} AND deleted_at IS NULL FOR UPDATE`);
+        const currentArtifacts=await tx.execute(sql`SELECT id,version FROM launchkit_artifacts WHERE tenant_id=${tenantId} AND launch_id=${launchId} AND deleted_at IS NULL ORDER BY id`);
+        if(!locked.rows[0]||locked.rows[0].version!==current.version||['launched','archived'].includes(String(locked.rows[0].status))||JSON.stringify(originalArtifacts.rows)!==JSON.stringify(currentArtifacts.rows))throw Object.assign(new Error('Launch or reviewed artifact changed during generation; generated drafts were not applied.'),{statusCode:409,code:'LAUNCHKIT_VERSION_CONFLICT'});
         const generated = await tx.execute(sql`
           INSERT INTO launchkit_generations (
             tenant_id,launch_id,user_id,idempotency_key,input_sha256,provider,model,

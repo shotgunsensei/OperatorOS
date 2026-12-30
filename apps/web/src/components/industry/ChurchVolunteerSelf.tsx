@@ -5,6 +5,7 @@ import {churchRoleMaterialIds,churchRoleMaterialPack,exactChurchRoleMaterial,typ
 import {exactLinkReview,linkActionAllowed,type LinkPair,type LinkReview} from './church-volunteer-link-review';
 import { MySubstitutionOffers,MyReplacementRequest } from './ChurchSubstitutionOffer';
 import ChurchSelfAvailability from './ChurchSelfAvailability';
+import ChurchAdultSchedulingConsent from './ChurchAdultSchedulingConsent';
 import ChurchVolunteerPrivateCalendar from './ChurchVolunteerPrivateCalendar';
 import {confirmThenRefreshVolunteerResponse} from './church-volunteer-response-refresh';
 import {readVolunteerResponseReference,saveVolunteerResponseReference,clearVolunteerResponseReference,volunteerResponseReceiptPath,exactVolunteerResponseReceipt,type VolunteerResponseCommand,readVolunteerBatchReference,saveVolunteerBatchReference,clearVolunteerBatchReference,exactVolunteerBatchReceipt,type VolunteerBatchCommand} from './church-volunteer-response-reference';
@@ -586,6 +587,7 @@ export default function ChurchVolunteerSelf() {
     <p>Sign in and choose the organization where your Church Ops manager linked your account to the volunteer roster.</p>
     <button type="button" disabled={working||!!pending} onClick={()=>void run(reload)}>Load my assignments</button>
     <ChurchSelfAvailability disabled={working||responseLocked}/>
+    <ChurchAdultSchedulingConsent disabled={working||responseLocked}/>
     <ChurchVolunteerPrivateCalendar disabled={working||responseLocked}/>
     <MySubstitutionOffers disabled={working||responseLocked}/>
     {error&&<p role="alert">{error}</p>}

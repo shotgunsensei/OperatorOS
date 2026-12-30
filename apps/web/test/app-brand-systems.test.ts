@@ -47,3 +47,19 @@ test('34 app identities have distinct local heroes, thumbnails, and a usable mar
   assert.equal(getAppIdentity('tradeflowkit')?.src, '/app-logos/tradeflowkit.png');
   assert.equal(getAppIdentity('techdeck')?.src, '/app-logos/techdeck.png');
 });
+
+test('all 34 launch identities use distinct self-contained precision compact marks and keep source logos', () => {
+  const hashes=new Set<string>();
+  for(const [slug,app] of Object.entries(APP_IDENTITIES)){
+    assert.equal(app.compact, '/app-brand/'+slug+'-mark.svg');
+    const svg=readFileSync(new URL('../public'+app.compact,import.meta.url),'utf8');
+    assert.match(svg,/viewBox="0 0 96 96"/);
+    assert.match(svg,/id="chassis"/);
+    assert.doesNotMatch(svg,/<(?:script|image|foreignObject|text)\b|(?:xlink:)?href\s*=|url\(https?:/i);
+    const hash=createHash('sha256').update(svg).digest('hex');
+    assert.equal(hashes.has(hash),false,slug);
+    hashes.add(hash);
+    assert.ok(readFileSync(new URL('../public'+app.src,import.meta.url)).length>100);
+  }
+  assert.equal(hashes.size,34);
+});

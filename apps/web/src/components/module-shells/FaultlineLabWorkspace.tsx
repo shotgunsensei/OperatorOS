@@ -193,6 +193,10 @@ function FaultlineLabWorkspaceContent({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
+  const pendingStart=useRef<{fingerprint:string;key:string}|null>(null);
+  const pendingAction=useRef<{fingerprint:string;sessionId:string;expectedVersion:number;clientActionId:string;kind:'command'|'event'|'ticket'|'hint';target:string|number}|null>(null);
+  const pendingSubmission=useRef<{fingerprint:string;sessionId:string;payload:Record<string,unknown>}|null>(null);
+  const definitive=(e:any)=>typeof e?.code==='string'&&e.code.startsWith('FAULTLINE_')&&e.code!=='FAULTLINE_TEMPORARY_UNAVAILABLE';
   const lifetime = useRef({ mounted: true, load: 0, draft: 0, session: 0 });
   useEffect(() => {
     lifetime.current.mounted = true;
@@ -333,76 +337,65 @@ function FaultlineLabWorkspaceContent({
   const drafts = useMemo(() => challenges.filter((item) => item.status !== 'published'), [challenges]);
 
   async function startSession(input: Record<string, unknown>) {
-    if (!canWrite) return;
+    if (!canWrite||busy) return;
+    const fingerprint=JSON.stringify(input);if(pendingStart.current&&pendingStart.current.fingerprint!==fingerprint){setError('Recover the original start selection before beginning a different investigation.');return;}
+    pendingStart.current??={fingerprint,key:actionKey('start')};
     setBusy('start');
     setError('');
     setNotice('');
     try {
       const bundle = await moduleShellApi.faultlinelab.startSession({
         ...input,
-        clientStartKey: actionKey('start'),
+        clientStartKey: pendingStart.current!.key,
       });
-      setSession(bundle);
+      if(!lifetime.current.mounted)return;
+      pendingStart.current=null;setSession(bundle);
       lifetime.current.session += 1;
       resetAttachments();
       router.push(hrefFor(`/sessions/${bundle.session.id}`));
       setNotice('Investigation started. Your actions, evidence, and score will be saved here.');
       await load();
     } catch (next) {
-      setError(errorText(next));
+      if(definitive(next))pendingStart.current=null;
+      if(lifetime.current.mounted)setError(errorText(next)+(pendingStart.current?' Retry the same start selection to recover its original attempt.':''));
     } finally {
-      setBusy('');
+      if(lifetime.current.mounted)setBusy('');
     }
   }
 
-  async function runAction(kind: 'command' | 'event' | 'ticket' | 'hint', target: string | number) {
-    if (!canWrite || !session) return;
-    setBusy(`action-${kind}-${target}`);
-    setError('');
-    try {
-      setSession(await moduleShellApi.faultlinelab.addAction(session.session.id, {
-        expectedVersion: session.session.version,
-        clientActionId: actionKey(kind),
-        kind,
-        target,
-      }));
-    } catch (next) {
-      setError(errorText(next));
-      if ((next as any)?.code === 'FAULTLINE_VERSION_CONFLICT') await openSession(session.session.id);
-    } finally {
-      setBusy('');
-    }
+  async function runAction(kind:'command'|'event'|'ticket'|'hint',target:string|number){
+    if(!canWrite||!session||busy||pendingSubmission.current)return;
+    const sessionId=session.session.id,fingerprint=JSON.stringify([sessionId,kind,target]);
+    if(pendingAction.current&&pendingAction.current.fingerprint!==fingerprint){setError('Recover the original command or evidence action before recording another.');return;}
+    pendingAction.current??={fingerprint,sessionId,kind,target,expectedVersion:session.session.version,clientActionId:actionKey(kind)};
+    const intent=pendingAction.current;setBusy(`action-${kind}-${target}`);setError('');
+    try{
+      const result=await moduleShellApi.faultlinelab.addAction(sessionId,{expectedVersion:intent.expectedVersion,clientActionId:intent.clientActionId,kind:intent.kind,target:intent.target});
+      if(!lifetime.current.mounted)return;
+      if(result.session.id!==sessionId||result.session.version<intent.expectedVersion+1)throw Error('Original action receipt could not be confirmed.');
+      pendingAction.current=null;setSession(result);
+    }catch(next:any){if(definitive(next))pendingAction.current=null;if(lifetime.current.mounted){setError(errorText(next)+(pendingAction.current?' Retry the same action to recover the original receipt.':''));if(next?.code==='FAULTLINE_VERSION_CONFLICT')await openSession(sessionId);}}
+    finally{if(lifetime.current.mounted)setBusy('');}
   }
 
-  async function submitInvestigation(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!canWrite || !session) return;
-    const form = event.currentTarget;
-    const data = new FormData(form);
-    setBusy('submit');
-    setError('');
-    try {
-      const result = await moduleShellApi.faultlinelab.submit(session.session.id, {
-        expectedVersion: session.session.version,
-        clientSubmissionId: actionKey('submission'),
-        hypothesis: data.get('hypothesis'),
-        selectedRootCauseId: data.get('rootCause'),
-        evidenceIds: data.getAll('evidence'),
-        remediation: data.get('remediation'),
-        proofNote: data.get('proofNote'),
-      });
-      setSession(result);
-      setNotice('Submission scored against the challenge version you opened and the evidence you collected.');
-      await load();
-    } catch (next) {
-      setError(errorText(next));
-    } finally {
-      setBusy('');
-    }
+  async function submitInvestigation(event: FormEvent<HTMLFormElement>){
+    event.preventDefault();if(!canWrite||!session||busy||pendingAction.current)return;
+    const data=new FormData(event.currentTarget),sessionId=session.session.id,details={hypothesis:data.get('hypothesis'),selectedRootCauseId:data.get('rootCause'),evidenceIds:data.getAll('evidence'),remediation:data.get('remediation'),proofNote:data.get('proofNote')},fingerprint=JSON.stringify([sessionId,details]);
+    if(pendingSubmission.current&&pendingSubmission.current.fingerprint!==fingerprint){setError('Recover the original submission without changing its answers.');return;}
+    pendingSubmission.current??={sessionId,fingerprint,payload:{...details,expectedVersion:session.session.version,clientSubmissionId:actionKey('submission')}};
+    const intent=pendingSubmission.current;setBusy('submit');setError('');
+    try{
+      const result=await moduleShellApi.faultlinelab.submit(sessionId,intent.payload);
+      if(!lifetime.current.mounted)return;
+      if(result.session.id!==sessionId||result.session.state!=='completed'||!result.submission)throw Error('Original scored submission receipt could not be confirmed.');
+      pendingSubmission.current=null;setSession(result);
+      setNotice('Submission scored against the challenge version you opened and the evidence you collected.');await load();
+    }catch(next:any){if(definitive(next))pendingSubmission.current=null;if(lifetime.current.mounted)setError(errorText(next)+(pendingSubmission.current?' Retry the same submission to recover its scored receipt.':''));}
+    finally{if(lifetime.current.mounted)setBusy('');}
   }
 
   async function abandonSession() {
-    if (!canWrite || !session || !window.confirm('Leave this investigation? Your completed steps and evidence will remain in its history.')) return;
+    if (!canWrite || !session || pendingAction.current || pendingSubmission.current || !window.confirm('Leave this investigation? Your completed steps and evidence will remain in its history.')) return;
     setBusy('abandon');
     try {
       await moduleShellApi.faultlinelab.abandon(session.session.id, session.session.version);

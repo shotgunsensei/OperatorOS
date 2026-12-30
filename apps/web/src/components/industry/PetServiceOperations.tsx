@@ -40,6 +40,12 @@ import {PetIrregularVisits} from './PetIrregularVisits';
 import {PetHouseholdCancellation} from './PetHouseholdCancellation';
 import {PetWorkerHours} from './PetWorkerHours';
 import {PetFindVisitSlot} from './PetFindVisitSlot';
+import {PetDelegatedDesk} from './PetDelegatedDesk';
+import {PetRenewalPolicy} from './PetRenewalPolicy';
+import {PetOpeningUnitImport} from './PetOpeningUnitImport';
+import {PetOwnerReadinessAdmin} from './PetOwnerReadiness';
+import {PetWorkerCohortExport} from './PetWorkerCohortExport';
+import {PetPrivateMediaStaff} from './PetPrivateMedia';
 import {PetDayMove} from './PetDayMove';
 import {PetImportCorrection} from './PetImportCorrection';
 import {getActiveTenantId,industryOperationsApi} from '@/lib/auth';
@@ -847,6 +853,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     <header className="pet-desk-banner" aria-label="Daily service desk"><img src="/app-brand/pet-service-manager-thumbnail.webp" alt="" width={72} height={72}/><div><small style={css.quiet}>Pet Service · Daily operations</small><h2>{store.canManage?'Plan the day. Keep care moving.':'Your service day, clearly organized.'}</h2><p>{store.canManage?'Book appointments, review staff and rooms, and follow up on recorded service work.':'See your assigned visits, prepare for arrival, and record completed care.'}</p></div>
       <nav className="pet-desk-nav" aria-label="Service desk sections"><button type="button" style={deskButton} onClick={()=>focusServiceSection('pet-desk-agenda',tenantId)}><CalendarDays size={16}/> Visit agenda</button><button type="button" style={deskButton} onClick={()=>focusServiceSection('pet-desk-households',tenantId)}><PawPrint size={16}/> Households &amp; pets</button>{store.canManage&&<button type="button" style={deskButton} onClick={()=>focusServiceSection('pet-desk-intake',tenantId,true)}><ClipboardList size={16}/> Intake &amp; waivers</button>}<button type="button" style={deskButton} onClick={()=>focusServiceSection('pet-desk-tools',tenantId)}><Settings2 size={16}/> Service tools</button></nav>
     </header>
+    {canWrite&&<PetPrivateMediaStaff key={'private-media:'+tenantId} tenantId={tenantId} manager={store.canManage} records={store.records} ready={ready&&!store.refreshRequired&&!store.error}/>}
+    <PetDelegatedDesk key={'delegated:'+tenantId} tenantId={tenantId} manager={store.canManage} canWrite={canWrite} ready={ready&&!store.refreshRequired&&!store.error} records={store.records} reload={store.reload}/>
     <div className="pet-desk-actions">
       {canWrite && (profiles.length>0?<button style={buttonStyles.primary} type="button" disabled={!ready||editingVisible} aria-expanded={adding === 'visit'}
         onClick={()=>{clearGuide();if(adding==='visit')setAdding(null);else prepareBooking(defaultBookingPet(eligibleBookingPets,''));}}><Plus size={16} aria-hidden="true"/> Book service</button>:
@@ -1294,6 +1302,10 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <PetGroupClasses ref={classDesk} tenantId={tenantId} store={store} pets={profiles} canWrite={canWrite} ready={ready}/>
       <PetRoomSetup store={store} canWrite={canWrite} ready={ready}/>
       <PetMigrationPreview tenantId={tenantId} canManage={store.canManage}/>
+      {store.canManage&&canWrite&&<PetRenewalPolicy key={'renewal-policy:'+tenantId} tenantId={tenantId} records={store.records} ready={ready&&!store.refreshRequired&&!store.error}/>}
+      {store.canManage&&canWrite&&<PetWorkerCohortExport key={'worker-cohort:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired&&!store.error}/>}
+      {store.canManage&&canWrite&&<PetOwnerReadinessAdmin key={'owner-readiness:'+tenantId} tenantId={tenantId} records={store.records} ready={ready&&!store.refreshRequired&&!store.error} reload={store.reload}/>}
+      {store.canManage&&canWrite&&<PetOpeningUnitImport key={'opening-unit-import:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired&&!store.error} reload={store.reload}/>}
       <PetCreditReviewDesk key={'credit-review:'+tenantId} tenantId={tenantId} canManage={store.canManage&&canWrite} ready={ready&&!store.refreshRequired} records={store.records}/>
       {store.canManage&&canWrite&&<PetImportCorrection key={'import-correction:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired} records={store.records} reload={store.reload}/>}
       <PetNativeImport key={'native-import:'+tenantId} tenantId={tenantId} canManage={store.canManage&&canWrite} ready={ready&&!store.refreshRequired} records={store.records} reload={store.reload}/>

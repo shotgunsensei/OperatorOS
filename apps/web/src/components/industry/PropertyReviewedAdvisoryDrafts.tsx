@@ -1,4 +1,5 @@
 'use client';
+import PropertyGovernanceReview from './PropertyGovernanceReview';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
@@ -110,7 +111,8 @@ export default function PropertyReviewedAdvisoryDrafts({tenantId,officers,onFroz
     <label style={field}>Open reviewed draft<select style={control} value={selected} disabled={locked} onChange={e=>{setSelected(e.target.value);setEdit(null);setConfirmed(false);setReturnReason('');}}>
       <option value="">Choose private draft</option>{list.map(d=><option key={d.id} value={d.id}>{d.question} · {d.status}</option>)}</select></label>
     {current&&!edit&&<section style={field}>
-      <h3>{current.question}</h3>{current.followUpOf&&<p>Linked prior closed advisory source {current.followUpOf.pollId}. Fresh independent review and eligibility only.</p>}<p>Version {current.version} · {current.status}</p>
+      <h3>{current.question}</h3>
+      <PropertyGovernanceReview tenantId={tenantId} kind="advisory" sourceId={current.id} sourceVersion={current.version}/>{current.followUpOf&&<p>Linked prior closed advisory source {current.followUpOf.pollId}. Fresh independent review and eligibility only.</p>}<p>Version {current.version} · {current.status}</p>
       <ul>{current.choices.map(c=><li key={c.id}>{c.label}</li>)}</ul>
       <p>Proposed eligible officers: {current.officerIds.length}</p>
       <ul>{current.officerIds.map(id=><li key={id}>{officers.find(o=>o.id===id)?.name??'Previously selected officer'}</li>)}</ul>

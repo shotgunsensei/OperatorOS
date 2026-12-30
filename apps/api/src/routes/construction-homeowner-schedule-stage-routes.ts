@@ -10,6 +10,11 @@ import {constructionChangeOrder,checkConstructionChangeOrderBaseline} from '../l
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,resolveTenantContext,type TenantContext} from '../lib/tenant-auth.js';
 import {authenticate} from '../lib/auth.js';
 import {resolveTenantModuleAccess,tenantHasModuleEntitlement} from '../lib/tenant-entitlements.js';
+import {createAttachmentWithOutcome,detectAttachmentMimeType,getAttachmentServiceStatus,postgresAttachmentStorage} from '../lib/shared-attachments.js';
+import {permitWarrantyPrivateProofObjectType,readPrivateProofAttachment} from '../lib/private-proof-attachment.js';
+import {configuredPrivateProofPolicy,privateProofPolicyForTenant} from '../lib/industry/construction-private-proof-policy.js';
+import {currentHomeownerDocument,homeownerDocumentCandidates} from './construction-job-document-routes.js';
+import {parsePrivateCorrectionFile,privateCorrectionFileBodyLimit,PrivateCorrectionFileInputError} from '../lib/industry/construction-private-correction-file.js';
 
 const slug='permit-warranty',type='construction_homeowner_schedule_draft_v1';
 const url='/v1/modules/'+slug+'/projects/:projectId/homeowner-schedule-stage';
@@ -474,6 +479,57 @@ export function registerConstructionHomeownerPortal(app:FastifyInstance,manager:
    });
   }catch(e){return failure(r,reply,e);}
  });
+ // Explicit file-level release; grant expiry, revocation, membership or source
+ // change immediately withholds bytes. Internal review is not publication.
+ const fileGrantType='industry_v1:private_homeowner_file_release_v1';
+ const filePin=z.object({id:uuid,version,attachmentVersion:version,sha256:digest}).strict();
+ const fileQuery=z.object({recipientId:uuid,grantId:uuid}).strict();
+ const fileCommand=z.discriminatedUnion('action',[
+  z.object({action:z.literal('release'),recipientId:uuid,grantId:uuid,commandId:uuid,pin:filePin,confirmed:z.literal(true)}).strict(),
+  z.object({action:z.literal('revoke'),recipientId:uuid,grantId:uuid,releaseId:uuid,commandId:uuid,confirmed:z.literal(true)}).strict()
+ ]);
+ const fileStored=z.object({projectId:uuid,grantId:uuid,recipientId:uuid,membershipId:uuid,accessId:uuid,pin:filePin,commandId:uuid,revokeCommandId:uuid.optional()}).strict();
+ async function fileRows(tx:Tx,s:Scope,grantId:string,g:Grant){
+  const rows=await tx.select().from(items).where(and(base(s),eq(items.itemType,fileGrantType),sql`${items.data}->>'grantId'=${grantId}`)).limit(33);
+  if(rows.length>32)throw releaseChanged();
+  return rows.map(row=>{const p=fileStored.safeParse(row.data);if(!p.success||p.data.projectId!==s.projectId||p.data.grantId!==grantId||p.data.recipientId!==g.recipientId||p.data.membershipId!==g.membershipId||p.data.accessId!==g.accessId||!['released','revoked'].includes(row.status))throw releaseChanged();return {row,d:p.data};});
+ }
+ async function filesView(tx:Tx,s:Scope,grantId:string,g:Grant,managerView:boolean){
+  const releases=[];for(const {row,d} of await fileRows(tx,s,grantId,g)){
+   if(row.status==='revoked'&&!managerView)continue;const found=row.status==='released'?await currentHomeownerDocument(tx,s,d.pin):null;
+   if(!found&&!managerView)continue;
+   releases.push({id:row.id,pin:d.pin,status:found?'released':row.status==='revoked'?'revoked':'withheld',
+      ...(found?{purpose:found.purpose,mimeType:found.mimeType,sizeBytes:found.sizeBytes}:{}),...(managerView?{commandId:d.commandId,revokeCommandId:d.revokeCommandId??null}:{})});
+  }return releases;
+ }
+ app.get(grantPath+'/files',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+  try{const s=managerScope(r),q=fileQuery.parse(r.query);return await db.transaction(async tx=>{await lock(tx,s);await exactManager(tx,s);const {d}=await requireCurrentGrant(tx,s,q.grantId,q.recipientId);return {grantId:q.grantId,recipientId:q.recipientId,candidates:await homeownerDocumentCandidates(tx,s),releases:await filesView(tx,s,q.grantId,d,true)};});}catch(e){return failure(r,reply,e);}
+ });
+ app.post(grantPath+'/files',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+  try{const s=managerScope(r),c=fileCommand.parse(r.body);empty.parse(r.query);return await db.transaction(async tx=>{await lock(tx,s);await exactManager(tx,s);const {d}=await requireCurrentGrant(tx,s,c.grantId,c.recipientId),rows=await fileRows(tx,s,c.grantId,d);
+    if(c.action==='revoke'){
+     const found=rows.find(x=>x.row.id===c.releaseId);if(!found)throw unavailable();
+     if(found.row.status==='revoked'){if(found.d.revokeCommandId!==c.commandId)throw releaseChanged();}
+     else{await tx.update(items).set({status:'revoked',version:found.row.version+1,updatedAt:new Date(),data:{...found.d,revokeCommandId:c.commandId}}).where(and(base(s),eq(items.id,found.row.id),eq(items.version,found.row.version)));}
+    }else{
+     const prior=rows.find(x=>x.d.commandId===c.commandId);
+     if(prior){if(hash(prior.d.pin)!==hash(c.pin)||prior.row.createdByUserId!==s.actorId)throw releaseChanged();}
+     else{if(rows.length>=32||rows.some(x=>x.row.status==='released'&&x.d.pin.id===c.pin.id)||!await currentHomeownerDocument(tx,s,c.pin))throw releaseChanged();
+      await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:fileGrantType,title:'Private homeowner document authorization',status:'released',createdByUserId:s.actorId,
+       data:{projectId:s.projectId,grantId:c.grantId,recipientId:c.recipientId,membershipId:d.membershipId,accessId:d.accessId,pin:c.pin,commandId:c.commandId}});
+     }
+    }return {grantId:c.grantId,recipientId:c.recipientId,releases:await filesView(tx,s,c.grantId,d,true)};
+  });}catch(e){return failure(r,reply,e);}
+ });
+ app.get(ownerPath+'/files',{onRequest:noStore,preHandler:[authenticate]},async(r,reply)=>{
+  try{const q=viewedQuery.parse(r.query),a=await viewerScope(r);return await db.transaction(async tx=>{await lock(tx,{...a,projectId:''});const {scope,d}=await findViewerGrant(tx,a,q.grantId);return {grantId:q.grantId,recipientId:a.actorId,releases:await filesView(tx,scope,q.grantId,d,false)};});}catch(e){return failure(r,reply,e);}
+ });
+ app.get(ownerPath+'/files/:id/download',{onRequest:noStore,preHandler:[authenticate]},async(r,reply)=>{
+  try{const q=viewedQuery.extend({sha256:digest}).parse(r.query),p=z.object({id:uuid}).strict().parse(r.params),a=await viewerScope(r);
+   const found=await db.transaction(async tx=>{await lock(tx,{...a,projectId:''});const {scope,d}=await findViewerGrant(tx,a,q.grantId),r=(await fileRows(tx,scope,q.grantId,d)).find(x=>x.row.id===p.id&&x.row.status==='released'&&x.d.pin.sha256===q.sha256);if(!r)throw unavailable();const f=await currentHomeownerDocument(tx,scope,r.d.pin);if(!f)throw unavailable();return f;});
+   return reply.type(found.mimeType).header('X-Content-Type-Options','nosniff').header('Content-Disposition','attachment; filename="homeowner-document.'+(found.mimeType==='application/pdf'?'pdf':found.mimeType==='image/jpeg'?'jpg':'png')+'"').send(found.file.content);
+  }catch(e){return failure(r,reply,e);}
+ });
  app.get(ownerPath+'/viewed-receipt',{onRequest:noStore,preHandler:[authenticate]},async(r,reply)=>{
   try{const input=viewedQuery.parse(r.query),a=await viewerScope(r);return await db.transaction(async tx=>{
    await lock(tx,{...a,projectId:''});const {scope,row,d,f}=await findViewerGrant(tx,a,input.grantId);return currentViewed(tx,scope,row,d,f);
@@ -612,6 +668,37 @@ const defectType='industry_v1:private_homeowner_defect_report';
 const defectReviewType='industry_v1:private_homeowner_defect_review';
 const defectClarificationType='industry_v1:private_homeowner_defect_clarification';
 const defectHandoffType='industry_v1:private_homeowner_defect_handoff';
+const defectPhotoType='industry_v1:private_homeowner_defect_photo_v1';
+const photoMime=z.enum(['image/jpeg','image/png']);
+const photoInput=z.object({grantId:uuid,reportId:uuid,commandId:uuid,mimeType:photoMime,sha256:digest,contentBase64:z.string(),confirmed:z.literal(true)}).strict();
+const photoRecord=photoInput.omit({confirmed:true,contentBase64:true}).extend({projectId:uuid,recipientId:uuid,originalReportDigest:digest,
+ attachmentId:uuid,sizeBytes:z.number().int().min(1).max(2*1024*1024),submittedAt:instant}).strict();
+type PhotoRecord=z.infer<typeof photoRecord>;
+type PhotoAttachment={id:string;version:number;sha256:string;created_by_user_id:string;detected_mime_type:string;size_bytes:number|string;scan_status:string;retained:boolean};
+const photoObject=(reportId:string,grantId:string)=>'homephoto:'+reportId+':'+grantId;
+const defectPhotoRetention=(tenantId:string)=>process.env.OPERATOROS_PW_HOMEOWNER_DEFECT_PHOTOS_ENABLED==='1'?
+ privateProofPolicyForTenant(configuredPrivateProofPolicy(process.env,getAttachmentServiceStatus()),tenantId):null;
+async function photoModule(tx:Tx){const {rows}=await tx.execute<{id:string}>(sql`SELECT id FROM modules WHERE slug=${slug} LIMIT 1`);if(rows.length!==1)throw unavailable();return rows[0].id;}
+async function exactPhotoAttachment(tx:Tx,s:Scope,d:PhotoRecord){
+ const m=await photoModule(tx);
+ const {rows}=await tx.execute<PhotoAttachment>(sql`SELECT id,version,sha256,created_by_user_id,detected_mime_type,size_bytes,scan_status,
+  (deleted_at IS NULL AND blob_purged_at IS NULL AND retention_until>statement_timestamp()) AS retained
+  FROM shared_attachments WHERE tenant_id=${s.tenantId} AND module_id=${m} AND object_type=${permitWarrantyPrivateProofObjectType}
+  AND object_id=${photoObject(d.reportId,d.grantId)} AND id=${d.attachmentId} AND sha256=${d.sha256} LIMIT 1 FOR SHARE`);
+ const a=rows[0];if(!a||a.created_by_user_id!==d.recipientId||a.detected_mime_type!==d.mimeType||Number(a.size_bytes)!==d.sizeBytes)throw releaseChanged();
+ return {m,a};
+}
+async function photoRows(tx:Tx,s:Scope,grantId:string,g:DefectGrant,reportId:string,originalDigest:string,submittedAt:string){
+ const rows=await tx.select().from(items).where(and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,defectPhotoType),sql`${items.data}->>'reportId'=${reportId}`)).limit(5);
+ if(rows.length>4)throw releaseChanged();const parsed=rows.map(row=>({row,d:photoRecord.parse(row.data)})).sort((a,b)=>a.d.submittedAt.localeCompare(b.d.submittedAt)||a.row.id.localeCompare(b.row.id));
+ if(new Set(parsed.map(x=>x.d.commandId)).size!==parsed.length||new Set(parsed.map(x=>x.d.sha256)).size!==parsed.length||parsed.some(x=>x.row.deletedAt||x.row.status!=='submitted'||x.row.version!==1||x.row.createdByUserId!==g.recipientId||x.d.projectId!==s.projectId||x.d.recipientId!==g.recipientId||x.d.grantId!==grantId||x.d.reportId!==reportId||x.d.originalReportDigest!==originalDigest||x.d.submittedAt<submittedAt||x.d.submittedAt>=g.expiresAt))throw releaseChanged();
+ return parsed;
+}
+async function photoView(tx:Tx,s:Scope,row:Row,d:PhotoRecord,manager:boolean){
+ const enabled=defectPhotoRetention(s.tenantId)!==null,{a}=await exactPhotoAttachment(tx,s,d);
+ return {id:row.id,sha256:d.sha256,mimeType:d.mimeType,sizeBytes:d.sizeBytes,submittedAt:d.submittedAt,attachmentVersion:a.version,
+  scanStatus:enabled&&a.retained?a.scan_status:'unavailable',...(manager?{canDownload:enabled&&a.retained&&a.scan_status==='clean'}:{commandId:d.commandId})};
+}
 const defectManagerPath='/v1/modules/'+slug+'/projects/:projectId/homeowner-defect-intake';
 const defectOwnerPath='/v1/modules/'+slug+'/homeowner-defects';
 const defectText=z.string().trim().min(3).max(550);
@@ -625,7 +712,7 @@ const defectClarificationInput=z.object({grantId:uuid,reportId:uuid,previousId:u
 const defectClarificationSchema=defectClarificationInput.omit({confirmed:true}).extend({projectId:uuid,recipientId:uuid,reportFingerprint:digest,ordinal:version,submittedAt:instant}).strict();
 const defectReportSchema=defectInput.omit({confirmed:true}).extend({projectId:uuid,recipientId:uuid,submittedAt:instant}).strict();
 const defectTriage=z.object({action:z.literal('triage'),grantId:uuid,recipientId:uuid,reportId:uuid,reportDigest:digest,commandId:uuid,
- disposition:z.enum(['refer_for_callback','not_proceeding']),confirmed:z.literal(true)}).strict();
+ disposition:z.enum(['refer_for_callback','not_proceeding']),photoReview:z.object({decision:z.enum(['reviewed_clean_files','text_only_withheld_files']),note:z.string().trim().min(4).max(300)}).strict().optional(),confirmed:z.literal(true)}).strict();
 const defectCallback=z.object({action:z.literal('callback'),grantId:uuid,recipientId:uuid,reportId:uuid,reportDigest:digest,reviewId:uuid,commandId:uuid,
  title:z.string().trim().min(2).max(160),contact:z.string().trim().min(1).max(120),note:defectText,due:z.string().refine(day),confirmed:z.literal(true)}).strict();
 const defectManagerCommand=z.discriminatedUnion('action',[defectRelease,defectRevoke,defectTriage,defectCallback]);
@@ -672,7 +759,10 @@ async function defectReports(tx:Tx,s:Scope,grantRow:Row,g:DefectGrant,manager=fa
   if(supplements.length>3)throw releaseChanged();
   const ordered=supplements.map(x=>({row:x,d:defectClarificationSchema.parse(x.data)})).sort((a,b)=>a.d.ordinal-b.d.ordinal);
   if(new Set(ordered.map(x=>x.d.commandId)).size!==ordered.length||ordered.some((x,i)=>x.row.deletedAt||x.row.version!==1||x.row.status!=='submitted'||x.row.createdByUserId!==g.recipientId||x.d.projectId!==s.projectId||x.d.recipientId!==g.recipientId||x.d.grantId!==grantRow.id||x.d.reportId!==row.id||x.d.reportFingerprint!==originalDigest||x.d.ordinal!==i+1||x.d.previousId!==(i?ordered[i-1].row.id:null)||x.d.submittedAt<(i?ordered[i-1].d.submittedAt:d.submittedAt)||x.d.submittedAt>=g.expiresAt))throw releaseChanged();
-  const reportDigest=ordered.length?hash([row.id,d,ordered.map(x=>[x.row.id,x.d])]):originalDigest;
+  const textDigest=ordered.length?hash([row.id,d,ordered.map(x=>[x.row.id,x.d])]):originalDigest;
+  const originals=await photoRows(tx,s,grantRow.id,g,row.id,originalDigest,d.submittedAt);
+  const reportDigest=originals.length?hash([textDigest,originals.map(x=>[x.row.id,x.d])]):textDigest;
+  const photos=await Promise.all(originals.map(x=>photoView(tx,s,x.row,x.d,manager)));
   const clarifications=ordered.map(x=>({id:x.row.id,commandId:x.d.commandId,detail:x.d.detail,submittedAt:x.d.submittedAt}));
   const find=async(type:string)=>{
    const found=await tx.select().from(items).where(and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,type),
@@ -684,7 +774,7 @@ async function defectReports(tx:Tx,s:Scope,grantRow:Row,g:DefectGrant,manager=fa
   const exact=(x:Row,v:{grantId:string;projectId:string;recipientId:string;reportId:string;reportDigest:string;recordedAt:string})=>
    !x.deletedAt&&x.version===1&&x.status==='recorded'&&x.createdByUserId!==g.recipientId&&v.grantId===grantRow.id&&v.projectId===s.projectId&&
    v.recipientId===g.recipientId&&v.reportId===row.id&&v.reportDigest===reportDigest&&v.recordedAt>=d.submittedAt&&v.recordedAt<g.expiresAt;
-  if(review&&r&&(!exact(review,r)||r.recordedAt<(clarifications.at(-1)?.submittedAt??d.submittedAt)))throw releaseChanged();
+  if(review&&r&&(!exact(review,r)||r.recordedAt<[clarifications.at(-1)?.submittedAt??d.submittedAt,originals.at(-1)?.d.submittedAt??d.submittedAt].sort().at(-1)!))throw releaseChanged();
   let current=false;
   if(handoff&&h){
    if(!exact(handoff,h)||!review||!r||r.disposition!=='refer_for_callback'||h.reviewId!==review.id||h.recordedAt<r.recordedAt)throw releaseChanged();
@@ -693,9 +783,9 @@ async function defectReports(tx:Tx,s:Scope,grantRow:Row,g:DefectGrant,manager=fa
    if(!native||native.createdByUserId!==handoff.createdByUserId||native.data.projectId!==s.projectId)throw releaseChanged();
    current=!native.deletedAt&&native.version===1&&native.status==='reported'&&nativeFingerprint(native)===h.callbackFingerprint;
   }
-  result.push({id:row.id,commandId:d.commandId,summary:d.summary,submittedAt:d.submittedAt,...(clarifications.length?{clarifications}:{}),
+  result.push({id:row.id,commandId:d.commandId,summary:d.summary,submittedAt:d.submittedAt,...(clarifications.length?{clarifications}:{}),...(photos.length||defectPhotoRetention(s.tenantId)!==null?{photos,photoIntakeEnabled:defectPhotoRetention(s.tenantId)!==null}:{}),
    status:h?(current?'callback_recorded':'historical_callback'):(r?.disposition??'pending'),
-   ...(manager?{reportDigest,review:r&&review?{id:review.id,disposition:r.disposition,
+   ...(manager?{reportDigest,review:r&&review?{id:review.id,disposition:r.disposition,...(r.photoReview?{photoReview:r.photoReview}:{}),
     ...(review.createdByUserId===s.actorId?{commandId:r.commandId}:{})}:null,
     handoff:h&&handoff?{callbackId:h.callbackId,...(handoff.createdByUserId===s.actorId?{commandId:h.commandId,commandSalt:h.commandSalt,commandDigest:h.commandDigest}:{})}:null}:{})});
  }
@@ -765,8 +855,19 @@ export function registerConstructionHomeownerDefects(app:FastifyInstance,manager
    const common={grantId:i.grantId,recipientId:i.recipientId,projectId:s.projectId,reportId:i.reportId,reportDigest:i.reportDigest,commandId:i.commandId,recordedAt:new Date(at).toISOString()};
    if(i.action==='triage'){
     if(report.review)throw releaseChanged();
+    if(report.photos?.length){
+     if(!i.photoReview)throw releaseChanged();
+     if(i.photoReview.decision==='reviewed_clean_files'){
+      if(defectPhotoRetention(s.tenantId)===null||report.photos.some(p=>p.scanStatus!=='clean'))throw releaseChanged();
+      for(const p of report.photos){
+       const [row]=await tx.select().from(items).where(and(base(s),eq(items.itemType,defectPhotoType),eq(items.id,p.id))).limit(1);
+       if(!row)throw releaseChanged();const d=photoRecord.parse(row.data),{m,a}=await exactPhotoAttachment(tx,s,d);
+       if(!await readPrivateProofAttachment(tx,{tenantId:s.tenantId,moduleId:m,objectType:permitWarrantyPrivateProofObjectType,objectId:photoObject(d.reportId,d.grantId),attachmentId:d.attachmentId,version:a.version,sha256:d.sha256}))throw releaseChanged();
+      }
+     }
+    }else if(i.photoReview)throw releaseChanged();
     await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:defectReviewType,title:'Private homeowner defect triage',status:'recorded',createdByUserId:s.actorId,
-     data:{...common,disposition:i.disposition}});return {state:i.disposition};
+     data:{...common,disposition:i.disposition,...(i.photoReview?{photoReview:i.photoReview}:{})}});return {state:i.disposition};
    }
    return createReferredHomeownerCallback(tx,s,i,report,at);
   });}catch(e){return fail(reply,e);}
@@ -783,6 +884,45 @@ export function registerConstructionHomeownerDefects(app:FastifyInstance,manager
    return {state:'callback_group_recorded',created};
   });}catch(e){return fail(reply,e);}
  });
+ // A photograph is private supporting evidence for the existing report, not coverage or a second callback.
+ app.post(defectOwnerPath+'/photos',{onRequest:noStore,preHandler:[authenticate],bodyLimit:privateCorrectionFileBodyLimit+2048},async(r,reply)=>{
+  try{empty.parse(r.query);const a=await viewerScope(r),i=photoInput.parse(r.body),days=defectPhotoRetention(a.tenantId);if(days===null)throw unavailable();
+   const bytes=parsePrivateCorrectionFile({expectedVersion:1,requestId:i.commandId,mimeType:i.mimeType,sha256:i.sha256,contentBase64:i.contentBase64});
+   if(detectAttachmentMimeType(bytes.content,i.mimeType)!==i.mimeType)throw releaseChanged();
+   return await db.transaction(async tx=>{
+    await lock(tx,{...a,projectId:''});await exactRecipient(tx,a.tenantId,a.actorId);
+    const [grantRow]=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,defectGrantType),eq(items.id,i.grantId),eq(items.status,'active'),isNull(items.deletedAt),sql`${items.data}->>'recipientId'=${a.actorId}`)).limit(1);
+    if(!grantRow)throw unavailable();const s={...a,projectId:defectGrant(grantRow).projectId},{g,at}=await activeDefect(tx,s,grantRow.id,a.actorId);
+    const reports=await defectReports(tx,s,grantRow,g),report=reports.find(x=>x.id===i.reportId);if(!report||report.status!=='pending')throw releaseChanged();
+    const [original]=await tx.select().from(items).where(and(base(s),eq(items.itemType,defectType),eq(items.id,i.reportId),eq(items.createdByUserId,a.actorId))).limit(1);
+    if(!original)throw unavailable();const initial=defectReportSchema.parse(original.data),originalReportDigest=hash([original.id,initial]),photos=await photoRows(tx,s,grantRow.id,g,original.id,originalReportDigest,initial.submittedAt);
+    const prior=photos.find(x=>x.d.commandId===i.commandId);
+    if(prior){const {d,row}=prior,{a:attachment}=await exactPhotoAttachment(tx,s,d);if(d.sha256!==i.sha256||d.mimeType!==i.mimeType||d.sizeBytes!==bytes.content.length||!attachment.retained)throw releaseChanged();
+     const saved=await postgresAttachmentStorage.get({tenantId:s.tenantId,attachmentId:d.attachmentId},tx);if(!saved?.equals(bytes.content))throw releaseChanged();return {state:'photo_recorded',photo:await photoView(tx,s,row,d,false),replayed:true};}
+    if(photos.length>=4||photos.some(x=>x.d.sha256===i.sha256)||reports.some(x=>x.commandId===i.commandId||x.clarifications?.some(c=>c.commandId===i.commandId)||x.photos?.some(p=>'commandId' in p&&p.commandId===i.commandId)))throw releaseChanged();
+    const objectId=photoObject(original.id,grantRow.id),m=await photoModule(tx),made=await createAttachmentWithOutcome({tenantId:s.tenantId,moduleId:m,objectType:permitWarrantyPrivateProofObjectType,objectId,
+     originalName:i.mimeType==='image/png'?'reported-defect.png':'reported-defect.jpg',declaredMimeType:i.mimeType,content:bytes.content,createdByUserId:a.actorId,idempotencyKey:i.commandId,
+     retentionUntil:new Date(at+days*86400000)},tx);
+    if(made.duplicate)throw releaseChanged();const d:PhotoRecord={grantId:i.grantId,reportId:i.reportId,commandId:i.commandId,mimeType:i.mimeType,sha256:i.sha256,
+     projectId:s.projectId,recipientId:s.actorId,originalReportDigest,attachmentId:uuid.parse(made.attachment.id),sizeBytes:bytes.content.length,submittedAt:new Date(at).toISOString()};
+    const [row]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:defectPhotoType,title:'Private homeowner report photo',status:'submitted',createdByUserId:s.actorId,data:d}).returning();
+    return {state:'photo_recorded',photo:await photoView(tx,s,row,d,false),replayed:false};
+   });
+  }catch(e){return fail(reply,e instanceof PrivateCorrectionFileInputError?new StageError(409,'The exact selected photo was invalid.'):e);}
+ });
+ const photoDownload=z.object({recipientId:uuid,grantId:uuid,reportId:uuid,attachmentVersion:z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).pipe(version),sha256:digest}).strict();
+ app.get(defectManagerPath+'/photos/:photoId/download',{onRequest:noStore,preHandler:read,handler:async(r,reply)=>{
+  try{const params=path.extend({photoId:uuid}).parse(r.params),s={...actor(r,true),projectId:params.projectId};if(!manager(r)||defectPhotoRetention(s.tenantId)===null)throw unavailable();const q=photoDownload.parse(r.query);
+   const found=await db.transaction(async tx=>{
+    await lock(tx,s);await exactManager(tx,s);const {row,g}=await activeDefect(tx,s,q.grantId,q.recipientId);
+    const report=(await defectReports(tx,s,row,g,true)).find(x=>x.id===q.reportId);
+    if(!report?.photos?.some(p=>p.id===params.photoId&&p.sha256===q.sha256&&p.attachmentVersion===q.attachmentVersion&&'canDownload' in p&&p.canDownload))throw unavailable();
+    const [photo]=await tx.select().from(items).where(and(base(s),eq(items.itemType,defectPhotoType),eq(items.id,params.photoId))).limit(1);
+    if(!photo)throw unavailable();const d=photoRecord.parse(photo.data),{m,a}=await exactPhotoAttachment(tx,s,d);
+    if(a.version!==q.attachmentVersion)throw unavailable();const content=await readPrivateProofAttachment(tx,{tenantId:s.tenantId,moduleId:m,objectType:permitWarrantyPrivateProofObjectType,objectId:photoObject(d.reportId,d.grantId),attachmentId:d.attachmentId,version:a.version,sha256:d.sha256});if(!content)throw unavailable();return content;
+   });return reply.type(found.mimeType).header('X-Content-Type-Options','nosniff').header('Content-Disposition','attachment; filename="reported-defect.'+(found.mimeType==='image/png'?'png':'jpg')+'"').send(found.content);
+  }catch(e){return fail(reply,e);}
+ }});
  // Existing exact viewer authorization only. A reviewed report is immutable, including any details.
  app.post(defectOwnerPath+'/clarifications',{onRequest:noStore,preHandler:[authenticate],bodyLimit:2048},async(r,reply)=>{
   try{empty.parse(r.query);const a=await viewerScope(r),i=defectClarificationInput.parse(r.body);return await db.transaction(async tx=>{

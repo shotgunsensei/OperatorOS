@@ -1,4 +1,5 @@
 'use client';
+import ConsignorRecipientLookup from './ConsignorRecipientLookup';
 import ConsignorSelfWithdrawal from './ConsignorSelfWithdrawal';
 import Link from 'next/link';
 import {useEffect,useRef,useState} from 'react';
@@ -62,6 +63,7 @@ export function ConsignorPayoutRelease({tenant,statement}:{tenant:string;stateme
  }
  if(!enabled)return null;
  return <section aria-label="Private recorded payout release" style={panel}><h4>Historical payout access</h4><p>Release only an exact verified, already-recorded external batch for this archive. Separate from statement and stock permissions. Nothing is paid or sent.</p>
+  <ConsignorRecipientLookup key={tenant+':'+statement.id} tenant={tenant} disabled={busy} onSelect={setRecipient}/>
   <label>Verified payout recipient account ID<input style={field} value={recipient} maxLength={36} disabled={busy} autoComplete="off" onChange={e=>setRecipient(e.target.value)}/></label>
   <button style={button} disabled={busy||!uuid(recipient.trim())} onClick={()=>void run('review')}>Review recorded payout</button>
   {current&&<>{current.recipient&&<p>Verified recipient: {current.recipient.name} ({current.recipient.email})</p>}{current.document&&<Recorded doc={current.document}/>}

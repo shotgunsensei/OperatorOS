@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import PetHouseholdEntry from './PetHouseholdEntry';
+import {PetOwnerReportApproval} from './PetOwnerReportApproval';
 import {PetOwnerPractice} from './PetOwnerPractice';
 import {PetOwnerSummaryRevision} from './PetSummaryRevision';
 import {useEffect,useRef,useState} from 'react';
@@ -264,6 +265,7 @@ export function PetOwnerReportRelease({tenantId,household,pet,visits,ready}:{
    {validReview.receipt&&<p>Household acknowledgment recorded: {validReview.receipt.recordedAt}.</p>}
    {validReview.state==='released'&&validReview.release&&validReview.reportDigest&&ready&&!busy&&(['homework','progress'] as const).map(purpose=><PetOwnerPractice key={validReview.release!.id+validReview.reportDigest+purpose} tenantId={tenantId} releaseId={validReview.release!.id} reportDigest={validReview.reportDigest!} manager purpose={purpose}/>)}
    {validReview.state==='released'&&validReview.release&&validReview.reportDigest&&ready&&!busy&&<PetOwnerSummaryRevision key={'summary:'+validReview.release.id+validReview.reportDigest} tenantId={tenantId} releaseId={validReview.release.id} reportDigest={validReview.reportDigest} manager/>}
+   {validReview.state==='released'&&validReview.release&&validReview.reportDigest&&ready&&!busy&&<PetOwnerReportApproval key={'approval:'+validReview.release.id+validReview.reportDigest} tenantId={tenantId} releaseId={validReview.release.id} reportDigest={validReview.reportDigest} manager/>}
    {validReview.state==='released'&&validReview.release&&validReview.reportDigest&&ready&&!busy&&<PetReportFollowup key={'follow:'+validReview.release.id+validReview.reportDigest} tenantId={tenantId} releaseId={validReview.release.id} reportDigest={validReview.reportDigest} manager/>}
    {validReview.state==='released'&&validReview.release&&validReview.reportDigest&&ready&&!busy&&<CorrectionHandoff key={validReview.release.id+validReview.reportDigest} tenantId={tenantId} releaseId={validReview.release.id} reportDigest={validReview.reportDigest} manager/>}
    <label><input type="checkbox" checked={confirmed} disabled={busy||!ready} onChange={e=>setConfirmed(e.target.checked)}/>
@@ -336,6 +338,7 @@ export default function PetOwnerReports(){
    </>}
    {(['homework','progress'] as const).map(purpose=><PetOwnerPractice key={row.releaseId+row.reportDigest+purpose} tenantId={tenantId} releaseId={row.releaseId} reportDigest={row.reportDigest} manager={false} purpose={purpose}/>)}
    <PetOwnerSummaryRevision key={'summary:'+row.releaseId+row.reportDigest} tenantId={tenantId} releaseId={row.releaseId} reportDigest={row.reportDigest} manager={false}/>
+   <PetOwnerReportApproval key={'approval:'+row.releaseId+row.reportDigest} tenantId={tenantId} releaseId={row.releaseId} reportDigest={row.reportDigest} manager={false}/>
    <PetReportFollowup key={'follow:'+row.releaseId+row.reportDigest} tenantId={tenantId} releaseId={row.releaseId} reportDigest={row.reportDigest} manager={false}/>
    <CorrectionHandoff key={row.releaseId+row.reportDigest} tenantId={tenantId} releaseId={row.releaseId} reportDigest={row.reportDigest} manager={false}/>
   </article>)}

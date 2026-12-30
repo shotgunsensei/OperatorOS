@@ -1,0 +1,49 @@
+'use client';
+import {useEffect,useRef,useState} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
+import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+const path='/api/modules/consignment/industry-operations/terms-templates';
+const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
+const field={display:'block',width:'100%',minHeight:44,boxSizing:'border-box' as const};
+const id=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/,codePattern=/^[A-Z0-9][A-Z0-9_-]{2,31}$/,refPattern=/^[A-Z0-9][A-Z0-9_.:/-]{2,79}$/;
+const day=(v:unknown):v is string=>typeof v==='string'&&/^20\d{2}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+const int=(v:unknown,min:number,max:number):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=min&&v<=max;
+export type TermsValues={shareBps:number;saleWindowDays:number;minimumNoticeDays:number;donationAllowed:boolean};
+type Command=TermsValues&{commandId:string;code:string;priorId:string|null;effectiveOn:string;sourceReference:string;reviewed:true};
+type Edition=Command&{id:string;generation:number};
+type Template={code:string;latest:Edition;active:Edition|null};
+type Directory={today:string;writeEnabled:boolean;templates:Template[]};
+function edition(v:Edition){return !!v&&id.test(v.id)&&id.test(v.commandId)&&codePattern.test(v.code)&&(v.priorId===null||id.test(v.priorId))&&int(v.generation,1,50)&&day(v.effectiveOn)&&int(v.shareBps,0,10000)&&int(v.saleWindowDays,1,365)&&int(v.minimumNoticeDays,1,180)&&typeof v.donationAllowed==='boolean'&&refPattern.test(v.sourceReference)&&v.reviewed===true;}
+function directory(v:Directory){return v&&day(v.today)&&typeof v.writeEnabled==='boolean'&&Array.isArray(v.templates)&&v.templates.length<=500&&new Set(v.templates.map(t=>t.code)).size===v.templates.length&&v.templates.every(t=>codePattern.test(t.code)&&edition(t.latest)&&t.latest.code===t.code&&(t.active===null||edition(t.active)&&t.active.code===t.code&&t.active.effectiveOn<=v.today&&t.active.generation<=t.latest.generation));}
+const desc=(v:TermsValues)=>`${(v.shareBps/100).toFixed(2)}% consignor · ${v.saleWindowDays} sale days · ${v.minimumNoticeDays} notice days · donation ${v.donationAllowed?'conditionally permitted':'not permitted'}`;
+export default function ConsignmentTermsTemplates({tenantId,canEdit,onApply}:{tenantId:string;canEdit:boolean;onApply:(value:TermsValues)=>void}){
+ const [data,setData]=useState<Directory|null>(null),[selected,setSelected]=useState(''),[code,setCode]=useState(''),[date,setDate]=useState(''),[share,setShare]=useState(''),[days,setDays]=useState(''),[notice,setNotice]=useState(''),[donation,setDonation]=useState(''),[reference,setReference]=useState(''),[ack,setAck]=useState(''),[pending,setPending]=useState<Command|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
+ const ctl=useRef<AbortController|null>(null);useEffect(()=>()=>ctl.current?.abort(),[]);
+ const active=()=>getActiveTenantId()===tenantId,today=new Date().toISOString().slice(0,10),normalized=code.trim().toUpperCase(),prior=data?.templates.find(t=>t.code===normalized)?.latest;
+ const picked=data?.today===today?data.templates.find(t=>t.code===selected)?.active:null;
+ const exactShare=/^\d{1,3}(?:\.\d{1,2})?$/.test(share)?Math.round(Number(share)*100):-1;
+ const values={shareBps:exactShare,saleWindowDays:Number(days),minimumNoticeDays:Number(notice),donationAllowed:donation==='yes'};
+ const basis=JSON.stringify([normalized,prior?.id??null,date,values,reference.trim().toUpperCase()]);
+ const valid=!!data&&data.today===today&&codePattern.test(normalized)&&day(date)&&date>=today&&(!prior||date>prior.effectiveOn)&&int(values.shareBps,0,10000)&&/^\d{1,3}$/.test(days)&&int(values.saleWindowDays,1,365)&&/^\d{1,3}$/.test(notice)&&int(values.minimumNoticeDays,1,180)&&['yes','no'].includes(donation)&&refPattern.test(reference.trim().toUpperCase());
+ function change(){setAck('');setError('');setMessage('');}
+ async function load(original?:Command){
+  if(ctl.current||!active())return;const c=new AbortController();ctl.current=c;setBusy(true);setError('');setData(null);setAck('');
+  try{const r=await fetch(path,{cache:'no-store',credentials:'same-origin',headers:{'X-Tenant-Id':tenantId},signal:c.signal}),v=await r.json();if(c.signal.aborted||!active())return;if(!r.ok||!directory(v))throw Error('Could not verify original template directory.');setData(v);if(original){const found=v.templates.find((t:Template)=>t.code===original.code)?.latest;if(found&&Object.entries(original).every(([k,x])=>found[k as keyof Edition]===x)){setPending(null);setMessage('Original template edition recovered.');}else setError('Original command is not confirmed as the latest edition. Do not post a replacement until reviewed.');}}
+  catch(e){if(!c.signal.aborted&&active())setError(e instanceof Error?e.message:'Template directory unavailable.');}
+  finally{if(ctl.current===c){ctl.current=null;setBusy(false);}}
+ }
+ async function save(){
+  if(!canEdit||!active()||ctl.current||pending||!data?.writeEnabled||!valid||ack!==basis)return;
+  const command:Command={commandId:crypto.randomUUID(),code:normalized,priorId:prior?.id??null,effectiveOn:date,...values,sourceReference:reference.trim().toUpperCase(),reviewed:true};
+  setPending(command);setAck('');setBusy(true);setError('');setMessage('');const c=new AbortController();ctl.current=c;
+  try{const r=await fetch(path,{method:'POST',cache:'no-store',credentials:'same-origin',headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'},body:JSON.stringify(command),signal:c.signal}),v=await r.json();if(c.signal.aborted||!active())return;if(r.status===409){setPending(null);setData(null);throw Error('Template changed or is not enabled. Reload and review.');}if(!r.ok||!edition(v)||!Object.entries(command).every(([k,x])=>v[k as keyof Edition]===x))throw Error('Original edition not confirmed. Check the directory before another command.');setPending(null);setData(null);setMessage('Template edition recorded; reload before selecting it.');}
+  catch(e){if(!c.signal.aborted&&active())setError(e instanceof Error?e.message:'Original edition not confirmed.');}
+  finally{if(ctl.current===c){ctl.current=null;setBusy(false);}}
+ }
+ const locked=busy||!!pending,edit=canEdit&&!!data?.writeEnabled&&!locked;
+ return <details style={panel}><summary>Reusable shop default terms</summary><p>Prepare new individual agreements from a versioned shop template. Copying terms never creates an agreement, verifies a signature, or changes any current item; the reviewed individual agreement always takes precedence.</p>
+ <button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>void load(pending??undefined)}>{pending?'Check original template command':'Load current template editions'}</button>
+ {data&&<><label>Effective template<select style={field} value={selected} disabled={locked} onChange={e=>setSelected(e.target.value)}><option value="">Choose verified current edition</option>{data.templates.filter(t=>t.active).map(t=><option key={t.code} value={t.code}>{t.code} / edition {t.active!.generation}</option>)}</select></label>{picked&&<><p>{desc(picked)} (effective {picked.effectiveOn} UTC)</p><button type="button" style={buttonStyles.primary} disabled={!canEdit||locked||!active()} onClick={()=>{if(active())onApply(picked);}}>Copy into individual written terms draft</button></>}<small>{data.templates.filter(t=>t.latest.effectiveOn>today).length} future editions are not currently applicable.</small>
+ {canEdit&&<div style={panel}><h4 style={{margin:0}}>Record a new template edition</h4><label>Template code<input style={field} value={code} maxLength={32} disabled={!edit} onChange={e=>{setCode(e.target.value);change();}}/></label>{prior&&<small>Previous edition {prior.generation}, effective {prior.effectiveOn} UTC. A later date is required.</small>}<label>Effective UTC date<input type="date" min={today} style={field} value={date} disabled={!edit} onChange={e=>{setDate(e.target.value);change();}}/></label><label>Consignor share (%)<input style={field} value={share} inputMode="decimal" disabled={!edit} onChange={e=>{setShare(e.target.value);change();}}/></label><label>Sale window days<input style={field} value={days} inputMode="numeric" disabled={!edit} onChange={e=>{setDays(e.target.value);change();}}/></label><label>Minimum notice days<input style={field} value={notice} inputMode="numeric" disabled={!edit} onChange={e=>{setNotice(e.target.value);change();}}/></label><label>Donation policy<select style={field} disabled={!edit} value={donation} onChange={e=>{setDonation(e.target.value);change();}}><option value="">Choose</option><option value="no">Not permitted</option><option value="yes">Permitted only after written and operational requirements</option></select></label><label>Opaque internal policy reference<input style={field} value={reference} maxLength={80} disabled={!edit} onChange={e=>{setReference(e.target.value);change();}}/></label><label><input type="checkbox" checked={ack===basis} disabled={!edit||!valid} onChange={e=>setAck(e.target.checked?basis:'')}/> I reviewed the exact reusable default, not an individual signed agreement.</label><button type="button" style={buttonStyles.primary} disabled={!edit||!valid||ack!==basis} onClick={()=>void save()}>Record new shop template</button>{!data.writeEnabled&&<small>New templates are disabled until the compatible source rollout is approved.</small>}</div>}</>}
+ {pending&&<small>Original command {pending.commandId}; check it before submitting another.</small>}{error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}</details>;
+}

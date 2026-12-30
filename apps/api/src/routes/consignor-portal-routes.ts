@@ -181,6 +181,24 @@ export function registerConsignorPortal(app:FastifyInstance,canManage:(r:unknown
   try{const a=manage(r,false);return {tenantId:a.tenantId,enabled:pilot()&&a.tenantId===process.env.OPERATOROS_CONSIGNOR_PORTAL_PILOT_TENANT_ID};}
   catch(e){return failure(reply,r,e);}
  });
+ // Resolve one already-known, existing sign-in identity without listing the tenant directory.
+ // This does not create memberships, send invitations or release any document.
+ app.post(endpoint+'/admin/recipient-lookup',manager,async(r,reply)=>{
+  try{
+   const a=manage(r,false),q=z.object({email:z.string().trim().email().max(320)}).strict().parse(r.body);
+   if(a.tenantId!==process.env.OPERATOROS_CONSIGNOR_PORTAL_PILOT_TENANT_ID||!(pilot()||payoutPilot()||archivePilot()))throw missing();
+   return await db.transaction(async tx=>{
+    await lock(tx,a.tenantId);await currentManager(tx,a.tenantId,a.userId);
+    const found=await tx.execute<{userId:string}>(sql`SELECT u.id AS "userId" FROM tenant_users m JOIN users u ON u.id=m.user_id
+      WHERE m.tenant_id=${a.tenantId} AND m.role='viewer' AND u.status='active' AND u.deleted_at IS NULL AND u.platform_role='user'
+      AND lower(u.email)=lower(${q.email}) LIMIT 2 FOR SHARE OF m,u`);
+    if(found.rows.length!==1||found.rows[0].userId===a.userId)throw missing();
+    const who=await recipient(tx,a.tenantId,found.rows[0].userId);
+    if(who.email.trim().toLowerCase()!==q.email.toLowerCase())throw missing();
+    return {tenantId:a.tenantId,recipientId:who.userId,access:'explicit_module_deny',membership:'viewer'};
+   });
+  }catch(e){return failure(reply,r,e);}
+ });
  if(!pilot())return;
  app.get(endpoint+'/admin',manager,async(r,reply)=>{
   try{const a=manage(r),p=query.parse(r.query);if(p.recipientId===a.userId)throw missing();

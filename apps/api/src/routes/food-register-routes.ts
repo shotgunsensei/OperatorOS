@@ -53,7 +53,7 @@ const refusals = {
   REGISTER_ORDER_VOIDED: [409, 'This ticket was voided. Do not take payment.'],
   REGISTER_ORDER_SETTLED: [409, 'The order is already paid.'],
   REGISTER_INVALID_CASH_COMMAND: [400, 'Check the cash amount and order version.'],
-  REGISTER_DISCOUNT_REQUIRES_FULL_TENDER: [409, 'A discounted ticket must be paid in one cash tender. No cash was posted.'],
+  REGISTER_DISCOUNT_REQUIRES_FULL_TENDER: [409, 'The adjusted ticket does not have a verified split-cash approval basis. Refresh or use one cash tender. No cash was posted.'],
 } as const satisfies Record<RegisterSettlementError['code'], readonly [number, string]>;
 
 const orderRefusals = {

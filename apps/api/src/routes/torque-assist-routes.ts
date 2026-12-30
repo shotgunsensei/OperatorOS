@@ -9,6 +9,7 @@ import {
 import {
   createTorqueTokenPurchase,
   getTorqueTokenPurchaseStatus,
+  recoverTorqueTokenPurchaseStatus,
   listTorqueTokenPackages,
   OperatorOsTokenBillingError,
   registerTorqueTokenWebhookHandler,
@@ -231,11 +232,20 @@ export async function registerTorqueAssistRoutes(app: FastifyInstance): Promise<
     },
   );
 
+  app.get('/v1/modules/torqueshed/token-purchases/recovery',{preHandler:readGuards},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    if(((request as any).tenantContext as Context).viaPlatformRole)return reply.code(404).send({error:'Original purchase unavailable.'});
+    try{
+      if(Object.keys((request.query??{}) as object).length)return reply.code(400).send({error:'Use the original request reference.'});
+      return await recoverTorqueTokenPurchaseStatus({tenantId:tenant(request),userId:user(request),idempotencyKey:idempotencyKey(request)});
+    }catch(error){return sendError(reply,error);}
+  });
   app.get(
     '/v1/modules/torqueshed/token-purchases/:id/status',
     { preHandler: readGuards },
     async (request, reply) => {
       try {
+        reply.header('Cache-Control','private, no-store');
         return await getTorqueTokenPurchaseStatus({
           tenantId: tenant(request),
           userId: user(request),

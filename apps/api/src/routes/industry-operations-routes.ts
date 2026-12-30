@@ -8,6 +8,8 @@ import {registerPetArrivalCancellation} from './pet-arrival-cancellation-routes.
 import {registerPetPracticeProposal} from './pet-practice-proposal-routes.js';
 import {registerPetMakeupCohort} from './pet-makeup-cohort-routes.js';
 import {registerPetFindVisitSlot} from './pet-find-visit-slot-routes.js';
+import {registerPetDelegatedDesk} from './pet-delegated-desk-routes.js';
+import {registerPetRenewalPolicy} from './pet-renewal-policy-routes.js';
 import {registerPetHouseholdCancellation} from './pet-household-cancellation-routes.js';
 import {registerPetGoalSuccessor} from './pet-goal-successor-routes.js';
 import {registerPropertyAssetIntake} from './property-asset-intake-routes.js';
@@ -64,6 +66,8 @@ import {registerPetNativeImport} from './pet-native-import-routes.js';
 import {consignmentOwnedIntakeEnabled,recordConsignmentOwnedIntake} from '../lib/industry/consignment-owned-intake.js';
 import {registerPetOwnerReports,Refusal as PetPrivateRefusal} from './pet-owner-report-routes.js';
 import {registerPetOwnerWaiver} from './pet-owner-waiver-routes.js';
+import {registerPetOwnerReadiness} from './pet-owner-readiness-routes.js';
+import {registerPetPrivateMedia} from './pet-private-media-routes.js';
 import {registerPetOwnerTiming} from './pet-owner-timing-routes.js';
 import {registerPetStaffNewVisit} from './pet-staff-new-visit-routes.js';
 import {registerPetStaffTimingAmendment} from './pet-staff-timing-amendment-routes.js';
@@ -181,6 +185,10 @@ import {registerConsignmentPickupBatch,consignmentDonationBatchEnabled} from '..
 import {registerConsignmentIntakeFloorBatch} from '../lib/industry/consignment-intake-floor-batch.js';
 import {registerConsignmentOverrideReview} from '../lib/industry/consignment-override-review.js';
 import { registerConsignmentReturnQuarantine } from '../lib/industry/consignment-return-quarantine.js';
+import {registerConsignmentNativeCashDrop} from '../lib/industry/consignment-native-cash-drop.js';
+import {registerConsignmentCashDropPlanning} from '../lib/industry/consignment-cash-drop-proposal.js';
+import {registerConsignmentRoleMatrix} from '../lib/industry/consignment-role-matrix.js';
+import {registerConsignmentReturnFinanceCase} from '../lib/industry/consignment-return-finance-case.js';
 import { recordReturnMediumReview } from '../lib/industry/consignment-return-medium-review.js';
 import { recordConsignmentCheckoutLineReturn } from '../lib/industry/consignment-checkout-line-return.js';
 import { assertConsignmentBatchSkuAvailable,recordConsignmentBatchIntake,registerConsignmentBatchIntakePreparation } from '../lib/industry/consignment-batch-intake.js';
@@ -447,7 +455,10 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentMarkdownBatchWithdrawal(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentCashShift(app,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentDrawerReview(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
-  registerConsignmentDrawerSourceReview(app,hasManagerAccess);
+  registerConsignmentRoleMatrix(app,hasManagerAccess);
+  registerConsignmentNativeCashDrop(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
+  registerConsignmentCashDropPlanning(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
+  registerConsignmentDrawerSourceReview(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentPeriodJournal(app,hasManagerAccess);
   registerConsignmentDrawerRecount(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentIntakeResolutionCohort(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
@@ -466,6 +477,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentPhysicalHandback(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentPosException(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentReturnQuarantine(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
+  registerConsignmentReturnFinanceCase(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentPosNativeLine(app,hasManagerAccess);
   registerConsignmentDocumentPreview(app,hasManagerAccess);
   registerConsignorPortal(app,hasManagerAccess);
@@ -622,6 +634,10 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
       registerPetCareFollowupVisit(app,path+'/care-followup-visit',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetCompletedCareHandoff(app,path+'/completed-care-handoff',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetPrivateMedia(app,path+'/private-media',readGuards,writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetOwnerReadiness(app,path+'/owner-readiness',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next)=>{try{await enforce(tx,tenantId,slug,'service_eligibility_hold',kinds.service_eligibility_hold,next,actorId,undefined,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});
       registerPetOwnerWaiver(app,path+'/owner-waiver',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetSummaryRevision(app,path+'/summary-revision',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
@@ -671,6 +687,10 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           try{await enforce(tx,tenantId,slug,'service_booking',kinds.service_booking,next,actorId,current,true);}
           catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
+      registerPetRenewalPolicy(app,path+'/renewal-policy',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetDelegatedDesk(app,path+'/delegated-desk',readGuards,writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next)=>{try{await enforce(tx,tenantId,slug,'service_booking',kinds.service_booking,next,actorId,undefined,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});
       registerPetFindVisitSlot(app,path+'/find-visit-slot',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next)=>{try{await enforce(tx,tenantId,slug,'service_booking',kinds.service_booking,next,actorId,undefined,true);}
           catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}});
