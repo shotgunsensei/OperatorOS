@@ -509,7 +509,6 @@ export default function TechDeckTicketQueue({
             value={search}
             maxLength={100}
             onChange={(event) => setSearch(event.target.value)}
-            maxLength={100}
             placeholder="Search all organization tickets by number, title, or description"
             data-testid="techdeck-ticket-search"
           />
