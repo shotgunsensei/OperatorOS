@@ -1,7 +1,8 @@
 import { and, asc, eq, sql } from 'drizzle-orm';
-import { getEcosystemModule, getV2PlanQuote, isIndependentToolModuleSlug, V2_PLAN_KEYS } from '@operatoros/sdk';
+import { getEcosystemModule, getV2ContractQuote, isIndependentToolModuleSlug } from '@operatoros/sdk';
 import { db,databasePool } from '../db.js';
 import {V2_OWNER_TEST_SUB_MARKER,ownerTestDatabaseName} from './v2-owner-test-checkout-policy.js';
+import {disposableSandboxDbName} from './v2-stripe-sandbox-policy.js';
 import { subscriptions, subscriptionPlans, tenantUsers, type TenantRow } from '../schema.js';
 
 const v2NativeSlugs = new Set([
@@ -9,9 +10,6 @@ const v2NativeSlugs = new Set([
   'hoa-property-management', 'pet-service-manager',
 ]);
 const v2SubscriptionScope = 'operatoros-v2';
-const v2Slugs = V2_PLAN_KEYS.flatMap(key =>
-  (['month', 'year'] as const).filter(interval => getV2PlanQuote(key, interval))
-    .map(interval => v2SubscriptionScope + '-' + key + '-' + interval));
 
 /** Include the managed application catalog, never separate tools or public/free applications. */
 export function isV2SubscribedModule(slug: string) {
@@ -44,14 +42,10 @@ export async function getTenantV2Subscription(tenant: Pick<TenantRow, 'id' | 'ow
   if (rows.length !== 1) return null;
   const row = rows[0];
   if (row.providerMarker?.startsWith(V2_OWNER_TEST_SUB_MARKER) && !ownerTestDatabaseName(process.env,databasePool.options.connectionString)) return null;
-  if (!v2Slugs.includes(row.planSlug)) return null;
-  for (const key of V2_PLAN_KEYS) {
-    if (row.planSlug !== v2SubscriptionScope + '-' + key + '-' + row.interval) continue;
-    const quote = getV2PlanQuote(key, row.interval);
-    return quote && quote.amountCents === row.amountCents && row.currentPeriodEnd
-      ? { ...quote, planSlug: row.planSlug, currentPeriodEnd: row.currentPeriodEnd, cancelAtPeriodEnd: row.cancelAtPeriodEnd } : null;
-  }
-  return null;
+  if (row.providerMarker?.startsWith('v2-fixture:') && !disposableSandboxDbName(process.env,databasePool.options.connectionString)) return null;
+  const quote = getV2ContractQuote(row.planSlug, row.interval, row.amountCents);
+  return quote && row.currentPeriodEnd
+    ? { ...quote, planSlug: row.planSlug, currentPeriodEnd: row.currentPeriodEnd, cancelAtPeriodEnd: row.cancelAtPeriodEnd } : null;
 }
 
 export async function isWithinV2SubscriptionSeats(

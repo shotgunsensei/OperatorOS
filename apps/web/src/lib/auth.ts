@@ -200,6 +200,12 @@ export const saasApi = {
 };
 
 export const billingApi = {
+  v2LiveStatus: (tenantId: string) =>
+    apiFetch('/billing/v2/live/status', { headers: { 'X-Tenant-Id': tenantId }, cache: 'no-store' }),
+  v2LiveCheckout: (tenantId: string, plan: string, interval: 'month' | 'year', requestId: string) =>
+    apiFetch('/billing/v2/live/checkout', { method: 'POST', headers: { 'X-Tenant-Id': tenantId }, body: JSON.stringify({ plan, interval, requestId }) }),
+  v2LivePortal: (tenantId: string) =>
+    apiFetch('/billing/v2/live/portal', { method: 'POST', headers: { 'X-Tenant-Id': tenantId } }),
   v2OwnerTestStatus: (tenantId: string) =>
     apiFetch('/billing/v2/owner-test/status',{headers:{'X-Tenant-Id':tenantId},cache:'no-store'}),
   v2OwnerTestCheckout: (tenantId:string,plan:string,interval:'month'|'year',requestId:string) =>

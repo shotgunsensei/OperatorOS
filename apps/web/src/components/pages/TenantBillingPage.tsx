@@ -9,6 +9,7 @@ import {
 import { billingApi, meApi } from '@/lib/auth';
 import { COMPANION_MODULES, CORE_PRODUCTS_BY_KEY, FREE_WITH_ANY_ACCOUNT } from '@operatoros/sdk';
 import { ErrorState, LoadingState } from '../ExperiencePrimitives';
+import V2SubscriptionPanel from './V2SubscriptionPanel';
 
 interface ApplicationSubscriptionView {
   status?: string | null;
@@ -220,6 +221,7 @@ export default function TenantBillingPage() {
         />
       ) : (
         <>
+          {stack?.v2OfferMode && <V2SubscriptionPanel />}
           {err && (
             <div role="alert" data-testid="tenant-billing-error" style={{ color: semantic.accentDanger, fontSize: fontSize.sm, marginBottom: space.md, display: 'flex', alignItems: 'center', gap: 6 }}>
               <ShieldAlert size={12} /> {err}
@@ -307,7 +309,7 @@ export default function TenantBillingPage() {
             </section>
           )}
 
-          <section style={{ ...panelStyle, marginBottom: space.xl, padding: '14px 16px' }} data-testid="tenant-billing-forward-offer">
+          {!stack?.v2OfferMode && <section style={{ ...panelStyle, marginBottom: space.xl, padding: '14px 16px' }} data-testid="tenant-billing-forward-offer">
             <h2 style={{ color: '#fff', fontSize: fontSize.md, margin: 0 }}>Application Stack is the only new-sale offer</h2>
             <p style={{ color: semantic.textMuted, fontSize: fontSize.sm, lineHeight: 1.55, margin: '7px 0 0' }}>
               Choose one flagship application per organization for this release. Monthly billing includes five seats, the {FREE_WITH_ANY_ACCOUNT.length} free account applications, and one eligible organization-wide companion. Additional companions are $29/month each; additional seats are $15/month each.
@@ -316,7 +318,7 @@ export default function TenantBillingPage() {
             {(!applicationSubscription || hasPendingCheckout) && isOwner && (
               <a href="/pricing#build-stack" style={{ color: semantic.accent, display: 'inline-block', marginTop: 10, fontSize: fontSize.sm, fontWeight: 700 }}>{hasPendingCheckout ? 'Resume Secure Checkout' : 'Build Application Stack'}</a>
             )}
-          </section>
+          </section>}
 
           {applicationSubscription && (
             <section style={{ ...panelStyle, marginBottom: space.xl }} data-testid="tenant-billing-companions">

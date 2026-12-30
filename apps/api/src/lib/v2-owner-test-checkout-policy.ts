@@ -1,4 +1,4 @@
-import { getV2PlanQuote, V2_PLAN_KEYS } from '@operatoros/sdk';
+import { getV2PlanQuote, v2PlanContractSlug, V2_PLAN_KEYS } from '@operatoros/sdk';
 
 export const V2_OWNER_TEST_SCOPE='operatoros-v2-owner-test-private';
 export const V2_OWNER_TEST_ATTEMPT='checkout_attempt_v1';
@@ -12,7 +12,7 @@ export type ProviderObject=Record<string,any>;
 export function isResource(value:unknown,prefix:string):value is string{return typeof value==='string'&&new RegExp('^'+prefix+'_[A-Za-z0-9]+$').test(value);}
 export function resourceId(value:unknown):string|null{return typeof value==='string'?value:value&&typeof value==='object'&&'id' in value&&typeof value.id==='string'?value.id:null;}
 export function isUuid(value:unknown):value is string{return typeof value==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value);}
-export const planSlug=(q:Quote)=>`operatoros-v2-${q.key}-${q.interval}`;
+export const planSlug=(q:Quote)=>v2PlanContractSlug(q);
 
 /** Never enable in development, published production, common Stripe mode, or on a non-disposable database. */
 export function ownerTestDatabaseName(env:Record<string,string|undefined>,capturedUrl?:string):string|null{

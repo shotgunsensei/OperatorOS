@@ -5,6 +5,7 @@ import { fixtureCheckoutEnabled } from './v2-checkout-fixture-policy.js';
 import { subscriptions, tenants } from '../schema.js';
 import { getTenantV2Subscription } from './v2-subscription-access.js';
 import {pendingOwnerTestSeatCap} from './v2-owner-test-checkout.js';
+import {pendingLiveSeatCap} from './v2-live-checkout.js';
 
 type Executor = Pick<typeof db, 'execute' | 'select'>;
 
@@ -25,7 +26,8 @@ export async function canReserveV2SubscriptionSeat(executor: Executor, tenantId:
       const [v2History] = await executor.select({ id: subscriptions.id }).from(subscriptions)
         .where(and(eq(subscriptions.tenantId, tenantId), eq(subscriptions.scopeType, 'operatoros-v2'))).limit(1);
       if (v2History) return false;
-      cap=await pendingOwnerTestSeatCap(executor,tenantId);
+      cap=await pendingLiveSeatCap(executor,tenantId);
+      if(cap===null)cap=await pendingOwnerTestSeatCap(executor,tenantId);
       if (cap===null&&!fixture) return true;
     }
   }

@@ -3,6 +3,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { ArrowRight, CheckCircle2, Layers3, Lock, Users } from 'lucide-react';
 import { billingApi } from '@/lib/auth';
+import V2SubscriptionPanel from './V2SubscriptionPanel';
 import { colors } from '../SaasLayout';
 import { useTenant } from '../TenantProvider';
 import { CORE_PRODUCTS_BY_KEY, FREE_WITH_ANY_ACCOUNT } from '@operatoros/sdk';
@@ -59,13 +60,12 @@ export default function BillingPage() {
 
   const loadData = async () => {
     try {
-      const [usage, historyData, mode, stack] = await Promise.all([
-        billingApi.getUsage(),
-        billingApi.getHistory(),
-        billingApi.getMode(),
-        billingApi.getStack(),
-      ]);
+      const stack=await billingApi.getStack();
       if (!stack) throw new Error('Organization subscription details are unavailable');
+      setStackData(stack);
+      if ((stack.v2OfferMode || stack.v2Subscription) && !stack.applicationSubscription &&
+        !stack.legacyContract?.grandfathered && !stack.legacyAddonContracts?.length) return;
+      const [usage,historyData,mode]=await Promise.all([billingApi.getUsage(),billingApi.getHistory(),billingApi.getMode()]);
       setUsageData(usage);
       setHistory(historyData.events ?? []);
       setBillingMode(mode);
@@ -117,6 +117,14 @@ export default function BillingPage() {
         title="Billing is limited to organization administrators"
         description="Ask an organization owner or administrator to review the subscription, invoices, paid applications, or seat capacity. Your application access has not changed."
       />
+    </div>
+  );
+  if (stackData && (stackData.v2OfferMode || stackData.v2Subscription) &&
+      !stackData.applicationSubscription && !stackData.legacyContract?.grandfathered && !stackData.legacyAddonContracts?.length) return (
+    <div className="ops-page" style={{maxWidth:1200}} data-testid="billing-page">
+      <PageHeader eyebrow="Account" title="Subscriptions and billing" description="Choose a monthly or discounted annual plan for this organization. Only the verified owner can manage billing." />
+      {stackData.v2Subscription && !isOwner && <p>Current plan: {stackData.v2Subscription.label} · {stackData.v2Subscription.seatLimit} seats. Billing changes require the owner.</p>}
+      <V2SubscriptionPanel />
     </div>
   );
   if (!usageData) return (
@@ -176,6 +184,7 @@ export default function BillingPage() {
         description="Review current paid access, invoices, seats, and Application Stack. Only the organization owner can change billing; organization administrators have read-only visibility."
       />
 
+      {stackData?.v2OfferMode && <V2SubscriptionPanel />}
       {actionError && <div role="alert" style={{ marginBottom: 20, padding: '12px 14px', borderRadius: 10, border: `1px solid ${colors.accentRed}66`, background: 'rgba(255,107,99,.08)', color: colors.text, lineHeight: 1.5 }}>{actionError}</div>}
 
       <section className="billing-stack-hero" data-testid="billing-ecosystem-stack" style={{ marginBottom: 28, borderRadius: 18, border: `1px solid ${brand.borderStrong}`, background: 'linear-gradient(135deg, rgba(0,229,255,.09), rgba(124,58,237,.08) 54%, rgba(13,17,23,.98))', overflow: 'hidden', boxShadow: '0 24px 70px rgba(0,0,0,.24)' }}>
@@ -212,7 +221,7 @@ export default function BillingPage() {
 
           <button
             data-testid="button-build-ecosystem-stack"
-            onClick={() => { window.location.href = applicationSubscription && !hasPendingCheckout ? '/app?page=tenant-billing' : '/pricing#build-stack'; }}
+            onClick={() => { window.location.href = applicationSubscription && !hasPendingCheckout ? '/app?page=tenant-billing' : stackData?.v2OfferMode && !hasPendingCheckout ? '#v2-subscriptions' : '/pricing#build-stack'; }}
             disabled={!isOwner && (!applicationSubscription || hasPendingCheckout)}
             title={!isOwner && (!applicationSubscription || hasPendingCheckout) ? 'Only the organization owner can start Application Stack checkout' : undefined}
             style={{ marginTop: 22, minHeight: 42, padding: '10px 16px', borderRadius: 10, border: 'none', background: `linear-gradient(135deg, ${brand.accentCyan}, ${brand.accentViolet})`, color: brand.accentInk, fontSize: 13, fontWeight: 800, cursor: !isOwner && (!applicationSubscription || hasPendingCheckout) ? 'not-allowed' : 'pointer', opacity: !isOwner && (!applicationSubscription || hasPendingCheckout) ? .55 : 1, display: 'inline-flex', alignItems: 'center', gap: 8, boxShadow: brand.ctaGlowSoft }}
@@ -260,13 +269,13 @@ export default function BillingPage() {
         </div>
       </div>
 
-      <section style={{ marginBottom: 32, padding: 24, borderRadius: 14, border: `1px solid ${colors.border}`, background: colors.bgSecondary }}>
+      {!stackData?.v2OfferMode && <section style={{ marginBottom: 32, padding: 24, borderRadius: 14, border: `1px solid ${colors.border}`, background: colors.bgSecondary }}>
         <h3 style={{ fontSize: 17, fontWeight: 700, color: '#fff', margin: '0 0 8px' }}>Application Stack is the forward offer</h3>
         <p style={{ color: colors.textMuted, fontSize: 13, lineHeight: 1.6, margin: 0, maxWidth: 820 }}>One flagship application per organization for this release. Monthly billing includes five seats and one eligible organization-wide companion; extra companions are $29/month each and extra seats are $15/month each. Starter, Pro, Elite, and per-application checkout paths are closed to new purchases.</p>
         <button type="button" onClick={() => { window.location.href = '/pricing#build-stack'; }} disabled={!isOwner || Boolean(applicationSubscription && !hasPendingCheckout)} title={!isOwner ? 'Only the organization owner can start checkout' : applicationSubscription && !hasPendingCheckout ? 'This organization already has its one flagship application' : undefined} style={{ marginTop: 16, padding: '9px 14px', borderRadius: 8, border: `1px solid ${colors.accent}`, background: 'transparent', color: colors.accent, fontWeight: 700, cursor: isOwner && (!applicationSubscription || hasPendingCheckout) ? 'pointer' : 'not-allowed', opacity: isOwner && (!applicationSubscription || hasPendingCheckout) ? 1 : .55 }}>
           {!isOwner && hasPendingCheckout ? 'Owner action required' : hasPendingCheckout ? 'Resume Secure Checkout' : applicationSubscription ? 'One flagship already active' : isOwner ? 'Build Application Stack' : 'Owner action required'}
         </button>
-      </section>
+      </section>}
 
       <div style={{ marginBottom: 32 }}>
         <h3 style={{ fontSize: 16, fontWeight: 600, color: '#fff', margin: '0 0 8px' }}>Current workspace features</h3>
