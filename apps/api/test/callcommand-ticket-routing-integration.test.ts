@@ -888,11 +888,11 @@ test('signed preferred published workflow route and reviewed external ticket que
   const beforeChoice=await call('GET',choicePath,200);assert.equal(beforeChoice.eligible,false);assert.equal(beforeChoice.manualDestination,true);assert.ok(beforeChoice.choices.includes('techdeck'));assert.equal(beforeChoice.internalTasks[0].id,taskId);
   // A true platform administrator may only use the manual review with
   // actual active membership and current explicit tenant module authority.
-  await db.update(users).set({role:'super_admin'}).where(eq(users.id,owner.id));
-  const adminOwner={...owner,role:'super_admin' as const};
+  await db.update(users).set({platformRole:'super_admin'}).where(eq(users.id,owner.id));
+  const adminOwner={...owner,platformRole:'super_admin' as const};
   assert.equal((await call('GET',choicePath,200,undefined,adminOwner)).manualDestination,true);
   await call('GET',choicePath,404,undefined,adminOwner,foreign.currentTenantId);
-  await db.update(users).set({role:owner.role}).where(eq(users.id,owner.id));
+  await db.update(users).set({platformRole:owner.platformRole}).where(eq(users.id,owner.id));
   const reviewedChoice=await call('GET',choicePath+'?destination=techdeck',200);assert.equal(reviewedChoice.eligible,true);assert.equal(reviewedChoice.destination,'techdeck');
   const choiceInput={sourceVersion:reviewedChoice.sourceVersion,destination:'techdeck',routeDigest:reviewedChoice.routeDigest,manualDestination:true,note:'Reviewed existing internal follow-up.',priority:'medium',confirmed:true,operationsOnlyApproved:false};
   await call('POST',choicePath,409,{...choiceInput,manualDestination:undefined});
