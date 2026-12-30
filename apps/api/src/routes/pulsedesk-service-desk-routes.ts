@@ -364,17 +364,37 @@ function ticketCreateInput(body: Record<string, unknown>) {
 
 async function createTicket(request: FastifyRequest, reply: FastifyReply) {
   try {
+    reply.header('Cache-Control','private, no-store');
     const body=pulseDeskObject(request.body);
     const input = ticketCreateInput(body);
     const assetVersion=body.expectedAssetVersion===undefined?null:versionValue(body.expectedAssetVersion);
     if(assetVersion!==null&&!input.assetId)throw new PulseDeskServiceDeskError('Choose the exact current equipment','PULSEDESK_FIELD_REQUIRED','assetId',400);
     const tenantId = tenant(request);
     const actorId = user(request);
-    await assertOperationalReferences({ tenantId, organizationId: input.directoryOrganizationId, siteId: input.directorySiteId, contactId: input.requesterContactId, departmentId: input.departmentId, assetId: input.assetId, queueId: input.queueId, teamId: input.teamId, slaPolicyId: input.slaPolicyId });
-    const policy = await selectedSlaPolicy(tenantId, input.slaPolicyId);
-    const now = new Date();
-    const targets = policy ? calculatePulseDeskSlaTargets(now, policy.responseMinutes, policy.resolutionMinutes) : { responseDueAt: null, resolutionDueAt: null };
-    const ticket = await db.transaction(async (tx) => {
+    const requestId=body.requestId===undefined?null:z.string().uuid().safeParse(body.requestId);
+    if(requestId&&!requestId.success)throw new PulseDeskServiceDeskError('Invalid request reference','PULSEDESK_FIELD_INVALID','requestId',400);
+    const commandId=requestId?.success?requestId.data:null;
+    const membership=commandId?await getTenantMembership(actorId,tenantId):null;
+    const platform=(request as any).tenantContext?.viaPlatformRole===true;
+    if(commandId&&!membership&&!platform)throw new PulseDeskServiceDeskError('Current tenant membership required','PULSEDESK_INTERNAL_ACCESS_REQUIRED','requestId',403);
+    const authority=membership?.id??(platform?'platform:'+actorId:null);
+    const digest=commandId?createHash('sha256').update(JSON.stringify({input,assetVersion})).digest('hex'):null;
+    const result = await db.transaction(async (tx) => {
+      if(commandId){
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'pulsedesk-create:'+tenantId+':'+actorId+':'+commandId},0))`);
+        const prior=await tx.select().from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,tenantId),eq(pulsedeskRequestEvents.actorUserId,actorId),eq(pulsedeskRequestEvents.eventType,'created'),eq(pulsedeskRequestEvents.visibility,'internal'),
+          sql`${pulsedeskRequestEvents.metadata}->>'createReceipt'='true'`,sql`${pulsedeskRequestEvents.metadata}->>'commandId'=${commandId}`)).limit(2);
+        if(prior.length){
+          if(prior.length!==1||prior[0].metadata?.authority!==authority||prior[0].metadata?.digest!==digest)throw new PulseDeskServiceDeskError('That request reference was used with different details. Do not submit a replacement.','PULSEDESK_VERSION_CONFLICT','requestId',409);
+          const [original]=await tx.select().from(pulsedeskRequests).where(and(eq(pulsedeskRequests.id,prior[0].requestId),eq(pulsedeskRequests.tenantId,tenantId),eq(pulsedeskRequests.createdByUserId,actorId),isNull(pulsedeskRequests.archivedAt))).limit(1);
+          if(!original)throw new PulseDeskServiceDeskError('Original request no longer active; no replacement was created.','PULSEDESK_VERSION_CONFLICT','requestId',409);
+          return {ticket:original,replayed:true,atRiskPercent:undefined};
+        }
+      }
+      await assertOperationalReferences({ tenantId, organizationId: input.directoryOrganizationId, siteId: input.directorySiteId, contactId: input.requesterContactId, departmentId: input.departmentId, assetId: input.assetId, queueId: input.queueId, teamId: input.teamId, slaPolicyId: input.slaPolicyId });
+      const policy = await selectedSlaPolicy(tenantId, input.slaPolicyId);
+      const now = new Date();
+      const targets = policy ? calculatePulseDeskSlaTargets(now, policy.responseMinutes, policy.resolutionMinutes) : { responseDueAt: null, resolutionDueAt: null };
       if(assetVersion!==null&&input.assetId){
         const [asset]=await tx.select().from(pulsedeskAssets).where(and(eq(pulsedeskAssets.tenantId,tenantId),eq(pulsedeskAssets.id,input.assetId),isNull(pulsedeskAssets.archivedAt))).limit(1).for('share');
         if(!asset||asset.status==='retired'||asset.version!==assetVersion||asset.directoryOrganizationId!==input.directoryOrganizationId||asset.directorySiteId!==input.directorySiteId||asset.departmentId!==input.departmentId||asset.locationLabel!==input.locationLabel)throw new PulseDeskServiceDeskError('Equipment changed or routing differs; review current equipment before creating the issue','PULSEDESK_VERSION_CONFLICT','expectedAssetVersion',409);
@@ -387,15 +407,34 @@ async function createTicket(request: FastifyRequest, reply: FastifyReply) {
         ...input, slaPolicyId: policy?.id ?? null, responseDueAt: targets.responseDueAt, resolutionDueAt: targets.resolutionDueAt,
       }).returning();
       await tx.insert(pulsedeskRequestEvents).values({ tenantId, requestId: row.id, actorUserId: actorId, eventType: 'created', visibility: 'requester', metadata: { humanId: pulseDeskHumanId(row.number), category: row.category, priority: row.priority, ticketTypeKey: row.ticketTypeKey } });
+      if(commandId)await tx.insert(pulsedeskRequestEvents).values({tenantId,requestId:row.id,actorUserId:actorId,eventType:'created',visibility:'internal',metadata:{createReceipt:true,commandId,authority,digest}});
       if (policy) await tx.insert(pulsedeskSlaEvents).values({ tenantId, ticketId: row.id, slaPolicyId: policy.id, eventType: 'applied', targetAt: targets.resolutionDueAt, metadata: { responseMinutes: policy.responseMinutes, resolutionMinutes: policy.resolutionMinutes } });
       await audit(tx, { tenantId, userId: actorId, action: 'created', entityType: 'ticket', entityId: row.id, metadata: { humanId: pulseDeskHumanId(row.number), category: row.category, priority: row.priority } });
-      return row;
+      return {ticket:row,replayed:false,atRiskPercent:policy?.atRiskPercent};
     });
-    return reply.code(201).send(ticketView(ticket, policy?.atRiskPercent));
+    return reply.code(result.replayed?200:201).send({...ticketView(result.ticket,result.atRiskPercent),...(commandId?{createRequestId:commandId,replayed:result.replayed}:{})});
   } catch (error) {
     if (handleError(reply, error)) return;
     throw error;
   }
+}
+
+async function readCreateReceipt(request:FastifyRequest,reply:FastifyReply){
+ reply.header('Cache-Control','private, no-store');
+ const p=z.object({commandId:z.string().uuid()}).strict().safeParse(request.params);
+ if(!p.success)return reply.code(400).send({error:'Invalid original request reference',code:'PULSEDESK_FIELD_INVALID'});
+ const {commandId}=p.data,t=tenant(request),actor=user(request),membership=await getTenantMembership(actor,t),platform=(request as any).tenantContext?.viaPlatformRole===true;
+ const authority=membership?.id??(platform?'platform:'+actor:null);
+ if(!authority)return reply.code(404).send({error:'No current original request receipt',code:'PULSEDESK_NOT_FOUND'});
+ return db.transaction(async tx=>{
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'pulsedesk-create:'+t+':'+actor+':'+commandId},0))`);
+  const rows=await tx.select().from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,t),eq(pulsedeskRequestEvents.actorUserId,actor),eq(pulsedeskRequestEvents.eventType,'created'),eq(pulsedeskRequestEvents.visibility,'internal'),
+   sql`${pulsedeskRequestEvents.metadata}->>'createReceipt'='true'`,sql`${pulsedeskRequestEvents.metadata}->>'commandId'=${commandId}`)).limit(2);
+  if(rows.length!==1||rows[0].metadata?.authority!==authority)return reply.code(404).send({error:'No current original request receipt',code:'PULSEDESK_NOT_FOUND'});
+  const [ticket]=await tx.select().from(pulsedeskRequests).where(and(eq(pulsedeskRequests.tenantId,t),eq(pulsedeskRequests.id,rows[0].requestId),eq(pulsedeskRequests.createdByUserId,actor))).limit(1);
+  if(!ticket)return reply.code(404).send({error:'No current original request',code:'PULSEDESK_NOT_FOUND'});
+  return {ticket:ticketView(ticket),createRequestId:commandId};
+ });
 }
 
 async function updateTicket(request: FastifyRequest, reply: FastifyReply) {
@@ -512,12 +551,13 @@ async function listTickets(request: FastifyRequest, reply: FastifyReply) {
 }
 
 async function ticketDetail(request: FastifyRequest, reply: FastifyReply) {
+  reply.header('Cache-Control','private, no-store');
   const { id } = request.params as { id: string };
   const row = await ticketRow(tenant(request), id, true);
   if (!row) return notFound(reply, 'ticket');
   const internal = capabilities(request).canViewInternal;
   const messageConditions = [eq(pulsedeskTicketMessages.tenantId, tenant(request)), eq(pulsedeskTicketMessages.ticketId, id), isNull(pulsedeskTicketMessages.deletedAt)];
-  const eventConditions = [eq(pulsedeskRequestEvents.tenantId, tenant(request)), eq(pulsedeskRequestEvents.requestId, id)];
+  const eventConditions = [eq(pulsedeskRequestEvents.tenantId, tenant(request)), eq(pulsedeskRequestEvents.requestId, id),sql`coalesce(${pulsedeskRequestEvents.metadata}->>'createReceipt','false')<>'true'`];
   if (!internal) {
     messageConditions.push(eq(pulsedeskTicketMessages.visibility, 'requester'));
     eventConditions.push(eq(pulsedeskRequestEvents.visibility, 'requester'));
@@ -895,6 +935,7 @@ async function assignTicket(request: FastifyRequest, reply: FastifyReply) {
 
 async function transitionTicket(request: FastifyRequest, reply: FastifyReply, forcedAction?: string) {
   try {
+    reply.header('Cache-Control','private, no-store');
     const body = pulseDeskObject(request.body);
     const expectedVersion = versionValue(body.expectedVersion);
     const { id } = request.params as { id: string };
@@ -903,6 +944,7 @@ async function transitionTicket(request: FastifyRequest, reply: FastifyReply, fo
     const actorId = user(request);
     const ticket = await ticketRow(tenantId, id);
     if (!ticket) return notFound(reply, 'ticket');
+    if(ticket.version!==expectedVersion||ticket.archivedAt)throw new PulseDeskServiceDeskError('Ticket changed; refresh before transitioning','PULSEDESK_VERSION_CONFLICT','expectedVersion',409);
     let toStatus: PulseDeskTicketStatus = ticket.status as PulseDeskTicketStatus;
     let archive = false;
     if (action === 'resolve') toStatus = 'resolved';
@@ -913,22 +955,24 @@ async function transitionTicket(request: FastifyRequest, reply: FastifyReply, fo
       archive = true;
     }
     else toStatus = pulseDeskEnum(body.toStatus ?? action, 'toStatus', PULSEDESK_TICKET_STATUSES);
+    if(action==='reopen'&&!['resolved','closed'].includes(ticket.status))throw new PulseDeskServiceDeskError('Only resolved or closed tickets may be reopened','PULSEDESK_STATUS_TRANSITION_INVALID','status',409);
     if (!archive) assertPulseDeskTicketTransition(ticket.status, toStatus);
+    const reopening=!archive&&toStatus==='triage'&&['resolved','closed'].includes(ticket.status);
     const now = new Date();
     const result = await db.transaction(async (tx) => {
       const [updated] = await tx.update(pulsedeskRequests).set({
         status: toStatus,
-        ...(toStatus === 'resolved' ? { resolvedAt: now } : {}),
-        ...(toStatus === 'closed' ? { closedAt: now } : {}),
-        ...(action === 'reopen' ? { reopenedAt: now, resolvedAt: null, closedAt: null } : {}),
+        ...(!archive&&toStatus === 'resolved' ? { resolvedAt: now,closedAt:null } : {}),
+        ...(!archive&&toStatus === 'closed' ? { closedAt: now } : {}),
+        ...(reopening ? { reopenedAt: now, resolvedAt: null, closedAt: null } : {}),
         ...(archive ? { archivedAt: now } : {}),
         updatedByUserId: actorId, updatedAt: now, version: sql`${pulsedeskRequests.version} + 1`,
       }).where(and(eq(pulsedeskRequests.tenantId, tenantId), eq(pulsedeskRequests.id, id), eq(pulsedeskRequests.version, expectedVersion), isNull(pulsedeskRequests.archivedAt))).returning();
       if (!updated) throw new PulseDeskServiceDeskError('Ticket changed; refresh before transitioning', 'PULSEDESK_VERSION_CONFLICT', 'expectedVersion', 409);
-      const eventType = archive ? 'archived' : action === 'reopen' ? 'reopened' : 'status_changed';
+      const eventType = archive ? 'archived' : reopening ? 'reopened' : 'status_changed';
       await tx.insert(pulsedeskRequestEvents).values({ tenantId, requestId: id, actorUserId: actorId, eventType, visibility: 'requester', fromStatus: ticket.status, toStatus: updated.status, metadata: { action } });
-      if (toStatus === 'resolved') await tx.insert(pulsedeskSlaEvents).values({ tenantId, ticketId: id, slaPolicyId: ticket.slaPolicyId, eventType: 'resolved', targetAt: ticket.resolutionDueAt, metadata: { met: !ticket.resolutionDueAt || now <= ticket.resolutionDueAt } });
-      if (action === 'reopen') await tx.insert(pulsedeskSlaEvents).values({ tenantId, ticketId: id, slaPolicyId: ticket.slaPolicyId, eventType: 'reopened', targetAt: ticket.resolutionDueAt, metadata: {} });
+      if (!archive&&toStatus === 'resolved') await tx.insert(pulsedeskSlaEvents).values({ tenantId, ticketId: id, slaPolicyId: ticket.slaPolicyId, eventType: 'resolved', targetAt: ticket.resolutionDueAt, metadata: { met: !ticket.resolutionDueAt || now <= ticket.resolutionDueAt } });
+      if (reopening) await tx.insert(pulsedeskSlaEvents).values({ tenantId, ticketId: id, slaPolicyId: ticket.slaPolicyId, eventType: 'reopened', targetAt: ticket.resolutionDueAt, metadata: {} });
       await audit(tx, { tenantId, userId: actorId, action, entityType: 'ticket', entityId: id, metadata: { fromStatus: ticket.status, toStatus: updated.status } });
       return ticketView(updated);
     });
@@ -2083,6 +2127,7 @@ export async function registerPulseDeskServiceDeskRoutes(app: FastifyInstance) {
   app.get('/v1/modules/pulsedesk/dashboard', { preHandler: readGuards }, dashboard);
   app.get('/v1/modules/pulsedesk/tickets', { preHandler: readGuards }, listTickets);
   app.post('/v1/modules/pulsedesk/tickets', { preHandler: writeGuards }, createTicket);
+  app.get('/v1/modules/pulsedesk/tickets/creation/:commandId',{preHandler:writeGuards},readCreateReceipt);
   app.patch('/v1/modules/pulsedesk/tickets/:id', { preHandler: internalGuards }, updateTicket);
   app.post('/v1/modules/pulsedesk/tickets/bulk', { preHandler: managerGuards }, bulkTickets);
   app.get('/v1/modules/pulsedesk/tickets/bulk-assignment', {preHandler:managerGuards}, async(req,reply)=>{try{return await exactBulkAssignment(req,reply);}catch(e){if(handleError(reply,e))return;throw e;}});
