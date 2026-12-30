@@ -668,16 +668,18 @@ async function processCall(input: { tenantId: string; userId: string; callId: st
   }
   const rules = await db.execute(sql`SELECT * FROM callcommand_automation_rules WHERE tenant_id=${input.tenantId} AND enabled=TRUE AND deleted_at IS NULL ORDER BY priority,id`);
   const actionResults: Row[] = [];
-  const lineRecipient=reviewedLineEmailForCall(rules.rows as Row[],String(original.channel_id),original.created_at);
+  const channel=await db.execute(sql`SELECT active_flow_id,product_mode,routing_mode FROM callcommand_channels WHERE tenant_id=${input.tenantId} AND id=${original.channel_id} LIMIT 1`);
+  const channelFacts=channel.rows[0] as Row|undefined,generalLine=channelFacts?.product_mode==='general'&&channelFacts.routing_mode!=='msp';
+  const lineRecipient=generalLine?reviewedLineEmailForCall(rules.rows as Row[],String(original.channel_id),original.created_at):null;
   const postCallActions = (actions: Row[]) => actions.filter(action=>!sameLineEmailRecipient(action,lineRecipient)
     &&(!original.openai_realtime_call_id||!['email','slack','webhook'].includes(String(action.actionType??action.type))));
-  for (const rule of rules.rows as Row[]) if (callCommandAutomationRuleMatches(rule.conditions_json as Row, updated)) actionResults.push(...await dispatchCallCommandActions({ tenantId: input.tenantId, userId: input.userId, call: updated, actions: postCallActions((rule.actions_json as Row[]).filter(action=>!isManagedLineEmailAction(rule,action))), ruleId: String(rule.id), correlationId: input.correlationId }));
+  for (const rule of rules.rows as Row[]) if (callCommandAutomationRuleMatches(rule.conditions_json as Row, updated)) actionResults.push(...await dispatchCallCommandActions({ tenantId: input.tenantId, userId: input.userId, call: updated, actions: postCallActions((rule.actions_json as Row[]).filter(action=>!generalLine||!isManagedLineEmailAction(rule,action))), ruleId: String(rule.id), correlationId: input.correlationId }));
   if (!rules.rows.length) {
     const fallbackAction = analysis.callType === 'sales' ? 'lead' : analysis.actionItems.length ? 'task' : 'ticket';
     actionResults.push(...await dispatchCallCommandActions({ tenantId: input.tenantId, userId: input.userId, call: updated, actions: [{ actionType: fallbackAction }], correlationId: input.correlationId }));
   }
   let flowResult: ReturnType<typeof executeFlowGraph> | null = null;
-  const channel = await db.execute(sql`SELECT active_flow_id FROM callcommand_channels WHERE tenant_id=${input.tenantId} AND id=${original.channel_id} LIMIT 1`);
+
   if ((channel.rows[0] as Row | undefined)?.active_flow_id) {
     const flow = await db.execute(sql`SELECT f.*,v.graph_json FROM callcommand_flows f JOIN callcommand_flow_versions v ON v.tenant_id=f.tenant_id AND v.flow_id=f.id AND v.version=f.active_version WHERE f.tenant_id=${input.tenantId} AND f.id=${String((channel.rows[0] as Row).active_flow_id)} LIMIT 1`);
     if (flow.rows[0]) {

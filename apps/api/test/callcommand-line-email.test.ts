@@ -22,7 +22,7 @@ test('one reviewed exact line sends privacy-minimized terminal summary, never re
   assert.equal(reviewedLineEmailForCall([rule],lineId,'2026-12-30T12:00:01Z'),destination);
   const message=buildRedactedCallEmail(source)!;
   assert.match(message.body,/Carrier outcome: completed/);assert.match(message.body,/Priority: high/);
-  assert.match(message.body,new RegExp(callId));assert.doesNotMatch(message.body,/private caller|private transcript|private customer|private phone|private code|untrusted custom body|support@example/);
+  assert.match(message.body,new RegExp(callId));assert.ok(message.body.includes('https://callcommand-ai.operatoros.net/calls/'+callId));assert.doesNotMatch(message.body,/private caller|private transcript|private customer|private phone|private code|untrusted custom body|support@example/);
   assert.equal(buildRedactedCallEmail({...source,provider_outcome:'invalid'}),null);
   const context={callCommandLineEmailV1:true,callId,lineId,ruleId,ruleVersion:2,bodyDigest:lineEmailBodyDigest(message.body)};
   const outbox={id:outboxId,tenant_id:tenantId,module_id:moduleId,channel:'email',destination,context_json:context,idempotency_key:key,...message,created_at:'2026-12-30T13:00:01Z',status:'pending'};

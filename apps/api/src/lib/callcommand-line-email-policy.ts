@@ -52,7 +52,7 @@ export function buildRedactedCallEmail(call:Row) {
     'Priority: '+priority,
     'Disposition: '+disposition,
     'For caller details, the original conversation, and follow-up work, sign in to the correct organization and open the original call:',
-    'https://app.operatoros.net/modules/callcommand-ai/calls/'+encodeURIComponent(callId),
+    'https://callcommand-ai.operatoros.net/calls/'+encodeURIComponent(callId),
     'This privacy-minimized summary contains no caller identity, contact details, transcript, recordings, security codes, or free-text AI output.',
   ].join('\n')};
 }

@@ -654,10 +654,10 @@ async function loadRuntimeConfiguration(authority: Row) {
     callCommandAutomationRuleMatches(rule.conditions_json as Row, authority));
   // Managed line summaries are a terminal-carrier operation, not a model
   // tool or pre-hangup email. Preserve all unrelated and MSP actions.
-  const lineRecipient=authority.product_mode==='general'&&authority.routing_mode!=='msp'
-    ?reviewedLineEmailForCall(matchingRules,String(authority.channel_id),authority.created_at):null;
+  const generalLine=authority.product_mode==='general'&&authority.routing_mode!=='msp';
+  const lineRecipient=generalLine?reviewedLineEmailForCall(matchingRules,String(authority.channel_id),authority.created_at):null;
   const actions = [
-    ...matchingRules.flatMap(rule => asActions(rule.actions_json).filter(action=>!isManagedLineEmailAction(rule,action))),
+    ...matchingRules.flatMap(rule => asActions(rule.actions_json).filter(action=>!generalLine||!isManagedLineEmailAction(rule,action))),
     ...activeFlowActions((flow.rows[0] as Row | undefined)?.graph_json, authority),
   ].filter(action=>!sameLineEmailRecipient(action,lineRecipient));
   const transferEnabled = authority.live_behavior === 'ai_screen_then_transfer'
