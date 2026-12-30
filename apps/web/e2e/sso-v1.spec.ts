@@ -2048,13 +2048,30 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await analyticsPanel.getByLabel('Impressions').fill('100');
     await analyticsPanel.getByLabel('Clicks').fill('20');
     await analyticsPanel.getByLabel('Conversions').fill('4');
-    await Promise.all([
+    // Explicitly observed synthetic values in the disposable acceptance
+    // tenant; recording them is not a provider charge or publication.
+    const observationDate='2026-08-20';
+    await analyticsPanel.getByLabel('Observation date (UTC)').fill(observationDate);
+    await analyticsPanel.getByLabel('Channel', { exact:true }).fill('Email');
+    await analyticsPanel.getByLabel('Actual spend ($)', { exact:true }).fill('10.00');
+    await analyticsPanel.getByLabel('Attributed revenue ($)', { exact:true }).fill('25.00');
+    const recordMetric=analyticsPanel.getByRole('button',{name:'Record actual metrics',exact:true});
+    await expect(recordMetric).toBeDisabled();
+    await analyticsPanel.getByLabel(/I verified these are actual observations/).check();
+    await expect(recordMetric).toBeEnabled();
+    const [recordedMetric]=await Promise.all([
       modulePage.waitForResponse(response => response.request().method() === 'POST'
         && /\/api\/modules\/brandforgeos\/campaigns\/[^/]+\/metrics$/.test(new URL(response.url()).pathname)
         && response.status() === 201),
-      analyticsPanel.getByRole('button', { name: 'Record metrics' }).click(),
+      recordMetric.click(),
     ]);
+    const observation=await recordedMetric.json();
+    expect(observation).toMatchObject({id:expect.any(String),channel:'Email',impressions:100,clicks:20,conversions:4,spendCents:1000,revenueCents:2500});
+    expect(new Date(observation.metricDate).toISOString()).toBe(observationDate+'T00:00:00.000Z');
     await expect(analyticsPanel.getByText('100', { exact: true })).toBeVisible();
+    await expect(analyticsPanel.getByText('100 impressions · 20 clicks · 4 conversions',{exact:true})).toBeVisible();
+    await expect(analyticsPanel.getByText('Spend $10.00 · Revenue $25.00 · ROAS 2.50×',{exact:true})).toBeVisible();
+    await expect(analyticsPanel.getByText(/No provider charge or publication was made/)).toBeVisible();
     await expect(modulePage.getByRole('link', { name: 'Download real CSV export' })).toHaveAttribute('href', '/api/modules/brandforgeos/export?format=csv');
 
     await followModuleLink(modulePage, 'AI workflows');
