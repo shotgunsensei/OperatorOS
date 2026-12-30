@@ -1293,7 +1293,7 @@ test('manager receives a distinct batch, rejects duplicate input, and opens one 
   else await expect(scan).toBeFocused(); // Duplicate tag must not advance the scanner.
   await group.getByLabel('Item title').fill(title);
   await group.getByLabel('Asking price (USD)').fill(price);
-  await group.getByLabel('Condition').selectOption('excellent');
+  await group.getByRole('combobox',{name:/^Condition\b/}).selectOption('excellent');
   await group.getByLabel('Category').fill('Home');
  }
  await fill(1,'Intake lamp','batch-phone-a','20.01');
@@ -1301,7 +1301,7 @@ test('manager receives a distinct batch, rejects duplicate input, and opens one 
  await form.getByRole('button',{name:'Add similar item (category and condition only)'}).click();
  const similar=form.getByRole('group',{name:'Intake item 2'});
  await expect(similar.getByLabel('Category')).toHaveValue('Home');
- await expect(similar.getByLabel('Condition')).toHaveValue('excellent');
+ await expect(similar.getByRole('combobox',{name:/^Condition\b/})).toHaveValue('excellent');
  await expect(similar.getByLabel('Exact item SKU')).toHaveValue('');
  await expect(similar.getByLabel('Item title')).toHaveValue('');
  await expect(similar.getByLabel('Asking price (USD)')).toHaveValue('');
@@ -2856,7 +2856,7 @@ test('manager verifies the exact saved batch after a mismatched receipt without 
   await group.getByLabel('Item title').fill(title);
   await group.getByLabel('Exact item SKU').fill(sku);
   await group.getByLabel('Asking price (USD)').fill(price);
-  await group.getByLabel('Condition').selectOption('excellent');
+  await group.getByRole('combobox',{name:/^Condition\b/}).selectOption('excellent');
   await group.getByLabel('Category').fill('Home');
  }
  await fill(1,'Intake lamp','batch-phone-a','20.01');
