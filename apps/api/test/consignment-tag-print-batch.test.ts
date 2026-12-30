@@ -26,3 +26,23 @@ test('a price-reviewed batch cannot silently print different server cents even a
    ...reviewed,selection:[{...reviewed.selection[0],askingCents},reviewed.selection[1]],
  }),null);
 });
+
+test('standard batch supports exact longer Code 39 tags while retaining thermal and stale price safeguards',()=>{
+ const long='LONG-CODE39-TAG-123456789012',priced={...request,format:'standard',selection:[{...request.selection[0],sku:long,askingCents:2301},{...request.selection[1],askingCents:1903}]};
+ const parsed=parseFloorPrintBatch(priced);assert.ok(parsed);const current=[stock[0],{...stock[1],data:{...stock[1].data,sku:long}}];
+ assert.deepEqual(floorPrintBatch(parsed,current)?.map(x=>x.sku),[long,'TAG-A']);assert.equal(parseFloorPrintBatch({...priced,format:'thermal'}),null);assert.equal(parseFloorPrintBatch({selection:priced.selection,reviewed:true}),null);
+ assert.equal(parseFloorPrintBatch({...priced,selection:[{...priced.selection[0],sku:'A'.repeat(33)},priced.selection[1]]}),null);assert.equal(floorPrintBatch(parsed,[current[0],{...current[1],data:{...current[1].data,askingPriceCents:2302}}]),null);
+});
+
+test('explicit Letter cut-sheet allows twelve distinct priced floor tags without expanding legacy sizes',()=>{
+ const selection=Array.from({length:12},(_,i)=>({id:id(i+1),version:2,sku:'TAG-'+i,askingCents:1000+i}));
+ const letter={selection,reviewed:true,format:'letter'},parsed=parseFloorPrintBatch(letter);
+ assert.equal(parsed?.length,12);
+ const current=selection.map(row=>({id:row.id,version:row.version,status:'on_floor',title:row.sku,data:{sku:row.sku,askingPriceCents:row.askingCents}}));
+ assert.deepEqual(floorPrintBatch(parsed!,current)?.map(x=>x.sku),selection.map(x=>x.sku));
+ assert.equal(parseFloorPrintBatch({...letter,format:'standard'}),null);
+ assert.equal(parseFloorPrintBatch({selection,reviewed:true}),null);
+ assert.equal(parseFloorPrintBatch({...letter,selection:[...selection,{...selection[0],id:id(13),sku:'TAG-13'}]}),null);
+ assert.equal(parseFloorPrintBatch({...letter,selection:selection.map(({askingCents,...r})=>r)}),null);
+ assert.equal(floorPrintBatch(parsed!,[...current.slice(0,11),{...current[11],version:3}]),null);
+});

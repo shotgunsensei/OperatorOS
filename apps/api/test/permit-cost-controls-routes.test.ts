@@ -151,7 +151,7 @@ test('signed cost ledger uses only written change approvals and exactly accounts
     const finish=new Date(+begin+3600000).toISOString(),starts=begin.toISOString();
     const day=starts.slice(0,10);
     const crew=await add('crew_milestone','Exact schedule target',{projectId:project.id,crew:'Electrical',workArea:'Synthetic zone',
-      start:day,due:day,completed:'',blocker:'',completionNote:'',proofRef:''});
+      start:day,due:new Date(+begin+3*86400000).toISOString().slice(0,10),completed:'',blocker:'',completionNote:'',proofRef:''});
     const planned=expectStatus(crew,201);
     const crewPath='/projects/'+project.id+'/crew-dispatch';
     const visit=expectStatus(await call(owner,'POST',crewPath,{requestId:randomUUID(),milestoneId:planned.id,assigneeId:staff.id,
@@ -167,7 +167,7 @@ test('signed cost ledger uses only written change approvals and exactly accounts
     assert.equal(impact.proposed.startsAt,new Date(+begin+2*86400000).toISOString());
     assert.equal(impact.windowStatus,'no_recorded_overlap');
     assert.equal(impact.authorityAppointmentVerified,false);
-    assert.equal(impact.dispatched,false);
+    assert.equal(impact.dispatched,false);assert.equal(impact.canApply,true);
     const otherDay=impact.proposed.startsAt.slice(0,10);
     const pm=expectStatus(await add('crew_milestone','Other job milestone',{projectId:sibling.id,crew:'Electrical',workArea:'Synthetic zone',
       start:otherDay,due:otherDay,completed:'',blocker:'',completionNote:'',proofRef:''}),201);
@@ -209,6 +209,23 @@ test('signed cost ledger uses only written change approvals and exactly accounts
     const retained=expectStatus(await call(owner,'GET',turnoverPath),200);
     assert.equal(retained.current.targetDate,'2026-12-27');assert.deepEqual(retained.receipt,receipt);assert.equal(retained.review,null);
     assert.deepEqual(expectStatus(await call(owner,'POST',turnoverPath,exact),200).receipt,receipt);
+    const crewApply=impactPath+'/apply',shift={approvalVersion:approved.version,appointmentId:visit.id,appointmentVersion:visit.version,requestId:randomUUID(),expectedReviewSha256:impact.reviewSha256,reason:'Verified written approval applies to this exact internal crew slot.',confirmed:true};
+    expectStatus(await call(staff,'POST',crewApply,shift),404);expectStatus(await call(owner,'POST',crewApply,shift),409);
+    assert.equal(blocked.canApply,false);
+    expectStatus(await call(owner,'PATCH','/projects/'+sibling.id+'/crew-dispatch/'+overlap.id,{action:'cancel',expectedVersion:overlap.version,reason:'Synthetic overlap cancelled'}),200);
+    const freshShift=expectStatus(await call(owner,'GET',impactPath+qs(visit.version)),200);assert.equal(freshShift.canApply,true);
+    const exactShift={...shift,expectedReviewSha256:freshShift.reviewSha256};
+    const shiftRace=await Promise.all([call(owner,'POST',crewApply,exactShift),call(owner,'POST',crewApply,exactShift)]);assert.deepEqual(shiftRace.map(r=>r.statusCode).sort(),[200,201],shiftRace.map(r=>r.body).join(' / '));
+    const shiftReceipt=shiftRace[0].json().receipt;assert.deepEqual(shiftRace[1].json().receipt,shiftReceipt);
+    assert.equal(shiftReceipt.original.id,visit.id);assert.equal(shiftReceipt.costChanged,false);assert.deepEqual(shiftReceipt.proposedWindow,impact.proposed);
+    const dispatchRows=expectStatus(await call(owner,'GET',crewPath),200).appointments;
+    const original=dispatchRows.find((r:{id:string})=>r.id===visit.id),successor=dispatchRows.find((r:{id:string})=>r.id===shiftReceipt.successorId);
+    assert.equal(original.status,'replaced');assert.equal(original.data.replacementId,successor.id);assert.equal(successor.status,'scheduled');assert.equal(successor.data.assigneeId,staff.id);
+    assert.equal(successor.data.startsAt,impact.proposed.startsAt);assert.equal(successor.data.milestoneId,planned.id);
+    assert.deepEqual(expectStatus(await call(owner,'GET',crewApply),200).receipt,shiftReceipt);
+    expectStatus(await call(owner,'POST',crewApply,{...exactShift,requestId:randomUUID()}),409);
+    assert.equal(expectStatus(await call(owner,'GET',cost),200).budgetCents,112550);
+
 
     const credit={...approval,requestId:randomUUID(),planId:discount.id,expectedPlanVersion:discount.version,approvalReference:'WRITTEN-CREDIT-2'};
     expectStatus(await call(owner,'POST',cost,{...credit,expectedComparisonSha256:stale.sha256}),409);
@@ -228,6 +245,29 @@ test('signed cost ledger uses only written change approvals and exactly accounts
     const obligation=expectStatus(await call(owner,'POST',cost,commitment),201).record;
     expectStatus(await call(owner,'POST',cost,{...commitment,requestId:randomUUID(),sourceReference:'po-syn-1'}),409);
     const unknown=expectStatus(await call(owner,'POST',foreign,{...commitment,requestId:randomUUID()}),201).record;
+    const groupPath=foreign+'/actual-cost-group';
+    expectStatus(await call(staff,'GET',groupPath),404);expectStatus(await call(other,'GET',groupPath),404);
+    const groupSource=await call(owner,'GET',groupPath);assert.equal(groupSource.headers['cache-control'],'private, no-store');
+    const initialGroup=expectStatus(groupSource,200);
+    const actualLines=[{requestId:randomUUID(),commitmentId:unknown.id,amountCents:90050,sourceReference:'GROUP-SOURCE-1',occurredOn:today},{requestId:randomUUID(),commitmentId:unknown.id,amountCents:2000,sourceReference:'GROUP-SOURCE-2',occurredOn:today}];
+    const groupCommand={sourceSha256:initialGroup.sourceSha256,lines:actualLines};
+    expectStatus(await call(staff,'POST',groupPath+'/review',groupCommand),404);
+    expectStatus(await call(owner,'POST',groupPath+'/review',{...groupCommand,lines:[actualLines[0],{...actualLines[1],commitmentId:obligation.id}]}),404);
+    expectStatus(await call(owner,'POST',groupPath+'/review',{...groupCommand,lines:[actualLines[0],{...actualLines[1],sourceReference:'group-source-1'}]}),409);
+    const groupReviewed=expectStatus(await call(owner,'POST',groupPath+'/review',groupCommand),200).review;
+    assert.equal(groupReviewed.projectedActualCents,92050);assert.equal(groupReviewed.projectedExposureCents,92050);assert.equal(groupReviewed.projectedBudgetLeftCents,7950);
+    const individual=expectStatus(await call(owner,'POST',foreign,{action:'record_actual',requestId:randomUUID(),commitmentId:unknown.id,amountCents:1000,sourceReference:'GROUP-INTERVENING',occurredOn:today}),201).record;
+    expectStatus(await call(owner,'POST',groupPath+'/apply',{...groupCommand,expectedSha256:groupReviewed.sha256,confirmedActualReferences:true}),409);
+    assert.deepEqual(expectStatus(await call(owner,'GET',foreign),200).actual.map((r:any)=>r.id),[individual.id]);
+    const latestGroup=expectStatus(await call(owner,'GET',groupPath),200);
+    const reviewedCommand={...groupCommand,sourceSha256:latestGroup.sourceSha256};
+    const updatedGroup=expectStatus(await call(owner,'POST',groupPath+'/review',reviewedCommand),200).review;
+    assert.equal(updatedGroup.projectedActualCents,93050);assert.equal(updatedGroup.projectedExposureCents,93050);
+    const groupApply={...reviewedCommand,expectedSha256:updatedGroup.sha256,confirmedActualReferences:true};
+    const groupSaved=expectStatus(await call(owner,'POST',groupPath+'/apply',groupApply),201).records;
+    assert.deepEqual(expectStatus(await call(owner,'POST',groupPath+'/apply',groupApply),200).records,groupSaved);
+    expectStatus(await call(owner,'POST',groupPath+'/apply',{...groupApply,lines:[actualLines[0]]}),409);
+    assert.equal(expectStatus(await call(owner,'GET',foreign),200).actualCents,93050);
     const incurred={action:'record_actual',requestId:randomUUID(),commitmentId:obligation.id,amountCents:90050,sourceReference:'INVOICE-SYN-1',occurredOn:today};
     expectStatus(await call(owner,'POST',cost,{...incurred,commitmentId:unknown.id}),404);
     const paid=expectStatus(await call(owner,'POST',cost,incurred),201).record;
@@ -275,6 +315,27 @@ test('signed cost ledger uses only written change approvals and exactly accounts
     const late=expectStatus(await call(owner,'GET',cost),200);
     assert.equal(late.exposureCents,92150);
     assert.equal(late.commitments.find((r:{id:string})=>r.id===spare.id).release.id,releaseReceipt.id);
+    const freshBids=expectStatus(await call(owner,'GET',bidPath),200);
+    const written={action:'commit_reviewed_bid',requestId:randomUUID(),reviewId:bidList.reviews[0].id,quoteReference:'QUOTE-11',
+      sourceSha256:freshBids.commitmentSource.sha256,sourceReference:'WRITTEN-QUOTE-COMMIT-1',occurredOn:today,reason:'Checked exact written scope and approval.',confirmWritten:true};
+    expectStatus(await call(owner,'POST',cost,{...written,sourceSha256:bidList.commitmentSource.sha256}),409);
+    expectStatus(await call(staff,'POST',cost,written),404);
+    expectStatus(await call(owner,'POST',foreign,written),404);
+    expectStatus(await call(owner,'POST',cost,{...written,quoteReference:'NO-QUOTE'}),409);
+    const committedRace=await Promise.all([call(owner,'POST',cost,written),call(owner,'POST',cost,written)]);
+    assert.deepEqual(committedRace.map(r=>r.statusCode).sort(),[200,201],committedRace.map(r=>r.body).join(' / '));
+    const bidCommit=committedRace[0].json().record;assert.deepEqual(committedRace[1].json().record,bidCommit);
+    assert.equal(bidCommit.data.amountCents,30025);assert.equal(bidCommit.data.description,'Panel installation');
+    assert.equal(bidCommit.data.bidQuoteReference,'QUOTE-11');
+    const historical=JSON.parse(bidCommit.data.bidComparison);
+    assert.equal(historical.exposureBeforeCents,92150);assert.equal(historical.exposureAfterCents,122175);assert.equal(historical.budgetLeftAfterCents,-10130);
+    const afterBid=expectStatus(await call(owner,'GET',bidPath),200);
+    assert.equal(afterBid.reviews[0].commitmentId,bidCommit.id);assert.equal(afterBid.reviews[0].canCommit,false);
+    expectStatus(await call(owner,'POST',cost,{...written,requestId:randomUUID(),sourceReference:'DUPLICATE-REVIEW',sourceSha256:afterBid.commitmentSource.sha256}),409);
+    assert.equal(expectStatus(await call(owner,'GET',cost),200).exposureCents,122175);
+    const bidActual=expectStatus(await call(owner,'POST',cost,{...incurred,requestId:randomUUID(),commitmentId:bidCommit.id,amountCents:1000,sourceReference:'ACTUAL-BID-1'}),201).record;
+    assert.equal(bidActual.data.commitmentId,bidCommit.id);
+    assert.equal(expectStatus(await call(owner,'GET',cost+'/cost-to-complete'),200).source.commitments.find((r:{id:string})=>r.id===bidCommit.id).minimumRemainingCents,29025);
     const records=expectStatus(await call(owner,'GET','/industry-operations'),200).records as Array<{id:string;status:string;version:number}>;
     assert.equal(records.find(x=>x.id===estimate.id)?.version,estimate.version);
     assert.equal(records.find(x=>x.id===estimate.id)?.status,'accepted');

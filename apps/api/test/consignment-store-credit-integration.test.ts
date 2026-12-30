@@ -60,6 +60,22 @@ test('signed manager ledger preserves exact cents, history and tenant fencing un
     assert.equal(get.json().balance,2501);
     assert.equal(get.json().accountCode,'CR-0123456789ABCDEF');
     assert.equal((await call('PATCH',scope+'/'+entry.id,{expectedVersion:1,title:'Rewrite'})).statusCode,404);
+    const secondPath=scope+'/store-credit/CR-1111111111111111';
+    const secondIssue=await call('POST',secondPath,{...issue,reference:ref(20),cents:300});assert.equal(secondIssue.statusCode,201);
+    assert.equal((await call('POST',secondPath,{...issue,kind:'reverse',reference:ref(21),cents:300,revision:1,originalId:secondIssue.json().entry.id,reason:'recording_error'})).statusCode,201);
+    // Disposable fixture moves the original first issue into prior UTC day to exercise the opening balance.
+    const today=new Date().toISOString().slice(0,10),previous=new Date(Date.now()-86400000).toISOString().slice(0,10);
+    await db.update(moduleWorkflowItems).set({createdAt:new Date(previous+'T12:00:00Z')}).where(eq(moduleWorkflowItems.id,orig.json().entry.id));
+    const report=scope+'/store-credit-reconciliation',q='?from='+today+'&through='+today;
+    const privateRows=async()=>(await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,tenant),eq(moduleWorkflowItems.moduleSlug,'consignment-store-credit-private')))).sort((a,b)=>a.id.localeCompare(b.id));
+    const before=await privateRows();assert.equal((await call('GET',report+q,undefined,staff)).statusCode,403);
+    const none=await call('GET',report+q,undefined,outsider,outsider.currentTenantId);assert.equal(none.statusCode,200);assert.equal(none.json().totals.accountCount,0);
+    const reviewed=await call('GET',report+q);assert.equal(reviewed.statusCode,200,reviewed.body);const evidence=reviewed.json();
+    assert.deepEqual(evidence.totals,{accountCount:2,entryCount:4,openingCents:2501,issueCents:300,useCents:1401,reverseIssueCents:300,reverseUseCents:1401,closingCents:2501});
+    const csv=await call('GET',report+'.csv'+q+'&digest='+evidence.digest);assert.equal(csv.statusCode,200,csv.body);assert.equal(csv.headers['x-consignment-credit-digest'],evidence.digest);assert.doesNotMatch(csv.body,/00000000-0000-4000-8000-|approved_adjustment|external_credit_use/);assert.deepEqual(await privateRows(),before);
+    const invalid=before.find(r=>r.id===entry.id)!;await db.update(moduleWorkflowItems).set({data:{...invalid.data,delta:-1400}}).where(eq(moduleWorkflowItems.id,entry.id));assert.equal((await call('GET',report+q)).statusCode,409);await db.update(moduleWorkflowItems).set({data:invalid.data}).where(eq(moduleWorkflowItems.id,entry.id));
+    assert.equal((await call('POST',secondPath,{...issue,reference:ref(22),cents:100,revision:2})).statusCode,201);
+    assert.equal((await call('GET',report+'.csv'+q+'&digest='+evidence.digest)).statusCode,409);
     const native=await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,tenant),eq(moduleWorkflowItems.moduleSlug,'consignment')));
     assert.deepEqual(native,[]);
   }finally{

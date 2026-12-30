@@ -5,6 +5,7 @@ import { CalendarClock, Download, FileArchive, KeyRound, RadioTower, RefreshCw, 
 import { directoryApi, moduleShellApi, type DirectoryOrganization, type DirectorySite, type TechDeckLiteralWorkspaceResponse } from '@/lib/auth';
 import { tenantMessengerApi, type MessengerMember } from '@/lib/messenger';
 import { useAuth } from '@/components/AuthProvider';
+import TechDeckStatusWork from './TechDeckStatusWork';
 
 export type TechDeckLiteralArea = 'calendar' | 'portal' | 'licenses' | 'status' | 'webhooks' | 'api-tokens' | 'compliance';
 interface Props { tenantKey: string; canWrite: boolean; canManage: boolean; area: TechDeckLiteralArea }
@@ -137,6 +138,7 @@ function PortalAssignmentForm({ tenantKey, busy, onAssign }: {
 }
 
 export default function TechDeckLiteralConsole({ tenantKey, canWrite, canManage, area }: Props) {
+  const [statusWorkPage,setStatusWorkPage]=useState<string>();
   const [workspace, setWorkspace] = useState<TechDeckLiteralWorkspaceResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
@@ -253,7 +255,10 @@ export default function TechDeckLiteralConsole({ tenantKey, canWrite, canManage,
 
         {area === 'status' && <article id="techdeck-status" className="tdl-card">
           <h3><RadioTower size={17} />Public status</h3>
-          <RowList rows={workspace?.statusPages ?? []} empty="No public status pages." label={row => <><strong>{row.title}</strong><span>/{row.public_slug} · {row.component_count ?? 0} components · {row.incident_count ?? 0} incidents</span>{canManage && <button type="button" onClick={() => void act(`incident-${row.id}`, `status/pages/${row.id}/incidents`, { title: 'Service investigation', description: 'Operators are investigating a service degradation.', severity: 'minor' })}>Open incident</button>}</>} />
+          {(workspace?.statusPages??[]).length===0&&<p className="tdl-empty">No status pages recorded.</p>}
+          <ul className="tdl-list">{(workspace?.statusPages??[]).map(row=><li key={String(row.id)}><strong>{row.title}</strong><span>/{row.public_slug} - {row.public?'Public':'Private'} - {row.component_count??0} components - {row.incident_count??0} incidents</span>{canManage&&canWrite&&<button type="button" aria-expanded={statusWorkPage===row.id} onClick={()=>setStatusWorkPage(last=>last===row.id?undefined:String(row.id))}>{statusWorkPage===row.id?'Close status work':'Manage exact status page: '+row.title}</button>}</li>)}</ul>
+          {canManage&&canWrite&&statusWorkPage&&(workspace?.statusPages??[]).some(row=>row.id===statusWorkPage)&&<TechDeckStatusWork key={tenantKey+':'+statusWorkPage} tenantKey={tenantKey} pageId={statusWorkPage} onSaved={()=>void load()}/>}
+
           {canManage && <form onSubmit={submit('status', 'status/pages', input => ({ title: input.title, publicSlug: input.slug, description: input.description, public: true }))}><input name="title" required aria-label="Status page title" placeholder="Status page title" /><input name="slug" required aria-label="Public status slug" pattern="[a-z0-9-]+" placeholder="public-slug" /><input name="description" aria-label="Public status summary" placeholder="Public summary" /><button disabled={busy === 'status'}>Publish page</button></form>}
         </article>}
 

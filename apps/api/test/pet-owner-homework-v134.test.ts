@@ -93,6 +93,23 @@ test('exact homework household release and acknowledgment remain separate from t
   assert.deepEqual(check(await call('GET',managerRead),200).receipt,recorded.receipt);
   assert.deepEqual(check(await call('GET',read,owner),200).receipt,recorded.receipt);
   assert.deepEqual(await snapshots(),before);
+  const feedback=report+'/practice-feedback',feedbackAdmin=report+'/admin/practice-feedback';
+  const feedbackPin={...exact,grantId:grant.grantId,sourceDigest:grant.sourceDigest};
+  const today=check(await call('GET',feedback+query(feedbackPin),owner),200).today;
+  const first=check(await call('POST',feedback,owner,{...feedbackPin,day:today,choice:'need_help',confirmed:true}),200).entries[0];
+  const correction={...feedbackPin,feedbackId:first.id,feedbackDay:today,originalChoice:'need_help',choice:'practiced',confirmed:true};
+  check(await call('POST',feedback+'/correct',neighbor,correction),404);
+  const revised=check(await call('POST',feedback+'/correct',owner,correction),200);
+  assert.equal(revised.entries.length,1);assert.equal(revised.entries[0].id,first.id);assert.equal(revised.entries[0].choice,'practiced');assert.equal(revised.entries[0].correction.originalChoice,'need_help');
+  assert.deepEqual(check(await call('POST',feedback+'/correct',owner,correction),200),revised);
+  check(await call('POST',feedback+'/correct',owner,{...correction,choice:'not_yet'}),409);
+  const managerDisposition={...feedbackPin,feedbackId:first.id,feedbackDay:today,disposition:'reviewed',confirmed:true};
+  check(await call('POST',feedbackAdmin,manager,managerDisposition),409);
+  const confirmed=check(await call('POST',feedbackAdmin,manager,{...managerDisposition,correctionId:revised.entries[0].correction.id}),200);
+  assert.equal(confirmed.entries[0].review.disposition,'reviewed');assert.equal(confirmed.entries[0].choice,'practiced');
+  check(await call('POST',feedback+'/correct',owner,{...correction,choice:'not_yet'}),409);
+  assert.doesNotMatch(JSON.stringify(confirmed),/PRIVATE|householdId|petId|visitId|membershipId|accessId|recipientId|workerId|goalLabel|successes/);
+  assert.deepEqual(await snapshots(),before);
   // A genuinely replaced membership never inherits the old report/practice scope.
   await db.delete(tenantUsers).where(eq(tenantUsers.id,membership.id));
   check(await call('GET',read,owner),404);

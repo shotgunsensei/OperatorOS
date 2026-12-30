@@ -1168,6 +1168,24 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await status.getByPlaceholder('Public summary').fill('Public Phase 26 service status.');
     await status.getByRole('button', { name: 'Publish page' }).click();
     await expect(status).toContainText(statusTitle, { timeout: 30_000 });
+    await status.getByRole('button',{name:'Manage exact status page: '+statusTitle}).click();
+    const work=status.getByRole('region',{name:'Exact service status work'});
+    await work.getByRole('button',{name:'Load exact status page work'}).click();
+    await expect(work.getByText(statusTitle+' - Public page')).toBeVisible();
+    await work.getByText('Add a real service component',{exact:true}).click();
+    await work.getByLabel('Component name').fill('Synthetic help desk');
+    await work.getByLabel('Component description').fill('Synthetic service component for the signed test.');
+    await work.getByLabel('Actual initial status').selectOption('maintenance');
+    await work.getByLabel('I verified this component and approve this public record.').check();
+    await work.getByRole('button',{name:'Add observed component'}).click();
+    await expect(work.getByText('Exact component record confirmed.')).toBeVisible();
+    const statusForm=work.locator('form').filter({has:page.getByLabel('Observed status for Synthetic help desk')});
+    await statusForm.getByLabel('Observed status for Synthetic help desk').selectOption('degraded');
+    await statusForm.getByLabel('I verified the actual status and approve this public change.').check();
+    await statusForm.getByRole('button',{name:'Save observed status'}).click();
+    await expect(work.getByText('Exact current component status confirmed: degraded.',{exact:false})).toBeVisible();
+    await expect(work.getByText('Synthetic help desk: degraded',{exact:true})).toBeVisible();
+
 
     literal = await openLiteralRoute('/api-tokens', ['techdeck-api-tokens']);
     const tokens = page.locator('#techdeck-api-tokens');
@@ -1996,9 +2014,12 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await modulePage.getByLabel('Brand kit').selectOption({ label: brandName });
     await modulePage.getByLabel('Persona').selectOption({ label: personaName });
     await modulePage.getByRole('button', { name: 'Create campaign' }).click();
-    await expect(modulePage.getByRole('heading', { name: campaignName, exact: true })).toBeVisible();
-    await modulePage.getByRole('button', { name: 'Move to planning' }).click();
-    await expect(modulePage.getByText('planning', { exact: true })).toBeVisible();
+    const campaignRecord = modulePage.locator('article[id^="brandforge-campaign-"]').filter({
+      has: modulePage.getByRole('heading', { name: campaignName, exact: true }),
+    });
+    await expect(campaignRecord.getByRole('heading', { name: campaignName, exact: true })).toBeVisible();
+    await campaignRecord.getByRole('button', { name: 'Move to planning' }).click();
+    await expect(campaignRecord.getByText('planning', { exact: true })).toBeVisible();
 
     await followModuleLink(modulePage, 'Content & assets');
     await expect(modulePage).toHaveURL('https://brandforgeos.operatoros.net/content');
@@ -2095,9 +2116,9 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
       modulePage.waitForURL(campaignUrl, { timeout: 30_000 }),
       modulePage.getByTestId('button-login').click(),
     ]);
-    await expect(modulePage.getByRole('heading', { name: campaignName, exact: true })).toBeVisible();
+    await expect(campaignRecord.getByRole('heading', { name: campaignName, exact: true })).toBeVisible();
     await modulePage.reload();
-    await expect(modulePage.getByRole('heading', { name: campaignName, exact: true })).toBeVisible();
+    await expect(campaignRecord.getByRole('heading', { name: campaignName, exact: true })).toBeVisible();
     await capturePhase20Evidence(modulePage, 'brandforgeos-completed', { width: 1440, height: 1000 });
     await assertHostOnlySession(modulePage.context(), 'brandforgeos.operatoros.net');
     await assertNoBrowserCredentialStorage(modulePage);
@@ -2480,13 +2501,30 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await supportTemplate.click();
     await expect(supportTemplate).toHaveAttribute('aria-pressed', 'true');
     await expect(modulePage.getByLabel('Workflow name')).toHaveValue('Support desk workflow');
-    await modulePage.getByLabel('Phone number that should use it').selectOption({ label: 'Main business line' });
+    // Publishing creates an available workflow, but must not silently change
+    // an existing number's current defaults. Assign it explicitly using the
+    // canonical line-first controls before exercising the internal engine.
+    const beforeAssignment=await pg.query<{id:string;profile_id:string;active_flow_id:string|null}>(`SELECT id,profile_id,active_flow_id FROM callcommand_channels WHERE tenant_id=$1 AND phone_e164=$2 AND deleted_at IS NULL`,[identity.tenantId,phone]);
+    expect(beforeAssignment.rows).toHaveLength(1);
+    const line=beforeAssignment.rows[0];
     await modulePage.getByTestId('button-callcommand-activate-workflow').click();
-    await expect(modulePage.getByText('Support desk workflow', { exact: true })).toBeVisible();
+    const published=modulePage.getByRole('heading',{name:'Published workflows',exact:true}).locator('xpath=ancestor::section[1]').locator('article').filter({hasText:'Support desk workflow'});
+    await expect(published.getByText('Support desk workflow',{exact:true})).toBeVisible();
+    await expect(published).toContainText('Unassigned');
+    const created=await pg.query<{id:string}>(`SELECT id FROM callcommand_flows WHERE tenant_id=$1 AND name=$2 AND status='active' AND active_version=1 AND deleted_at IS NULL`,[identity.tenantId,'Support desk workflow']);
+    expect(created.rows).toHaveLength(1);
+    expect((await pg.query<{active_flow_id:string|null}>(`SELECT active_flow_id FROM callcommand_channels WHERE tenant_id=$1 AND id=$2`,[identity.tenantId,line.id])).rows[0].active_flow_id).toBe(line.active_flow_id);
+    const assignments=modulePage.getByRole('region',{name:'Current incoming call assignments'});
+    await assignments.getByLabel('Choose phone line to change').selectOption(line.id);
+    await expect(assignments.getByLabel('Receptionist for this number')).toHaveValue(line.profile_id);
+    await assignments.getByLabel('Workflow for this number').selectOption(created.rows[0].id);
+    await assignments.getByRole('button',{name:'Save selected phone line assignment',exact:true}).click();
+    await expect(assignments.getByText('Workflow: Support desk workflow',{exact:true})).toBeVisible();
+    await expect(published).toContainText('Assigned default');
 
     // Internal synthetic engine proof, not a customer-facing setup control.
-    const assigned=await pg.query<{id:string;profile_id:string}>(`SELECT id,profile_id FROM callcommand_channels WHERE tenant_id=$1 AND phone_e164=$2`,[identity.tenantId,phone]);
-    expect(assigned.rows).toHaveLength(1);
+    const assigned=await pg.query<{id:string;profile_id:string;active_flow_id:string}>(`SELECT id,profile_id,active_flow_id FROM callcommand_channels WHERE tenant_id=$1 AND phone_e164=$2 AND deleted_at IS NULL`,[identity.tenantId,phone]);
+    expect(assigned.rows).toEqual([{id:line.id,profile_id:line.profile_id,active_flow_id:created.rows[0].id}]);
     const simulation=await browserJson(modulePage,'/api/modules/callcommand-ai/product/simulate','POST',{
       channelId:assigned.rows[0].id,profileId:assigned.rows[0].profile_id,callerName:'Internal fixture caller',callerPhone:'+15555550100',
       transcript:'This is an urgent service outage. Our customer cannot operate and needs immediate support.',idempotencyKey:'internal-sso-fixture:'+randomUUID()});
@@ -2665,7 +2703,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await expect(modulePage.getByRole('button', { name: 'Approve case' })).toBeHidden({ timeout: 30_000 });
 
     await followModuleLink(modulePage, 'Reports');
-    const reportTitleInput = modulePage.getByLabel('Report title');
+    const reportTitleInput = modulePage.getByLabel('Report title',{exact:true});
     await reportTitleInput.fill(reportTitle);
     await expect(reportTitleInput).toHaveValue(reportTitle);
     await modulePage.getByRole('button', { name: 'Create report snapshot' }).click();
@@ -2878,7 +2916,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await modulePage.reload();
     await expect(modulePage.getByTestId(`button-ninjamation-script-${scriptId}`)).toContainText(scriptName, { timeout: 30_000 });
     await modulePage.getByTestId('button-ninjamation-submit-review').click();
-    await expect(modulePage.getByTestId('text-ninjamation-notice')).toContainText('Submitted for organization-admin review.');
+    await expect(modulePage.getByTestId('text-ninjamation-notice')).toContainText('Submitted exact version for organization-admin review.');
     await modulePage.getByTestId('button-ninjamation-approve').click();
     await expect(modulePage.getByTestId('text-ninjamation-notice')).toContainText('Approved current immutable version.');
     const downloadPromise = modulePage.waitForEvent('download');

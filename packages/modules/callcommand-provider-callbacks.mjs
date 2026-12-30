@@ -9,6 +9,7 @@ export const CALLCOMMAND_PROVIDER_CALLBACK_PATHS = Object.freeze([
   '/v1/modules/callcommand-ai/twilio/voice/recording',
   '/v1/modules/callcommand-ai/twilio/voice/refer',
   '/v1/modules/callcommand-ai/twilio/voice/transfer-result',
+  '/v1/modules/callcommand-ai/twilio/voice/transfer-callback-choice',
   '/v1/modules/callcommand-ai/webhooks/twilio/voice/inbound',
   '/v1/modules/callcommand-ai/webhooks/twilio/voice/support-link',
   '/v1/modules/callcommand-ai/webhooks/twilio/voice/intent',

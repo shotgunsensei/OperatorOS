@@ -76,6 +76,7 @@ test('registration preserves neutral verification result and keyboard labels', a
   await page.getByTestId('button-register').click();
   await expect(page.getByTestId('register-success')).toBeVisible();
   await expect(page.getByTestId('register-success')).toContainText('If this email is new');
+  await expect(page.getByText('2 · Check email',{exact:true})).toBeVisible();
   expect(await page.evaluate(() => (window as any).fixture.calls.length)).toBe(1);
   await page.getByTestId('button-go-login').click();
   expect(await page.evaluate(() => (window as any).fixture.navigation)).toEqual(['login']);
@@ -101,6 +102,7 @@ test('forgot request remains non-committal about delivery and one-use verificati
   await page.getByLabel('Email', { exact: true }).fill('local-fixture@example.invalid');
   await page.getByTestId('button-reset').click();
   await expect(page.getByTestId('reset-sent')).toContainText('If an eligible account exists, reset instructions may arrive shortly.');
+  await expect(page.getByText('2 · Check email',{exact:true})).toBeVisible();
   await page.getByTestId('link-reset-password').click();
   expect(await page.evaluate(() => (window as any).fixture.navigation)).toEqual(['reset-password']);
   await mount(page, 'verify', '?mode=verify-email&token=local-disposable-fixture');

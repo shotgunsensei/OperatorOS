@@ -44,6 +44,7 @@ test('green release still runs all required checks in the same order',t=>{
   assert.equal(outcome.status,0);
   assert.equal(report.complete,true);
   assert.equal(report.passed,14);
+  assert.equal(report.preflight.status,'PASS');
   assert.deepEqual(report.results.map(result=>result.id),planned);
   assert.equal('notRun' in report,false);
 });
@@ -68,3 +69,15 @@ for (const [failure, gate] of [
     assert.doesNotMatch(outcome.stdout,/START exact-host-visual-accessibility/);
   });
 }
+
+test('failed source transform prerequisite stops before all fourteen required qualification gates',t=>{
+  const {outcome,report,planned}=runGate(t,'scripts/parity/check-release-source-syntax.mjs');
+  assert.equal(outcome.status,1);
+  assert.equal(report.stoppedAfter,'source-transform-preflight');
+  assert.equal(report.complete,false);
+  assert.equal(report.failed,1);
+  assert.equal(report.preflight.exitCode,7);
+  assert.deepEqual(report.results,[]);
+  assert.deepEqual(report.notRun,planned);
+  assert.doesNotMatch(outcome.stdout,/START faultlinelab-source-catalog|START api|START exact-host-visual-accessibility/);
+});

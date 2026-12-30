@@ -2,6 +2,8 @@
 
 import {useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
+import ChurchReadinessEscalations from './ChurchReadinessEscalations';
+import ChurchReadinessBatchAssignment from './ChurchReadinessBatchAssignment';
 import {buttonStyles,cardStyle,semantic,space} from '@/lib/design-tokens';
 import {churchReadinessDueDay,churchReadinessInRange,type ChurchReadinessRange} from './church-readiness-due';
 import {churchReadinessSourceIndex} from './church-readiness-source-index';
@@ -16,8 +18,8 @@ const control={width:'100%',minWidth:0,minHeight:44,boxSizing:'border-box'} as c
 const field={display:'grid',gap:4,minWidth:0} as const;
 const action={...buttonStyles.secondary,minHeight:44,whiteSpace:'normal',maxWidth:'100%',overflowWrap:'anywhere'} as const;
 const choices=(values:(string|null)[])=>[...new Set(values)].sort((a,b)=>a===null?1:b===null?-1:a.localeCompare(b));
-export default function ChurchReadinessQueue({tenantId,records,today,disabled,onOpen}:{
-  tenantId:string;records:IndustryRecord[];today:string;disabled:boolean;onOpen:(target:ChurchBlockerTarget)=>void;
+export default function ChurchReadinessQueue({tenantId,records,today,disabled,onOpen,reload}:{
+  tenantId:string;records:IndustryRecord[];today:string;disabled:boolean;onOpen:(target:ChurchBlockerTarget)=>void;reload?:()=>void;
 }){
   const [date,setDate]=useState(today),[range,setRange]=useState<ChurchReadinessRange>('current'),[offset,setOffset]=useState(0);
   const [locationFilter,setLocationFilter]=useState(''),[ownerFilter,setOwnerFilter]=useState('');
@@ -49,6 +51,8 @@ export default function ChurchReadinessQueue({tenantId,records,today,disabled,on
   const start=Math.min(offset,Math.max(0,Math.ceil(visible.length/pageSize)-1)*pageSize);
   return <details style={{...cardStyle,padding:space.sm,overflowWrap:'anywhere'}}>
     <summary style={{minHeight:44,alignContent:'center'}}>Readiness blocker queue</summary>
+    <ChurchReadinessBatchAssignment tenantId={tenantId} records={records} disabled={disabled} onOpen={onOpen} reload={reload}/>
+    <ChurchReadinessEscalations tenantId={tenantId} records={records} disabled={disabled} onOpen={onOpen} reload={reload}/>
     <section aria-label="Readiness blocker queue" style={{display:'grid',gap:space.sm,minWidth:0}}>
       <p>Open blockers from the service plans loaded in this workspace, across locations. Opening one does not change its status or notify anyone.</p>
       {!allowed?<p role="status">Refresh or reselect this workspace to check open blockers.</p>:<>

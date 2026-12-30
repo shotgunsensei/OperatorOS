@@ -11,6 +11,7 @@ const labels={
   not_tracked:'No explicit eligibility review recorded',
   not_effective:'Review is not yet effective on the visit date',
   on_hold:'On hold for this visit',
+  service_hold:'Service-specific hold or unverified service scope for this visit',
   expired_on_visit:'Review expires before the visit',
   expiring_after_visit:'Review expires on the visit date or within seven days after it',
 };

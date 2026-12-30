@@ -183,12 +183,12 @@ test('390px disposition reads the exact server-accepted reference after a lost r
       return original.call(this,key,value);
     };
   });
-  await form.getByLabel('Pickup code').fill(code);
+  await form.getByRole('textbox',{name:'Pickup code',exact:true}).fill(code);
   await form.getByRole('button',{name:'Record disposition'}).click();
   await expect(page.getByText(/This tab could not save the original pickup action/)).toBeVisible();
   expect(boundary.dispositions).toEqual([]);
   await page.reload();await page.addScriptTag({content:bundle});
-  await form.getByLabel('Pickup code').fill(code);
+  await form.getByRole('textbox',{name:'Pickup code',exact:true}).fill(code);
   await form.getByLabel('Disposition').selectOption('collected');
   await form.getByRole('button',{name:'Record disposition'}).click();
   await expect(form.getByRole('button',{name:'Retry saved pickup action'})).toBeVisible();
@@ -291,7 +291,7 @@ test('390px an outstanding pickup status response cannot be shown offline or fil
     await page.evaluate(()=>window.dispatchEvent(new Event('online')));
     await expect(lookup.getByRole('status')).toHaveCount(0);
     const disposition=page.getByRole('form',{name:'Remove pickup code'});
-    await expect(disposition.getByLabel('Pickup code')).toHaveValue('');
+    await expect(disposition.getByRole('textbox',{name:'Pickup code',exact:true})).toHaveValue('');
     expect(boundary.dispositions).toEqual([]);
   }finally{resume();}
 });
@@ -337,14 +337,20 @@ test('390px checked pickup code transfers only on staff selection and wrong rece
   const boundary=await mount(page);
   const lookup=page.getByRole('form',{name:'Check one pickup'});
   const handoff=page.getByRole('form',{name:'Remove pickup code'});
-  await lookup.getByLabel('Code to check').fill(code);
+  await lookup.getByText('Touch code keypad',{exact:true}).click();
+  const keypad=lookup.getByRole('group',{name:'Anonymous pickup code touch keys'});
+  for(const character of code)await keypad.getByRole('button',{name:'Enter pickup character '+character,exact:true}).click();
+  await expect(lookup.getByLabel('Code to check')).toHaveValue(code);
+  await keypad.getByRole('button',{name:'Remove last pickup character'}).click();
+  await expect(lookup.getByRole('button',{name:'Check status'})).toBeDisabled();
+  await keypad.getByRole('button',{name:'Enter pickup character '+code.slice(-1),exact:true}).click();
   boundary.setLookupState('ready');
   await lookup.getByRole('button',{name:'Check status'}).click();
   const use=lookup.getByRole('button',{name:'Use checked code for handoff'});
   await expect(use).toBeVisible();
-  await expect(handoff.getByLabel('Pickup code')).toHaveValue('');
+  await expect(handoff.getByRole('textbox',{name:'Pickup code',exact:true})).toHaveValue('');
   await use.click();
-  await expect(handoff.getByLabel('Pickup code')).toHaveValue(code);
+  await expect(handoff.getByRole('textbox',{name:'Pickup code',exact:true})).toHaveValue(code);
   await expect(handoff.getByLabel('Disposition')).toHaveValue('collected');
   expect(boundary.dispositions).toEqual([]);
   await handoff.getByRole('button',{name:'Record disposition'}).click();

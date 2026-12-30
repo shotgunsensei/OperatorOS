@@ -306,3 +306,33 @@ test('390px HOA manager finds the exact closeout reference without losing an ope
   expect(calls.sort()).toEqual(['GET:','GET:/'+wanted.id,'GET:/work-options']);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+
+test('390px manager independently records selected vendor comparisons as one nonposting batch',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const rows=[1,2].map(n=>({id:randomUUID(),jobId:randomUUID(),quoteReference:'Batch Q'+n,invoiceReference:'Batch I'+n,
+    quoteCents:10000,invoiceCents:10500,varianceCents:500,varianceReason:'Recorded fixture scope change '+n,
+    quoteAt:'2026-12-13T02:00:00.000Z',invoiceAt:'2026-12-13T03:00:00.000Z',approvedAt:null as string|null,
+    digest:String(n).repeat(64),state:'invoice_recorded'}));
+  let writes=0;
+  await installBundle(context,({path,method,body})=>{
+    if(path==='/work-options')return {status:200,body:{jobs:[]}};
+    if(path==='')return {status:200,body:{reviews:rows}};
+    if(path==='/confirm-batch'&&method==='PUT'){
+      expect(body).toEqual({entries:rows.map(r=>({id:r.id,digest:r.digest})),internalOnlyConfirmed:true});writes++;
+      rows.forEach(r=>{r.state='reviewed';r.approvedAt='2026-12-13T04:00:00.000Z';});return {status:0,abort:true};
+    }
+    const row=rows.find(r=>'/'+r.id===path);
+    return row?{status:200,body:{review:row,workAccepted:true,canReview:row.state==='invoice_recorded'}}:{status:404};
+  });
+  await openFixture(page);
+  await page.getByLabel(/Include Batch Q1/).check();await page.getByLabel(/Include Batch Q2/).check();
+  await page.getByRole('button',{name:'Load exact closeout comparisons'}).click();
+  await expect(page.getByText('Recorded fixture scope change 1')).toBeVisible();
+  await expect(page.getByRole('button',{name:'Record all selected internal reviews'})).toBeDisabled();
+  await page.getByLabel('Independently verified Batch I1').check();await page.getByLabel('Independently verified Batch I2').check();
+  await page.getByRole('button',{name:'Record all selected internal reviews'}).click();
+  await page.getByRole('button',{name:'Check current exact closeout reviews without writing'}).click();
+  await expect(page.getByText(/All exact records currently show internal review/)).toBeVisible();expect(writes).toBe(1);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+});

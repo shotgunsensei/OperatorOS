@@ -1,6 +1,7 @@
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import {moduleWorkflowItems as items} from '../../schema.js';
 import {db} from '../../db.js';
+import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
 
 export type PermitExceptionKind='correction'|'warranty'|'crew'|'permit'|'inspection'|'project';
 type Scope={tenantId:string;actorId:string;manager:boolean};
@@ -126,3 +127,131 @@ export async function recordExceptionTriage(scope:Scope,input:ExceptionTriage){
     return {state:'saved',receipt:present(saved)} as const;
   });
 }
+
+// An owned internal work item does not change the underlying exception or external decision.
+const followType='construction_exception_followthrough_v1';
+const followScope=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,'permit-warranty'),eq(items.itemType,followType),isNull(items.deletedAt));
+const followLock=(tx:Tx,s:Scope)=>tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':permit-warranty'},0))`);
+type FollowTake={requestId:string;sourceId:string;jobId:string;kind:PermitExceptionKind;version:number;due:string;asOf:string;followDue:string;note:string};
+type FollowFinish={expectedVersion:number;action:'complete'|'release';outcome:string};
+const followCurrent=(r:typeof items.$inferSelect)=>({followDue:r.data.currentFollowDue??r.data.followDue,note:r.data.currentNote??r.data.note});
+function followHistory(r:typeof items.$inferSelect):Array<Record<string,string|number>>|null{
+ const raw:unknown=r.data.planRevisions;if(raw===undefined)return [];
+ try{
+  const h:unknown=typeof raw==='string'?JSON.parse(raw):raw;
+  if(!Array.isArray(h)||h.length>20||h.some(v=>!v||typeof v!=='object'||!['id','previousFollowDue','previousNote','followDue','note','reason','recordedAt'].every(k=>typeof v[k]==='string')||!Number.isSafeInteger(v.previousVersion)||v.version!==v.previousVersion+1))return null;
+  return h;
+ }catch{return null;}
+}
+const followView=(r:typeof items.$inferSelect,s:Scope)=>({...r.data,...followCurrent(r),planRevisions:followHistory(r),id:r.id,sourceVersion:r.data.version,version:r.version,status:r.status,ownedByMe:r.createdByUserId===s.actorId,recordedAt:r.createdAt.toISOString()});
+export async function listExceptionFollowthrough(s:Scope){
+ const rows=await db.select().from(items).where(and(followScope(s),eq(items.status,'open'))).orderBy(sql`coalesce(${items.data}->>'currentFollowDue',${items.data}->>'followDue')`,items.id).limit(101);
+ const history=await db.select().from(items).where(and(followScope(s),sql`${items.status} in ('completed','released')`)).orderBy(sql`${items.updatedAt} DESC`,items.id).limit(50);
+ return {work:rows.slice(0,100).map(r=>followView(r,s)),truncated:rows.length>100,history:history.map(r=>followView(r,s))};
+}
+export async function takeExceptionFollowthrough(s:Scope,c:FollowTake){return db.transaction(async tx=>{
+ await followLock(tx,s);
+ const [prior]=await tx.select().from(items).where(and(followScope(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
+ if(prior){if(prior.createdByUserId!==s.actorId||Object.entries(c).some(([key,value])=>prior.data[key]!==value))return {state:'changed'} as const;return {state:'saved',task:followView(prior,s),replayed:true} as const;}
+ const exact=(await listPermitExceptions(s,{asOf:c.asOf,kind:c.kind,exactId:c.sourceId},tx)).rows[0];
+ const today=new Date().toISOString().slice(0,10);
+ if(!exact||exact.jobId!==c.jobId||exact.version!==c.version||exact.due!==c.due||c.followDue<today)return {state:'changed'} as const;
+ const [active]=await tx.select({id:items.id}).from(items).where(and(followScope(s),eq(items.status,'open'),sql`${items.data}->>'sourceId'=${c.sourceId}`)).limit(1);
+ if(active)return {state:'changed'} as const;
+ const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:'permit-warranty',itemType:followType,status:'open',title:'Internal exception follow-through',createdByUserId:s.actorId,data:{...c,sourceTitle:exact.title,jobTitle:exact.jobTitle,sourceStatus:exact.status}}).returning();
+ return {state:'saved',task:followView(saved,s),replayed:false} as const;
+});}
+// A manager revises only their own current internal work plan. The source
+// deadline/status never changes, and the original take command stays immutable.
+const revisionType='construction_exception_followthrough_revision_v1';
+const revisionScope=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,'permit-warranty'),eq(items.itemType,revisionType),isNull(items.deletedAt));
+type FollowRevision={requestId:string;expectedVersion:number;expectedFollowDue:string;expectedNote:string;followDue:string;note:string;reason:string};
+const revisionView=(r:typeof items.$inferSelect)=>({id:r.id,...r.data,recordedAt:r.createdAt.toISOString()});
+export async function readExceptionFollowthroughRevision(s:Scope,id:string,requestId:string){
+ const [record]=await db.select().from(items).where(and(revisionScope(s),eq(items.createdByUserId,s.actorId),sql`${items.data}->>'taskId'=${id}`,sql`${items.data}->>'requestId'=${requestId}`)).limit(1);
+ return record?revisionView(record):null;
+}
+export async function reviseExceptionFollowthrough(s:Scope,id:string,c:FollowRevision){return db.transaction(async tx=>{
+ await followLock(tx,s);
+ const [row]=await tx.select().from(items).where(and(followScope(s),eq(items.id,id))).limit(1);
+ if(!row||row.createdByUserId!==s.actorId)return {state:'missing'} as const;
+ const [prior]=await tx.select().from(items).where(and(revisionScope(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
+ if(prior){
+  if(prior.createdByUserId!==s.actorId||prior.data.taskId!==id||Object.entries(c).some(([k,v])=>prior.data[k]!==v))return {state:'changed'} as const;
+  return {state:'saved',receipt:revisionView(prior),replayed:true} as const;
+ }
+ const current=followCurrent(row),history=followHistory(row);
+ if(row.status!=='open'||row.version!==c.expectedVersion||current.followDue!==c.expectedFollowDue||current.note!==c.expectedNote||!history||history.length>=20||
+   c.followDue<new Date().toISOString().slice(0,10)||c.followDue===current.followDue&&c.note===current.note)return {state:'changed'} as const;
+ const sourceId=String(row.data.sourceId),kind=row.data.kind as PermitExceptionKind,asOf=String(row.data.asOf);
+ const source=(await listPermitExceptions(s,{asOf,kind,exactId:sourceId},tx)).rows[0];
+ if(!source||source.jobId!==row.data.jobId||source.version!==row.data.version||source.due!==row.data.due)return {state:'changed'} as const;
+ const [receipt]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:'permit-warranty',itemType:revisionType,status:'recorded',title:'Internal exception plan revision',createdByUserId:s.actorId,data:{...c,taskId:id,sourceId,jobId:source.jobId,sourceVersion:source.version,sourceDue:source.due,previousVersion:row.version,version:row.version+1,status:'open'}}).returning();
+ const [saved]=await tx.update(items).set({version:row.version+1,updatedAt:new Date(),data:{...row.data,currentFollowDue:c.followDue,currentNote:c.note,planRevisions:JSON.stringify([...history,{id:receipt.id,previousVersion:row.version,version:row.version+1,previousFollowDue:c.expectedFollowDue,previousNote:c.expectedNote,followDue:c.followDue,note:c.note,reason:c.reason,recordedAt:receipt.createdAt.toISOString()}])}})
+  .where(and(followScope(s),eq(items.id,id),eq(items.status,'open'),eq(items.version,row.version))).returning();
+ // Transaction must roll back the separate receipt if the exact head did not update.
+ if(!saved)throw Error('Current follow-through changed during revision.');
+ return {state:'saved',receipt:revisionView(receipt),replayed:false} as const;
+});}
+
+export async function finishExceptionFollowthrough(s:Scope,id:string,c:FollowFinish){return db.transaction(async tx=>{
+ await followLock(tx,s);
+ const [row]=await tx.select().from(items).where(and(followScope(s),eq(items.id,id))).limit(1);
+ if(!row||row.createdByUserId!==s.actorId)return {state:'missing'} as const;
+ const status=c.action==='complete'?'completed':'released';
+ if(row.status===status&&row.data.finishedFromVersion===c.expectedVersion&&row.data.outcome===c.outcome&&row.data.finishedBy===s.actorId)return {state:'saved',task:followView(row,s)} as const;
+ if(row.status!=='open'||row.version!==c.expectedVersion)return {state:'changed'} as const;
+ const now=new Date(),[saved]=await tx.update(items).set({status,version:row.version+1,updatedAt:now,data:{...row.data,finishedBy:s.actorId,finishedAt:now.toISOString(),finishedFromVersion:row.version,outcome:c.outcome}}).where(and(followScope(s),eq(items.id,id),eq(items.version,row.version),eq(items.status,'open'))).returning();
+ return saved?{state:'saved',task:followView(saved,s)} as const:{state:'changed'} as const;
+});}
+
+// An owner may explicitly offer current internal work to another existing manager.
+// Ownership stays with the offerer until acceptance; no source, grant or external action changes.
+type HandoffOffer={requestId:string;expectedVersion:number;reason:string};
+type HandoffAccept={requestId:string;expectedVersion:number;offerId:string};
+async function currentHandoffManager(tx:Tx,s:Scope){
+ if(!s.manager)return false;
+ const members=await tx.execute<{role:string}>(sql`SELECT m.role FROM tenant_users m JOIN users u ON u.id=m.user_id
+  WHERE m.tenant_id=${s.tenantId} AND m.user_id=${s.actorId} AND m.role IN ('owner','admin','member')
+  AND u.status='active' AND u.deleted_at IS NULL AND u.platform_role='user' FOR SHARE OF m,u`);
+ if(members.rows.length!==1)return false;
+ await tx.execute(sql`SELECT a.id FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id
+ WHERE a.tenant_id=${s.tenantId} AND a.user_id=${s.actorId} AND m.slug='permit-warranty' FOR SHARE OF a`);
+ const access=await resolveTenantModuleAccess(s.actorId,s.tenantId,'permit-warranty',{requireTenantGrants:true});
+ return access.hasAccess&&!access.viaPlatformRole&&(access.accessLevel==='manager'||access.accessLevel==='user'&&['owner','admin'].includes(members.rows[0].role));
+}
+const handoffType='construction_exception_handoff_v1';
+const handoffRows=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,'permit-warranty'),eq(items.itemType,handoffType),isNull(items.deletedAt));
+function activeOffer(row:typeof items.$inferSelect){return row.status==='open'&&row.data.handoffOfferVersion===row.version&&typeof row.data.handoffOfferId==='string';}
+async function handoffSource(tx:Tx,s:Scope,row:typeof items.$inferSelect){
+ const source=(await listPermitExceptions(s,{asOf:String(row.data.asOf),kind:row.data.kind as PermitExceptionKind,exactId:String(row.data.sourceId)},tx)).rows[0];
+ return source&&source.jobId===row.data.jobId&&source.version===row.data.version&&source.due===row.data.due?source:null;
+}
+export async function offerExceptionHandoff(s:Scope,id:string,c:HandoffOffer){return db.transaction(async tx=>{
+ await followLock(tx,s);if(!await currentHandoffManager(tx,s))return {state:'missing'} as const;
+ const [row]=await tx.select().from(items).where(and(followScope(s),eq(items.id,id))).limit(1);
+ if(!row||row.createdByUserId!==s.actorId)return {state:'missing'} as const;
+ const [prior]=await tx.select().from(items).where(and(handoffRows(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
+ if(prior){if(prior.createdByUserId!==s.actorId||prior.data.taskId!==id||prior.data.action!=='offer'||prior.data.expectedVersion!==c.expectedVersion||prior.data.reason!==c.reason)return {state:'changed'} as const;
+ return {state:'saved',receipt:revisionView(prior)} as const;}
+ if(row.status!=='open'||row.version!==c.expectedVersion||activeOffer(row)||!await handoffSource(tx,s,row))return {state:'changed'} as const;
+ const [receipt]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:'permit-warranty',itemType:handoffType,status:'recorded',title:'Internal manager handoff offer',createdByUserId:s.actorId,data:{...c,actorId:s.actorId,taskId:id,sourceId:row.data.sourceId,jobId:row.data.jobId,action:'offer',version:row.version+1}}).returning();
+ const [saved]=await tx.update(items).set({version:row.version+1,updatedAt:new Date(),data:{...row.data,handoffOfferId:receipt.id,handoffOfferVersion:row.version+1,handoffOfferReason:c.reason}}).where(and(followScope(s),eq(items.id,id),eq(items.status,'open'),eq(items.version,row.version))).returning();
+ if(!saved)throw Error('Current internal action changed during handoff offer.');return {state:'saved',receipt:revisionView(receipt)} as const;
+});}
+export async function acceptExceptionHandoff(s:Scope,id:string,c:HandoffAccept){return db.transaction(async tx=>{
+ await followLock(tx,s);if(!await currentHandoffManager(tx,s))return {state:'missing'} as const;
+ const [prior]=await tx.select().from(items).where(and(handoffRows(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
+ if(prior){if(prior.createdByUserId!==s.actorId||prior.data.taskId!==id||prior.data.action!=='accept'||prior.data.expectedVersion!==c.expectedVersion||prior.data.offerId!==c.offerId)return {state:'changed'} as const;
+ return {state:'saved',receipt:revisionView(prior)} as const;}
+ const [row]=await tx.select().from(items).where(and(followScope(s),eq(items.id,id))).limit(1);
+ if(!row||row.createdByUserId===s.actorId)return {state:'missing'} as const;
+ if(!activeOffer(row)||row.version!==c.expectedVersion||row.data.handoffOfferId!==c.offerId||!await handoffSource(tx,s,row))return {state:'changed'} as const;
+ const [offer]=await tx.select().from(items).where(and(handoffRows(s),eq(items.id,c.offerId))).limit(1);
+ if(!offer||offer.createdByUserId!==row.createdByUserId||offer.data.taskId!==id||offer.data.action!=='offer'||offer.data.version!==row.version)return {state:'changed'} as const;
+ const current=followCurrent(row),now=new Date();
+ const [next]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:'permit-warranty',itemType:followType,status:'open',title:'Internal exception follow-through',createdByUserId:s.actorId,data:{sourceId:row.data.sourceId,jobId:row.data.jobId,kind:row.data.kind,version:row.data.version,due:row.data.due,asOf:row.data.asOf,followDue:current.followDue,note:current.note,sourceTitle:row.data.sourceTitle,jobTitle:row.data.jobTitle,sourceStatus:row.data.sourceStatus,handoffFromId:id,handoffAcceptedOfferId:c.offerId}}).returning();
+ const [receipt]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:'permit-warranty',itemType:handoffType,status:'recorded',title:'Internal manager handoff acceptance',createdByUserId:s.actorId,data:{...c,actorId:s.actorId,taskId:id,sourceId:row.data.sourceId,jobId:row.data.jobId,action:'accept',version:row.version+1,successorId:next.id,followDue:current.followDue,note:current.note}}).returning();
+ const [saved]=await tx.update(items).set({status:'released',version:row.version+1,updatedAt:now,data:{...row.data,handoffSuccessorId:next.id,handoffAcceptanceId:receipt.id,finishedBy:s.actorId,finishedAt:now.toISOString(),finishedFromVersion:row.version,outcome:'Accepted by another existing manager; internal action continued in successor.'}}).where(and(followScope(s),eq(items.id,id),eq(items.status,'open'),eq(items.version,row.version))).returning();
+ if(!saved)throw Error('Current internal action changed during handoff acceptance.');return {state:'saved',receipt:revisionView(receipt)} as const;
+});}

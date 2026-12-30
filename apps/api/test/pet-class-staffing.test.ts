@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {randomUUID} from 'node:crypto';
 import {and,eq,inArray} from 'drizzle-orm';
 import fastify from 'fastify';
 import cookie from '@fastify/cookie';
@@ -71,6 +72,17 @@ test('signed Pet confirms and atomically replaces class staffing without reservi
     assert.equal(receipt.classId,first.id);
     assert.equal(receipt.qualificationId,worker.id);
     assert.doesNotMatch(race[0].body,/workerId|email|household|trainerAccount/);
+    const mine=endpoint+'/mine',dayQuery=mine+'?date='+date;
+    const assigned=check(await req('GET',dayQuery,workerAccount),200).assignments;
+    assert.equal(assigned.length,1);assert.equal(assigned[0].staffingId,receipt.staffingId);assert.equal(assigned[0].response,null);
+    assert.doesNotMatch(JSON.stringify(assigned),/workerId|email|household|qualificationId/);
+    assert.deepEqual(check(await req('GET',dayQuery,otherWorker),200).assignments,[]);
+    const response={...exact(first),staffingId:receipt.staffingId,decision:'unavailable',confirmed:true};
+    check(await req('POST',mine,otherWorker,response),409);
+    const answered=check(await req('POST',mine,workerAccount,response),200);assert.equal(answered.assignments[0].response.decision,'unavailable');
+    assert.deepEqual(check(await req('POST',mine,workerAccount,response),200),answered);
+    check(await req('POST',mine,workerAccount,{...response,decision:'acknowledged'}),409);
+    assert.equal(check(await req('GET',url(first)),200).response.decision,'unavailable');
     const activation=(row:any)=>req('PATCH',ops+'/'+row.id,manager,{expectedVersion:row.version,status:'active'});
     assert.match(check(await activation(beforeStaffing),409).error,/overlapping confirmed class staffing/);
     const blockedAbsence=await absenceDraft('09:05','09:30');
@@ -92,6 +104,8 @@ test('signed Pet confirms and atomically replaces class staffing without reservi
     const releases=await Promise.all([req('POST',endpoint,manager,release),req('POST',endpoint,manager,release)]);
     assert.deepEqual(releases.map(x=>x.statusCode).sort(),[200,201]);
     assert.equal(check(await req('GET',url(first)),200).state,'unconfirmed');
+    assert.deepEqual(check(await req('GET',dayQuery,workerAccount),200).assignments,[]);
+    check(await req('POST',mine,workerAccount,response),409);
     const clearedAbsence=check(await activation(blockedAbsence),200);
     await patch(clearedAbsence,{status:'withdrawn'});
     check(await book('09:00'),201);
@@ -121,6 +135,10 @@ test('signed Pet confirms and atomically replaces class staffing without reservi
     assert.notEqual(successor.staffingId,original.staffingId);
     assert.equal(successor.qualificationId,backup.id);
     assert.equal(successor.classId,replacementClass.id);
+    const successorView=check(await req('GET',dayQuery,otherWorker),200).assignments.find((x:any)=>x.staffingId===successor.staffingId);
+    assert.ok(successorView);assert.equal(successorView.response,null);
+    check(await req('POST',mine,otherWorker,{...exact(replacementClass),staffingId:successor.staffingId,decision:'acknowledged',confirmed:true}),200);
+    assert.equal(check(await req('GET',url(replacementClass)),200).response.decision,'acknowledged');
     check(await native({...replace,reason:'schedule_change'}),409);
     check(await req('POST',endpoint,manager,{...exact(replacementClass),action:'release',staffingId:original.staffingId}),409);
     const [unchangedHandoff]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,replacementClass.id));
@@ -143,6 +161,40 @@ test('signed Pet confirms and atomically replaces class staffing without reservi
     assert.equal(releaseLink.data.replacementReason,'trainer_unavailable');
     assert.equal(ledger.find(row=>row.id===successor.staffingId)?.data.replacesStaffingId,original.staffingId);
     assert.equal(ledger.find(row=>row.id===receipt.staffingId)?.status,'confirmed');
+    const laterA=await classSeries('Synthetic workday coverage A','11:00'),laterB=await classSeries('Synthetic workday coverage B','12:00');
+    const claimA=check(await confirm(laterA),201),claimB=check(await confirm(laterB),201);
+    const selection=[{...exact(laterA),staffingId:claimA.staffingId,decision:'acknowledged'},{...exact(laterB),staffingId:claimB.staffingId,decision:'clarification_needed'}];
+    const cohort={date,selection,confirmed:true},respond=mine+'/respond-day';
+    check(await req('POST',respond,otherWorker,cohort),409);
+    check(await req('POST',respond,workerAccount,{...cohort,selection:[selection[0],{...selection[1],classVersion:laterB.version+1}]}),409);
+    assert.equal(check(await req('GET',url(laterA)),200).response,undefined);
+    assert.equal(check(await req('GET',url(laterB)),200).response,undefined);
+    const batch=check(await req('POST',respond,workerAccount,cohort),200);
+    assert.deepEqual(batch.assignments.map((a:any)=>a.response.decision),['acknowledged','clarification_needed']);
+    assert.deepEqual(check(await req('POST',respond,workerAccount,cohort),200),batch);
+    assert.equal(check(await req('GET',url(laterA)),200).response.decision,'acknowledged');
+    assert.equal(check(await req('GET',url(laterB)),200).response.decision,'clarification_needed');
+    const laterC=await classSeries('Synthetic unchanged class','13:00'),claimC=check(await confirm(laterC),201);
+    check(await req('POST',respond,workerAccount,{...cohort,selection:[selection[0],{...exact(laterC),staffingId:claimC.staffingId,decision:'acknowledged'}]}),409);
+    assert.equal(check(await req('GET',url(laterC)),200).response,undefined);
+
+    // One manager can replace a trainer on the exact selected workday classes
+    // without partially changing the day if the backup schedule changes.
+    const dayReplace=endpoint+'/replace-day',dayPin={date,sourceQualificationId:worker.id,replacementQualificationId:backup.id,replacementQualificationVersion:backup.version,reason:'trainer_unavailable'};
+    check(await req('POST',dayReplace+'/preview',otherWorker,dayPin),404);
+    const dayPreview=check(await req('POST',dayReplace+'/preview',manager,dayPin),200);
+    const daySelected=dayPreview.entries.filter((r:any)=>[laterA.id,laterB.id].includes(r.classId)).map(({classId,classVersion,staffingId}:any)=>({classId,classVersion,staffingId}));
+    assert.equal(daySelected.length,2);assert.ok(dayPreview.entries.filter((r:any)=>daySelected.some((s:any)=>s.classId===r.classId)).every((r:any)=>r.verified));
+    const dayCmd={...dayPin,commandId:randomUUID(),selection:daySelected,confirmed:true};
+    const competingVisit=check(await req('POST',ops,manager,{kind:'service_booking',title:'Synthetic coverage conflict',data:{petId:pet.id,date,startTime:'12:10',duration:20,staff:otherWorker.name,workerQualificationId:backup.id,location:'Synthetic',instruction:'',followUp:''}}),201);
+    check(await req('POST',dayReplace,manager,dayCmd),409);
+    assert.equal(check(await req('GET',url(laterA)),200).staffingId,claimA.staffingId);assert.equal(check(await req('GET',url(laterB)),200).staffingId,claimB.staffingId);
+    await patch(competingVisit,{status:'cancelled'});
+    const daySuccess=check(await req('POST',dayReplace,manager,dayCmd),200).receipt;
+    assert.equal(daySuccess.entries.length,2);assert.deepEqual(check(await req('POST',dayReplace,manager,dayCmd),200).receipt,daySuccess);
+    assert.deepEqual(check(await req('GET',dayReplace+'/receipt?commandId='+dayCmd.commandId),200).receipt,daySuccess);
+    for(const cls of [laterA,laterB]){const chosen=daySuccess.entries.find((r:any)=>r.classId===cls.id);const current=check(await req('GET',url(cls)),200);assert.equal(current.staffingId,chosen.replacementStaffingId);assert.equal(current.qualificationId,backup.id);assert.equal(current.response,undefined);const [nativeClass]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,cls.id));assert.deepEqual(nativeClass.data,cls.data);assert.equal(nativeClass.version,cls.version);}
+    assert.equal(check(await req('GET',url(laterC)),200).staffingId,claimC.staffingId);
   }finally{
     await app.close();
     const ids=people.map(person=>person.currentTenantId);

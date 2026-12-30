@@ -56,6 +56,6 @@ export async function exactStopRefundCategories(tx:Tx,tenant:string,drawers:stri
       categories.items,categories.tax,categories.tip,row.sourceDate,row.sourceRef,row.recordedAt]);
   }
   if(amount!==expectedRefund)return null;
-  return {itemsCents:totals.items,taxCents:totals.tax,tipCents:totals.tip,refundCount:rows.length,
+  return {itemsCents:totals.items,taxCents:totals.tax,tipCents:totals.tip,refundCount:rows.length,receiptCategories:Object.fromEntries(byReceipt),
     digest:createHash('sha256').update(JSON.stringify(['food-stop-refund-proof-v1',tenant,fingerprints])).digest('hex')};
 }

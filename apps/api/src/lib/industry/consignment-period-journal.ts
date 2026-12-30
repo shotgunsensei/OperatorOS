@@ -6,6 +6,7 @@ import {db} from '../../db.js';
 import {moduleWorkflowItems as items} from '../../schema.js';
 import {requireTenantMember,requireTenantModuleAccess} from '../tenant-auth.js';
 import {consignmentAllocation,readConsignmentCheckoutLines} from './consignment.js';
+import {readStockSourceProof} from './consignment-stock-source-proof.js';
 import {originalUntaxedReturnLine} from './consignment-checkout-line-return.js';
 
 type Row=typeof items.$inferSelect;
@@ -82,15 +83,70 @@ async function read(tx:Tx,tenant:string,from:string,through:string){
   const digest=createHash('sha256').update(JSON.stringify(['consignment-native-journal-v1',tenant,from,through,ss,rr,totals])).digest('hex');
   return {preview:{from,through,digest,totals},sales:ss.map(({refs:_,pin:__,...r})=>r),returns:rr.map(({proof:_,...r})=>r)};
 }
+type LedgerLine={kind:'sale'|'outside_return';sourceId:string;originalId:string;stockId:string;consignorId:string;on:string;method:string;listedCents:number;discountCents:number;netCents:number;consignorCents:number;shopCents:number;shareBps:number};
+async function readTenderLedger(tx:Tx,tenant:string,from:string,through:string){
+ const journal=await read(tx,tenant,from,through);if(!journal)return null;
+ const scope=lane(tenant),receiptIds=journal.sales.map(s=>s.sourceId),returnIds=journal.returns.map(r=>r.sourceId);
+ const receipts=receiptIds.length?await tx.select().from(items).where(and(...scope,eq(items.itemType,saleType),inArray(items.id,receiptIds))):[];
+ const returns=returnIds.length?await tx.select().from(items).where(and(...scope,eq(items.itemType,returnType),inArray(items.id,returnIds))):[];
+ if(receipts.length!==receiptIds.length||returns.length!==returnIds.length)return null;
+ const saleInputs=receipts.map(r=>({record:r,value:sale(r)}));if(saleInputs.some(r=>!r.value))return null;
+ const saleIds=saleInputs.flatMap(r=>r.value!.refs.map(l=>l.id)),returnStockIds=returns.map(r=>r.data.stockId).filter(id);
+ if(returnStockIds.length!==returns.length||new Set(saleIds).size!==saleIds.length)return null;
+ const stockIds=[...new Set([...saleIds,...returnStockIds])],stock=stockIds.length?await tx.select().from(items).where(and(...scope,eq(items.itemType,stockType),inArray(items.id,stockIds))):[];
+ if(stock.length!==stockIds.length)return null;
+ const proofs=await readStockSourceProof(tx,tenant,stock);
+ if(stock.some(r=>!['native_sale','native_return'].includes(proofs.get(r.id)?.state??'')||!id(r.data.consignorId)||!Number.isSafeInteger(r.data.consignorShareBps)||Number(r.data.consignorShareBps)<0||Number(r.data.consignorShareBps)>10000))return null;
+ const lines:LedgerLine[]=[],pins=stock.map(r=>[sourcePin(r),proofs.get(r.id)?.sourcePins]).sort((a,b)=>String(a[0]).localeCompare(String(b[0])));
+ for(const {record,value} of saleInputs){
+  const v=value!,pricing=consignmentCheckoutPricing(v.refs,record.data.pricingReview);
+  for(const item of pricing.netLines){
+   const s=stock.find(r=>r.id===item.id)!;
+   if(s.data.checkoutReceiptId!==record.id||s.data.saleCents!==item.proceedsCents)return null;
+   const shareBps=Number(s.data.consignorShareBps),split=consignmentAllocation(item.proceedsCents,shareBps);
+   lines.push({kind:'sale',sourceId:record.id,originalId:'',stockId:s.id,consignorId:String(s.data.consignorId),on:v.on,method:v.method,listedCents:item.askingCents,discountCents:item.discountCents,netCents:item.proceedsCents,consignorCents:split.consignorCents,shopCents:split.shopCents,shareBps});
+  }
+ }
+ for(const r of returns){
+  const s=stock.find(x=>x.id===r.data.stockId),j=journal.returns.find(x=>x.sourceId===r.id);
+  if(!s||!j||s.data.returnReceiptId!==r.id)return null;
+  lines.push({kind:'outside_return',sourceId:r.id,originalId:j.originalId,stockId:s.id,consignorId:String(s.data.consignorId),on:j.on,method:j.medium,
+    listedCents:0,discountCents:0,netCents:j.refundCents,consignorCents:j.consignorReversalCents,shopCents:j.shopReversalCents,shareBps:Number(s.data.consignorShareBps)});
+ }
+ lines.sort((a,b)=>a.sourceId.localeCompare(b.sourceId)||a.stockId.localeCompare(b.stockId));
+ const sold=lines.filter(l=>l.kind==='sale'),reversed=lines.filter(l=>l.kind==='outside_return'),sum=(rows:LedgerLine[],k:'listedCents'|'discountCents'|'netCents'|'consignorCents'|'shopCents')=>rows.reduce((n,r)=>n+r[k],0);
+ const totals={...journal.preview.totals,listedCents:sum(sold,'listedCents'),discountCents:sum(sold,'discountCents'),consignorSalesCents:sum(sold,'consignorCents'),shopSalesCents:sum(sold,'shopCents'),
+   netConsignorMovementCents:sum(sold,'consignorCents')-sum(reversed,'consignorCents'),netShopMovementCents:sum(sold,'shopCents')-sum(reversed,'shopCents')};
+ if(totals.listedCents-totals.discountCents!==totals.saleBasisCents||sum(sold,'netCents')!==totals.saleBasisCents||totals.consignorSalesCents+totals.shopSalesCents!==totals.saleBasisCents||
+   sum(reversed,'netCents')!==totals.refundCents||sum(reversed,'consignorCents')!==totals.consignorReversalCents||sum(reversed,'shopCents')!==totals.shopReversalCents)return null;
+ const consignors=[...new Set(lines.map(l=>l.consignorId))].sort().map(consignorId=>{
+  const s=sold.filter(l=>l.consignorId===consignorId),r=reversed.filter(l=>l.consignorId===consignorId);
+  return {consignorId,saleCents:sum(s,'netCents'),refundCents:sum(r,'netCents'),shareSalesCents:sum(s,'consignorCents'),shareReversalCents:sum(r,'consignorCents'),netShareMovementCents:sum(s,'consignorCents')-sum(r,'consignorCents')};
+ });
+ const digest=createHash('sha256').update(JSON.stringify(['consignment-native-tender-ledger-v1',tenant,from,through,journal.preview.digest,pins,lines,totals,consignors])).digest('hex');
+ return {preview:{from,through,digest,totals,consignors},sales:journal.sales,returns:journal.returns,lines};
+}
 export function registerConsignmentPeriodJournal(app:FastifyInstance,isManager:(r:unknown)=>boolean){
   const path='/v1/modules/consignment/industry-operations/period-journal',opts={preHandler:[requireTenantMember,requireTenantModuleAccess(slug)]};
-  for(const download of [false,true])app.get(path+(download?'.csv':''),opts,async(request,reply)=>{
+  for(const ledger of [false,true])for(const download of [false,true])app.get(path+(ledger?'/tender-ledger':'')+(download?'.csv':''),opts,async(request,reply)=>{
     reply.header('Cache-Control','private, no-store');
     if(!isManager(request))return reply.code(403).send({error:'Native period journal requires a manager.'});
     const {from,through,digest,...extra}=(request.query??{}) as Record<string,unknown>;
     if(Object.keys(extra).length||!date(from)||!date(through)||from>through||through>new Date().toISOString().slice(0,10)||Date.parse(through)-Date.parse(from)>30*86400000||
       (download?typeof digest!=='string'||!/^[a-f0-9]{64}$/.test(digest):digest!==undefined))return reply.code(400).send({error:'Select an exact UTC window of at most 31 days.'});
     const tenant=(request as unknown as {tenantContext:{tenantId:string}}).tenantContext.tenantId;
+    if(ledger){
+      const report=await db.transaction(tx=>readTenderLedger(tx,tenant,from,through),{isolationLevel:'repeatable read',accessMode:'read only'});
+      if(!report||(download&&report.preview.digest!==digest))return reply.code(409).send({error:'Exact native tender, stock allocation or reversal evidence is incomplete or changed. No partial ledger was exported.'});
+      if(!download)return report.preview;
+      const header=['kind','from_utc','through_utc','ledger_sha256','source_id','original_id','stock_id','consignor_id','recorded_on_utc','recorded_method','listed_cents','discount_cents','net_item_cents','external_tax_cents','accepted_tender_cents','outside_refund_cents','consignor_share_bps','consignor_movement_cents','shop_movement_cents'];
+      const p=[from,through,report.preview.digest];
+      const rows=[...report.sales.map(r=>['sale_receipt',...p,r.sourceId,'','','',r.on,r.method,'','','',r.externalTaxCents,r.tenderCents,'','','','']),
+        ...report.returns.map(r=>['return_receipt',...p,r.sourceId,r.originalId,'','',r.on,r.medium,'','','','','',r.refundCents,'','','']),
+        ...report.lines.map(r=>[r.kind==='sale'?'sale_allocation':'return_allocation',...p,r.sourceId,r.originalId,r.stockId,r.consignorId,r.on,r.method,r.kind==='sale'?r.listedCents:'',r.kind==='sale'?r.discountCents:'',r.kind==='sale'?r.netCents:-r.netCents,'','','',r.shareBps,r.kind==='sale'?r.consignorCents:-r.consignorCents,r.kind==='sale'?r.shopCents:-r.shopCents])];
+      reply.header('X-Consignment-Ledger-Digest',report.preview.digest).header('Content-Disposition',`attachment; filename="native-consignment-tender-ledger-${from}-${through}.csv"`);
+      return reply.type('text/csv; charset=utf-8').send([header,['window',...p],...rows].map(r=>r.join(',')).join('\r\n')+'\r\n');
+    }
     const journal=await db.transaction(tx=>read(tx,tenant,from,through),{isolationLevel:'repeatable read',accessMode:'read only'});
     if(!journal||(download&&journal.preview.digest!==digest))return reply.code(409).send({error:'The selected native evidence is incomplete, changed or above 500 records. No partial journal was exported.'});
     if(!download)return journal.preview;

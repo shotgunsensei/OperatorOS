@@ -6,7 +6,7 @@ const web=resolve(import.meta.dirname,'..');
 const require=createRequire(resolve(web,'package.json'));
 const {build}=require('esbuild') as typeof import('esbuild');
 
-type Followup={id:string;reference:string;alias:string|null;status:string;version:number;visitDate:string;due:string;contact:string};
+type Followup={id:string;reference:string;alias:string|null;status:string;version:number;visitDate:string;due:string;contact:string;blockerEligible?:boolean};
 const singleTask:Followup={id:'task',reference:'VC-2DQ31E',alias:null,status:'assigned',version:2,visitDate:'2027-12-05',due:'2027-12-06',contact:'opted-out'};
 async function openFixture(page:Page,tasks:Followup[],fault?:'mismatch'|'lost-before-save'|'no-longer-assigned'){
   const origin='http://127.0.0.1:41899',tenant='church-newcomer-tenant',path='/api/modules/church-ops/industry-operations/newcomer-followups';
@@ -27,6 +27,12 @@ async function openFixture(page:Page,tasks:Followup[],fault?:'mismatch'|'lost-be
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
     if(url.pathname===path){reads++;return route.fulfill({json:{tasks:fault==='no-longer-assigned'&&reads>1?[]:tasks}});}
+    if(url.pathname===path+'/task/blocker'){
+      const body=route.request().postDataJSON();actions.push(body);
+      const receipt={id:'blocker-receipt',taskId:task.id,requestId:body.requestId,action:'open',reason:body.reason,resultVersion:task.version+1};
+      Object.assign(task,{version:task.version+1,blocker:{id:receipt.id,state:'open',reason:body.reason,resolutionId:null,resolutionReason:null}});
+      return route.fulfill({json:{receipt,task}});
+    }
     if(url.pathname===path+'/task/action'){
       const body=route.request().postDataJSON();actions.push(body);
       if(actions.length===1&&(fault==='lost-before-save'||fault==='no-longer-assigned'))return route.abort('connectionreset');
@@ -116,4 +122,17 @@ for(const fault of ['mismatch','lost-before-save','no-longer-assigned'] as const
   await expect(page.getByRole('status')).toHaveText('Internal task acknowledged.');
   await expect(page.getByText('Explicit opt-out: do not contact.',{exact:true})).toBeVisible();
   await expect(review).toHaveCount(0);
+});
+
+test('Phone assigned owner reports an anonymous dependency and cannot complete while blocked',async({page})=>{
+  const {actions}=await openFixture(page,[{...singleTask,status:'acknowledged',blockerEligible:true}]);
+  await page.getByRole('button',{name:'Report internal work blocker'}).click();
+  const form=page.getByRole('form',{name:'Report exact internal dependency'});
+  await form.getByLabel('Internal blocker reason').selectOption('internal-material-unavailable');
+  await form.getByRole('checkbox').check();
+  await form.getByRole('button',{name:'Record internal blocker'}).click();
+  await expect(page.getByText(/Blocked: Internal material unavailable/)).toBeVisible();
+  await expect(page.getByRole('button',{name:'Review internal task completion'})).toHaveCount(0);
+  await expect(page.getByText('Explicit opt-out: do not contact.',{exact:true})).toBeVisible();
+  expect(actions).toEqual([{expectedVersion:2,requestId:expect.any(String),reason:'internal-material-unavailable',confirmed:true}]);
 });

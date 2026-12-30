@@ -4,12 +4,16 @@ import PropertyPreventiveWorkOrderDesk,{PropertyPreventiveCompletedCorrection,ty
 import {getActiveTenantId} from '@/lib/auth';
 import PropertyPreventiveExceptions, {PropertyPreventiveExceptionQueue} from './PropertyPreventiveExceptions';
 import PropertyPreventiveBatchDesk from './PropertyPreventiveBatchDesk';
+import PropertyPreventiveAcceptedBatch from './PropertyPreventiveAcceptedBatch';
+import PropertyPreventiveBoundPlan from './PropertyPreventiveBoundPlan';
+import PropertyPreventiveScheduleCohort from './PropertyPreventiveScheduleCohort';
+import PropertyPreventiveFieldCohort from './PropertyPreventiveFieldCohort';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {preventiveRoute,samePreventiveRoute,printPreventiveRoute} from './property-preventive-print-route';
 
 const root='/api/modules/hoa-property-management/preventive-maintenance';
 type Timing='blocked'|'overdue'|'due'|'upcoming';
-type Plan={id:string;unitId:string|null;assetLabel:string;checkScope:string;intervalDays:number;firstDue:string;nextDue:string;timing?:Timing};
+type Plan={id:string;unitId:string|null;assetLabel:string;checkScope:string;intervalDays:number;firstDue:string;nextDue:string;timing?:Timing;superseded?:true;retired?:true};
 type Check={dueOn:string;completedAt:string;observation:string};
 type Queue={workOrderPilotAvailable?:true;plans:Plan[];units:Array<{id:string;name:string}>};
 type Create={unitId:string;assetLabel:string;checkScope:string;intervalDays:number;firstDue:string};
@@ -204,7 +208,11 @@ function Desk({tenantId,onOpenOrder}:Props){
       <label style={field}>First due date<input type="date" name="firstDue" min="2000-01-01" max="2099-12-31" required disabled={busy||Boolean(retry)}/></label>
       <button style={buttonStyles.primary} disabled={busy||Boolean(retry)||queue.units.length===0}>Create schedule</button>
     </form>}
+    {queue?.workOrderPilotAvailable===true&&<PropertyPreventiveBoundPlan tenantId={tenantId} units={queue.units} disabled={busy||Boolean(retry)} onChanged={refresh}/>}
+    {queue&&<PropertyPreventiveScheduleCohort tenantId={tenantId} units={queue.units} disabled={busy||Boolean(retry)} onChanged={refresh}/>}
     {queue?.plans.length===0&&<p>No recurring inspections yet.</p>}
+    {queue?.workOrderPilotAvailable===true&&<PropertyPreventiveFieldCohort tenantId={tenantId} plans={queue.plans} units={queue.units} disabled={busy||Boolean(retry)} onChanged={refresh}/>}
+    {queue?.workOrderPilotAvailable===true&&<PropertyPreventiveAcceptedBatch tenantId={tenantId} disabled={busy||Boolean(retry)} onChanged={refresh} plans={queue.plans.filter(plan=>plan.timing==='overdue'||plan.timing==='due')}/>}
     {queue?.workOrderPilotAvailable===true&&<PropertyPreventiveBatchDesk units={queue.units} tenantId={tenantId} disabled={busy||Boolean(retry)} onOpenOrder={onOpenOrder}
       plans={queue.plans.filter(plan=>plan.timing==='overdue'||plan.timing==='due')}/>}
     {queue&&(queue.plans.length>0||inspectionUnit||dueOnly||assetSearch)&&<section aria-label="Inspection schedule filters" style={card}>
@@ -231,7 +239,7 @@ function Desk({tenantId,onOpenOrder}:Props){
       <h3 style={{margin:0,overflowWrap:'anywhere'}}>{plan.assetLabel}</h3>
       <p style={{margin:0,...wrap}}>{plan.unitId&&unitNames.get(plan.unitId)||'Unit unavailable in this queue'}</p>
       <p style={wrap}>{plan.checkScope}</p>
-      <p><strong>{timingLabels[plan.timing??'blocked']}</strong> · Next due <time dateTime={plan.nextDue}>{plan.nextDue}</time> · Every {plan.intervalDays} days</p>
+      <p><strong>{plan.retired?'Historical retired schedule':plan.superseded?'Historical superseded schedule':timingLabels[plan.timing??'blocked']}</strong> · Next due <time dateTime={plan.nextDue}>{plan.nextDue}</time> · Every {plan.intervalDays} days</p>
       <button type="button" style={buttonStyles.secondary} disabled={busy||Boolean(retry)} onClick={()=>showHistory(plan.id)}>View completed inspections</button>
       {history?.planId===plan.id&&<section aria-label="Completed inspection archive">
         {!history.checks.length?<p>No completed inspections.</p>:<ul>{history.checks.map(check=><li key={check.dueOn} style={wrap}>
@@ -248,7 +256,7 @@ function Desk({tenantId,onOpenOrder}:Props){
       {queue?.workOrderPilotAvailable===true&&<div>
         <button type="button" style={buttonStyles.secondary} aria-expanded={orderPlan===plan.id}
           onClick={()=>setOrderPlan(orderPlan===plan.id?null:plan.id)}>Review internal work order</button>
-        {orderPlan===plan.id&&<PropertyPreventiveWorkOrderDesk key={plan.id+':'+plan.nextDue} tenantId={tenantId} planId={plan.id} dueOn={plan.nextDue} unitId={plan.unitId} onOpenOrder={onOpenOrder} onInspectionRecorded={linkedInspectionRecorded}/>}
+        {orderPlan===plan.id&&<PropertyPreventiveWorkOrderDesk key={plan.id+':'+plan.nextDue} tenantId={tenantId} planId={plan.id} dueOn={plan.nextDue} unitId={plan.unitId} onOpenOrder={onOpenOrder} onInspectionRecorded={linkedInspectionRecorded} onPlanReplaced={refresh}/>}
       </div>}
       {exceptionsEnabled&&plan.timing!=='blocked'&&<div>
         <button type="button" style={buttonStyles.secondary} aria-expanded={exceptionPlan===plan.id}

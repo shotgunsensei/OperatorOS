@@ -23,6 +23,11 @@ export function exactPunchChange(before:PunchBasis,edit:PunchEdit,records:unknow
   return ['open','rework'].includes(before.status)&&current.status===before.status&&edit.expectedAssigneeId===oldWorker&&nonEmpty(edit.assigneeId)&&edit.assigneeId!==oldWorker&&d.assigneeId===edit.assigneeId&&
    nonEmpty(d.lastHandoffId)&&handoffs.filter(item=>record(item)&&item.id===d.lastHandoffId&&item.oldAssigneeId===oldWorker&&item.newAssigneeId===edit.assigneeId&&item.reason===edit.reason).length===1;
  }
+ if(edit.action==='report_blocker')return ['open','rework'].includes(before.status)&&current.status===before.status&&!p.openBlockerId&&
+  nonEmpty(d.openBlockerId)&&d.blockerReason===edit.reason&&d.blockerReportedBy===oldWorker&&timestamp(d.blockerReportedAt)&&proofPreserved();
+ if(edit.action==='resolve_blocker')return ['open','rework'].includes(before.status)&&current.status===before.status&&p.openBlockerId===edit.expectedBlockerId&&
+  !d.openBlockerId&&d.blockerReason===p.blockerReason&&d.blockerResolution===edit.reason&&nonEmpty(d.lastBlockerResolutionId)&&
+  nonEmpty(d.blockerResolvedBy)&&d.blockerResolvedBy!==oldWorker&&d.blockerResolvedBy!==p.blockerReportedBy&&timestamp(d.blockerResolvedAt)&&proofPreserved();
  if(edit.action==='submit')return ['open','rework'].includes(before.status)&&current.status==='ready'&&nonEmpty(edit.afterEvidenceId)&&d.afterEvidenceId===edit.afterEvidenceId&&
   edit.afterEvidenceId!==p.beforeEvidenceId&&nonEmpty(d.afterReference)&&nonEmpty(d.afterObserved)&&String(d.afterObserved)>=String(p.beforeObserved)&&d.submittedBy===oldWorker&&timestamp(d.submittedAt);
  if(edit.action==='accept')return before.status==='ready'&&current.status==='accepted'&&nonEmpty(p.afterEvidenceId)&&proofPreserved()&&

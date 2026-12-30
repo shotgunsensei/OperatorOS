@@ -75,3 +75,30 @@ test('Phone linked volunteer can review, save, and withdraw exact private dates 
   expect(new Set(blockRequests).size).toBe(1);
   expect(new Set(withdrawRequests).size).toBe(1);
 });
+
+test('Phone linked adult selects repeated noncontiguous dates, reviews duties and records exact date blocks together',async({page})=>{
+ const origin='http://127.0.0.1:41988',tenant='church-repeat-availability-fixture',path='/api/modules/church-ops/industry-operations/volunteer-self/availability';
+ const days=['2027-12-05','2027-12-19'],digest='b'.repeat(64);let batch:any=null,writes=0;
+ const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:"import React from 'react';import {createRoot} from 'react-dom/client';import Availability from './src/components/industry/ChurchSelfAvailability';localStorage.setItem('activeTenantId',"+JSON.stringify(tenant)+");createRoot(document.getElementById('root')).render(<Availability disabled={false}/>);"},bundle:true,write:false,outfile:'church-repeat-availability.js',format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+ await page.setViewportSize({width:390,height:844});await page.route('**/*',route=>{const req=route.request(),url=new URL(req.url()),answer=(body:unknown)=>route.fulfill({json:body,headers:{'Cache-Control':'private, no-store'}});
+  if(url.origin!==origin)return route.abort();if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+  if(url.pathname===path)return answer({blocks:batch?batch.entries.map((e:any)=>({id:e.blockId,version:1,from:e.date,through:e.date,canWithdraw:true})):[]});
+  if(url.pathname===path+'/batch/review'){expect(req.postDataJSON()).toEqual({dates:days});return answer({dates:days,digest,conflicts:[{id:'duty',title:'Sound',service:'Sunday',date:days[0],status:'confirmed'}]});}
+  if(url.pathname===path+'/batch/confirm'){
+   const c=req.postDataJSON();writes++;expect(c).toEqual({dates:days,digest,requestId:expect.any(String),confirmed:true});
+   batch={id:crypto.randomUUID(),requestId:c.requestId,digest,dates:days,entries:days.map(date=>({date,blockId:crypto.randomUUID(),blockVersion:1,receiptId:crypto.randomUUID(),currentVersion:1,currentStatus:'blocked'}))};return route.abort('failed');
+  }
+  if(url.pathname===path+'/batch/receipt/'+batch?.requestId)return answer({batch});return route.abort();
+ });
+ await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles.find(f=>f.path.endsWith('.js'))!.text});
+ await page.getByText('My private unavailable dates',{exact:true}).click();await page.getByRole('button',{name:'Load my unavailable dates'}).click();
+ await page.getByRole('button',{name:'Plan repeated unavailable weekdays'}).click();const desk=page.getByRole('region',{name:'Repeated unavailable weekdays'});
+ await desk.getByLabel('First date').fill('2027-12-05');await desk.getByLabel('Last date').fill('2027-12-19');await desk.getByLabel('Unavailable weekday').selectOption('0');
+ await desk.getByRole('button',{name:'Generate exact dates'}).click();await desk.getByRole('button',{name:'Remove 2027-12-12'}).click();
+ await desk.getByRole('button',{name:'Review repeated dates and duties'}).click();await expect(desk.getByText('Sound - Sunday - 2027-12-05 - confirmed')).toBeVisible();
+ await expect(desk.getByRole('button',{name:'Save all reviewed unavailable dates'})).toBeDisabled();
+ await desk.getByRole('checkbox').check();await desk.getByRole('button',{name:'Save all reviewed unavailable dates'}).click();
+ await expect(page.getByRole('status')).toContainText('2 exact unavailable dates recorded');expect(writes).toBe(1);
+ await expect(page.getByRole('list',{name:'My active date blocks'})).toContainText('2027-12-19 through 2027-12-19');
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

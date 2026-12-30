@@ -1,13 +1,34 @@
 'use client';
+import {ConstructionMyPacketCollection} from './ConstructionPacketCollection';
+import {ConstructionPacketReviewWorkday} from './ConstructionPacketReviewWorkday';
+import {ConstructionPermitConditions} from './ConstructionPermitConditions';
+import {ConstructionProjectResponsibility,ConstructionProjectResponsibilityQueue} from './ConstructionProjectResponsibility';
+import {ConstructionProjectSelections} from './ConstructionProjectSelections';
+import {ConstructionSiteContacts} from './ConstructionSiteContacts';
+import {ConstructionTurnoverKit} from './ConstructionTurnoverKit';
+import {ConstructionTurnoverFieldWork} from './ConstructionTurnoverFieldWork';
+import {ConstructionTurnoverSignoffIntake} from './ConstructionTurnoverSignoffIntake';
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type CSSProperties } from 'react';
+import { ClipboardList, HardHat, CalendarDays, FileCheck2, Wrench, FolderOpen, RefreshCw, Plus } from 'lucide-react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
+import { ConstructionSubcontractorReviewDesk } from './ConstructionSubcontractorReviewDesk';
+import { ConstructionFieldDay } from './ConstructionFieldDay';
+import { ConstructionMyWorkOrders } from './ConstructionMyWorkOrders';
 import { ConstructionSubcontractorOrders } from './ConstructionSubcontractorOrders';
 import { EquipmentExpiryWorkbench } from './EquipmentExpiryWorkbench';
 import { ConstructionEquipmentWarranty } from './ConstructionEquipmentWarranty';
+import {ConstructionMaintenanceWorkday} from './ConstructionMaintenanceWorkday';
+import {ConstructionMaintenanceReviewWorkday} from './ConstructionMaintenanceReviewWorkday';
+import { ConstructionWarrantyClock } from './ConstructionWarrantyClock';
+import { ConstructionCallbackDaily } from './ConstructionCallbackDaily';
+import {ConstructionWarrantyContactWork} from './ConstructionWarrantyContactWork';
 import { ConstructionCallbackTriage } from './ConstructionCallbackTriage';
 import { ConstructionWarrantyEvidenceReview } from './ConstructionWarrantyEvidenceReview';
 import { ConstructionWarrantyDuplicates } from './ConstructionWarrantyDuplicates';
+import { ConstructionWarrantyReviewWork } from './ConstructionWarrantyReviewWork';
+import { ConstructionWarrantyResolutionWork } from './ConstructionWarrantyResolutionWork';
+import { ConstructionMyWarrantyService } from './ConstructionMyWarrantyService';
 import { ConstructionWarrantyAssignedService } from './ConstructionWarrantyAssignedService';
 import { ConstructionUnitPriceTemplates } from './ConstructionUnitPriceTemplates';
 import { ConstructionEstimateRevisions } from './ConstructionEstimateRevisions';
@@ -17,19 +38,37 @@ import { ConstructionJurisdictionDeadlines } from './ConstructionJurisdictionDea
 import { ConstructionExceptionDesk } from './ConstructionExceptionDesk';
 import { ConstructionCostControls } from './ConstructionCostControls';
 import { ConstructionMilestonePreview } from './ConstructionMilestonePreview';
+import { ConstructionCrewReviewWork } from './ConstructionCrewReviewWork';
+import { ConstructionPersonalCrewWork } from './ConstructionPersonalCrewWork';
 import { ConstructionCrewAgenda } from './ConstructionCrewAgenda';
 import { ConstructionCrewDispatch } from './ConstructionCrewDispatch';
+import { ConstructionResourceScheduling } from './ConstructionResourceScheduling';
+import { ConstructionMissingPacketWork } from './ConstructionMissingPacketWork';
 import { ConstructionSubmissionPacket } from './ConstructionSubmissionPacket';
+import { ConstructionPunchAgenda } from './ConstructionPunchAgenda';
 import { ConstructionPunchList } from './ConstructionPunchList';
+import { ConstructionProjectHold } from './ConstructionProjectHold';
 import { ConstructionJobIntake } from './ConstructionJobIntake';
 import { ConstructionInspectionSchedule } from './ConstructionInspectionSchedule';
 import { ConstructionInspectionReadiness } from './ConstructionInspectionReadiness';
+import { ConstructionPreinspectionDailyReview } from './ConstructionPreinspectionDailyReview';
+import { ConstructionPreinspectionPlanningWork } from './ConstructionPreinspectionPlanningWork';
+import { ConstructionPreinspectionPlan } from './ConstructionPreinspectionPlan';
+import { ConstructionCorrectionReviewWork } from './ConstructionCorrectionReviewWork';
+import { ConstructionMyCorrectionWork } from './ConstructionMyCorrectionWork';
 import { ConstructionInspectionCorrections } from './ConstructionInspectionCorrections';
+import {ConstructionJobSiteAssessments} from './ConstructionLeadSiteHandoff';
+import { ConstructionTurnoverAssignmentGroup } from './ConstructionTurnoverAssignmentGroup';
+import { ConstructionTurnoverSetup } from './ConstructionTurnoverSetup';
 import { ConstructionCloseoutReadiness } from './ConstructionCloseoutReadiness';
+import { ConstructionTurnoverPreparationReviewDesk } from './ConstructionTurnoverPreparationReviewDesk';
+import { ConstructionTurnoverPlanningWork } from './ConstructionTurnoverPlanningWork';
+import { ConstructionCloseoutReviewWork } from './ConstructionCloseoutReviewWork';
 import { ConstructionPrivateCloseout } from './ConstructionPrivateCloseout';
 import { useIndustryRecords } from './useIndustryRecords';
 import { projectSource, turnoverPacket, downloadFieldReport, termIncludes, outstandingInspectionCorrections, estimateDollarsToCents, estimateTotalCents } from './field-service-reports';
 import bench from './service-field-workspaces.module.css';
+import workflow from './permit-warranty-workflow.module.css';
 import { ConstructionChangeOrderPlanner } from './ConstructionChangeOrderPlanner';
 
 const panel = { ...cardStyle, padding: space.lg };
@@ -57,8 +96,23 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [inspectionMove,setInspectionMove]=useState<{tenant:string;project:string;inspection:string;version:number;notice:string}>();
   const [showProject, setShowProject] = useState(false);
   const [showIntake, setShowIntake] = useState(false);
+  const [showCallbackDaily,setShowCallbackDaily]=useState(false);
+  const [showCloseoutReviewWork,setShowCloseoutReviewWork]=useState(false);
+  const [showWarrantyResolution,setShowWarrantyResolution]=useState(false);
+  const [showWarrantyReview,setShowWarrantyReview]=useState(false),[warrantyReviewPending,setWarrantyReviewPending]=useState(false);
   const [showExceptions,setShowExceptions]=useState(false);
+  const [showMissingPacketWork,setShowMissingPacketWork]=useState(false);
+  const [showMyPacketCollection,setShowMyPacketCollection]=useState(false);
   const [showCrewAgenda,setShowCrewAgenda]=useState(false);
+  const [showPersonalCrew,setShowPersonalCrew]=useState(false);
+  const [showMyWarrantyService,setShowMyWarrantyService]=useState(false);
+  const [showFieldDay,setShowFieldDay]=useState(false),[fieldDayPending,setFieldDayPending]=useState(false);
+  const [showCrewReview,setShowCrewReview]=useState(false);
+  const [showPunchAgenda,setShowPunchAgenda]=useState(false);
+  const [showMyCorrections,setShowMyCorrections]=useState(false);
+  const [showCorrectionReviews,setShowCorrectionReviews]=useState(false);
+  const [showPreinspectionDaily,setShowPreinspectionDaily]=useState(false);
+  const [showPreinspectionPlanning,setShowPreinspectionPlanning]=useState(false);
   const [showEquipmentWorkbench,setShowEquipmentWorkbench]=useState(false);
   const [localError, setLocalError] = useState('');
   const [selectedPermit, setSelectedPermit] = useState('');
@@ -68,6 +122,8 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [unitEstimate,setUnitEstimate]=useState('');
   const [activeServiceClaim,setActiveServiceClaim]=useState('');
   const [showWorkOrders,setShowWorkOrders]=useState(false);
+  const [showMyWorkOrders,setShowMyWorkOrders]=useState(false);
+  const [showSubcontractorReviews,setShowSubcontractorReviews]=useState(false);
   const [commitmentScope, setCommitmentScope] = useState('all');
   const [showAllCommitments, setShowAllCommitments] = useState(false);
   const [jump, setJump] = useState<{id:string}>();
@@ -178,9 +234,21 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   }
 
   return <section aria-label="Construction Operations" style={{ display: 'grid', gap: space.md }}>
-    <header style={{ ...panel, borderLeft: '4px solid var(--industry-accent, #f59e0b)' }}>
-      <h2>Project Control Desk</h2>
-      <p>See what is holding up the job. Track permit approvals, inspection results, turnover sign-offs, and warranty callbacks.</p>
+    <header className={workflow.controlDesk}>
+      <div className={workflow.commandHeader}>
+        <div>
+          <span className={workflow.kicker}>Permit &amp; Warranty · operations</span>
+          <h2>Project Control Desk</h2>
+          <p>Plan the crew, prepare inspections, finish turnover and resolve warranty work from the actual job records.</p>
+        </div>
+        <span className={workflow.commandImage} style={{'--permit-brand-image':'url(/app-brand/permit-warranty-thumbnail.webp)'} as CSSProperties} aria-hidden="true"/>
+      </div>
+      <div className={workflow.primaryActions}>
+        <button type="button" style={buttonStyles.primary} aria-expanded={showFieldDay} disabled={fieldDayPending} onClick={()=>setShowFieldDay(v=>!v)}><HardHat size={17} aria-hidden="true"/>{showFieldDay?'Hide my field day':'My field day'}</button>
+        {canWrite && <button type="button" style={buttonStyles.primary} aria-expanded={showProject} onClick={() => setShowProject(previous => !previous)}><Plus size={17} aria-hidden="true"/>{showProject ? 'Hide project form' : 'New project'}</button>}
+        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showIntake} onClick={()=>setShowIntake(value=>!value)}>{showIntake?'Hide lead intake':'Lead intake'}</button>}
+        <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => { setLocalError(''); void reload(); }}><RefreshCw size={16} aria-hidden="true"/>Refresh</button>
+      </div>
       {(projects.length>1||projectSearch)&&!loading&&<div style={stack}>
         <label style={stack}>Find loaded projects<input ref={projectSearchInput} type="search" maxLength={120}
           value={projectSearch} onChange={e=>setProjectSearch(e.target.value)} placeholder="Project name or site"
@@ -192,7 +260,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           No loaded projects match. {selected?'Your current project stays open.':null}
         </p>}
       </div>}
-      <div style={row}>
+      <div className={workflow.projectSelector}>
         {projects.length > 0 && !loading && !error && <label style={{...stack,maxWidth:'100%',minWidth:0}}>Current project
           <select style={{maxWidth:'100%',minWidth:0}} value={selected?.id ?? ''} aria-describedby={projectUnavailable ? 'permit-project-unavailable' : undefined}
             onChange={e => { if(e.target.value){setProjectId(e.target.value);setSelectedPermit('');setPacketPermit('');} }}>
@@ -200,19 +268,82 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             {selectedOutsideSearch&&<option value={selectedOutsideSearch.id}>{selectedOutsideSearch.title} · {String(selectedOutsideSearch.data.site)} (current)</option>}
             {matchedProjects.map(project => <option key={project.id} value={project.id}>{project.title} · {String(project.data.site)}</option>)}
           </select></label>}
-        <button type="button" style={buttonStyles.secondary} aria-expanded={showExceptions}
-          onClick={()=>setShowExceptions(value=>!value)}>{showExceptions?'Hide job exceptions':'Job exceptions'}</button>
-        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCrewAgenda}
-          onClick={()=>setShowCrewAgenda(value=>!value)}>{showCrewAgenda?'Hide crew agenda':'Crew across jobs'}</button>}
-        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showEquipmentWorkbench}
-          onClick={()=>setShowEquipmentWorkbench(value=>!value)}>{showEquipmentWorkbench?'Hide equipment date checks':'Equipment date checks'}</button>}
-        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showIntake} onClick={()=>setShowIntake(value=>!value)}>{showIntake?'Hide lead intake':'Lead intake'}</button>}
-        {canWrite && <button type="button" style={buttonStyles.primary} aria-expanded={showProject} onClick={() => setShowProject(previous => !previous)}>{showProject ? 'Hide project form' : 'New project'}</button>}
-        <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => { setLocalError(''); void reload(); }}>Refresh</button>
       </div>
     </header>
     {(error || localError) && <p role="alert">{localError || error}</p>}
     {loading && <p role="status">Loading project records…</p>}
+    {showFieldDay&&<ConstructionFieldDay key={'field-day:'+tenantId} tenantId={tenantId} canWrite={canWrite} onWorkPending={setFieldDayPending} open={task=>{
+      setProjectId(task.projectId);setSelectedPermit('');setPacketPermit('');setShowFieldDay(false);
+      setTab(task.kind==='warranty'?'warranty':task.kind==='crew'||task.kind==='scope'?'crew':'field');setJump({id:task.targetId});
+      if(task.kind==='warranty')setActiveServiceClaim(task.targetId);
+      if(task.kind==='scope')setShowWorkOrders(true);
+    }}/>}
+      <div className={workflow.deskGroups}>
+        <section className={workflow.deskGroup} aria-label="Your assigned work tools">
+          <div className={workflow.groupHeader}><span className={workflow.groupIcon}><HardHat size={19} aria-hidden="true"/></span><div><h3>Your assigned work</h3><p>Open the original task or respond from your field day.</p></div></div>
+          <div className={workflow.groupActions}>
+          <button type="button" style={buttonStyles.secondary} aria-expanded={showMyPacketCollection} onClick={()=>setShowMyPacketCollection(v=>!v)}>{showMyPacketCollection?'Hide my document collection':'My assigned permit document collection'}</button>
+          <button type="button" style={buttonStyles.secondary} aria-expanded={showPersonalCrew} onClick={()=>setShowPersonalCrew(v=>!v)}>{showPersonalCrew?'Hide my crew work':'My assigned crew work'}</button>
+          <button type="button" style={buttonStyles.secondary} aria-expanded={showMyCorrections} onClick={()=>setShowMyCorrections(v=>!v)}>{showMyCorrections?'Hide my correction work':'My assigned inspection corrections'}</button>
+          <button type="button" style={buttonStyles.secondary} aria-expanded={showMyWorkOrders} onClick={()=>setShowMyWorkOrders(v=>!v)}>{showMyWorkOrders?'Hide my work directions':'My assigned subcontractor work'}</button>
+          <button type="button" style={buttonStyles.secondary} aria-expanded={showMyWarrantyService} onClick={()=>setShowMyWarrantyService(v=>!v)}>{showMyWarrantyService?'Hide my warranty visits':'My assigned warranty visits'}</button>
+          </div>
+        </section>
+        <section className={workflow.deskGroup} aria-label="Permit & inspection tools">
+          <div className={workflow.groupHeader}><span className={workflow.groupIcon}><ClipboardList size={19} aria-hidden="true"/></span><div><h3>Permit & inspection</h3><p>Prepare current documents, evidence and readiness.</p></div></div>
+          <div className={workflow.groupActions}>
+          <button type="button" style={buttonStyles.secondary} aria-expanded={showExceptions}
+          onClick={()=>setShowExceptions(value=>!value)}>{showExceptions?'Hide job exceptions':'Job exceptions'}</button>
+          {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showMissingPacketWork} onClick={()=>setShowMissingPacketWork(v=>!v)}>{showMissingPacketWork?'Hide missing packet references':'Complete missing permit packet references'}</button>}
+          {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showPreinspectionPlanning} onClick={()=>setShowPreinspectionPlanning(v=>!v)}>{showPreinspectionPlanning?'Hide readiness planning':'Plan readiness for upcoming inspections'}</button>}
+          {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showPreinspectionDaily} onClick={()=>setShowPreinspectionDaily(v=>!v)}>{showPreinspectionDaily?'Hide inspection review queue':'Inspection preparation across jobs'}</button>}
+          {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCorrectionReviews} onClick={()=>setShowCorrectionReviews(v=>!v)}>{showCorrectionReviews?'Hide correction reviews':'Review submitted corrections across jobs'}</button>}
+          <button type="button" style={buttonStyles.secondary} aria-expanded={showPunchAgenda} onClick={()=>setShowPunchAgenda(v=>!v)}>{showPunchAgenda?'Hide daily punch desk':'Punch work across jobs'}</button>
+          </div>
+        </section>
+        {canManage&&<section className={workflow.deskGroup} aria-label="Crew & turnover tools">
+          <div className={workflow.groupHeader}><span className={workflow.groupIcon}><CalendarDays size={19} aria-hidden="true"/></span><div><h3>Crew & turnover</h3><p>Plan visits and independent completion reviews.</p></div></div>
+          <div className={workflow.groupActions}>
+          {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCrewAgenda}
+          onClick={()=>setShowCrewAgenda(value=>!value)}>{showCrewAgenda?'Hide crew agenda':'Crew across jobs'}</button>}
+          {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCrewReview} onClick={()=>setShowCrewReview(v=>!v)}>{showCrewReview?'Hide crew completion review':'Crew completion review across jobs'}</button>}
+          {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showSubcontractorReviews} onClick={()=>setShowSubcontractorReviews(v=>!v)}>{showSubcontractorReviews?'Hide subcontractor review desk':'Review subcontractor completions across jobs'}</button>}
+          {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCloseoutReviewWork} onClick={()=>setShowCloseoutReviewWork(v=>!v)}>{showCloseoutReviewWork?'Hide independent closeout reviews':'Review closeout packets across jobs'}</button>}
+          </div>
+        </section>}
+        {canManage&&<section className={workflow.deskGroup} aria-label="Warranty & equipment tools">
+          <div className={workflow.groupHeader}><span className={workflow.groupIcon}><Wrench size={19} aria-hidden="true"/></span><div><h3>Warranty & equipment</h3><p>Triage, review and close actual service records.</p></div></div>
+          <div className={workflow.groupActions}>
+          {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCallbackDaily} onClick={()=>setShowCallbackDaily(v=>!v)}>{showCallbackDaily?'Hide callback triage desk':'Callback triage across jobs'}</button>}
+          {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showWarrantyReview} disabled={warrantyReviewPending} onClick={()=>setShowWarrantyReview(v=>!v)}>{showWarrantyReview?'Hide warranty visit review':'Review warranty visits across jobs'}</button>}
+          {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showWarrantyResolution} onClick={()=>setShowWarrantyResolution(v=>!v)}>{showWarrantyResolution?'Hide accepted warranty resolutions':'Resolve accepted warranty callbacks'}</button>}
+          {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showEquipmentWorkbench}
+          onClick={()=>setShowEquipmentWorkbench(value=>!value)}>{showEquipmentWorkbench?'Hide equipment date checks':'Equipment date checks'}</button>}
+
+          </div>
+        </section>}
+      </div>
+
+    {canManage&&<section className={workflow.workdayRail} aria-label="Current manager workday">
+      <div className={workflow.workdayHeader}>
+        <span className={workflow.groupIcon}><ClipboardList size={19} aria-hidden="true"/></span>
+        <div><span className={workflow.kicker}>Operations · workday</span><h3>Current review and maintenance</h3><p>Open the applicable desk, load current records and act on actual work without leaving this page.</p></div>
+      </div>
+      <div className={workflow.workdayGrid}>
+        <div className={workflow.workdayLane}>
+          <span className={workflow.workdayStage}>01 · Permit documents</span>
+          <ConstructionPacketReviewWorkday key={'packet-review-workday:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>
+        </div>
+        <div className={workflow.workdayLane}>
+          <span className={workflow.workdayStage}>02 · Assigned maintenance</span>
+          <ConstructionMaintenanceWorkday key={'maintenance-workday:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>
+        </div>
+        <div className={workflow.workdayLane}>
+          <span className={workflow.workdayStage}>03 · Independent service review</span>
+          <ConstructionMaintenanceReviewWorkday key={'maintenance-review-workday:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={id=>{setProjectId(id);setTab('warranty');}}/>
+        </div>
+      </div>
+    </section>}
     {showExceptions&&<ConstructionExceptionDesk key={'job-exceptions:'+tenantId} tenantId={tenantId} canManage={canManage} canWrite={canWrite}
       open={row=>{
         if(row.kind!=='correction'){
@@ -221,7 +352,29 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         }
         setProjectId(row.jobId);setSelectedPermit('');setPacketPermit('');setTab('field');
         setShowExceptions(false);setJump({id:row.id});}}/>}
+    {showCloseoutReviewWork&&canManage&&<><ConstructionTurnoverPlanningWork key={'turnover-planning-work:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={job=>{setProjectId(job);setTab('closeout');setShowCloseoutReviewWork(false);}}/><ConstructionTurnoverPreparationReviewDesk key={'turnover-preparation-review:'+tenantId} tenantId={tenantId} canWrite={canWrite}/><ConstructionCloseoutReviewWork key={'closeout-review-work:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={job=>{setProjectId(job);setTab('closeout');setShowCloseoutReviewWork(false);}}/></>}
+    {showWarrantyReview&&canManage&&<ConstructionWarrantyReviewWork key={'warranty-review:'+tenantId} tenantId={tenantId} canWrite={canWrite} onPending={setWarrantyReviewPending}/>}
+    {showWarrantyResolution&&canManage&&<ConstructionWarrantyResolutionWork key={'warranty-resolution:'+tenantId} tenantId={tenantId} canWrite={canWrite}
+      openJob={(job,id)=>{setProjectId(job);setTab('warranty');setShowWarrantyResolution(false);setJump({id});setActiveServiceClaim(id);}}/>}
+    {showCallbackDaily&&canManage&&<ConstructionCallbackDaily key={'callback-daily:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,id)=>{setProjectId(job);setTab('warranty');setShowCallbackDaily(false);setJump({id});}}/>}
     {showEquipmentWorkbench&&canManage&&<EquipmentExpiryWorkbench key={"equipment-work:"+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
+    {showMissingPacketWork&&canManage&&<ConstructionMissingPacketWork key={'missing-packet:'+tenantId} tenantId={tenantId} canWrite={canWrite}
+      openPermit={(job,id)=>{setProjectId(job);setSelectedPermit(id);setPacketPermit(id);setTab('field');setShowMissingPacketWork(false);setJump({id});}}/>}
+    {showPreinspectionPlanning&&canManage&&<ConstructionPreinspectionPlanningWork key={'prep-planning:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,id,permit)=>{setProjectId(job);setSelectedPermit(permit);setPacketPermit('');setTab('field');setShowPreinspectionPlanning(false);setJump({id});}}/>}
+    {showPreinspectionDaily&&canManage&&<ConstructionPreinspectionDailyReview key={'prep-daily:'+tenantId} tenantId={tenantId} canWrite={canWrite}
+      openJob={(job,id,permit)=>{setProjectId(job);setSelectedPermit(permit);setPacketPermit('');setTab('field');setShowPreinspectionDaily(false);setJump({id});}}/>}
+    {showPunchAgenda&&<ConstructionPunchAgenda key={'punch-agenda:'+tenantId} tenantId={tenantId} canWrite={canWrite} canManage={canManage}
+      openJob={(job,id)=>{setProjectId(job);setSelectedPermit('');setPacketPermit('');setTab('field');setShowPunchAgenda(false);setJump({id});}}/>}
+    {showCorrectionReviews&&canManage&&<ConstructionCorrectionReviewWork key={'correction-reviews:'+tenantId} tenantId={tenantId} canWrite={canWrite}
+      openJob={(job,id)=>{setProjectId(job);setSelectedPermit('');setPacketPermit('');setTab('field');setShowCorrectionReviews(false);setJump({id});}}/>}
+    {showMyPacketCollection&&<ConstructionMyPacketCollection key={'my-packet-collection:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
+    {showMyCorrections&&<ConstructionMyCorrectionWork key={'my-corrections:'+tenantId} tenantId={tenantId} canWrite={canWrite}
+      openJob={(job,id)=>{setProjectId(job);setSelectedPermit('');setPacketPermit('');setTab('field');setShowMyCorrections(false);setJump({id});}}/>}
+    {showSubcontractorReviews&&canManage&&<ConstructionSubcontractorReviewDesk key={'subcontractor-review:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={id=>{setProjectId(id);setTab('crew');setShowWorkOrders(true);setShowSubcontractorReviews(false);}}/>}
+    {showMyWorkOrders&&<ConstructionMyWorkOrders key={'my-work-orders:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={id=>{setProjectId(id);setTab('crew');setShowWorkOrders(true);setShowMyWorkOrders(false);}}/>}
+    {showMyWarrantyService&&<ConstructionMyWarrantyService key={'my-warranty:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,claim)=>{setProjectId(job);setTab('warranty');setActiveServiceClaim(claim);setShowMyWarrantyService(false);setJump({id:claim});}}/>}
+    {showPersonalCrew&&<ConstructionPersonalCrewWork key={'my-crew:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,id)=>{setProjectId(job);setTab('crew');setShowPersonalCrew(false);setJump({id});}}/>}
+    {showCrewReview&&canManage&&<ConstructionCrewReviewWork key={'crew-review:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,id)=>{setProjectId(job);setTab('crew');setShowCrewReview(false);setJump({id});}}/>}
     {showCrewAgenda&&canManage&&<ConstructionCrewAgenda key={'crew-across-jobs:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
     {showExceptions&&<ConstructionDeadlineFollowThroughInbox key={'follow:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
     {showExceptions&&canManage&&<ConstructionDeadlineCollisions key={'mixed:'+tenantId} tenantId={tenantId} canWrite={canWrite}
@@ -253,11 +406,28 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           </div>
           <p>{String(selected.data.site)} · Lead: {String(selected.data.owner)}</p>
           <p>Target turnover: {String(selected.data.targetDate)} · {titleOf(selected.status)}</p>
-          <p>{permits.filter(item => item.status === 'issued').length}/{permits.length} permits issued · {inspections.filter(item => item.status === 'passed').length}/{inspections.length} inspections passed · {checklist.filter(item => item.status === 'signed').length}/{checklist.length} checklist items signed</p>
-          {canWrite && <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void run(() => update(selected, { status: selected.status === 'active' ? 'on_hold' : 'active' }))}>{selected.status === 'active' ? 'Put project on hold' : 'Resume project'}</button>}
+          <div className={workflow.progressCards} aria-label="Current project recorded status">
+            {[
+              {label:'Permits issued',done:permits.filter(item=>item.status==='issued').length,total:permits.length},
+              {label:'Inspections passed',done:inspections.filter(item=>item.status==='passed').length,total:inspections.length},
+              {label:'Turnover items signed',done:checklist.filter(item=>item.status==='signed').length,total:checklist.length},
+              {label:'Callbacks resolved',done:claims.filter(item=>item.status==='resolved').length,total:claims.length},
+            ].map(({label,done,total})=><div className={workflow.progressCard} key={label}>
+              <strong>{done}/{total} <span>{label.toLowerCase()}</span></strong>
+              {total>0?<span className={workflow.progressMeter} aria-hidden="true"><span style={{width:100*done/total+'%'}}/></span>:<small>No records loaded for this stage</small>}
+            </div>)}
+          </div>
+          <small style={soft}>Counts reflect loaded project records, not an official authority or legal sign-off.</small>
+          {canManage&&<ConstructionProjectResponsibility key={'project-responsibility:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite}/>}
+          {canManage&&<ConstructionJobSiteAssessments key={'job-site-assessments:'+tenantId+':'+selected.id} tenantId={tenantId} jobId={selected.id}/>}
+          {canManage&&<ConstructionSiteContacts key={'site-contacts:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} onChanged={()=>void reload()}/>}
+          {canManage&&<ConstructionProjectSelections key={'project-selections:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} onPlanned={()=>void reload()}/>}
+          {canManage&&<ConstructionProjectHold key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} onChanged={reload}/>}
+          {canWrite && !canManage && <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void run(() => update(selected, { status: selected.status === 'active' ? 'on_hold' : 'active' }))}>{selected.status === 'active' ? 'Put project on hold' : 'Resume project'}</button>}
         </section>
         <section style={panel} aria-label="Open commitments">
           <h3>Next commitments ({waiting.length})</h3>
+          {canManage&&<ConstructionProjectResponsibilityQueue tenantId={tenantId} canWrite={canWrite} openJob={id=>{setProjectId(id);setTab('crew');}}/>}
           <label>Show commitments <select value={commitmentScope} onChange={e=>{setCommitmentScope(e.target.value);setShowAllCommitments(false);}}>
             <option value="all">All projects</option><option value="due">Due today or overdue</option><option value="project">Current project only</option>
           </select></label>
@@ -270,19 +440,20 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           {waiting.length>6&&<button type="button" style={buttonStyles.secondary} aria-expanded={showAllCommitments} onClick={()=>setShowAllCommitments(value=>!value)}>{showAllCommitments?'Show first six':'Show all '+waiting.length}</button>}
         </section>
       </div>
-      <nav aria-label="Construction workspaces" style={row}>
-        {([['field', 'Permits & inspections'], ['closeout', 'Turnover checklist'], ['warranty', 'Warranty callbacks'], ['estimates','Job estimates'], ['crew','Crew milestones']] as const).filter(([key])=>key!=='estimates'||canManage).map(([key, label]) => <button key={key} type="button" aria-pressed={tab === key} style={tab === key ? buttonStyles.primary : buttonStyles.secondary} onClick={() => setTab(key)}>{label}</button>)}
+      <nav aria-label="Construction workspaces" className={workflow.stageNav}>
+        {([['crew','Crew milestones',HardHat],['field', 'Permits & inspections',ClipboardList], ['closeout', 'Turnover checklist',FileCheck2], ['warranty', 'Warranty callbacks',Wrench], ['estimates','Job estimates',FolderOpen]] as const).filter(([key])=>key!=='estimates'||canManage).map(([key, label, Icon]) => <button key={key} type="button" aria-pressed={tab === key} className={workflow.stageButton} style={tab === key ? buttonStyles.primary : buttonStyles.secondary} onClick={() => setTab(key)}><Icon size={18} aria-hidden="true"/><span>{label}</span></button>)}
       </nav>
       {tab === 'crew' && <section style={panel} key={selected.id+'-crew'}>
         <h3>Crew milestones</h3>
         <p>Keep an internal work plan with crew, dates, holds and proof. This does not reserve external crew calendars or dispatch notifications.</p>
         {history&&<ConstructionCrewDispatch key={'dispatch:'+tenantId+':'+selected.id} tenantId={tenantId}
           projectId={selected.id} canWrite={canWrite} canManage={canManage} milestones={history.milestones} onMilestoneCompleted={reload}/>}
+        {history&&canManage&&<ConstructionResourceScheduling key={'resource:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite}/>}
         <button type="button" style={buttonStyles.secondary} aria-expanded={showWorkOrders} onClick={()=>setShowWorkOrders(value=>!value)}>
           {showWorkOrders?'Hide subcontractor work orders':'Subcontractor work orders'}
         </button>
         {showWorkOrders&&<ConstructionSubcontractorOrders key={'work-orders:'+tenantId+':'+selected.id}
-          tenantId={tenantId} projectId={selected.id} canWrite={canWrite} canManage={canManage}/>}
+          tenantId={tenantId} projectId={selected.id} canWrite={canWrite} canManage={canManage} focusId={jump?.id}/>}
         {history?.milestones.length===0 && <p>No crew work is scheduled for this project.</p>}
         <div style={grid}>
           {history?.milestones.map(m=><article key={m.id} style={{...cardStyle,padding:space.md,overflowWrap:'anywhere'}}>
@@ -409,6 +580,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             <button type="button" aria-pressed={selectedPermit === item.id} style={buttonStyles.secondary} onClick={() => setSelectedPermit(selectedPermit === item.id ? '' : item.id)}>View inspections for {item.title}</button>
             {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={packetPermit===item.id}
               onClick={()=>setPacketPermit(packetPermit===item.id?'':item.id)}>{packetPermit===item.id?'Hide jurisdiction packet':'Jurisdiction packet and receipts'}</button>}
+            {canManage&&item.status==='issued'&&<ConstructionPermitConditions key={'conditions:'+tenantId+':'+item.id} tenantId={tenantId} projectId={selected.id} permitId={item.id} permitVersion={item.version} canWrite={canWrite} onSaved={()=>void reload()} openCloseout={id=>{setTab('closeout');setJump({id});}}/>}
             {canManage&&packetPermit===item.id&&<ConstructionSubmissionPacket key={tenantId+':'+item.id} tenantId={tenantId}
               projectId={selected.id} permitId={item.id} canWrite={canWrite}/>}
             {canWrite && item.status !== 'issued' && <details style={{ marginBlock: space.sm }}>
@@ -485,7 +657,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
               setReadinessJump({tenantId,projectId:selected.id,inspectionId,correction});
             }}/>}
           {selected&&history&&<ConstructionPunchList key={'punch:'+tenantId+':'+selected.id}
-            tenantId={tenantId} projectId={selected.id} canWrite={canWrite} canManage={canManage} evidence={history.evidence} focusId={jump?.id}/>}
+            tenantId={tenantId} projectId={selected.id} canWrite={canWrite} canManage={canManage} evidence={history.evidence} focusId={jump?.id} inspections={inspections.flatMap(i=>{const permit=permits.find(p=>p.id===i.data.permitId);return permit?[{id:i.id,title:i.title,version:i.version,permitVersion:permit.version}]:[];})}/>}
           {selectedPermit && <button type="button" style={buttonStyles.secondary} onClick={() => setSelectedPermit('')}>Show inspections for all permits</button>}
           {inspections.filter(item => !selectedPermit || item.data.permitId === selectedPermit).sort((a, b) => String(a.data.date).localeCompare(String(b.data.date))).map(item => <article key={item.id} style={{ marginBottom: space.md }}>
             <h4 id={'construction-record-'+item.id} tabIndex={-1}>{item.title}</h4>
@@ -499,6 +671,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
                 ? inspectionMove.notice:undefined}
               onSaved={confirmed=>{setInspectionMove({...confirmed,tenant:tenantId,project:selected.id,inspection:item.id});void reload();}}
               onClose={()=>setInspectionMove(current=>current?.tenant===tenantId&&current.project===selected.id&&current.inspection===item.id?undefined:current)}/>}
+            {canManage&&<ConstructionPreinspectionPlan key={'prep:'+tenantId+':'+item.id} tenantId={tenantId} projectId={selected.id} inspectionId={item.id} canWrite={canWrite} nativeRevision={item.version+':'+String(permits.find(p=>p.id===item.data.permitId)?.version)+':'+(history?.attempts.filter(a=>a.data.inspectionId===item.id).map(a=>a.id+':'+a.version).join(',')??'')+':'+(history?.evidence.filter(e=>e.data.inspectionId===item.id).map(e=>e.id+':'+e.version).join(',')??'')}/> }
             {canManage&&<ConstructionInspectionReadiness key={tenantId+':'+item.id} tenantId={tenantId} projectId={selected.id} inspectionId={item.id} canWrite={canWrite}
               target={readinessJump?.tenantId===tenantId&&readinessJump.projectId===selected.id&&readinessJump.inspectionId===item.id
                 ?readinessJump.correction:undefined}
@@ -564,24 +737,28 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         </section>
       </div>}
       {tab === 'closeout' && <section style={panel} key={selected.id + '-closeout'}>
-        {canManage&&history&&<ConstructionHomeownerScheduleStage key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id}
+        {canManage&&history&&<ConstructionHomeownerScheduleStage key={'homeowner-stage:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id}
           projectVersion={selected.version} canWrite={canWrite} milestones={history.milestones} openNative={()=>{setTab('estimates');void reload();}}/>}
         {canManage&&<ConstructionCloseoutReadiness key={'readiness:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} projectVersion={selected.version}
           canWrite={canWrite} recordsRevision={records.map(r=>r.id+':'+r.version).join(',')}
           open={issue=>{setTab(issue.kind==='closeout'?'closeout':issue.kind==='crew_milestone'?'crew':'field');
             setSelectedPermit('');setPacketPermit('');setJump({id:issue.id??'add-turnover'});}}/>}
-        {canManage && <ConstructionPrivateCloseout key={tenantId+':'+selected.id}
+        {canManage && <ConstructionPrivateCloseout key={'private-closeout:'+tenantId+':'+selected.id}
           tenantId={tenantId} projectId={selected.id} canAttest={canWrite&&canManage}/>}
         <div className={bench.jobBanner}><span className={bench.eyebrow}>OWNER HANDOFF</span><h3>Turnover checklist</h3>
           <p>Take a dated copy of the permits, inspection findings, source references, sign-offs and callbacks for this job.</p>
           <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error} onClick={() => downloadFieldReport('turnover-packet',selected.id,turnoverPacket(selected,records,new Date().toISOString()))}>Download draft turnover checklist</button>
         </div>
+        {canManage&&<><ConstructionTurnoverSetup key={'turnover-setup:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} onSaved={()=>void reload()}/><ConstructionTurnoverAssignmentGroup key={'turnover-assignment-group:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} onSaved={()=>void reload()}/></>}
         <p>{checklist.length ? checklist.filter(item => item.status === 'signed').length + ' of ' + checklist.length + ' entered items signed.' : 'No handoff requirements entered. Add the items your contract requires.'}</p>
         <div style={grid}>
           {checklist.map(item => <article key={item.id}>
             <h4 id={'construction-record-'+item.id} tabIndex={-1}>{item.title}</h4>
             <p>Due {String(item.data.due)} · {item.status === 'signed' ? 'Signed by ' + String(item.data.signedBy) : 'Awaiting sign-off'}</p>
             {item.data.note && <p>{String(item.data.note)}</p>}
+            {item.status==='open'&&<ConstructionTurnoverFieldWork key={'turnover-work:'+tenantId+':'+item.id} tenantId={tenantId} projectId={selected.id} itemId={item.id} canWrite={canWrite} onSaved={()=>void reload()}/>}
+            {canManage&&<ConstructionTurnoverKit key={'physical-kit:'+tenantId+':'+item.id} tenantId={tenantId} projectId={selected.id} itemId={item.id} canWrite={canWrite} onSaved={()=>void reload()}/>}
+            {canManage&&<ConstructionTurnoverSignoffIntake tenantId={tenantId} projectId={selected.id} itemId={item.id} canWrite={canWrite} onSaved={()=>void reload()}/>}
             {canWrite && item.status === 'open' && <form style={stack} onSubmit={e => afterSubmit(e, f => update(item, { status: 'signed', data: { ...item.data, signedBy: value(f, 'signer') } }))}>
               <label>Sign-off recorded for <input name="signer" required maxLength={120} /></label>
               <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Record sign-off</button>
@@ -597,10 +774,11 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         </div>
       </section>}
       {tab === 'warranty' && <section style={panel} key={selected.id + '-warranty'}>
-        {canManage&&<HomeownerDefectIntake key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} reloadNative={()=>void reload()}/>}
-        {canManage&&<ConstructionWarrantyDuplicates key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id}
+        {canManage&&<HomeownerDefectIntake key={'homeowner-defect:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} reloadNative={()=>void reload()}/>}
+        {canManage&&<ConstructionWarrantyDuplicates key={'warranty-duplicates:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id}
           canWrite={canWrite} sourceRevision={claims.map(c=>c.id+':'+c.version).sort().join(',')}/> }
-        {canManage&&<ConstructionEquipmentWarranty key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite}/> }
+        {canManage&&<ConstructionEquipmentWarranty key={'equipment-warranty:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite}/> }
+        {canManage&&<ConstructionWarrantyClock key={'clock:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} openClaim={id=>{setJump({id});void reload();}}/>}
         <h3>Warranty callback queue</h3>
         <details className={bench.history}><summary>Coverage register ({history?.terms.length ?? 0})</summary>
           <p>Enter the actual dates and terms from a trade's warranty. Dates help triage callbacks; they do not determine whether a claim is covered.</p>
@@ -619,6 +797,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           {claims.map(item => <article key={item.id}>
             {canManage&&<ConstructionCallbackTriage key={'triage:'+tenantId+':'+item.id+':'+item.version} tenantId={tenantId}
               projectId={selected.id} claimId={item.id} claimVersion={item.version} canWrite={canWrite}/>}
+            {canManage&&<ConstructionWarrantyContactWork key={'contact-work:'+tenantId+':'+item.id+':'+item.version} tenantId={tenantId} projectId={selected.id} claimId={item.id} claimVersion={item.version} canWrite={canWrite}/>}
             {canManage&&<ConstructionWarrantyEvidenceReview key={'evidence:'+tenantId+':'+item.id} tenantId={tenantId} projectId={selected.id}
               claimId={item.id} claimVersion={item.version} canWrite={canWrite}/>}
             <h4 id={'construction-record-'+item.id} tabIndex={-1}>{item.title}</h4>

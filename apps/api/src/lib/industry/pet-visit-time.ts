@@ -24,6 +24,7 @@ export async function guardPetVisitTime({tx,next,current,actorId,assignedWorkerI
     next.data.actualArrivalWorkerId=actorId;
   }else{
     next.data.actualCompletedAt=now;
+    if(next.data.returnRecordedBy===actorId&&next.data.returnPet)next.data.returnRecordedAt=now;
     next.data.actualCompletionWorkerId=actorId;
   }
 }

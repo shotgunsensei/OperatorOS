@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../src/db.js';
@@ -95,6 +96,91 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     assert.equal(saved.find((r: { id: string }) => r.id === ready.id)?.status, 'ready');
     assert.deepEqual(check(await list(food, other), 200).records, []);
 
+    const batchStop=check(await post(food,{kind:'service_event',title:'Prep batch stop',data:{date:'2027-04-10',startTime:'11:30',location:'Fictional market',lead:'Ash',brief:'',ordersServed:null,closeout:''}}),201);
+    // Atomic weekly return stops preserve only original venue/start/title and new reviewed crew notes.
+    const seriesPath=endpoint(food)+'/service-stop-series/'+batchStop.id;
+    const seriesCommand={requestId:randomUUID(),expectedActorId:owner.id,serviceVersion:batchStop.version,firstDate:'2027-04-17',count:2,crewLead:'New crew lead',brief:'Reviewed weekly venue',confirmed:true};
+    const makeSeries=(payload:Record<string,unknown>,u=owner)=>app.inject({method:'POST',url:seriesPath,headers:headers(u),payload});
+    check(await makeSeries(seriesCommand,staff),404);check(await makeSeries(seriesCommand,other),404);
+    check(await makeSeries({...seriesCommand,serviceVersion:batchStop.version+1}),409);
+    const stopSeriesReceipt=check(await makeSeries(seriesCommand),201);
+    assert.deepEqual(stopSeriesReceipt.entries.map((r:any)=>[r.date,r.title,r.startTime,r.location,r.lead,r.status,r.version]),[['2027-04-17','Prep batch stop','11:30','Fictional market','New crew lead','planned',1],['2027-04-24','Prep batch stop','11:30','Fictional market','New crew lead','planned',1]]);
+    assert.deepEqual(check(await makeSeries(seriesCommand),200),stopSeriesReceipt);
+    check(await makeSeries({...seriesCommand,requestId:randomUUID(),firstDate:'2027-04-24'}),409);
+    assert.deepEqual(check(await app.inject({method:'GET',url:seriesPath+'/receipts/'+seriesCommand.requestId,headers:headers(owner)}),200),stopSeriesReceipt);
+    check(await app.inject({method:'GET',url:seriesPath+'/receipts/'+seriesCommand.requestId,headers:headers(staff)}),404);
+    const seriesRecords=check(await list(food),200).records;
+    for(const e of stopSeriesReceipt.entries){const row=seriesRecords.find((r:any)=>r.id===e.id);assert.equal(row.data.ordersServed,null);assert.equal(row.data.closeout,'');assert.equal(row.data.brief,'Reviewed weekly venue');assert.equal(seriesRecords.some((r:any)=>r.kind==='prep_item'&&r.data.eventId===e.id),false);}
+    assert.equal(seriesRecords.some((r:any)=>r.kind==='service_event'&&r.data.date==='2027-05-01'),false);
+    const multiPath=endpoint(food)+'/multi-stop-prep';
+    const sharedLine={title:'Load cooler',quantity:2,unit:'tubs',assignedTo:'New crew lead',handoff:'Check clean tubs'};
+    const multiCmd={requestId:randomUUID(),expectedActorId:owner.id,confirmed:true,stops:stopSeriesReceipt.entries.map((e:any)=>({id:e.id,version:e.version})),lines:[sharedLine]};
+    const multi=(payload:Record<string,unknown>,u=owner)=>app.inject({method:'POST',url:multiPath,headers:headers(u),payload});
+    check(await multi(multiCmd,staff),404);check(await multi(multiCmd,other),404);
+    check(await multi({...multiCmd,stops:[multiCmd.stops[0],{...multiCmd.stops[1],version:2}]}),409);
+    const multiSaved=check(await multi(multiCmd),201);assert.equal(multiSaved.stops.length,2);
+    assert.ok(multiSaved.stops.every((s:any)=>s.tasks.length===1&&s.tasks[0].status==='pending'&&s.tasks[0].quantity===2));
+    assert.deepEqual(check(await multi(multiCmd),200),multiSaved);
+    check(await multi({...multiCmd,requestId:randomUUID()}),409);
+    assert.deepEqual(check(await app.inject({method:'GET',url:multiPath+'/receipts/'+multiCmd.requestId,headers:headers(owner)}),200),multiSaved);
+    check(await app.inject({method:'GET',url:multiPath+'/receipts/'+multiCmd.requestId,headers:headers(staff)}),404);
+    const multiRecords=check(await list(food),200).records;
+    for(const s of multiSaved.stops){const tasks=multiRecords.filter((r:any)=>r.kind==='prep_item'&&r.data.eventId===s.id);assert.equal(tasks.length,1);assert.deepEqual(tasks[0].data,{eventId:s.id,quantity:2,unit:'tubs',assignedTo:'New crew lead',handoff:'Check clean tubs'});assert.equal(tasks[0].status,'pending');}
+
+    const batchPath=endpoint(food)+'/prep-item-batch/'+batchStop.id;
+    const readBatch=(suffix='',u=owner)=>app.inject({method:'GET',url:batchPath+suffix,headers:headers(u)});
+    const writeBatch=(payload:Record<string,unknown>,u=owner)=>app.inject({method:'POST',url:batchPath,headers:headers(u),payload});
+    const basis=check(await readBatch(),200);
+    check(await readBatch('',staff),404);check(await readBatch('',other),404);
+    const tasks=[{title:'Shells',quantity:40,unit:'portions',assignedTo:'Lee',handoff:'Use clean tray'},{title:'Ice',quantity:2,unit:'bags',assignedTo:'Ash',handoff:''}];
+    const command={requestId:randomUUID(),serviceVersion:basis.serviceVersion,sheetSha256:basis.sheetSha256,confirmed:true,lines:tasks};
+    check(await writeBatch({...command,lines:[tasks[0],tasks[0]]}),409);
+    assert.equal(check(await readBatch(),200).taskCount,0);
+    const prepReceipt=check(await writeBatch(command),201);
+    assert.deepEqual(prepReceipt.lines.map(({id,version,status,...data}:{id:string;version:number;status:string}&typeof tasks[number])=>({version,status,...data})),tasks.map(task=>({version:1,status:'pending',...task})));
+    assert.deepEqual(check(await writeBatch(command),200),prepReceipt);
+    check(await writeBatch({...command,requestId:randomUUID()}),409);
+    assert.deepEqual(check(await readBatch('/receipts/'+command.requestId),200),prepReceipt);
+    check(await readBatch('/receipts/'+command.requestId,staff),404);
+    const batchRecords=check(await list(food),200).records.filter((r:{kind:string;data:{eventId:string}})=>r.kind==='prep_item'&&r.data.eventId===batchStop.id);
+    assert.equal(batchRecords.length,2);assert.ok(batchRecords.every((r:{status:string})=>r.status==='pending'));
+    const crewPath=endpoint(food)+'/crew-prep-brief/'+batchStop.id;
+    const previewCrew=(payload:Record<string,unknown>,u=owner)=>app.inject({method:'POST',url:crewPath+'/preview',headers:headers(u),payload});
+    const publishCrew=(payload:Record<string,unknown>,u=owner)=>app.inject({method:'POST',url:crewPath,headers:headers(u),payload});
+    const sourceCrew={stopVersion:batchStop.version,previousRevision:0,tasks:prepReceipt.lines.map((l:{id:string;version:number})=>({id:l.id,version:l.version})),extra:'Bring spare trays'};
+    check(await previewCrew(sourceCrew,staff),404);check(await previewCrew(sourceCrew,other),404);
+    const firstCrew=check(await previewCrew(sourceCrew),200);assert.match(firstCrew.instructions,/TO PREP: Shells · 40 portions · Lee/);
+    const firstPrep=batchRecords.find((r:{title:string})=>r.title==='Shells');
+    const revisedPrep=check(await patch(food,firstPrep,{status:'ready',data:{handoff:'Clean trays packed'}}),200);
+    check(await publishCrew({...sourceCrew,requestId:randomUUID(),basis:firstCrew.basis,reviewed:true}),409);
+    const sourceCurrent={...sourceCrew,tasks:sourceCrew.tasks.map((t:{id:string;version:number})=>t.id===revisedPrep.id?{id:t.id,version:revisedPrep.version}:t)};
+    const currentCrew=check(await previewCrew(sourceCurrent),200);assert.match(currentCrew.instructions,/PACKED AND READY: Shells · 40 portions · Lee · Clean trays packed/);
+    const exactCrew={...sourceCurrent,requestId:randomUUID(),basis:currentCrew.basis,reviewed:true};
+    const crewSaved=check(await publishCrew(exactCrew),201);assert.equal(crewSaved.instructions,currentCrew.instructions);assert.equal(crewSaved.revision,1);
+    assert.deepEqual(check(await publishCrew(exactCrew),200),crewSaved);
+    assert.deepEqual(check(await app.inject({method:'GET',url:crewPath+'/receipts/'+exactCrew.requestId,headers:headers(owner)}),200),crewSaved);
+    check(await app.inject({method:'GET',url:crewPath+'/receipts/'+exactCrew.requestId,headers:headers(staff)}),404);
+    const liveBrief=check(await list(food),200).records.find((r:{id:string})=>r.id===exactCrew.requestId);assert.equal(liveBrief.kind,'crew_brief');assert.equal(liveBrief.data.instructions,currentCrew.instructions);
+    check(await post(food,{kind:'crew_ack',title:'Crew acknowledgement',data:{briefId:liveBrief.id}},staff),201);
+    const preppedBatchStop=check(await patch(food,batchStop,{status:'prepping'}),200);
+    check(await patch(food,preppedBatchStop,{status:'serving'}),409);
+    const thirdPrep=check(await post(food,{kind:'prep_item',title:'Water jugs',data:{eventId:batchStop.id,quantity:3,unit:'jugs',assignedTo:'Lee',handoff:'Keep sealed'}}),201);
+    const ice=batchRecords.find((r:{title:string})=>r.title==='Ice');
+    const markReady=(payload:Record<string,unknown>,u=owner)=>app.inject({method:'POST',url:batchPath+'/ready',headers:headers(u),payload});
+    const readyCommand={requestId:randomUUID(),serviceVersion:preppedBatchStop.version,expectedActorId:owner.id,confirmedPhysicalReady:true,tasks:[{id:ice.id,version:ice.version},{id:thirdPrep.id,version:thirdPrep.version}]};
+    check(await markReady(readyCommand,staff),404);check(await markReady(readyCommand,other),404);
+    check(await markReady({...readyCommand,tasks:[readyCommand.tasks[0],{...readyCommand.tasks[1],version:thirdPrep.version+1}]}),409);
+    const afterStale=check(await list(food),200).records;assert.equal(afterStale.find((r:{id:string})=>r.id===ice.id).status,'pending');
+    const readyBatch=check(await markReady(readyCommand),201);
+    assert.deepEqual(readyBatch.tasks.map((r:{title:string;quantity:number;status:string;version:number})=>[r.title,r.quantity,r.status,r.version]),[['Ice',2,'ready',ice.version+1],['Water jugs',3,'ready',thirdPrep.version+1]]);
+    assert.deepEqual(check(await markReady(readyCommand),200),readyBatch);
+    assert.deepEqual(check(await readBatch('/ready/receipts/'+readyCommand.requestId),200),readyBatch);
+    check(await readBatch('/ready/receipts/'+readyCommand.requestId,staff),404);
+    check(await readBatch('/ready/receipts/'+readyCommand.requestId,other),404);
+    const afterPacked=check(await list(food),200).records;
+    assert.equal(afterPacked.find((r:{id:string})=>r.id===thirdPrep.id).data.handoff,'Keep sealed');
+    check(await patch(food,preppedBatchStop,{status:'serving'}),200);
+
     const house = check(await post(pet, { kind: 'household', title: 'Fictional Willow Household', data: { handoff: '' } }), 201);
     const profile = check(await post(pet, { kind: 'pet_profile', title: 'Moss', data: { householdId: house.id, species: 'Dog', handling: 'Use the quiet entrance.' } }), 201);
     const visit = { kind: 'service_booking', title: 'Private session', data: {
@@ -118,6 +204,23 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     assert.equal(savedReport.followUp, 'Review loose lead handling next time.');
     assert.equal(savedReport.careOutcome, report.careOutcome);
     assert.equal(savedReport.ownerSummary, report.ownerSummary);
+    const cohortVisit=(startTime:string)=>({...visit,data:{...visit.data,date:'2027-04-10',startTime,serviceType:'training'}});
+    const cancelA=check(await post(pet,cohortVisit('08:00')),201),cancelB=check(await post(pet,cohortVisit('09:00')),201),preserveC=check(await post(pet,cohortVisit('10:00')),201);
+    const householdCancellationPath=endpoint(pet)+'/household-cancellation',cancelCommand={householdId:house.id,householdVersion:house.version,timeZone:'UTC',visits:[{visitId:cancelA.id,version:cancelA.version},{visitId:cancelB.id,version:cancelB.version}],commandId:'e97226ec-dd6a-4ecb-a767-7b063bb45b51',confirmed:true};
+    const cancelCohort=(payload:typeof cancelCommand,u=owner)=>app.inject({method:'POST',url:householdCancellationPath,headers:headers(u),payload});
+    check(await cancelCohort(cancelCommand,staff),404);
+    check(await cancelCohort(cancelCommand,other),404);
+    check(await cancelCohort({...cancelCommand,visits:[cancelCommand.visits[0],{...cancelCommand.visits[1],version:cancelB.version+1}]}),409);
+    assert.equal(check(await list(pet),200).records.find((r:{id:string})=>r.id===cancelA.id).status,'booked');
+    const cancelledCohort=check(await cancelCohort(cancelCommand),200).receipt;
+    assert.equal(cancelledCohort.entries.length,2);
+    assert.equal(check(await cancelCohort(cancelCommand),200).receipt.id,cancelledCohort.id);
+    check(await cancelCohort({...cancelCommand,visits:[cancelCommand.visits[0],{visitId:preserveC.id,version:preserveC.version}]}),409);
+    assert.equal(check(await app.inject({method:'GET',url:householdCancellationPath+'/receipt?commandId='+cancelCommand.commandId,headers:headers(owner)}),200).receipt.id,cancelledCohort.id);
+    const bookingRows=check(await list(pet),200).records;
+    assert.equal(bookingRows.find((r:{id:string})=>r.id===cancelA.id).status,'cancelled');assert.equal(bookingRows.find((r:{id:string})=>r.id===cancelB.id).status,'cancelled');assert.equal(bookingRows.find((r:{id:string})=>r.id===preserveC.id).status,'booked');
+    check(await patch(pet,preserveC,{status:'cancelled'}),200);
+
     assert.deepEqual(check(await list(pet, other), 200).records, []);
     const issue = (policy:'release'|'consume') => ({kind:'visit_package',title:'Single studio visit',data:{petId:profile.id,credits:1,noShowPolicy:policy}});
     check(await post(pet,issue('release'),staff),403);
@@ -189,6 +292,56 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     check(await post(pet,qualification(staff.id,worker.name)),409);
     const linked=(date:string,startTime:string,workerQualificationId=workerPass.id)=>({...visit,data:{...visit.data,
       petId:foreignPet.id,date,startTime,staff:worker.name,workerQualificationId}});
+    const hourInput={kind:'worker_availability',title:'Synthetic weekly hours',data:{qualificationId:workerPass.id,qualificationVersion:workerPass.version,workerId:staff.id,from:'2027-06-07',through:'2027-06-13',weekdayMask:62,opens:'08:00',closes:'17:00'}};
+    check(await post(pet,hourInput,staff),403);
+    const conflictsWithHours=check(await post(pet,linked('2027-06-07','18:00')),201);
+    check(await post(pet,hourInput),409);
+    check(await patch(pet,conflictsWithHours,{status:'cancelled'}),200);
+    const workerHours=check(await post(pet,hourInput),201);
+    check(await post(pet,hourInput),409);
+    assert.equal(check(await list(pet,staff),200).records.some((r:{id:string})=>r.id===workerHours.id),false);
+    check(await post(pet,linked('2027-06-07','18:00')),409);
+    check(await post(pet,linked('2027-06-13','09:00')),409);
+    const withinHours=check(await post(pet,linked('2027-06-07','09:00')),201);
+    check(await patch(pet,withinHours,{data:{startTime:'16:30'}}),409); // 45-minute visit extends past closing.
+    check(await patch(pet,withinHours,{status:'cancelled'}),200);
+    const searchPath=endpoint(pet)+'/find-visit-slot',searchSource={householdId:house.id,householdVersion:house.version,petId:foreignPet.id,petVersion:foreignPet.version,roomId:null,roomVersion:null,serviceType:'training',date:'2027-06-07',duration:45,title:'Synthetic appointment search',location:'Studio',instruction:'',timeZone:'UTC'};
+    const searchWorker={qualificationId:workerPass.id,qualificationVersion:workerPass.version};
+    const searchInput={...searchSource,workers:[searchWorker],times:['09:00','18:00']};
+    const search=(payload:typeof searchInput,u=owner)=>app.inject({method:'POST',url:searchPath+'/preview',headers:headers(u),payload});
+    check(await search(searchInput,staff),404);const options=check(await search(searchInput),200).options;assert.equal(options.length,1);assert.equal(options[0].startTime,'09:00');
+    const selectCommand={...searchSource,selection:{...searchWorker,startTime:'09:00'},reviewDigest:options[0].reviewDigest,commandId:'e7b8285d-d720-49ce-b491-363c6d37d59d',confirmed:true};
+    const selectFound=(payload:typeof selectCommand,u=owner)=>app.inject({method:'POST',url:searchPath,headers:headers(u),payload});
+    const raced=check(await post(pet,linked('2027-06-07','09:00')),201);check(await selectFound(selectCommand),409);check(await patch(pet,raced,{status:'cancelled'}),200);
+    const found=check(await selectFound(selectCommand),200).receipt;assert.equal(check(await selectFound(selectCommand),200).receipt.visitId,found.visitId);check(await selectFound({...selectCommand,selection:{...searchWorker,startTime:'18:00'}}),409);
+    const bookedViaSearch=check(await list(pet),200).records.find((r:{id:string})=>r.id===found.visitId);assert.equal(bookedViaSearch.status,'booked');assert.equal(bookedViaSearch.data.startTime,'09:00');assert.equal(bookedViaSearch.data.packageId,null);check(await patch(pet,bookedViaSearch,{status:'cancelled'}),200);
+
+    check(await patch(pet,workerHours,{status:'released',data:{opens:'07:00'}}),409);
+    check(await patch(pet,workerHours,{status:'released'}),200);
+    const ordinaryAfterRelease=check(await post(pet,linked('2027-06-07','18:00')),201);
+    check(await patch(pet,ordinaryAfterRelease,{status:'cancelled'}),200);
+    const originalHours=check(await post(pet,hourInput),201),coveredVisit=check(await post(pet,linked('2027-06-07','09:00')),201);
+    const replacementPath=endpoint(pet)+'/worker-hours-replacement',hoursReplacementCommand={sourceId:originalHours.id,sourceVersion:originalHours.version,commandId:'cc1859cc-bfd5-4c6e-b82e-b8deebd94f8f',weekdayMask:62,opens:'10:00',closes:'18:00',confirmed:true};
+    const replace=(payload:typeof hoursReplacementCommand,u=owner)=>app.inject({method:'POST',url:replacementPath,headers:headers(u),payload});
+    check(await replace(hoursReplacementCommand,staff),404);check(await replace(hoursReplacementCommand),409);
+    const [unchangedHours]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,originalHours.id));assert.equal(unchangedHours.status,'active');assert.equal(unchangedHours.version,originalHours.version);
+    const altered={...hoursReplacementCommand,opens:'08:00',closes:'18:00'},replacementReceipt=check(await replace(altered),200).receipt;
+    assert.deepEqual(check(await replace(altered),200).receipt,replacementReceipt);check(await replace({...altered,closes:'19:00'}),409);
+    const currentSchedule=check(await list(pet),200).records.find((r:{id:string})=>r.id===replacementReceipt.replacementId);assert.equal(currentSchedule.status,'active');assert.equal(currentSchedule.data.closes,'18:00');
+    const [stillCovered]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,coveredVisit.id));assert.equal(stillCovered.version,coveredVisit.version);assert.equal(stillCovered.status,'booked');
+    const dayVisit=check(await post(pet,linked('2027-06-09','09:00')),201);
+    const adjustment={sourceId:currentSchedule.id,sourceVersion:currentSchedule.version,commandId:'91f0de1f-0402-4675-bdbc-4ee721a2b508',date:'2027-06-09',opens:'10:00',closes:'16:00',confirmed:true};
+    const adjust=(payload:typeof adjustment,u=owner)=>app.inject({method:'POST',url:replacementPath+'/day',headers:headers(u),payload});
+    check(await adjust(adjustment,staff),404);check(await adjust(adjustment),409);
+    const [untouchedPattern]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,currentSchedule.id));assert.equal(untouchedPattern.status,'active');
+    check(await patch(pet,dayVisit,{status:'cancelled'}),200);
+    const split=check(await adjust(adjustment),200).receipt;assert.deepEqual(split.segments.map((x:any)=>[x.from,x.through,x.weekdayMask,x.opens,x.closes]),[['2027-06-07','2027-06-08',62,'08:00','18:00'],['2027-06-09','2027-06-09',8,'10:00','16:00'],['2027-06-10','2027-06-13',62,'08:00','18:00']]);
+    assert.deepEqual(check(await adjust(adjustment),200).receipt,split);check(await adjust({...adjustment,opens:'11:00'}),409);
+    check(await post(pet,linked('2027-06-09','09:00')),409);
+    const adjacentVisit=check(await post(pet,linked('2027-06-10','09:00')),201);check(await patch(pet,adjacentVisit,{status:'cancelled'}),200);
+    check(await patch(pet,coveredVisit,{status:'cancelled'}),200);
+    for(const segment of split.segments){const pattern=check(await list(pet),200).records.find((r:{id:string})=>r.id===segment.id);check(await patch(pet,pattern,{status:'released'}),200);}
+
     check(await post(pet,linked('2027-06-04','10:00'),staff),409);
     check(await post(pet,linked('2027-06-16','10:00')),409);
     const assigned=check(await post(pet,linked('2027-06-04','10:00')),201);
@@ -236,6 +389,10 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     const atBoundary=check(await post(pet,inRoom(blockedPet.id,unassigned,'10:40'),staff),201);
     check(await patch(pet,atBoundary,{data:{startTime:'10:39'}},staff),409);
     check(await patch(pet,room,{status:'retired'}),409);
+    const closureInput={kind:'pet_room_closure',title:'Synthetic maintenance closure',data:{roomId:room.id,roomVersion:room.version,fromDate:'2027-07-08',throughDate:'2027-07-09',reason:'maintenance'}};
+    check(await post(pet,closureInput,staff),403);
+    check(await post(pet,closureInput),409); // Open room appointments must be resolved first.
+
     check(await patch(pet,slots[0],{status:'cancelled'},staff),200);
     const movedEarlier=check(await patch(pet,atBoundary,{data:{startTime:'10:30'}},staff),200);
     assert.equal(movedEarlier.data.startTime,'10:30');
@@ -247,6 +404,43 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     assert.equal(check(await list(pet,other),200).records.some((r:{id:string})=>r.id===room.id),false);
     check(await patch(pet,slots[1],{status:'cancelled'},staff),200);
     check(await patch(pet,movedEarlier,{status:'cancelled'},staff),200);
+    const closure=check(await post(pet,closureInput),201);
+    check(await post(pet,closureInput),409);
+    assert.equal(check(await list(pet,staff),200).records.some((r:{id:string})=>r.id===closure.id),false);
+    check(await post(pet,inRoom(blockedPet.id,unassigned,'14:00'),staff),409);
+    check(await post(pet,{...inRoom(blockedPet.id,unassigned,'14:00'),data:{...inRoom(blockedPet.id,unassigned,'14:00').data,date:'2027-07-09'}},staff),409);
+    const otherDay=check(await post(pet,{...inRoom(blockedPet.id,unassigned,'14:00'),data:{...inRoom(blockedPet.id,unassigned,'14:00').data,date:'2027-07-10'}},staff),201);
+    check(await patch(pet,otherDay,{data:{date:'2027-07-09'}},staff),409);
+    check(await patch(pet,otherDay,{status:'cancelled'},staff),200);
+    check(await patch(pet,room,{status:'retired'}),409);
+    check(await patch(pet,closure,{status:'released',data:{throughDate:'2027-07-10'}}),409);
+    check(await patch(pet,closure,{status:'released'}),200);
+    const reopened=check(await post(pet,inRoom(blockedPet.id,unassigned,'14:00'),staff),201);
+    check(await patch(pet,reopened,{status:'cancelled'},staff),200);
+    // A bounded future local maintenance window blocks only its overlapping
+    // service and turnaround intervals, never unrelated same-day appointments.
+    const partial={...closureInput,data:{...closureInput.data,throughDate:'2027-07-08',fromTime:'14:00',throughTime:'15:00'}};
+    const obstructing=check(await post(pet,inRoom(blockedPet.id,unassigned,'13:30'),staff),201);
+    check(await post(pet,partial),409); // turnaround alone overlaps maintenance
+    check(await patch(pet,obstructing,{status:'cancelled'},staff),200);
+    check(await post(pet,{...partial,data:{...partial.data,throughDate:'2027-07-09'}}),400);
+    check(await post(pet,partial,staff),403);
+    const partialClosed=check(await post(pet,partial),201);
+    check(await post(pet,{...partial,data:{...partial.data,fromTime:'14:30',throughTime:'15:30'}}),409);
+    check(await post(pet,closureInput),409);
+    check(await post(pet,inRoom(blockedPet.id,unassigned,'13:21'),staff),409);
+    const boundaryBefore=check(await post(pet,inRoom(blockedPet.id,unassigned,'13:20'),staff),201);
+    const boundaryAfter=check(await post(pet,inRoom(blockedPet.id,unassigned,'15:00'),staff),201);
+    check(await patch(pet,boundaryAfter,{data:{startTime:'14:59'}},staff),409);
+    check(await patch(pet,partialClosed,{status:'released',data:{fromTime:'14:05'}}),409);
+    check(await patch(pet,boundaryBefore,{status:'cancelled'},staff),200);
+    check(await patch(pet,boundaryAfter,{status:'cancelled'},staff),200);
+    const adjacent=check(await post(pet,{...partial,data:{...partial.data,fromTime:'15:00',throughTime:'15:30'}},),201);
+    check(await patch(pet,partialClosed,{status:'released'}),200);
+    check(await post(pet,inRoom(blockedPet.id,unassigned,'15:00'),staff),409); // adjacent closure remains active
+    const newlyOpen=check(await post(pet,inRoom(blockedPet.id,unassigned,'14:00'),staff),201);
+    check(await patch(pet,newlyOpen,{status:'cancelled'},staff),200);
+    check(await patch(pet,adjacent,{status:'released'}),200);
     check(await patch(pet,room,{status:'retired'}),200);
     check(await post(pet,inRoom(blockedPet.id,unassigned,'14:00'),staff),409);
 
@@ -403,6 +597,24 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     assert.deepEqual([achievement.data.goalVersion,achievement.data.visitId,achievement.data.visitVersion],
       [achievedGoal.version,shared.id,shared.version]);
     assert.equal(check(await list(pet),200).records.some((r:{id:string})=>r.id===achievement.id),false);
+    const successorPath=endpoint(pet)+'/training-goal-successor';
+    const successorCommand={goalId:wrongGoal.id,goalVersion:wrongGoal.version,terms:{goalLabel:'Calm doorway with visitors',targetPercent:90,minimumTrials:8},commandId:'9a13e0b9-560b-4c78-8025-b3520ef2935c',confirmed:true};
+    const replaceGoal=(payload:typeof successorCommand,u=owner)=>app.inject({method:'POST',url:successorPath,headers:headers(u),payload});
+    check(await replaceGoal(successorCommand,staff),404);
+    check(await replaceGoal(successorCommand,other),404);
+    check(await replaceGoal({...successorCommand,goalVersion:wrongGoal.version+1}),409);
+    check(await replaceGoal({...successorCommand,goalId:goal.id,goalVersion:achievedGoal.version}),409);
+    const revised=check(await replaceGoal(successorCommand),200).receipt;
+    assert.equal(check(await replaceGoal(successorCommand),200).receipt.successorId,revised.successorId);
+    check(await replaceGoal({...successorCommand,terms:{...successorCommand.terms,targetPercent:95}}),409);
+    const revisionRead=check(await app.inject({method:'GET',url:successorPath+'/receipt?commandId='+successorCommand.commandId,headers:headers(owner)}),200);
+    assert.equal(revisionRead.receipt.successorId,revised.successorId);
+    const goalRecords=check(await list(pet),200).records;
+    assert.equal(goalRecords.find((r:{id:string})=>r.id===wrongGoal.id).status,'retired');
+    assert.equal(goalRecords.find((r:{id:string})=>r.id===revised.successorId).status,'working');
+    assert.equal(goalRecords.find((r:{id:string})=>r.id===revised.successorId).data.targetPercent,90);
+    assert.equal(goalRecords.find((r:{id:string})=>r.id===shared.id).data.trainingGoalId,goal.id);
+
 
     const backupAccount=await createTestUser(); users.push(backupAccount);
     await db.update(userAccounts).set({name:'Backup Jules'}).where(eq(userAccounts.id,backupAccount.id));

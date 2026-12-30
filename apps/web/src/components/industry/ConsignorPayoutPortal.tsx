@@ -1,4 +1,5 @@
 'use client';
+import ConsignorSelfWithdrawal from './ConsignorSelfWithdrawal';
 import Link from 'next/link';
 import {useEffect,useRef,useState} from 'react';
 import {useAuth} from '@/components/AuthProvider';
@@ -92,10 +93,10 @@ function usePayoutAccess(entry:boolean){
    if(result&&!req.signal.aborted){setSaved({value:result,current,expires:Date.now()+15000});expiry=window.setTimeout(()=>setSaved(null),15000);timer=window.setTimeout(()=>void read(),10000);}else setSaved(null);
   }
   const visible=()=>{if(document.visibilityState==='visible')void read();else clear();};const focus=()=>void read();
-  window.addEventListener('offline',clear);window.addEventListener('storage',clear);window.addEventListener('focus',focus);window.addEventListener('online',focus);document.addEventListener('visibilitychange',visible);void read();
-  return ()=>{stopped=true;ctl?.abort();if(timer!==undefined)window.clearTimeout(timer);if(expiry!==undefined)window.clearTimeout(expiry);window.removeEventListener('offline',clear);window.removeEventListener('storage',clear);window.removeEventListener('focus',focus);window.removeEventListener('online',focus);document.removeEventListener('visibilitychange',visible);};
+  const accessChanged=()=>{clear();void read();};window.addEventListener('consignor-access-changed',accessChanged);window.addEventListener('offline',clear);window.addEventListener('storage',clear);window.addEventListener('focus',focus);window.addEventListener('online',focus);document.addEventListener('visibilitychange',visible);void read();
+  return ()=>{stopped=true;ctl?.abort();if(timer!==undefined)window.clearTimeout(timer);if(expiry!==undefined)window.clearTimeout(expiry);window.removeEventListener('consignor-access-changed',accessChanged);window.removeEventListener('offline',clear);window.removeEventListener('storage',clear);window.removeEventListener('focus',focus);window.removeEventListener('online',focus);document.removeEventListener('visibilitychange',visible);};
  },[entry,key,tenant,user,captureIdentity,eligible]);
  return eligible&&saved?.current()&&Date.now()<saved.expires?saved.value:null;
 }
 export function ConsignorPayoutEntry(){const access=usePayoutAccess(true);if(access!==true)return null;return <section aria-label="My recorded payout history" style={panel}><h2 style={{margin:0,fontSize:18}}>My recorded payout history</h2><p>One or more historical payout records are specifically shared with this account.</p><Link href="/app/consignor-statements" prefetch={false} style={button}>Open my recorded payouts</Link></section>;}
-export function ConsignorPayoutHistory(){const access=usePayoutAccess(false);if(!Array.isArray(access))return null;return <section aria-label="Shared recorded payout history" style={panel}><h2>My recorded payout history</h2><p>Only separately released, verified historical shop records. No current balance or new payment is implied.</p>{access.filter(g=>Date.parse(g.expiresAt)>Date.now()).map(g=><div key={g.grantId}><Recorded doc={g.document}/><small>Authorization expires: {g.expiresAt}</small></div>)}</section>;}
+export function ConsignorPayoutHistory(){const access=usePayoutAccess(false);if(!Array.isArray(access))return null;return <section aria-label="Shared recorded payout history" style={panel}><h2>My recorded payout history</h2><p>Only separately released, verified historical shop records. No current balance or new payment is implied.</p>{access.filter(g=>Date.parse(g.expiresAt)>Date.now()).map(g=><div key={g.grantId}><ConsignorSelfWithdrawal scope="payout" grantId={g.grantId}><Recorded doc={g.document}/><small>Authorization expires: {g.expiresAt}</small></ConsignorSelfWithdrawal></div>)}</section>;}

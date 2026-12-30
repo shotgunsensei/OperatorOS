@@ -25,7 +25,7 @@ const evidence=z.object({reference:z.string().trim().min(4).max(100).regex(/^[A-
   note:z.string().trim().min(8).max(600)}).strict();
 const finish=z.object({snapshotDigest:digest,outcome:z.enum(['accepted','superseded']),
   reason:z.string().trim().min(8).max(600),internalOnlyConfirmed:z.literal(true)}).strict();
-const correction=z.object({snapshotDigest:digest,scope:z.string().trim().min(8).max(600),dueOn:dateOnly(),
+const correction=z.object({snapshotDigest:digest,scope:z.string().trim().min(8).max(600),dueOn:dateOnly(),assigneeId:uuid.optional(),
   reason:z.string().trim().min(8).max(600),returnConfirmed:z.literal(true)}).strict();
 const publication=z.object({sourceVersion:z.number().int().min(1).max(2147483646),snapshotDigest:digest,reviewDigest:digest,
   residentVisibleConfirmed:z.literal(true)}).strict();
@@ -84,6 +84,18 @@ export function registerPropertyMaintenanceHandoffRoutes(app:FastifyInstance,ser
     try{
       empty.parse(request.query);const e=evidence.parse(request.body);
       return await service.evidence(actor(request),handoffPath.parse(request.params).handoffId,e.reference,e.note);
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:handoffId/rebase-source',write,async(request,reply)=>{
+    try{empty.parse(request.query);const input=z.object({snapshotDigest:digest,sourceVersion:z.number().int().min(1).max(2147483646),sourceDigest:digest,scope:z.string().trim().min(8).max(600),assigneeId:uuid,dueOn:dateOnly(),reason:z.string().trim().min(8).max(600),currentSourceConfirmed:z.literal(true)}).strict().parse(request.body);
+      const result=await service.rebaseSource(actor(request),handoffPath.parse(request.params).handoffId,input);
+      return reply.code(result.created?201:200).send({handoff:result.handoff});
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:handoffId/reschedule',write,async(request,reply)=>{
+    try{empty.parse(request.query);const input=z.object({snapshotDigest:digest,assigneeId:uuid,dueOn:dateOnly(),reason:z.string().trim().min(8).max(600),internalOnlyConfirmed:z.literal(true)}).strict().parse(request.body);
+      const result=await service.reschedule(actor(request),handoffPath.parse(request.params).handoffId,input);
+      return reply.code(result.created?201:200).send({handoff:result.handoff});
     }catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:handoffId/return-for-correction',write,async(request,reply)=>{

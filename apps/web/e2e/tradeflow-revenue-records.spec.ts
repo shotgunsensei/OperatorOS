@@ -61,6 +61,7 @@ async function setup(page: Page, props: Record<string, unknown> = {}) {
   const mutations: Array<{ path: string; body: any }> = [];
   let fail = false;
   let invoicePatch: ((body: Row) => Row) | undefined;
+  let quotePatch: ((body: Row) => Row) | undefined;
   let hold: ((kind: string, recordId: string, q: string, tenant: string) => Promise<void>) | null = null;
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
@@ -69,6 +70,7 @@ async function setup(page: Page, props: Record<string, unknown> = {}) {
     if (url.pathname === '/api/modules/tradeflowkit/payments/provider') return route.fulfill({ json: { configured: false, ready: false } });
     const match = url.pathname.match(/^\/api\/modules\/tradeflowkit\/revenue\/(customers|jobs|quotes|invoices)(?:\/([^/]+))?$/);
     if (!match) {
+      if(route.request().method()==='PATCH'&&url.pathname==='/api/modules/tradeflowkit/quotes/'+oldQuote&&quotePatch){const body=route.request().postDataJSON();mutations.push({path:url.pathname,body});const revised=quotePatch(body);Object.assign(rows.quotes.find(r=>r.id===oldQuote)!,revised);return route.abort();}
       if (route.request().method() === 'PATCH' && url.pathname === '/api/modules/tradeflowkit/invoices/' + oldInvoice && invoicePatch) {
         const body = route.request().postDataJSON();
         mutations.push({ path: url.pathname, body });
@@ -105,7 +107,7 @@ async function setup(page: Page, props: Record<string, unknown> = {}) {
   }, props);
   await page.addScriptTag({ content: script });
   await page.addStyleTag({ content: styles });
-  return { rows, calls, mutations, setInvoicePatch: (fn: typeof invoicePatch) => { invoicePatch = fn; }, render: () => page.evaluate(() => (window as any).renderFixture()), setFail: (value: boolean) => { fail = value; }, setHold: (fn: typeof hold) => { hold = fn; } };
+  return { rows, calls, mutations, setInvoicePatch: (fn: typeof invoicePatch) => { invoicePatch = fn; },setQuotePatch:(fn:typeof quotePatch)=>{quotePatch=fn;}, render: () => page.evaluate(() => (window as any).renderFixture()), setFail: (value: boolean) => { fail = value; }, setHold: (fn: typeof hold) => { hold = fn; } };
 }
 
 for (const [kind, recordId, name] of [['customers', oldCustomer, 'Historic customer'], ['quotes', oldQuote, 'Quote #1'], ['invoices', oldInvoice, 'Invoice #1']] as const) {
@@ -417,3 +419,17 @@ for (const mismatch of [null, 'id', 'line items'] as const) {
     expect(f.mutations[0].body.expectedVersion).toBe(7);
   });
 }
+
+
+test('390px quote revision reviews exact new totals then recovers original native draft after lost response',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const f=await setup(page,{view:'quotes',recordId:oldQuote});
+ f.setQuotePatch(body=>({tenantId:'tenant-a',id:oldQuote,number:1,status:'draft',version:8,customerId:oldCustomer,jobId:oldJob,lineItems:body.lineItems,taxRateBps:500,discountCents:100,subtotalCents:2000,taxCents:100,totalCents:2000,notes:null,expiresAt:null}));
+ await f.render();await page.getByTestId('tradeflowkit-quote-'+oldQuote).getByRole('button',{name:'Edit',exact:true}).click();
+ await page.getByLabel('Line 1 quantity').fill('2');await page.getByLabel('Line 1 unit price').fill('10');await page.getByLabel('Edit tax percent').fill('5');await page.getByLabel('Edit discount dollars').fill('1');
+ const editor=page.getByTestId('tradeflowkit-quote-editor');await expect(editor.getByText('Revised total: $20.00',{exact:false})).toBeVisible();await expect(editor.getByRole('button',{name:'Save quote'})).toBeDisabled();
+ await editor.getByLabel('I reviewed the revised customer',{exact:false}).check();await editor.getByLabel('Line 1 quantity').fill('3');await expect(editor.getByRole('button',{name:'Save quote'})).toBeDisabled();await editor.getByLabel('Line 1 quantity').fill('2');
+ await editor.getByLabel('I reviewed the revised customer',{exact:false}).check();await editor.getByRole('button',{name:'Save quote'}).click();
+ await expect(page.getByTestId('tradeflowkit-quote-'+oldQuote)).toContainText('$20.00');
+ expect(f.mutations.filter(m=>m.path.endsWith(oldQuote))).toHaveLength(1);
+});

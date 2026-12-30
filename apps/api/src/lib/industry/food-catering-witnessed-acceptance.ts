@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {sql} from 'drizzle-orm';
 import {z} from 'zod';
 import {databasePool,db} from '../../db.js';
-import {authorizeFoodCatering,FoodCateringError} from './food-catering.js';
+import {isCateringQuoteWithdrawn,authorizeFoodCatering,FoodCateringError} from './food-catering.js';
 import {cateringApproval,cateringSubtotal,cateringId} from './food-catering-shape.js';
 
 type Scope={tenant:string;actor:string;inquiry:string;quote:string};
@@ -61,7 +61,7 @@ async function exactQuote(tx:Tx,s:Scope,write:boolean){
     FROM food_catering_quotes q JOIN food_catering_inquiries i ON i.tenant_id=q.tenant_id AND i.id=q.inquiry_id
     WHERE q.tenant_id=${s.tenant} AND q.inquiry_id=${s.inquiry}::uuid AND q.command_id=${s.quote}::uuid
     ${write?sql`FOR NO KEY UPDATE OF q FOR SHARE OF i`:sql`FOR SHARE OF q,i`}`)).rows[0];
-  if(!row)throw fail('WITNESS_NOT_FOUND');
+  if(!row||await isCateringQuoteWithdrawn(tx,s.tenant,s.quote))throw fail('WITNESS_NOT_FOUND');
   const parsed=cateringApproval.safeParse({requestId:s.quote,prepDueAt:iso(row.dueAt),managerApproved:true,lines:row.lines});
   if(!parsed.success||cateringSubtotal(parsed.data.lines)!==row.subtotal)throw fail('WITNESS_CHANGED');
   const fingerprint=createHash('sha256').update(JSON.stringify({inquiry:s.inquiry,quote:s.quote,subtotal:row.subtotal,

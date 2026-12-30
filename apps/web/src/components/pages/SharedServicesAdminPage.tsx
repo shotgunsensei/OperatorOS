@@ -57,7 +57,7 @@ function SharedServicesWorkspace({ tenantId, onNavigate }: Props & { tenantId: s
       ]);
       if (version !== requestVersion.current) return;
       setOverview(nextOverview); setOperations(nextOperations);
-      setModules(moduleData.modules ?? []); setEndpoints(endpointData.endpoints ?? []);
+      setModules((moduleData.modules ?? []).map((m:any)=>({...m,slug:m.slug??m.moduleSlug,name:m.name??m.moduleName})).filter((m:any)=>typeof m.slug==='string'&&m.slug)); setEndpoints(endpointData.endpoints ?? []);
       setFabricRuns(fabricData.runs ?? []);
     } catch {
       if (version === requestVersion.current) {
@@ -68,7 +68,9 @@ function SharedServicesWorkspace({ tenantId, onNavigate }: Props & { tenantId: s
   }, [tenantId]);
 
   useEffect(() => { void refresh(); return () => { requestVersion.current++; }; }, [refresh]);
-  const defaultModule = useMemo(() => modules.find(m => m.status === 'active' || m.enabled)?.slug ?? modules[0]?.slug ?? '', [modules]);
+  const [ticketSetup] = useState(()=>typeof window!=='undefined'&&new URLSearchParams(window.location.search).get('setup')==='callcommand-ticket');
+  const canPresetTicket=ticketSetup&&modules.some(m=>m.slug==='callcommand-ai'&&(['active','enabled','purchased','trial','beta'].includes(m.status)||m.enabled===true));
+  const defaultModule = useMemo(() => modules.find(m => ['active','enabled','purchased','trial','beta'].includes(m.status) || m.enabled)?.slug ?? modules[0]?.slug ?? '', [modules]);
 
   const run = async (key: string, action: () => Promise<unknown>) => {
     setBusy(key); setError(null);
@@ -109,11 +111,12 @@ function SharedServicesWorkspace({ tenantId, onNavigate }: Props & { tenantId: s
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}><button style={buttonStyles.secondary} onClick={() => onNavigate('tenant-users')}><Users size={13} /> Team members</button><button style={buttonStyles.secondary} onClick={() => onNavigate('tenant-modules')}><Boxes size={13} /> Tool access</button></div>
       </section>
 
-      <details style={{ ...cardStyle, marginBottom: space.lg }}><summary style={{ cursor: 'pointer', minHeight: 44 }}>Advanced connection settings</summary>
+      {ticketSetup&&!canPresetTicket&&<p role="status">CallCommand is not available for this organization. Return to the correct organization before creating its ticket connection.</p>}
+      <details open={ticketSetup||undefined} style={{ ...cardStyle, marginBottom: space.lg }}><summary style={{ cursor: 'pointer', minHeight: 44 }}>Advanced connection settings</summary>
       <p style={{ color: semantic.textMuted }}>For the administrator connecting a supported service. Saving these settings does not activate a vendor account or prove delivery.</p>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,340px),1fr))', gap: 14, marginBottom: space.lg }}>
         <ProviderSetup busy={busy} providers={overview?.providers ?? []} run={run} tenantId={tenantId} />
-        <WebhookSetup busy={busy} endpoints={endpoints} modules={modules} defaultModule={defaultModule} run={run} tenantId={tenantId} />
+        <WebhookSetup busy={busy} endpoints={endpoints} modules={modules} defaultModule={defaultModule} ticketSetup={canPresetTicket} disabledPreset={ticketSetup&&!canPresetTicket} run={run} tenantId={tenantId} />
         <TokenSetup busy={busy} tokens={operations?.tokens ?? []} run={run} tenantId={tenantId} oneTimeToken={oneTimeToken} setOneTimeToken={setOneTimeToken} />
         <ExportSetup busy={busy} defaultModule={defaultModule} run={run} tenantId={tenantId} />
       </div>
@@ -169,22 +172,23 @@ function ProviderSetup({ busy, providers, run, tenantId }: any) {
   </section>;
 }
 
-function WebhookSetup({ busy, endpoints, modules, defaultModule, run, tenantId }: any) {
-  const [moduleSlug, setModuleSlug] = useState(defaultModule);
-  const [name, setName] = useState('Primary integration');
+function WebhookSetup({ busy, endpoints, modules, defaultModule, ticketSetup, disabledPreset, run, tenantId }: any) {
+  const [moduleSlug, setModuleSlug] = useState(ticketSetup?'callcommand-ai':defaultModule);
+  const [name, setName] = useState(ticketSetup?'CallCommand ticket intake':'Primary integration');
   const [endpointUrl, setEndpointUrl] = useState('');
   const [signingSecret, setSigningSecret] = useState('');
-  const [events, setEvents] = useState('record.updated');
+  const [events, setEvents] = useState(ticketSetup?'callcommand.ticket.requested.v1':'record.updated');
   useEffect(() => { if (!moduleSlug && defaultModule) setModuleSlug(defaultModule); }, [defaultModule, moduleSlug]);
-  return <section style={cardStyle} data-testid="webhook-management">
+  return <section id="webhook-management" style={cardStyle} data-testid="webhook-management">
     <h2 style={{ margin: '0 0 10px', fontSize: 16 }}><Link2 size={16} /> External update notifications</h2>
+    {ticketSetup&&<p style={{color:semantic.textMuted}}>CallCommand ticket intake: enter the HTTPS receiver and its agreed signing secret from your ticket system administrator. Save the connection, then return to CallCommand and refresh its endpoints. No request is sent by saving this configuration.</p>}
     <div style={{ display: 'grid', gap: 9 }}>
-      {field('Application', <select style={inputStyle} value={moduleSlug} onChange={e => setModuleSlug(e.target.value)}>{modules.map((m: any) => <option key={m.slug} value={m.slug}>{m.name || m.slug}</option>)}</select>)}
+      {field('Application', <select style={inputStyle} value={moduleSlug} onChange={e => {setModuleSlug(e.target.value);if(ticketSetup)setEvents(e.target.value==='callcommand-ai'?'callcommand.ticket.requested.v1':'record.updated');}}>{modules.map((m: any) => <option key={m.slug} value={m.slug}>{m.name || m.slug}</option>)}</select>)}
       {field('Name', <input style={inputStyle} value={name} onChange={e => setName(e.target.value)} />)}
       {field('Destination HTTPS address', <input style={inputStyle} value={endpointUrl} onChange={e => setEndpointUrl(e.target.value)} placeholder="https://hooks.example.com/operatoros" />)}
       {field('Message-signing secret (write-only)', <input type="password" style={inputStyle} value={signingSecret} onChange={e => setSigningSecret(e.target.value)} />)}
       {field('Updates to send (comma separated)', <input style={inputStyle} value={events} onChange={e => setEvents(e.target.value)} />)}
-      <button style={buttonStyles.primary} disabled={busy === 'webhook'} onClick={() => run('webhook', () => sharedPlatformApi.createWebhookEndpoint(tenantId, { moduleSlug, name, endpointUrl, signingSecret, eventTypes: events.split(',').map((v: string) => v.trim()) }))}>Create notification connection</button>
+      <button style={buttonStyles.primary} disabled={busy === 'webhook'||disabledPreset||getActiveTenantId()!==tenantId} onClick={() => run('webhook', () => sharedPlatformApi.createWebhookEndpoint(tenantId, { moduleSlug, name, endpointUrl, signingSecret, eventTypes: events.split(',').map((v: string) => v.trim()) }))}>Create notification connection</button>
     </div>
     <div style={{ marginTop: 10, fontSize: 12, color: semantic.textMuted }}>{endpoints.length ? endpoints.map((e: any) => <div key={e.id}>{e.name} · {e.endpoint_url} · <StateBadge value={e.enabled ? 'active' : 'disabled'} /></div>) : 'No update destinations are connected.'}</div>
   </section>;

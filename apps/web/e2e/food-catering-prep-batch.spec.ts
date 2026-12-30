@@ -49,9 +49,9 @@ test('signed manager records multiple physical prep counts atomically and recove
     await page.getByRole('button',{name:'Count multiple prep lines'}).tap();
     const batch=page.getByRole('region',{name:'Measured catering prep batch'}),submit=batch.getByRole('button',{name:/Record selected counted lines together/});
     for(const n of [1,2,3])await expect(batch.getByLabel('Ready portions for line '+n)).toBeEmpty();
-    await batch.getByLabel('Ready portions for line 1').fill('12');await expect(submit).toBeDisabled();
+    await batch.getByRole('button',{name:'Counted all 12 ready for line 1'}).tap();await expect(batch.getByLabel('Ready portions for line 1')).toHaveValue('12');await batch.getByRole('button',{name:'Go to next uncounted prep line'}).tap();await expect(batch.getByLabel('Ready portions for line 2')).toBeFocused();await expect(submit).toBeDisabled();
     await batch.getByLabel('Ready portions for line 2').fill('5');await expect(submit).toBeDisabled();
-    await batch.getByLabel('Ready portions for line 2').fill('0');await expect(submit).toBeEnabled();
+    await batch.getByRole('button',{name:'Observed zero for line 2'}).tap();await expect(batch.getByLabel('Ready portions for line 2')).toHaveValue('0');await expect(submit).toBeEnabled();await expect(batch.getByLabel('Ready portions for line 3')).toBeEmpty();
     await expect(batch.getByText('0 ready · 4 missing',{exact:true})).toBeVisible();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
     await submit.tap();await expect(batch.getByRole('button',{name:'Retry original counted batch'})).toBeEnabled();

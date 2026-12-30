@@ -3,6 +3,7 @@
 import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {foodRegisterApi as api,type FoodExceptionRecountPlan,type FoodExceptionRecountInput,
   type FoodExceptionRecountRecorded} from '@/lib/auth';
+import FoodTruckExceptionFollowup from './FoodTruckExceptionFollowup';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 
 const panel={...cardStyle,minWidth:0,display:'grid',gap:10,padding:'clamp(10px,3vw,18px)',overflowWrap:'anywhere'} satisfies CSSProperties;
@@ -42,6 +43,7 @@ export default function FoodTruckExceptionRecount({tenant,station,receipt,onClos
   const [values,setValues]=useState<Record<string,string>>({}),[confirmed,setConfirmed]=useState(false);
   const [pending,setPending]=useState<Pending|null>(null),[result,setResult]=useState<FoodExceptionRecountRecorded|null>(null);
   const [retry,setRetry]=useState(false),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const [followupRecorded,setFollowupRecorded]=useState(false);
   const lock=useRef(false);
   useEffect(()=>{
     const abort=new AbortController();
@@ -105,7 +107,7 @@ export default function FoodTruckExceptionRecount({tenant,station,receipt,onClos
       {plan&&<p>No complete exact recipe map for this receipt can be counted here. Use independently measured stock counts if necessary.</p>}
       <button type="button" style={button} disabled={busy} onClick={()=>setEpoch(value=>value+1)}>Refresh exact recount</button>
     </div>}
-    {plan?.state==='countable'&&!pending&&!result&&<form style={{display:'grid',gap:10}} onSubmit={save}>
+    {plan?.state==='countable'&&!pending&&!result&&!followupRecorded&&<form style={{display:'grid',gap:10}} onSubmit={save}>
       {plan.ingredients.map(row=><div style={panel} key={row.ingredientId}>
         <strong>{row.name}</strong>
         <p style={{margin:0}}>Frozen recipe required {row.requiredQuantity} {row.unit}. Recorded on hand: {row.onHand===null?'not counted':row.onHand+' '+row.unit}.</p>
@@ -128,6 +130,7 @@ export default function FoodTruckExceptionRecount({tenant,station,receipt,onClos
       <p>These are the original measured count movements; subsequent stock activity may have changed balances.</p>
       <ul>{result.counts.map(row=><li key={row.movementId}>{plan?.ingredients.find(ingredient=>ingredient.ingredientId===row.ingredientId)?.name??'Ingredient'}: {row.quantity} {row.unit} counted</li>)}</ul>
     </>}
+    {!pending&&<FoodTruckExceptionFollowup tenant={tenant} station={station} receipt={receipt} recountCommand={result?.commandId} onRecorded={()=>setFollowupRecorded(true)}/>}
     <button type="button" style={button} disabled={busy||!!pending} onClick={onClose}>Close recount</button>
   </section>;
 }

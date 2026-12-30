@@ -73,6 +73,49 @@ export function propertyTimeZoneService(pool:Pick<Pool,'connect'>){
   if(result.rowCount!==1)throw missing();
  }
  return {
+  undeclaredOptions(actor:PropertyActor){
+   return managed(actor,async db=>{
+    const rows=await db.query<{id:string;version:number;propertyName:string;unitCode:string}>(`SELECT u.id,u.version,u.data->>'propertyName' AS "propertyName",u.data->>'unitCode' AS "unitCode"
+      FROM module_workflow_items u WHERE u.tenant_id=$1 AND u.module_slug='hoa-property-management' AND u.item_type='industry_v1:unit' AND u.status='active' AND u.deleted_at IS NULL
+      AND NOT EXISTS(SELECT 1 FROM hoa_unit_time_zone_events e WHERE e.tenant_id=u.tenant_id AND e.unit_key=u.id)
+      ORDER BY u.data->>'propertyName',u.data->>'unitCode',u.id LIMIT 201`,[actor.tenantId]);
+    return {tenantId:actor.tenantId,units:rows.rows.slice(0,200),more:rows.rows.length>200};
+   });
+  },
+  initialBatch(actor:PropertyActor,batchId:string,input:{zone:string;entries:{unitId:string;unitVersion:number;eventId:string}[]},recover=false){
+   return managed(actor,async db=>{
+    const zone=validatePropertyTimeZone(input.zone),entries=[...input.entries].sort((a,b)=>a.unitId.localeCompare(b.unitId));
+    if(!zone||entries.length<2||entries.length>50||new Set(entries.map(e=>e.unitId)).size!==entries.length||new Set(entries.map(e=>e.eventId)).size!==entries.length)throw conflict();
+    const member=(await db.query<{id:string}>('SELECT id FROM tenant_users WHERE tenant_id=$1 AND user_id=$2 FOR SHARE',[actor.tenantId,actor.userId])).rows[0];if(!member)throw missing();
+    const kind='private_hoa_initial_unit_zone_batch_v1',hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex'),commandDigest=hash([zone,entries]),
+      h=hash([kind,actor.tenantId,actor.userId,member.id,batchId]),marker=h.slice(0,8)+'-'+h.slice(8,12)+'-5'+h.slice(13,16)+'-a'+h.slice(17,20)+'-'+h.slice(20,32);
+    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[kind+':'+marker]);
+    const old=(await db.query<{created_by_user_id:string;version:number;data:{commandDigest:string;receiptDigest:string;declarations:string}}>(`SELECT created_by_user_id,version,data FROM module_workflow_items WHERE tenant_id=$1 AND module_slug='hoa-property-management' AND item_type=$2 AND id=$3 AND status='recorded' AND deleted_at IS NULL FOR SHARE`,[actor.tenantId,kind,marker])).rows[0];
+    if(old){
+     const declarations=JSON.parse(old.data.declarations);
+     if(old.created_by_user_id!==actor.userId||old.version!==1||old.data.commandDigest!==commandDigest||!Array.isArray(declarations)||hash(declarations)!==old.data.receiptDigest)throw conflict();
+     return {created:false,batchId,zone,declarations};
+    }
+    if(recover)throw missing();
+    // Match the ordinary single-unit writer's exact row lock, ordered by ID.
+    for(const e of entries){
+     const current=await db.query(`SELECT id FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND version=$3 AND module_slug='hoa-property-management' AND item_type='industry_v1:unit' AND status='active' AND deleted_at IS NULL FOR UPDATE`,[actor.tenantId,e.unitId,e.unitVersion]);
+     if(current.rowCount!==1)throw conflict();
+     const prior=await db.query('SELECT 1 FROM hoa_unit_time_zone_events WHERE tenant_id=$1 AND unit_key=$2 LIMIT 1',[actor.tenantId,e.unitId]);if(prior.rowCount)throw conflict();
+    }
+    const declarations=[];
+    for(const e of entries){
+     const eventHash=hash(['hoa-unit-time-zone-v1',actor.tenantId,e.unitId,e.eventId,zone,1,null,actor.userId]);
+     const inserted=(await db.query<Event>(`INSERT INTO hoa_unit_time_zone_events(tenant_id,unit_key,event_id,zone,version,prior_hash,event_hash,actor_key)
+       VALUES($1,$2,$3,$4,1,NULL,$5,$6) RETURNING ${fields}`,[actor.tenantId,e.unitId,e.eventId,zone,eventHash,actor.userId])).rows[0];
+     declarations.push({unitId:e.unitId,unitVersion:e.unitVersion,...view(inserted)});
+    }
+    const frozen=JSON.stringify(declarations);
+    await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data) VALUES($1,$2,$3,'hoa-property-management',$4,'Reviewed initial unit zone declarations','recorded',$5::jsonb)`,
+     [marker,actor.tenantId,actor.userId,kind,JSON.stringify({commandDigest,receiptDigest:hash(declarations),declarations:frozen})]);
+    return {created:true,batchId,zone,declarations};
+   });
+  },
   read(actor:PropertyActor,id:string){
    return managed(actor,async db=>{
     await unit(db,actor.tenantId,id,false);

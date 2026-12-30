@@ -17,7 +17,7 @@ test('Phase 51 routes every remaining polished module through a distinct shared 
     const source = read(`apps/web/src/components/module-shells/${shell}.tsx`);
     assert.match(source, /ModuleApplicationShell/);
     assert.match(source, /DEFAULT_OPERATOROS_NAVIGATION_URLS\.appsUrl/);
-    assert.match(source, /mobileNavigation="drawer"/);
+    assert.match(source, slug === 'ninjamation' ? /mobileNavigation="bottom"/ : /mobileNavigation="drawer"/);
   }
 });
 

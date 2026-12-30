@@ -1,6 +1,7 @@
+import {foodBusinessDayWindow} from '@operatoros/sdk/food-register-pricing';
 type Amounts={opening:string;cash:string;movements:string;refunds:string;expected:string;counted:string;variance:string};
 type Drawer={drawerId:string;openedAt:string};
-export type StationCloseDay={stationId:string;start:string;end:string;observedAt:string;
+export type StationCloseDay={stationId:string;start:string;end:string;observedAt:string;localDay?:string;timezone?:string;
   status:'sealed_only'|'no_sealed_drawers'|'unverified_drawers'|'too_many_drawers';totals:Amounts|null;
   sealed:(Drawer&Amounts&{closedAt:string})[];open:(Drawer&{isCarryIn:boolean})[];
   unverified:(Drawer&{closedAt:string|null})[]};
@@ -19,10 +20,11 @@ const canonical = (value:unknown):value is string => typeof value==='string' && 
 const headers = 'station_id,drawer_id,window_utc_start,window_utc_end_exclusive,observed_at_utc,opened_at_utc,closed_at_utc,open_drawers_not_counted,opening_cash_cents,cash_applied_cents,movements_net_cents,refunds_cents,expected_cents,counted_cents,variance_cents';
 
 /** Signed cents from verified seals only, not funds received in a bank account. */
-export function stationCloseDayCsv(report:StationCloseDay,station:string,day:string):string|null{
-  if(!report||!identifier.test(station)||report.stationId!==station||report.status!=='sealed_only'||!report.totals||
-    !utc(report.start)||!utc(report.end)||!utc(report.observedAt)||report.start!==day+'T00:00:00.000Z'||
-    Date.parse(report.end)-Date.parse(report.start)!==86_400_000||report.observedAt<report.start||
+export function stationCloseDayCsv(report:StationCloseDay,station:string,day:string,timezone?:string):string|null{
+  const range=foodBusinessDayWindow(day,timezone);
+  if(!range||!report||!identifier.test(station)||report.stationId!==station||report.status!=='sealed_only'||!report.totals||
+    !utc(report.start)||!utc(report.end)||!utc(report.observedAt)||report.start!==range.start||report.end!==range.end||
+    (timezone!==undefined&&(report.localDay!==day||report.timezone!==range.timezone))||report.observedAt<report.start||
     !Array.isArray(report.sealed)||!report.sealed.length||!Array.isArray(report.open)||!Array.isArray(report.unverified)||
     report.unverified.length||report.sealed.length+report.open.length>200)return null;
   const seen=new Set<string>();

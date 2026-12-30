@@ -67,7 +67,9 @@ test('OutCall mirrors server write access while leaving read-only history visibl
   assert.match(workspace, /if \(!canWrite \|\| busy\) return;/);
   assert.match(workspace, /data-testid="outcall-read-only"/);
   assert.match(workspace, /button-outcall-accept-safety"[\s\S]{0,180}disabled=\{!canWrite/);
-  assert.match(workspace, /button-outcall-schedule"[\s\S]{0,180}disabled=\{!canWrite/);
+  // Confirmed requests are also locked. Inspect the actual button's disabled
+  // expression rather than requiring its first term to be the viewer guard.
+  assert.match(workspace, /button-outcall-schedule"[^>]*disabled=\{\!\!confirmed\|\|!canWrite\|\|!accepted\|\|!verified\|\|!providerReady[\s\S]{0,350}onClick=\{\(\) => run\('call'/);
   assert.match(workspace, /actionEnabled=\{canWrite\}/);
   assert.match(workspace, /disabled=\{!canWrite \|\| !!busy \|\| !privacyPassword/);
 });

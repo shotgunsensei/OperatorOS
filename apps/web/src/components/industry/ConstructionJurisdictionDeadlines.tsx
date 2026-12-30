@@ -1,13 +1,14 @@
 'use client';
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {ConstructionPermitRenewal,type RenewalReceipt} from './ConstructionPermitRenewal';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type EntrySource={id:string;title:string;kind:'permit'|'inspection';version:number;permitId:string;permitVersion:number};
 type Entry={id:string;recordedAt:string;data:{purpose:string;deadline:string;reference:string;sha256:string}};
 type Review={id:string;recordedAt:string;data:{decision:string;note:string}};
 type JobRow={source:{jobId:string;jobTitle:string;sourceId:string;sourceTitle:string;sourceVersion:number;permitId:string;permitVersion:number};
-  stage:string;latestReview:Review|null;edition:Entry;history:{edition:Entry;reviews:Review[]}[]};
+  stage:string;latestReview:Review|null;edition:Entry;canPrepareRenewal?:boolean;renewal?:RenewalReceipt|null;history:{edition:Entry;reviews:Review[]}[]};
 const purposes={permit_response:'Permit response',permit_expiration:'Permit expiration',inspection_response:'Inspection response',inspection_follow_up:'Inspection follow-up'};
 const stages:Record<string,string>={source_changed:'Source changed · verify again',unreviewed:'Needs review',acknowledged:'Acknowledged internally',escalated:'Escalated internally'};
 const formStyle={display:'grid',gap:space.sm,maxWidth:'36rem'};
@@ -105,6 +106,7 @@ export function ConstructionJurisdictionDeadlines({tenantId,projectId,sources,ca
         <button style={buttonStyles.primary} disabled={working}>Save internal review</button>
         <button type="button" style={buttonStyles.secondary} onClick={()=>setSelectedReview('')}>Cancel review</button>
       </form>}
+      {row.edition.data.purpose==='permit_expiration'&&(row.canPrepareRenewal||row.renewal)&&<ConstructionPermitRenewal tenantId={tenantId} projectId={row.source.jobId} permitId={row.source.permitId} permitTitle={row.source.sourceTitle} deadlineId={row.edition.id} deadlineSha256={row.edition.data.sha256} reviewId={row.latestReview?.id} sourceVersion={row.source.sourceVersion} permitVersion={row.source.permitVersion} existing={row.renewal} canPrepare={row.canPrepareRenewal} canWrite={canWrite} disabled={working} onCreated={()=>setRevision(n=>n+1)} openJob={openJob}/>}
       <details><summary>Recorded editions and review history</summary><ol>{row.history.map(h=><li key={h.edition.id}>
         {h.edition.data.deadline} · {h.edition.data.reference} · recorded {h.edition.recordedAt}
         {h.edition.id!==row.edition.id&&' · Historical edition'}

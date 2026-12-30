@@ -1,0 +1,23 @@
+import {expect,test} from '@playwright/test';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
+test('390px manager creates actual reported native callback from current reviewed clock and recovers original receipt',async({page})=>{
+ const tenant='synthetic-tenant',origin='https://clock-callback.invalid',path='/api/modules/permit-warranty/projects/job/warranty-clock';
+ const clock={id:'activation',receiptSha256:'a'.repeat(64),review:{target:{label:'HVAC workmanship'},term:{reference:'WRITTEN-01'},startsOn:'2026-12-20',endsOn:'2027-12-20'}};
+ const built=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:`import {createRoot} from 'react-dom/client';import {ConstructionClockCallback} from './src/components/industry/ConstructionClockCallback';localStorage.setItem('activeTenantId','${tenant}');createRoot(document.getElementById('root')!).render(<ConstructionClockCallback tenantId="${tenant}" projectId="job" clocks={[${JSON.stringify(clock)}]} openClaim={id=>document.body.dataset.claim=id}/>);`},write:false,bundle:true,outfile:'clock-callback-fixture.js',format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+ let receipt:{id:string;requestId:string;claimId:string;snapshot:Record<string,unknown>}|undefined,writes=0,reads=0;
+ await page.route('**/*',async route=>{const r=route.request(),u=new URL(r.url());if(u.origin!==origin)return route.abort();if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+  expect(r.headers()['x-tenant-id']).toBe(tenant);
+  if(u.pathname===path+'/callback-review'){const input=r.postDataJSON();expect(input.activationId).toBe('activation');return route.fulfill({json:{review:{...input,projectId:'job',targetLabel:'HVAC workmanship',termReference:'WRITTEN-01',startsOn:clock.review.startsOn,endsOn:clock.review.endsOn,dateFinding:'within_recorded_dates',legalCoverageDetermined:false,dispatchRecorded:false,sha256:'b'.repeat(64)}}});}
+  if(u.pathname===path+'/callback-create'){writes++;const c=r.postDataJSON();expect(c.expectedSha256).toBe('b'.repeat(64));expect(c.confirmedReportedOnly).toBe(true);expect(c.input.reportReference).toBe('REPORT-1');const {contact:_,note:__,...redacted}=c.input;receipt={id:'receipt',requestId:c.requestId,claimId:'native-callback',snapshot:{...redacted,projectId:'job',dateFinding:'within_recorded_dates',legalCoverageDetermined:false,dispatchRecorded:false,sha256:'b'.repeat(64)}};return route.fulfill({status:503,json:{error:'Response lost'}});}
+  if(u.pathname===path+'/callback-receipts/'+receipt?.requestId){reads++;return route.fulfill({json:{receipt}});}return route.abort();
+ });
+ await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:built.outputFiles[0].text});
+ await page.getByText('Record a reported callback from a written clock',{exact:true}).click();await page.getByLabel('Current written clock').selectOption(clock.id);
+ await page.getByLabel('Actual received report reference').fill('REPORT-1');await page.getByLabel('Reported issue title').fill('Noisy fan');
+ await page.getByLabel('Actual date reported').fill('2026-12-28');await page.getByLabel('Internal follow-up due').fill('2026-12-30');await page.getByLabel('Verified callback contact').fill('Synthetic contact');await page.getByLabel('Actual reported issue notes').fill('Noise during ordinary operation.');
+ await page.getByRole('button',{name:'Review reported callback and clock'}).click();await expect(page.getByRole('region',{name:'Reviewed reported callback'})).toContainText('Manual eligibility review remains required.');
+ await expect(page.getByRole('button',{name:'Create reported native callback'})).toBeDisabled();await page.getByLabel(/I verified this actual report/).check();await page.getByRole('button',{name:'Create reported native callback'}).click();
+ await expect(page.getByRole('status')).toContainText('Native reported callback recorded');expect(writes).toBe(1);expect(reads).toBe(1);await page.getByRole('button',{name:'Open native callback for triage'}).click();await expect(page.locator('body')).toHaveAttribute('data-claim','native-callback');expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});

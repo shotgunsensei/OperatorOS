@@ -1,5 +1,7 @@
 'use client';
 
+import {ConstructionWorkOrderTemplates} from './ConstructionWorkOrderTemplates';
+import {ConstructionWorkOrderCompletion} from './ConstructionWorkOrderCompletion';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
@@ -44,13 +46,13 @@ function exactOrderHistory(value:Order,prior:Order){
 }
 
 
-export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,canWrite}:{
-  tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;
+export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,canWrite,focusId}:{
+  tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;focusId?:string;
 }){
   const [queue,setQueue]=useState<Queue>();
   const [error,setError]=useState('');
   const [message,setMessage]=useState('');
-  const [working,setWorking]=useState(false);
+  const [working,setWorking]=useState(false),[templateBusy,setTemplateBusy]=useState(false);
   const [rev,setRev]=useState(0);
   const [filter,setFilter]=useState('all');
   const [search,setSearch]=useState('');
@@ -83,8 +85,14 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
     })();
     return()=>ctrl.abort();
   },[base,tenantId,rev]);
+  useEffect(()=>{
+    if(!focusId||!queue?.orders.some(o=>o.id===focusId))return;
+    setFilter('all');setSearch('');
+    const frame=requestAnimationFrame(()=>document.getElementById('construction-record-'+focusId)?.focus());
+    return()=>cancelAnimationFrame(frame);
+  },[focusId,queue]);
   async function post(path:string,data:Record<string,string|number|null>,notice:string,reset?:HTMLFormElement,verify?:(result:unknown,requestId:string)=>boolean,verifyMessage='The exact withdrawal receipt was not confirmed.'){
-    if(!controller.current||busy.current)return;
+    if(!controller.current||busy.current||templateBusy)return;
     const {signal}=controller.current;busy.current=true;setWorking(true);setError('');setMessage('');
     const refresh=async()=>{const current=await api<Queue>('',{signal});if(!signal.aborted)setQueue(current);};
     try{
@@ -207,7 +215,7 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
       <label>Exact work instructions <textarea name="scope" required maxLength={1800} defaultValue={String(prior?.data.scope??'')}/></label>
       <label>Internal due date <input name="due" type="date" required defaultValue={String(prior?.data.due??'')}/></label>
       {prior&&<label>Reason for replacing this edition <textarea name="reason" required maxLength={750}/></label>}
-      <button type="submit" style={buttonStyles.secondary} disabled={working}>{prior?'Issue replacement edition':'Issue internal work order'}</button>
+      <button type="submit" style={buttonStyles.secondary} disabled={working||templateBusy}>{prior?'Issue replacement edition':'Issue internal work order'}</button>
     </form>;
   }
   const showResponse=canWrite&&!canManage,showClarification=canWrite&&canManage;
@@ -226,10 +234,11 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
     <h4>Internal subcontractor work orders</h4>
     <p>Only an existing, currently assigned member on this job can respond. This does not invite a vendor, create a contract, grant portal access, or send a message.</p>
     {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
-    <button type="button" style={buttonStyles.secondary} disabled={working} onClick={()=>setRev(v=>v+1)}>Refresh work orders</button>
+    <button type="button" style={buttonStyles.secondary} disabled={working||templateBusy} onClick={()=>setRev(v=>v+1)}>Refresh work orders</button>
+    {canManage&&canWrite&&queue&&<ConstructionWorkOrderTemplates key={'templates:'+tenantId+':'+projectId} tenantId={tenantId} projectId={projectId} bindings={queue.eligible} disabled={working||templateBusy} onBusy={setTemplateBusy} onIssued={()=>setRev(v=>v+1)}/>}
     {queue?.orders.length===0&&<p>No work orders visible for this job.</p>}
     {loaded>0&&<label style={formStyle}>Filter issued work orders
-      <select value={currentFilter} style={{minHeight:44,maxWidth:'100%'}} disabled={working}
+      <select value={currentFilter} style={{minHeight:44,maxWidth:'100%'}} disabled={working||templateBusy}
         onChange={event=>setFilter(event.currentTarget.value)}>
         <option value="all">All loaded work orders</option>
         {showResponse&&<option value="needs-response">Needs my response</option>}
@@ -238,11 +247,11 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
       </select>
     </label>}
     {loaded>0&&<label style={formStyle}>Find loaded work orders
-      <input ref={searchInput} type="search" maxLength={120} value={search} disabled={working}
+      <input ref={searchInput} type="search" maxLength={120} value={search} disabled={working||templateBusy}
         style={{minHeight:44,width:'100%',minWidth:0,boxSizing:'border-box'}}
         onChange={event=>setSearch(event.currentTarget.value)} placeholder="Title, trade, assigned worker, area or date"/>
     </label>}
-    {search&&loaded>0&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={working}
+    {search&&loaded>0&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={working||templateBusy}
       onClick={()=>{setSearch('');searchInput.current?.focus();}}>Clear work-order search</button>}
     {loaded>0&&(currentFilter!=='all'||terms.length>0)&&<p aria-live="polite">Showing {shown.size} of {loaded} loaded work orders.</p>}
     {loaded>0&&shown.size===0&&<p>No loaded work orders match this filter.</p>}
@@ -250,18 +259,19 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
       <p>Schedule an active named crew appointment on this job before issuing a work order.</p>)}
     {queue?.orders.map(o=><article key={o.id} hidden={!shown.has(o.id)} style={{...formStyle,display:shown.has(o.id)?formStyle.display:'none',
       borderTop:'1px solid currentColor',paddingBlock:space.sm}}>
-      <h5>{o.title} · Edition {String(o.data.edition)} · {status[o.status]??o.status}</h5>
+      <h5 id={'construction-record-'+o.id} tabIndex={-1}>{o.title} · Edition {String(o.data.edition)} · {status[o.status]??o.status}</h5>
       <p>{String(o.data.trade)} · {String(o.data.assigneeName)} · {String(o.data.workRole)} · Due {String(o.data.due)}</p>
       <p>{String(o.data.workArea)} · {String(o.data.scope)}</p>
       {o.data.receiptId&&<p>Recorded response: {status[String(o.data.response)]??String(o.data.response)}
         {o.data.responseNote?' · '+String(o.data.responseNote):''}</p>}
+      {(o.status==='acknowledged'||canManage&&['superseded','withdrawn'].includes(o.status))&&typeof o.data.editionSha256==='string'&&<ConstructionWorkOrderCompletion key={tenantId+projectId+o.id+o.version} tenantId={tenantId} projectId={projectId} orderId={o.id} orderVersion={o.version} editionSha256={o.data.editionSha256} canWrite={canWrite} disabled={working||templateBusy}/>}
       {o.data.clarificationReceiptId&&<p><strong>Manager clarification:</strong> {String(o.data.clarificationAnswer)}.
         {' '}This new edition requires a fresh worker response.</p>}
       {canWrite&&o.canResolveClarification&&<details><summary>Answer this exact worker question</summary>
         <form style={formStyle} onSubmit={e=>void answer(e,o)}>
           <p>Answer the open clarification for this edition. The same worker and instructions are kept.</p>
           <label>Manager clarification answer <textarea name="answer" required minLength={4} maxLength={1500}/></label>
-          <button style={buttonStyles.secondary} type="submit" disabled={working}>Issue clarified edition for reacknowledgment</button>
+          <button style={buttonStyles.secondary} type="submit" disabled={working||templateBusy}>Issue clarified edition for reacknowledgment</button>
         </form>
       </details>}
       {o.data.supersededReason&&<small>Replacement reason: {String(o.data.supersededReason)}</small>}
@@ -271,7 +281,7 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
           <option value="unable_to_accept">Unable to accept — return directions</option></select></label>
         <label>Notes for the manager <textarea name="note" maxLength={750}/></label>
         <small>Explain why when returning these directions. Returning them is not a cancellation of your appointment or a contractual decision.</small>
-        <button type="submit" disabled={working} style={buttonStyles.secondary}>Record written response</button>
+        <button type="submit" disabled={working||templateBusy} style={buttonStyles.secondary}>Record written response</button>
       </form>}
       {canManage&&o.status==='withdrawn'&&o.data.withdrawalReceiptId&&<p>
         Withdrawn: {withdrawalReasons[String(o.data.withdrawalReason) as keyof typeof withdrawalReasons]??'Internal direction withdrawn'}.
@@ -285,7 +295,7 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
             {Object.entries(withdrawalReasons).map(([key,label])=><option key={key} value={key}>{label}</option>)}
           </select></label>
           <label><input type="checkbox" name="confirmed" required/> I reviewed this exact edition and want to withdraw its direction.</label>
-          <button type="submit" style={buttonStyles.secondary} disabled={working}>Record internal withdrawal</button>
+          <button type="submit" style={buttonStyles.secondary} disabled={working||templateBusy}>Record internal withdrawal</button>
         </form>
       </details>}
       {o.status==='unable_to_accept'&&<p>The worker returned this direction for manager review. It is not acknowledged. The original appointment is unchanged.</p>}

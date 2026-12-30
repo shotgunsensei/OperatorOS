@@ -4,6 +4,7 @@ import {moduleWorkflowItems as items} from '../../schema.js';
 import {activePetWorker} from './pet-workers.js';
 import {assertPetWorkerNotAbsent} from './pet-worker-time-off.js';
 import {petRoomInterval} from './pet-room-capacity.js';
+import {petClassAttendanceWindow} from './pet-class-calendar.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Data=Record<string,string|number|boolean|null>;
@@ -15,7 +16,8 @@ export async function recordPetDropIn({tx,tenantId,classId,petId,session,next,ac
 }){
   const scope=(type:string)=>and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),eq(items.itemType,'industry_v1:'+type),isNull(items.deletedAt));
   const date=String(session.date);
-  const at=typeof session.startsAtUtc==='string'?Date.parse(session.startsAtUtc):NaN;
+  const window=petClassAttendanceWindow(session);
+  const at=window&&window!=='legacy'?window.start:NaN;
   const span=petRoomInterval(String(session.startTime),Number(session.duration),0);
   const clock=await tx.execute<{now:number}>(sql`select (extract(epoch from clock_timestamp())*1000)::float8 as now`);
   const now=clock.rows[0]?.now;

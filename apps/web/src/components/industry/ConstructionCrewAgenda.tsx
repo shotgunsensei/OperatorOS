@@ -3,6 +3,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic,space} from '@/lib/design-tokens';
+import {ConstructionCrewBatchDispatch} from './ConstructionCrewBatchDispatch';
 import {ConstructionCrewWeek} from './ConstructionCrewWeek';
 import {clipCrewAppointment,crewHandoffTiming} from './permit-crew-window';
 import {crewAssigneeKey,crewAssigneeMatches,crewAssigneeOptions} from './permit-crew-assignee-filter';
@@ -133,6 +134,7 @@ function CrewAgenda({tenantId,canWrite}:{tenantId:string;canWrite:boolean}){
   return <section aria-label="Crew across jobs" style={panel}>
     <h3>Crew across jobs</h3>
     <button type="button" style={{...buttonStyles.secondary,minHeight:44}} onClick={()=>setShowWeek(true)}>Weekly crew planning</button>
+    {canWrite&&<ConstructionCrewBatchDispatch key={'crew-batch:'+tenantId} tenantId={tenantId}/>}
     {showWeek&&<ConstructionCrewWeek key={tenantId} tenantId={tenantId} canWrite={canWrite}/>}
     <p>Review saved crew appointments for one UTC day, including shifts that started the day before. Blocked work stays visible; this does not confirm availability or change an appointment.</p>
     <form onSubmit={event=>{event.preventDefault();void load(date);}} style={{display:'grid',gap:space.sm,justifyItems:'start'}}>

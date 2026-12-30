@@ -155,6 +155,8 @@ export function parseScriptPatch(input: unknown) {
   const value = object(input);
   const result: {
     expectedVersion: number;
+    expectedContentSha256?: string;
+    draftOnly?: true;
     name?: string;
     description?: string | null;
     language?: NinjamationLanguage;
@@ -174,6 +176,10 @@ export function parseScriptPatch(input: unknown) {
   if ('content' in value) result.content = content(value.content);
   if (Object.keys(result).length === 1) {
     throw new NinjamationValidationError('At least one editable field is required');
+  }
+  if('draftOnly' in value||'expectedContentSha256' in value){
+    if(value.draftOnly!==true||typeof value.expectedContentSha256!=='string'||!/^[a-f0-9]{64}$/.test(value.expectedContentSha256))throw new NinjamationValidationError('Exact draft content fingerprint required','expectedContentSha256');
+    result.draftOnly=true;result.expectedContentSha256=value.expectedContentSha256;
   }
   return result;
 }

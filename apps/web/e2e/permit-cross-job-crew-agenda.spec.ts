@@ -22,6 +22,8 @@ test('phone manager sees crew appointments across jobs for one exact UTC day',as
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',
       body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
+    if(request.method()==='GET'&&request.resourceType()==='image'&&url.pathname==='/app-brand/permit-warranty-thumbnail.webp')
+      return route.fulfill({path:resolve(web,'public',url.pathname.slice(1))});
     expect(request.method()).toBe('GET');
     expect(request.headers()['x-tenant-id']).toBe(tenant);
     if(url.pathname==='/api/modules/permit-warranty/industry-operations')

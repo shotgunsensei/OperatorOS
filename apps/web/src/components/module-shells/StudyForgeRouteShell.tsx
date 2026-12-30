@@ -6,6 +6,7 @@ import { usePathname } from 'next/navigation';
 import React, { useCallback, useMemo } from 'react';
 import { Activity, BarChart3, Brain, FileText, Grid2X2, GraduationCap, Layers3, Library, LifeBuoy, Settings, Sparkles, UserRound } from 'lucide-react';
 import { useAuth } from '@/components/AuthProvider';
+import AppLogo from '@/components/AppLogo';
 import { ModuleApplicationShell, type ModuleRouteManifestGroup, type ModuleThemeTokens } from '@/components/module-application-shell';
 import { useTenant } from '@/components/TenantProvider';
 import { useModuleAccessLevel } from '@/components/ModuleAccessContext';
@@ -72,7 +73,7 @@ export default function StudyForgeRouteShell({
       theme={theme}
       currentPath={hrefFor(current === 'overview' ? '/' : `/${current}`)}
       navigation={navigation}
-      brand={<Link href={hrefFor('/')} style={{ color: '#f8f7ff', textDecoration: 'none', fontWeight: 900 }}>StudyForge <span style={{ color: '#c4b5fd' }}>AI</span></Link>}
+      brand={<Link href={hrefFor('/')} style={{ display:'inline-flex',alignItems:'center',gap:8,color: '#f8f7ff', textDecoration: 'none', fontWeight: 900 }}><AppLogo slug="studyforge-ai" name="StudyForge AI" size={36}/><span>StudyForge <span style={{ color: '#c4b5fd' }}>AI</span></span></Link>}
       organization={{ label: 'Organization', value: activeTenant?.name ?? (tenantId ? 'Selected organization' : 'No organization selected') }}
       accessContext={{ label: 'Access', value: roleLabel }}
       utilityActions={[

@@ -18,7 +18,7 @@ test('390px cashier repeats a simple marked item directly from the draft without
   const cafe={id:'cafe',name:'Café frío',allergyNotes:'',quickPickBadge:{kind:'icon',value:'coffee'},variants:[
     {id:'small',name:'Small plain',priceCents:200},{id:'large',name:'Large vanilla',priceCents:300}],modifierGroups:[]};
   const definition=registerMenuDefinition.parse({label:'Test menu',items:[tea,wrap,cookie,cafe,chips],favoriteItemIds:[],taxBasisPoints:0,effectiveAt:null});
-  let menuId='menu-one',soldOut=false,held:unknown;
+  let menuId='03c72b97-ad3a-4a82-a01d-77659afdbe11',soldOut=false,held:unknown,heldId='';
   const built=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';import {createRoot} from 'react-dom/client';
     import Register from './src/components/industry/FoodTruckRegister';
@@ -41,9 +41,9 @@ test('390px cashier repeats a simple marked item directly from the draft without
       availability:soldOut?[{itemId:'tea',soldOut:true}]:[],definition}});
     if(path==='drawers/'+drawer+'/orders'&&method==='GET')return route.fulfill({json:{orders:[],nextCursor:null}});
     if(path.startsWith('drawers/'+drawer+'/orders/')&&method==='PUT'){
-      const input=req.postDataJSON();held=input;
+      const input=req.postDataJSON();held=input;heldId=path.split('/').at(-1)!;
       const quote=quoteRegisterMenuSelection(definition,input);
-      return route.fulfill({status:201,json:{id:path.split('/').at(-1),stationId:station,drawerId:drawer,menuId,
+      return route.fulfill({status:201,json:{id:heldId,stationId:station,drawerId:drawer,menuId,
         channel:input.channel,note:input.note.trim(),voidedAt:null,remainingCents:quote.totalCents,version:1,quote}});
     }
     return route.abort();
@@ -81,7 +81,9 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await expect(quick).toHaveValue('cookie');
   await expect(menuTiles.getByRole('button',{name:/Cookie/})).toBeVisible();
   await marks.click();
-  await page.getByText('Quick-pick pad · 4',{exact:true}).tap();
+  const counterUrl=page.url();
+  await page.getByRole('group',{name:'Current drawer shortcuts'}).getByRole('button',{name:'Go to quick picks'}).tap();
+  expect(page.url()).toBe(counterUrl);
   const pad=page.getByRole('group',{name:'Touch quick picks'});
   await expect(pad.getByRole('button')).toHaveText([/Sweet tea/,/Wrap/,/Chips/,/Café frío/]);
   const teaKey=pad.getByRole('button',{name:'Add quick pick 7 · Sweet tea',exact:true});
@@ -93,6 +95,27 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await expect(wrapKey).toHaveAccessibleDescription('Base $2.00 · Review item choices');
   await expect(cafeKey).toHaveAccessibleDescription('Base from $2.00 · Review item choices');
   expect((await teaKey.boundingBox())?.height??0).toBeGreaterThanOrEqual(44);
+  const quickQuantity=page.getByRole('group',{name:'Quantity for next quick pick'});
+  await quickQuantity.getByRole('button',{name:'Next quick pick quantity 5',exact:true}).tap();
+  await expect(teaKey).toHaveAccessibleDescription('$2.00 · Adds 5 · $10.00 before tax');
+  await teaKey.tap();
+  await expect(draft.getByText('5 × Sweet tea',{exact:true})).toBeVisible();
+  await expect(quickQuantity.getByRole('button',{name:'Next quick pick quantity 1',exact:true})).toHaveAttribute('aria-pressed','true');
+  expect(held).toBeUndefined();
+  await page.getByRole('button',{name:'Remove last added line',exact:true}).click();
+  await expect(draft).toHaveCount(0);
+  await quickQuantity.getByRole('button',{name:'Next quick pick quantity 3',exact:true}).tap();
+  await wrapKey.tap();
+  await expect(page.getByLabel('Quantity',{exact:true})).toHaveValue('3');
+  await expect(page.getByRole('button',{name:'Add to ticket',exact:true})).toBeDisabled();
+  await page.getByRole('button',{name:'Cancel',exact:true}).tap();
+  await expect(draft).toHaveCount(0);
+  await expect(quickQuantity.getByRole('button',{name:'Next quick pick quantity 1',exact:true})).toHaveAttribute('aria-pressed','true');
+  await quickQuantity.getByRole('button',{name:'Next quick pick quantity 2',exact:true}).tap();
+  await quick.fill('7');await quick.press('Enter');
+  await expect(draft.getByText('2 × Sweet tea',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Remove last added line',exact:true}).click();
+  await quick.fill('cookie');expect(held).toBeUndefined();
   await wrapKey.tap();
   await expect(page.getByRole('heading',{name:'Wrap',exact:true})).toBeFocused();
   await expect(page.getByText('Allergy note: Contains wheat')).toBeVisible();
@@ -121,6 +144,23 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await expect(page.getByText('Sweet tea removed from the ticket draft.')).toBeVisible();
   await expect(draft.getByRole('button',{name:/Remove Sweet tea/})).toHaveCount(1);
   await expect(draft.getByLabel('Ticket note')).toHaveValue('Use the pickup window.');
+  await page.getByRole('button',{name:'Undo removed draft line'}).click();
+  await expect(draft.getByRole('button',{name:/Remove Sweet tea/})).toHaveCount(2);
+  await expect(draft.getByLabel('Ticket note')).toHaveValue('Use the pickup window.');
+  await removeLast.tap();
+  await expect(draft.getByRole('button',{name:/Remove Sweet tea/})).toHaveCount(1);
+  await draft.getByRole('button',{name:'Discard entire unsent ticket'}).click();
+  await expect(draft.getByRole('region',{name:'Confirm discard unsent ticket'})).toContainText('Discard all 1 unsent item?');
+  await draft.getByRole('button',{name:'Keep current ticket draft'}).click();
+  await expect(draft.getByLabel('Ticket note')).toHaveValue('Use the pickup window.');
+  expect(held).toBeUndefined();
+  await draft.getByRole('button',{name:'Discard entire unsent ticket'}).click();
+  await draft.getByRole('button',{name:'Confirm discard unsent ticket'}).click();
+  await expect(draft).toHaveCount(0);await expect(page.getByRole('button',{name:'Undo removed draft line'})).toHaveCount(0);expect(held).toBeUndefined();
+  await quick.fill('7');await quick.press('Enter');
+  await expect(draft.getByRole('button',{name:/Remove Sweet tea/})).toHaveCount(1);
+  await expect(draft.getByLabel('Ticket note')).toHaveValue('');
+  await draft.getByLabel('Ticket note').fill('Use the pickup window.');await quick.fill('wrap');
   const review=page.getByRole('button',{name:'Review draft · 1 item',exact:true});
   expect((await review.boundingBox())?.height??0).toBeGreaterThanOrEqual(44);
   await review.tap();
@@ -178,6 +218,18 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await expect(draft.getByText('Side: Beans',{exact:false})).toBeVisible();
   await draft.getByRole('button',{name:'Decrease quantity for Wrap line 3',exact:true}).tap();
   await expect(draft.getByText('3 × Wrap',{exact:true})).toBeVisible();
+  await draft.getByText('Set exact quantity for Wrap line 3',{exact:true}).click();
+  const bulk=draft.getByRole('form',{name:'Set exact quantity for Wrap line 3'});
+  await bulk.getByRole('button',{name:'Quantity 10',exact:true}).click();
+  await bulk.getByRole('button',{name:'Apply exact quantity'}).click();
+  await expect(draft.getByText('10 × Wrap',{exact:true})).toBeVisible();
+  await expect(draft.getByText('Side: Beans',{exact:false})).toBeVisible();
+  await draft.getByText('Set exact quantity for Wrap line 3',{exact:true}).click();
+  await bulk.getByLabel('New exact quantity').fill('101');
+  await expect(bulk.getByRole('button',{name:'Apply exact quantity'})).toBeDisabled();
+  await bulk.getByLabel('New exact quantity').fill('3');
+  await bulk.getByRole('button',{name:'Apply exact quantity'}).click();
+  await expect(draft.getByText('3 × Wrap',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Review draft · 5 items',exact:true})).toBeEnabled();
   await expect(draft.getByRole('button',{name:'Add one more Wrap',exact:true})).toHaveCount(0);
   expect(held).toBeUndefined();
@@ -223,7 +275,8 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await expect(menuTiles.getByRole('button',{name:/Quick pick 7.*Sweet tea/})).toBeVisible();
   await expect(repeat).toBeEnabled();
   await draft.getByRole('button',{name:'Hold ticket',exact:true}).click();
-  await expect(page.getByRole('button',{name:'Resume Sweet tea · $10.00'})).toBeVisible();
+  await expect.poll(()=>heldId).toMatch(/^[0-9a-f-]{36}$/i);
+  await expect(page.getByRole('button',{name:'Resume Sweet tea · $10.00 · #'+heldId.slice(-6).toUpperCase(),exact:true})).toBeVisible();
   await expect(removeLast).toHaveCount(0);
   expect(held).toEqual({expectedMenuId:menuId,channel:'walk-up',note:'',tipCents:0,lines:['tea','tea','wrap'].map(itemId=>({
     itemId,variantId:'regular',quantity:itemId==='wrap'?3:1,modifierIds:itemId==='wrap'?['beans']:[],
@@ -236,7 +289,7 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await expect(marks).toHaveAttribute('aria-pressed','true');
   await wrapTile.tap();
   await expect(page.getByText('Allergy note: Contains wheat')).toBeVisible();
-  menuId='menu-two';await page.clock.runFor(15_050);
+  menuId='03c72b97-ad3a-4a82-a01d-77659afdbe22';await page.clock.runFor(15_050);
   await expect(draft.getByText(/The menu changed/)).toBeVisible();
   const staleChoice=page.getByRole('group',{name:'Unavailable item choice'});
   await expect(staleChoice.getByRole('status')).toHaveText('Wrap changed or is no longer available. It was not added.');

@@ -29,3 +29,31 @@ test('quantity quick picks update only the exact draft line and preserve choices
  assert.strictEqual(helper.changeFoodDraftQuantity(updated,first,3),updated);
  for(const invalid of [0,101,2.5,Number.NaN]) assert.strictEqual(helper.changeFoodDraftQuantity(entries,first,invalid),entries);
 });
+
+test('exact unsent draft line can be replaced or split without changing other choices',async()=>{
+ const helper=await import('../src/components/industry/food-draft-line.ts');
+ const original=helper.foodDraftEntry(item,line)!;
+ const other=helper.foodDraftEntry(item,{...line,modifierIds:['onion']})!;
+ const entries=[original,other];
+ const revised=helper.reviseFoodDraftEntry(entries,original,item,{...line,variantId:'small',modifierIds:['onion']},false);
+ assert.deepEqual(revised[0].line,{...line,variantId:'small',modifierIds:['onion']});
+ assert.strictEqual(revised[1],other);
+ const split=helper.reviseFoodDraftEntry(entries,original,item,{...line,quantity:1,modifierIds:['onion']},true);
+ assert.deepEqual(split.map(r=>r.line),[{...line,quantity:1},{...line,quantity:1,modifierIds:['onion']},other.line]);
+ assert.strictEqual(split[2],other);
+ assert.strictEqual(helper.reviseFoodDraftEntry(split,original,item,{...line,quantity:1},true),split);
+ assert.strictEqual(helper.reviseFoodDraftEntry(entries,original,item,{...line,quantity:2},true),entries);
+ assert.strictEqual(helper.reviseFoodDraftEntry(entries,original,item,{...line,variantId:'unknown'},false),entries);
+});
+
+test('simple duplicate draft rows compact exactly without grouping reviewed choices or overflowing a line',async()=>{
+ const {compactSimpleFoodDraft}=await import('../src/components/industry/food-draft-line.ts');
+ const simple={label:'Tea',choiceLabel:'',line:{itemId:'tea',variantId:'regular',modifierIds:[],quantity:1}};
+ const review={label:'Burger',choiceLabel:'Double · Toppings: Cheese',line};
+ const many={...simple,line:{...simple.line,quantity:99}};
+ const entries=[simple,review,many,simple];
+ const grouped=compactSimpleFoodDraft(entries,new Set(['tea','burger']));
+ assert.deepEqual(grouped,[{...simple,line:{...simple.line,quantity:100}},review,simple]);
+ assert.strictEqual(grouped[1],review);
+ assert.strictEqual(compactSimpleFoodDraft(entries,new Set()),entries);
+});

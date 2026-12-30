@@ -37,3 +37,20 @@ export function exactCreditEntry(ledger:CreditLedger,command:CreditCommand,recei
  const sent=object(receipt);
  return sent!==null&&Object.keys(entry).every(key=>entry[key as keyof CreditEntry]===sent[key]);
 }
+
+/** Compare immutable native ledger data, ignoring no fields used by the signed ledger proof. */
+export function sameCreditLedger(a:CreditLedger,b:CreditLedger){
+ const pins=(v:CreditLedger)=>[v.accountCode,v.balance,v.revision,v.entries.map(e=>[e.id,e.revision,e.kind,e.reference,e.cents,e.delta,e.originalId,e.reason,e.recordedAt])];
+ return JSON.stringify(pins(a))===JSON.stringify(pins(b));
+}
+export function creditPeriodEvidence(ledger:CreditLedger,from:string,through:string){
+ const amounts={entryCount:0,openingCents:0,issueCents:0,useCents:0,reverseIssueCents:0,reverseUseCents:0,closingCents:0};
+ const entries:CreditEntry[]=[];
+ for(const entry of ledger.entries){const day=entry.recordedAt.slice(0,10);if(!/^20\d{2}-\d{2}-\d{2}$/.test(day)||!Number.isFinite(Date.parse(day+'T00:00:00Z'))||new Date(day+'T00:00:00Z').toISOString().slice(0,10)!==day)return null;
+  if(day<from){amounts.openingCents+=entry.delta;continue;}if(day>through)continue;
+  entries.push(entry);amounts.entryCount++;if(entry.kind==='issue')amounts.issueCents+=entry.cents;else if(entry.kind==='redeem')amounts.useCents+=entry.cents;else if(entry.delta<0)amounts.reverseIssueCents+=entry.cents;else amounts.reverseUseCents+=entry.cents;
+ }
+ amounts.closingCents=amounts.openingCents+amounts.issueCents-amounts.useCents-amounts.reverseIssueCents+amounts.reverseUseCents;
+ if(!Object.values(amounts).every(Number.isSafeInteger)||amounts.closingCents<0||amounts.closingCents!==ledger.entries.filter(e=>e.recordedAt.slice(0,10)<=through).reduce((n,e)=>n+e.delta,0))return null;
+ return {amounts,entries};
+}

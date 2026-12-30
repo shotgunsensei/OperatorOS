@@ -121,6 +121,35 @@ test('reviewed native household and pet import resolves exact relationships, ded
   check(await call('POST',creditPath+'/record',manager,{...creditSource,requestId:randomUUID(),sourceDigest:pending.sourceDigest,previewDigest:pending.previewDigest,confirmed:true}),409);
   const nativeReceipt=await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,tenant),eq(moduleWorkflowItems.itemType,'industry_v1:private_pet_import_receipt'),sql`${moduleWorkflowItems.data}->>'requestId'=${cmd.requestId}`));
   assert.equal(nativeReceipt.length,1);assert.equal(nativeReceipt[0].createdByUserId,manager.id);
+  // PET-16 exact reversible unused intake: no deletion, binding re-use, mixed cohort or dependent records.
+  const reversal=path+'/reversal';
+  check(await call('POST',reversal+'/preview',manager,{importRequestId:cmd.requestId,action:'withdraw'}),409);
+  const entirelyNew=async(namespace:string,label:string)=>{const input={namespace,expectedHouseholds:1,expectedPets:1,csv:[header,`household,H,,${label} household,,`,`pet,P,H,${label} dog,Dog,`].join('\n')};const v=check(await preview(input),200);const c={...input,requestId:randomUUID(),sourceDigest:v.sourceDigest,previewDigest:v.previewDigest,confirmed:true};const imported=check(await call('POST',path+'/commit',manager,c),201).receipt;return {input,c,imported};};
+  const dependent=await entirelyNew('dependency-reversal','Dependency reversal');const depPin={importRequestId:dependent.c.requestId,action:'withdraw'};
+  const depReview=check(await call('POST',reversal+'/preview',manager,depPin),200);
+  await native('pet_profile','Later pet',{householdId:dependent.imported.rows.find((r:any)=>r.kind==='household').nativeId,species:'Dog',handling:''});
+  const depCommand={...depPin,reviewDigest:depReview.reviewDigest,commandId:randomUUID(),confirmed:true};
+  check(await call('POST',reversal,manager,depCommand),409);
+  assert.equal(check(await call('GET',reversal+'/receipt?commandId='+depCommand.commandId),200).receipt,null);
+  const dependentRoster=await ordinary();assert.ok(dependent.imported.rows.every((r:any)=>dependentRoster.some(n=>n.id===r.nativeId&&n.version===1)));
+  const clean=await entirelyNew('clean-reversal','Clean reversal'),pin={importRequestId:clean.c.requestId,action:'withdraw'};
+  check(await call('POST',reversal+'/preview',secondManager,pin),409);
+  const rv=check(await call('POST',reversal+'/preview',manager,pin),200);assert.equal(rv.entries.length,2);
+  const withdraw={...pin,reviewDigest:rv.reviewDigest,commandId:randomUUID(),confirmed:true};
+  const withdrawn=check(await call('POST',reversal,manager,withdraw),200).receipt;assert.deepEqual(check(await call('POST',reversal,manager,withdraw),200).receipt,withdrawn);
+  assert.deepEqual(check(await call('GET',reversal+'/receipt?commandId='+withdraw.commandId),200).receipt,withdrawn);
+  assert.equal(check(await call('GET',reversal+'/state?importRequestId='+pin.importRequestId),200).state,'withdrawn');
+  const cleanIds=clean.imported.rows.map((r:any)=>r.nativeId),roster=await ordinary();assert.ok(cleanIds.every((id:string)=>!roster.some(r=>r.id===id)));
+  const hidden=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,cleanIds));assert.equal(hidden.length,2);assert.ok(hidden.every(r=>r.version===2&&r.deletedAt));
+  assert.deepEqual(check(await call('GET',path+'/receipt?requestId='+clean.c.requestId),200).receipt,clean.imported);
+  const blockedRepeat=check(await preview(clean.input),200);assert.equal(blockedRepeat.canCommit,false);assert.ok(blockedRepeat.blocked>0);
+  const restorePin={importRequestId:pin.importRequestId,action:'restore'},restoreReview=check(await call('POST',reversal+'/preview',manager,restorePin),200);
+  const restore={...restorePin,reviewDigest:restoreReview.reviewDigest,commandId:randomUUID(),confirmed:true};const restored=check(await call('POST',reversal,manager,restore),200).receipt;
+  assert.deepEqual(check(await call('POST',reversal,manager,restore),200).receipt,restored);
+  const active=await ordinary();assert.ok(cleanIds.every((id:string)=>active.some(r=>r.id===id&&r.version===3)));
+  const repeatedRestored=check(await preview(clean.input),200);assert.equal(repeatedRestored.existing,2);assert.equal(repeatedRestored.canCommit,false);
+  check(await call('POST',reversal+'/preview',manager,pin),409);
+
  }finally{
   await app.close();const ids=people.map(p=>p.currentTenantId);
   if(ids.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));

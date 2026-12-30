@@ -76,7 +76,7 @@ test('physical recount uses only exact paid exception ingredients, commits measu
     {ingredientId:liquidId,name:'Recipe liquid',unit:'mL',requiredQuantity:150,onHand:800,revision:2},
     {ingredientId:beansId,name:'Beans',unit:'g',requiredQuantity:900,onHand:800,revision:2},
   ];
-  let recorded:Record<string,unknown>|null=null;const writes:unknown[]=[];let countReads=0,stockReads=0;
+  let recorded:Record<string,unknown>|null=null,followup:Record<string,unknown>|null=null;const writes:unknown[]=[];let countReads=0,stockReads=0,followupWrites=0;
   const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message));
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';import {createRoot} from 'react-dom/client';import Stock from './src/components/industry/FoodTruckStock';
@@ -93,6 +93,8 @@ test('physical recount uses only exact paid exception ingredients, commits measu
       {receiptId,recordedAt:'2026-12-26T16:00:00.000Z',status:'insufficient_stock'},
       {receiptId:'10000000-0000-4000-8000-000000000006',recordedAt:'2026-12-26T15:00:00.000Z',status:'unsupported_modifiers'}],nextCursor:null}});
     if(url.pathname===recount&&req.method()==='GET')return route.fulfill({json:{receiptId,state:'countable',usageStatus:'insufficient_stock',ingredients}});
+    if(url.pathname===recount+'/followup'&&req.method()==='GET'){if(followup)return route.fulfill({json:{state:'recorded',receiptId,review:followup}});expect(url.searchParams.get('recountCommandId')).toBe(recorded?.commandId);return route.fulfill({json:{state:'reviewable',receiptId,stationId:station,recountCommandId:recorded?.commandId,recountActorId:tenant,basis:'a'.repeat(64),counts:recorded?.counts}});}
+    if(url.pathname.startsWith(recount+'/followup/')&&req.method()==='PUT'){const commandId=url.pathname.split('/').at(-1),body=req.postDataJSON();followupWrites++;expect(body).toMatchObject({recountCommandId:recorded?.commandId,basis:'a'.repeat(64),outcome:'recipe_process_followup_required',reviewed:true});followup={commandId,stationId:station,receiptId,actorId:tenant,recountActorId:tenant,input:body,counts:recorded?.counts,recordedAt:'2026-12-26T16:15:00.000Z'};return route.abort('failed');}
     if(url.pathname.startsWith(recount+'/')){
       const commandId=url.pathname.slice(recount.length+1);
       expect(commandId).toMatch(/^[a-f0-9-]{36}$/);
@@ -139,6 +141,7 @@ test('physical recount uses only exact paid exception ingredients, commits measu
   await expect.poll(()=>stockReads).toBe(1);
   await expect(desk.getByText(/Recipe liquid: 0 mL counted/)).toBeVisible();
   await expect(desk.getByText(/Beans: 625 g counted/)).toBeVisible();
+  const followupDesk=desk.getByRole('region',{name:'Paid exception physical recount follow-up'});await followupDesk.getByRole('button',{name:'Review original recount and follow-up'}).click();await expect(followupDesk.getByText(/Verified original measured count/)).toBeVisible();await followupDesk.getByLabel('Internal follow-up outcome').selectOption('recipe_process_followup_required');await followupDesk.getByLabel('Follow-up reason').fill('Reviewed current measured count and recipe handling');await followupDesk.getByLabel(/I reviewed the exact historical physical counts/).check();await followupDesk.getByRole('button',{name:'Record reviewed exception follow-up'}).click();await expect(followupDesk.getByRole('alert')).toBeVisible();expect(followupWrites).toBe(1);await followupDesk.getByRole('button',{name:'Check original exception follow-up'}).click();await expect(followupDesk.getByText('Recorded follow-up: Recipe/process follow-up required')).toBeVisible();expect(followupWrites).toBe(1);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   await page.setViewportSize({width:1280,height:900});
   await expect(desk.getByText(/Beans: 625 g counted/)).toBeVisible();

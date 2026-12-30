@@ -14,6 +14,21 @@ import {parsePetNativeImport,petImportReference,PET_NATIVE_IMPORT_MAX_BYTES,type
 const slug='pet-service-manager',bindingKind='industry_v1:private_pet_import_binding',receiptKind='industry_v1:private_pet_import_receipt';
 const id=z.string().uuid(),digest=z.string().regex(/^[a-f0-9]{64}$/),ref=z.string().regex(petImportReference),count=z.number().int().min(0).max(100),version=z.number().int().positive().max(2147483646);
 const creditReviewKind='industry_v1:private_pet_credit_review';
+const correctionKind='industry_v1:private_pet_import_correction';
+const reversalKind='industry_v1:private_pet_import_reversal';
+const reversalBase=z.object({importRequestId:id,action:z.enum(['withdraw','restore'])}).strict();
+const reversalCommand=reversalBase.extend({commandId:id,reviewDigest:digest,confirmed:z.literal(true)}).strict();
+const reversalFact=z.object({nativeId:id,bindingId:id,kind:z.enum(['household','pet']),fromVersion:version,toVersion:version}).strict();
+const reversalData=reversalBase.extend({commandId:id,reviewDigest:digest,importReceiptId:id,entriesJson:z.string().max(20000),entriesDigest:digest,recordedAt:z.string().datetime(),priorId:id.nullable()}).strict();
+const safeName=z.string().trim().min(1).max(100).refine(s=>!/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(s)&&!/^[=+@-]/.test(s));
+const species=z.enum(['','Dog','Cat','Other']);
+const correctionInput=z.object({importRequestId:id,nativeId:id,correctedName:safeName,correctedSpecies:species,reason:z.enum(['source_name_error','source_species_error','source_name_and_species_error'])}).strict();
+const correctionCommand=correctionInput.extend({commandId:id,reviewDigest:digest,confirmed:z.literal(true)}).strict();
+const correctionSchema=correctionInput.extend({commandId:id,reviewDigest:digest,namespace:ref,ref,kind:z.enum(['household','pet']),householdRef:z.string().max(64),
+ bindingId:id,receiptId:id,originalVersion:version,newVersion:version,oldName:safeName,oldSpecies:species,oldFingerprint:digest,newFingerprint:digest,recordedAt:z.string().datetime()}).strict();
+type Data=Record<string,string|number|boolean|null>;
+type CorrectionGuard=(tx:Tx,t:string,a:string,kind:'household'|'pet_profile',next:{status:string;data:Data},current:Item)=>Promise<void>;
+
 const creditInput=z.object({importRequestId:id,asOf:z.string().refine(exactDate),csv:z.string().max(PET_NATIVE_IMPORT_MAX_BYTES),expectedCredits:z.number().int().min(0).max(100000)}).strict();
 const creditCommand=creditInput.extend({requestId:id,sourceDigest:digest,previewDigest:digest,confirmed:z.literal(true)}).strict();
 const input=z.object({namespace:ref,csv:z.string().min(1).max(PET_NATIVE_IMPORT_MAX_BYTES),expectedHouseholds:count,expectedPets:count}).strict();
@@ -52,6 +67,16 @@ async function plan(tx:Tx,a:Actor,p:Input,source:ReturnType<typeof normalize>){
    throw changed('Stored source bindings are ambiguous. Review the original receipts before another import.');
   bound.set(data.data.ref,{row,data:data.data});reverse.set(data.data.nativeId,data.data.ref);
  }
+ const corrections=await tx.select().from(items).where(and(scope(a.tenantId,correctionKind),sql`${items.data}->>'namespace'=${p.namespace}`)).limit(5001).for('share');
+ if(corrections.length>5000)throw changed('Source correction history exceeds bounded review.');
+ const corrected=new Map<string,z.infer<typeof correctionSchema>>();
+ for(const r of corrections){
+  const c=correctionSchema.safeParse(r.data);if(!c.success||r.status!=='recorded'||r.version!==1||corrected.has(c.data.ref))throw changed('Stored source correction history is ambiguous.');
+  const d=c.data,b=bound.get(d.ref),target=byId.get(d.nativeId);
+  if(!b||b.row.id!==d.bindingId||b.data.nativeId!==d.nativeId||b.data.kind!==d.kind||b.data.sourceFingerprint!==d.oldFingerprint||
+    d.newVersion!==d.originalVersion+1||!target||target.version<d.newVersion||d.newFingerprint!==fingerprint({line:0,kind:d.kind,ref:d.ref,householdRef:d.householdRef,name:d.correctedName,species:d.correctedSpecies,nativeId:null}))throw changed('Stored source correction evidence changed.');
+  corrected.set(d.ref,d);
+ }
  const proposals:PetImportPlanRow[]=[],byRef=new Map<string,PetImportPlanRow>(),selected=new Map<string,string>(),newNames=new Set<string>();
  const record=(r:PetImportSource,action:PetImportPlanRow['action'],reason:string,n?:Item)=>{
   const q:PetImportPlanRow={...r,action,reason,recordId:n?.id??null,recordVersion:n?.version??null};
@@ -60,7 +85,7 @@ async function plan(tx:Tx,a:Actor,p:Input,source:ReturnType<typeof normalize>){
  for(const r of source.rows){
   const prior=bound.get(r.ref),parent=r.kind==='pet'?byRef.get(r.householdRef):null,parentId=parent?.recordId??null;
   if(r.kind==='pet'&&(!parent||parent.action==='blocked')){record(r,'blocked','Review the exact household row first.');continue;}
-  if(prior&&(prior.data.kind!==r.kind||prior.data.sourceFingerprint!==fingerprint(r)||r.nativeId&&r.nativeId!==prior.data.nativeId)){
+  if(prior&&(prior.data.kind!==r.kind||(corrected.get(r.ref)?.newFingerprint??prior.data.sourceFingerprint)!==fingerprint(r)||r.nativeId&&r.nativeId!==prior.data.nativeId)){
    record(r,'blocked','This source reference already has different archived terms; do not overwrite it.');continue;
   }
   const existingId=prior?.data.nativeId??r.nativeId;
@@ -83,7 +108,7 @@ async function plan(tx:Tx,a:Actor,p:Input,source:ReturnType<typeof normalize>){
  const counts={created:0,linked:0,existing:0,blocked:0};
  for(const row of proposals)counts[row.action==='create'?'created':row.action==='link'?'linked':row.action]++;
  const previewDigest=hash(['pet-intake-plan-v1',a.tenantId,a.userId,source.sourceDigest,proposals,
-  proposals.map(r=>{const b=bound.get(r.ref);return b?[b.row.id,b.row.version,b.data]:null;})]);
+  proposals.map(r=>{const b=bound.get(r.ref);return b?[b.row.id,b.row.version,b.data,corrected.get(r.ref)??null]:null;})]);
  const view:PetImportPreview={tenantId:a.tenantId,namespace:p.namespace,sourceDigest:source.sourceDigest,previewDigest,
   rows:proposals,repeated:source.repeated,households:source.households,pets:source.pets,...counts,canCommit:counts.blocked===0&&counts.created+counts.linked>0};
  return {view,bound};
@@ -157,7 +182,7 @@ async function executeImport(tx:Tx,a:Actor,p:z.infer<typeof command>,source:Retu
  return {tenantId:a.tenantId,receipt,replayed:false};
 }
 export function registerPetNativeImport(app:FastifyInstance,path:string,guards:preHandlerHookHandler[],canManage:(r:unknown)=>boolean,
- lock:(tx:Tx,tenant:string)=>Promise<void>){
+ lock:(tx:Tx,tenant:string)=>Promise<void>,guardCorrection:CorrectionGuard){
  const options={preHandler:guards,bodyLimit:393216,onRequest:async(_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');}};
  function actor(request:FastifyRequest):Actor{
   const r=request as FastifyRequest&{tenantContext?:TenantContext;user?:{id:string};authTokenFingerprint?:string;authSession?:{sessionType:string;moduleId?:string}};
@@ -172,6 +197,119 @@ export function registerPetNativeImport(app:FastifyInstance,path:string,guards:p
   if(e instanceof z.ZodError)return reply.code(400).send({error:'Check the bounded source, exact reference, totals and confirmation.'});
   return reply.code(503).send({error:'Could not verify the exact intake. Reopen its receipt before retrying.'});
  }
+
+ async function reversalState(tx:Tx,a:Actor,importRequestId:string){
+  const original=await savedReceipt(tx,a,importRequestId);if(!original)throw missing();
+  if(!original.rows.length||original.rows.length>100||original.rows.some(r=>!r.created||!r.newBinding||r.version!==1))throw changed('Only an entirely newly created, unused import cohort can be withdrawn. Linked or already bound records stay unchanged.');
+  const all=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug))).limit(5001).for('share');if(all.length>5000)throw changed('Native records exceed bounded dependency review.');
+  const events=all.filter(x=>x.itemType===reversalKind&&x.data.importRequestId===importRequestId);
+  if(events.length>2||new Set(events.map(x=>x.data.action)).size!==events.length||new Set(events.map(x=>x.data.commandId)).size!==events.length)throw changed();
+  const parsed=events.map(row=>{const d=reversalData.safeParse(row.data);if(row.deletedAt||row.status!=='recorded'||row.version!==1||row.createdByUserId!==a.userId||!d.success||d.data.importReceiptId!==original.receiptId)throw changed();const facts=z.array(reversalFact).min(1).max(100).parse(JSON.parse(d.data.entriesJson));if(hash(facts)!==d.data.entriesDigest||facts.length!==original.rows.length||facts.some((f,i)=>f.nativeId!==original.rows[i].nativeId||f.bindingId!==original.rows[i].bindingId||f.kind!==original.rows[i].kind||f.fromVersion!==(d.data.action==='withdraw'?1:2)||f.toVersion!==f.fromVersion+1))throw changed();return {row,d:d.data,facts};});
+  const withdrawal=parsed.find(x=>x.d.action==='withdraw'),restoration=parsed.find(x=>x.d.action==='restore');
+  if(withdrawal&&withdrawal.d.priorId!==null||restoration&&(!withdrawal||restoration.d.priorId!==withdrawal.row.id||restoration.d.recordedAt<withdrawal.d.recordedAt))throw changed();
+  return {original,all,withdrawal,restoration};
+ }
+ async function reversalPlan(tx:Tx,a:Actor,p:z.infer<typeof reversalBase>){
+  const {original,all,withdrawal,restoration}=await reversalState(tx,a,p.importRequestId);
+  if(p.action==='withdraw'&&withdrawal||p.action==='restore'&&(!withdrawal||restoration))throw changed('This exact import is not at the requested reversal stage. Reopen the original recorded command.');
+  const byId=new Map(all.map(r=>[r.id,r])),rows:Item[]=[],allowed=new Set([original.receiptId,...original.rows.flatMap(r=>[r.nativeId,r.bindingId]),...(withdrawal?[withdrawal.row.id]:[])]);
+  const refs=[original.receiptId,original.requestId,...original.rows.flatMap(r=>[r.nativeId,r.bindingId])];
+  if(all.some(x=>!allowed.has(x.id)&&refs.some(v=>JSON.stringify(x.data).toLowerCase().includes(v.toLowerCase()))))throw changed('Later or linked appointment, clearance, payment, grant, correction or other operational evidence exists. This cohort cannot be withdrawn or restored here.');
+  for(const r of original.rows){
+   const current=byId.get(r.nativeId),b=byId.get(r.bindingId),binding=bindingSchema.safeParse(b?.data),expectedVersion=p.action==='withdraw'?1:2;
+   if(!current||current.itemType!==typeName(r.kind)||current.createdByUserId!==a.userId||current.status!=='active'||current.version!==expectedVersion||p.action==='withdraw'&&current.deletedAt||p.action==='restore'&&(!current.deletedAt||current.deletedAt.toISOString()!==withdrawal!.d.recordedAt)||!b||b.deletedAt||b.createdByUserId!==a.userId||!binding.success)throw changed('A native row or its source binding changed after the original import.');
+   const name=safeName.parse(current.title),sp=species.parse(r.kind==='pet'?current.data.species:''),houseRef=r.kind==='pet'?original.rows.find(h=>h.kind==='household'&&h.nativeId===r.householdId)?.ref??'':'';
+   if(r.kind==='pet'&&(!houseRef||current.data.householdId!==r.householdId||current.data.handling!=='')||r.kind==='household'&&current.data.handoff!==''||binding.data.sourceFingerprint!==fingerprint({line:0,kind:r.kind,ref:r.ref,householdRef:houseRef,name,species:sp,nativeId:null}))throw changed('The original empty intake source identity or private operational fields changed.');
+   const audit=await tx.select().from(activityFeed).where(and(eq(activityFeed.tenantId,a.tenantId),eq(activityFeed.entityId,r.nativeId))).limit(4);
+   if(audit.length!==expectedVersion||audit.filter(e=>e.action===slug+'_industry_created'&&e.userId===a.userId&&e.metadata?.source==='reviewed_native_import').length!==1||p.action==='restore'&&audit.filter(e=>e.action===slug+'_industry_updated'&&e.userId===a.userId&&e.metadata?.source==='reviewed_import_withdrawal'&&e.metadata?.version===2).length!==1)throw changed('Later native audit evidence exists.');
+   if(p.action==='restore'&&all.some(x=>!x.deletedAt&&!allowed.has(x.id)&&x.itemType===typeName(r.kind)&&collisionName(x.title)===collisionName(current.title)&&(r.kind==='household'||x.data.householdId===r.householdId)))throw changed('A current native display-name collision must be reviewed before restoring.');
+   rows.push(current);
+  }
+  const entries=original.rows.map(r=>({nativeId:r.nativeId,bindingId:r.bindingId,kind:r.kind,fromVersion:p.action==='withdraw'?1:2,toVersion:p.action==='withdraw'?2:3}));
+  const reviewDigest=hash(['pet-unused-import-reversal-v1',a.tenantId,a.userId,p.importRequestId,p.action,original.receiptId,withdrawal?.row.id??null,entries,rows.map(r=>[r.id,r.version,r.status,r.title,r.data,r.deletedAt])]);
+  return {rows,entries,priorId:withdrawal?.row.id??null,view:{tenantId:a.tenantId,...p,importReceiptId:original.receiptId,reviewDigest,entries,households:original.households,pets:original.pets}};
+ }
+ async function reversalReceipt(tx:Tx,a:Actor,commandId:string){
+  const found=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,reversalKind),sql`${items.data}->>'commandId'=${commandId}`)).limit(2);
+  if(!found.length)return null;const r=found[0],d=reversalData.safeParse(r.data);if(found.length!==1||!d.success||r.deletedAt||r.createdByUserId!==a.userId)throw changed();
+  const s=await reversalState(tx,a,d.data.importRequestId),event=d.data.action==='withdraw'?s.withdrawal:s.restoration;if(!event||event.row.id!==r.id)throw changed();
+  const byId=new Map(s.all.map(x=>[x.id,x]));
+  for(const f of event.facts){const row=byId.get(f.nativeId);if(!row||row.version<f.toVersion||row.version===f.toVersion&&(row.status!=='active'||(d.data.action==='withdraw'?row.deletedAt?.toISOString()!==d.data.recordedAt:!!row.deletedAt)))throw changed();}
+  return {id:r.id,importRequestId:d.data.importRequestId,importReceiptId:d.data.importReceiptId,action:d.data.action,commandId,reviewDigest:d.data.reviewDigest,recordedAt:d.data.recordedAt,entries:event.facts};
+ }
+ app.get(path+'/reversal/state',options,async(req,reply)=>{try{const a=actor(req),p=z.object({importRequestId:id}).strict().parse(req.query);return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);const s=await reversalState(tx,a,p.importRequestId);return {tenantId:a.tenantId,importRequestId:p.importRequestId,importReceiptId:s.original.receiptId,state:s.restoration?'restored':s.withdrawal?'withdrawn':'original'};});}catch(e){return fail(reply,e);}});
+ app.post(path+'/reversal/preview',options,async(req,reply)=>{try{const a=actor(req),p=reversalBase.parse(req.body);return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);return (await reversalPlan(tx,a,p)).view;});}catch(e){return fail(reply,e);}});
+ app.get(path+'/reversal/receipt',options,async(req,reply)=>{try{const a=actor(req),p=z.object({commandId:id}).strict().parse(req.query);return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);return {tenantId:a.tenantId,receipt:await reversalReceipt(tx,a,p.commandId)};});}catch(e){return fail(reply,e);}});
+ app.post(path+'/reversal',options,async(req,reply)=>{try{const a=actor(req),p=reversalCommand.parse(req.body);return await db.transaction(async tx=>{
+  await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);const old=await reversalReceipt(tx,a,p.commandId);if(old){if(old.action!==p.action||old.importRequestId!==p.importRequestId||old.reviewDigest!==p.reviewDigest)throw changed();return {tenantId:a.tenantId,receipt:old};}
+  const e=await reversalPlan(tx,a,p);if(e.view.reviewDigest!==p.reviewDigest)throw changed();
+  const clock=await tx.execute<{at:string}>(sql`select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as at`),at=z.string().datetime().parse(clock.rows[0]?.at);
+  // Withdraw children before parents; restore parents before children. No hard delete or binding removal.
+  const ordered=[...e.rows].sort((x,y)=>p.action==='withdraw'?Number(x.itemType.endsWith('household'))-Number(y.itemType.endsWith('household')):Number(y.itemType.endsWith('household'))-Number(x.itemType.endsWith('household')));
+  for(const row of ordered){const [saved]=await tx.update(items).set({deletedAt:p.action==='withdraw'?new Date(at):null,version:row.version+1,updatedAt:new Date(at)}).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),eq(items.id,row.id),eq(items.version,row.version),eq(items.status,'active'),p.action==='withdraw'?isNull(items.deletedAt):eq(items.deletedAt,row.deletedAt!))).returning();if(!saved)throw changed();
+   await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:slug+'_industry_updated',entityType:row.itemType,entityId:row.id,metadata:{moduleSlug:slug,status:'active',version:saved.version,source:p.action==='withdraw'?'reviewed_import_withdrawal':'reviewed_import_restoration'}});}
+  await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:reversalKind,status:'recorded',title:'Private reviewed unused intake reversal',createdByUserId:a.userId,data:reversalData.parse({importRequestId:p.importRequestId,action:p.action,commandId:p.commandId,reviewDigest:p.reviewDigest,importReceiptId:e.view.importReceiptId,entriesJson:JSON.stringify(e.entries),entriesDigest:hash(e.entries),recordedAt:at,priorId:p.action==='restore'?e.priorId:null})});
+  return {tenantId:a.tenantId,receipt:await reversalReceipt(tx,a,p.commandId)};
+ });}catch(e){return fail(reply,e);}});
+ async function correctionPlan(tx:Tx,a:Actor,p:z.infer<typeof correctionInput>){
+  const original=await savedReceipt(tx,a,p.importRequestId);if(!original)throw missing();
+  const r=original.rows.find(x=>x.nativeId===p.nativeId);if(!r||!r.created||!r.newBinding||r.version!==1)throw changed('Only a native record newly created by this original import can be corrected here.');
+  const all=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug))).limit(5001).for('share');
+  if(all.length>5000)throw changed('Native records exceed bounded dependency review; use individual authorized correction.');
+  const byId=new Map(all.map(x=>[x.id,x])),current=byId.get(r.nativeId),binding=byId.get(r.bindingId),b=bindingSchema.safeParse(binding?.data);
+  if(!current||current.deletedAt||current.itemType!==typeName(r.kind)||current.status!=='active'||current.version!==r.version||current.createdByUserId!==a.userId||
+   !binding||binding.deletedAt||binding.createdByUserId!==a.userId||!b.success||b.data.nativeId!==r.nativeId||b.data.ref!==r.ref||b.data.namespace!==original.namespace||b.data.kind!==r.kind||
+   all.some(x=>x.itemType===correctionKind&&x.data.bindingId===r.bindingId))throw changed('The original native row, source binding or correction history changed.');
+  const oldName=safeName.parse(current.title),oldSpecies=species.parse(r.kind==='household'?'':current.data.species),householdRef=r.kind==='pet'?original.rows.find(x=>x.kind==='household'&&x.nativeId===r.householdId)?.ref??'':'';
+  if(r.kind==='pet'&&(!householdRef||current.data.householdId!==r.householdId||p.correctedSpecies==='')||r.kind==='household'&&p.correctedSpecies!=='')throw changed('Keep the exact original household relationship and a valid species.');
+  const oldFingerprint=fingerprint({line:0,kind:r.kind,ref:r.ref,householdRef,name:oldName,species:oldSpecies,nativeId:null});
+  if(oldFingerprint!==b.data.sourceFingerprint)throw changed('Current native identity no longer matches the original bound source.');
+  const nameChanged=p.correctedName!==oldName,speciesChanged=p.correctedSpecies!==oldSpecies;
+  if(!nameChanged&&!speciesChanged||p.reason!==(nameChanged&&speciesChanged?'source_name_and_species_error':nameChanged?'source_name_error':'source_species_error'))throw changed('Choose actual changed display name/species and matching correction reason.');
+  // Only the original empty intake cohort is excepted from dependency scanning. Any later use, receipt, credit, appointment, grant, or separate binding blocks correction.
+  const cohort=r.kind==='household'?original.rows.filter(x=>x.kind==='pet'&&x.householdId===r.nativeId):[];
+  if(cohort.some(x=>!x.created||!x.newBinding||!byId.get(x.nativeId)||byId.get(x.nativeId)!.deletedAt||byId.get(x.nativeId)!.status!=='active'||
+   byId.get(x.nativeId)!.version!==x.version||byId.get(x.nativeId)!.data.householdId!==r.nativeId))throw changed('Household contains a changed or separately linked pet; review separately.');
+  const protectedIds=[r.nativeId,...cohort.map(x=>x.nativeId)],allowed=new Set([original.receiptId,r.nativeId,r.bindingId,...cohort.flatMap(x=>[x.nativeId,x.bindingId])]);
+  const deps=all.filter(x=>!allowed.has(x.id)&&protectedIds.some(v=>JSON.stringify(x.data).toLowerCase().includes(v.toLowerCase())));
+  if(deps.length)throw changed('The record has subsequent or linked evidence. Do not correct source identity through this unused-import workflow.');
+  const duplicates=all.some(x=>x.id!==current.id&&x.itemType===typeName(r.kind)&&!x.deletedAt&&collisionName(x.title)===collisionName(p.correctedName)&&
+   (r.kind==='household'||x.data.householdId===r.householdId));
+  if(duplicates)throw changed('The corrected display name may collide with another native record. Review actual identity separately.');
+  const currentData=r.kind==='household'?petContract.household.parse(current.data):petContract.pet_profile.parse(current.data);
+  const nextData=r.kind==='household'?currentData:petContract.pet_profile.parse({...currentData,species:p.correctedSpecies});
+  const newFingerprint=fingerprint({line:0,kind:r.kind,ref:r.ref,householdRef,name:p.correctedName,species:p.correctedSpecies,nativeId:null});
+  const view={tenantId:a.tenantId,...p,namespace:original.namespace,ref:r.ref,kind:r.kind,householdRef,bindingId:r.bindingId,receiptId:original.receiptId,
+   originalVersion:r.version,newVersion:r.version+1,oldName,oldSpecies,oldFingerprint,newFingerprint,retainedPets:cohort.length};
+  const reviewDigest=hash(['pet-import-source-correction-v1',a.userId,view,current,binding,cohort.map(x=>byId.get(x.nativeId)),Object.entries(nextData)]);
+  return {view:{...view,reviewDigest},current,nextData};
+ }
+ async function correctionReceipt(tx:Tx,a:Actor,commandId:string,expected?:z.infer<typeof correctionCommand>){
+  const rows=await tx.select().from(items).where(and(scope(a.tenantId,correctionKind),sql`${items.data}->>'commandId'=${commandId}`)).limit(2);
+  if(!rows.length)return null;const [r]=rows,c=correctionSchema.safeParse(r.data);
+  if(rows.length!==1||r.status!=='recorded'||r.version!==1||r.createdByUserId!==a.userId||!c.success||expected&&Object.keys(expected).filter(k=>k!=='confirmed').some(k=>expected[k as keyof typeof expected]!==c.data[k as keyof typeof c.data]))throw changed();
+  const d=c.data,original=await savedReceipt(tx,a,d.importRequestId);
+  if(!original||original.receiptId!==d.receiptId||!original.rows.some(x=>x.nativeId===d.nativeId&&x.created&&x.bindingId===d.bindingId))throw changed();
+  const [n]=await tx.select().from(items).where(and(scope(a.tenantId,typeName(d.kind)),eq(items.id,d.nativeId))).limit(1);
+  if(!n||n.version<d.newVersion||n.version===d.newVersion&&(n.title!==d.correctedName||(d.kind==='pet'&&n.data.species!==d.correctedSpecies)))throw changed();
+  return {correctionReceiptId:r.id,...d,currentVersion:n.version,currentName:n.title,currentSpecies:d.kind==='pet'?n.data.species:''};
+ }
+ app.post(path+'/correction/preview',options,async(req,reply)=>{try{const a=actor(req),p=correctionInput.parse(req.body);return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);return (await correctionPlan(tx,a,p)).view;});}catch(e){return fail(reply,e);}});
+ app.get(path+'/correction/receipt',options,async(req,reply)=>{try{const a=actor(req),p=z.object({commandId:id}).strict().parse(req.query);return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);return {tenantId:a.tenantId,receipt:await correctionReceipt(tx,a,p.commandId)};});}catch(e){return fail(reply,e);}});
+ app.post(path+'/correction',options,async(req,reply)=>{try{const a=actor(req),p=correctionCommand.parse(req.body);return await db.transaction(async tx=>{
+  await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);const old=await correctionReceipt(tx,a,p.commandId,p);if(old)return {tenantId:a.tenantId,receipt:old};
+  const {commandId,reviewDigest,confirmed,...source}=p;void confirmed;
+  const e=await correctionPlan(tx,a,source);if(e.view.reviewDigest!==reviewDigest)throw changed();
+  await guardCorrection(tx,a.tenantId,a.userId,nativeKind(e.view.kind),{status:'active',data:e.nextData},e.current);
+  const [updated]=await tx.update(items).set({title:p.correctedName,data:e.nextData,version:e.current.version+1,updatedAt:new Date()})
+   .where(and(scope(a.tenantId,typeName(e.view.kind)),eq(items.id,e.current.id),eq(items.version,e.current.version),eq(items.status,'active'))).returning();
+  if(!updated)throw changed();
+  const {tenantId:_tenant,retainedPets:_pets,...review}=e.view;void _tenant;void _pets;
+  await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:correctionKind,status:'recorded',title:'Private corrected native intake source identity',createdByUserId:a.userId,
+   data:correctionSchema.parse({...review,commandId,recordedAt:new Date().toISOString()})});
+  await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:slug+'_industry_updated',entityType:updated.itemType,entityId:updated.id,metadata:{moduleSlug:slug,from:'active',status:'active',version:updated.version,source:'reviewed_import_correction',reason:p.reason}});
+  return {tenantId:a.tenantId,receipt:await correctionReceipt(tx,a,commandId,p)};
+ });}catch(e){return fail(reply,e);}});
  async function creditPlan(tx:Tx,a:Actor,p:z.infer<typeof creditInput>):Promise<CreditReview>{
   const original=await savedReceipt(tx,a,p.importRequestId);if(!original)throw missing();
   const clock=await tx.execute<{day:string}>(sql`select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD') as day`);

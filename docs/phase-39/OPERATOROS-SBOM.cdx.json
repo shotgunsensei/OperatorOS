@@ -1,10 +1,10 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
-  "serialNumber": "urn:uuid:7d020fd1-976b-447e-a5e8-1ff8af8ee98c",
+  "serialNumber": "urn:uuid:77b3672b-97ce-4fc2-ae5c-efbb91c54f18",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-11-09T21:36:42.851Z",
+    "timestamp": "2026-12-28T23:57:44.572Z",
     "component": {
       "type": "application",
       "name": "OperatorOS",
@@ -13,7 +13,7 @@
     "properties": [
       {
         "name": "operatoros:pnpm-lock-sha256",
-        "value": "7d020fd1976bc47ed5e81ff8af8ee98cc1c4b673de8df58b3e12037ccd7c0a65"
+        "value": "77b3672b97ce7fc27e5cefbb91c54f1810b4b065b2c73ff079c68525414386b8"
       }
     ]
   },
@@ -1767,13 +1767,6 @@
       "name": "@ionic/utils-terminal",
       "version": "2.3.5",
       "purl": "pkg:npm/%40ionic%2Futils-terminal@2.3.5"
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:npm/%40isaacs%2Ffs-minipass@4.0.1",
-      "name": "@isaacs/fs-minipass",
-      "version": "4.0.1",
-      "purl": "pkg:npm/%40isaacs%2Ffs-minipass@4.0.1"
     },
     {
       "type": "library",
@@ -3590,10 +3583,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/axios@1.20.0",
+      "bom-ref": "pkg:npm/axios@1.21.0",
       "name": "axios",
-      "version": "1.20.0",
-      "purl": "pkg:npm/axios@1.20.0"
+      "version": "1.21.0",
+      "purl": "pkg:npm/axios@1.21.0"
     },
     {
       "type": "library",
@@ -3877,13 +3870,6 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/chownr@3.0.0",
-      "name": "chownr",
-      "version": "3.0.0",
-      "purl": "pkg:npm/chownr@3.0.0"
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:npm/chrome-launcher@0.15.2",
       "name": "chrome-launcher",
       "version": "0.15.2",
@@ -4157,10 +4143,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/cross-spawn@7.0.6",
+      "bom-ref": "pkg:npm/cross-spawn@7.1.1",
       "name": "cross-spawn",
-      "version": "7.0.6",
-      "purl": "pkg:npm/cross-spawn@7.0.6"
+      "version": "7.1.1",
+      "purl": "pkg:npm/cross-spawn@7.1.1"
     },
     {
       "type": "library",
@@ -4451,10 +4437,24 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:npm/dom-serializer@3.2.0",
+      "name": "dom-serializer",
+      "version": "3.2.0",
+      "purl": "pkg:npm/dom-serializer@3.2.0"
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:npm/domelementtype@2.3.0",
       "name": "domelementtype",
       "version": "2.3.0",
       "purl": "pkg:npm/domelementtype@2.3.0"
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/domelementtype@3.0.0",
+      "name": "domelementtype",
+      "version": "3.0.0",
+      "purl": "pkg:npm/domelementtype@3.0.0"
     },
     {
       "type": "library",
@@ -4465,10 +4465,17 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/domutils@3.2.2",
+      "bom-ref": "pkg:npm/domhandler@6.0.1",
+      "name": "domhandler",
+      "version": "6.0.1",
+      "purl": "pkg:npm/domhandler@6.0.1"
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/domutils@4.1.0",
       "name": "domutils",
-      "version": "3.2.2",
-      "purl": "pkg:npm/domutils@3.2.2"
+      "version": "4.1.0",
+      "purl": "pkg:npm/domutils@4.1.0"
     },
     {
       "type": "library",
@@ -4616,6 +4623,13 @@
       "name": "entities",
       "version": "7.0.1",
       "purl": "pkg:npm/entities@7.0.1"
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/entities@9.0.0",
+      "name": "entities",
+      "version": "9.0.0",
+      "purl": "pkg:npm/entities@9.0.0"
     },
     {
       "type": "library",
@@ -6684,10 +6698,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/minimatch@11.0.5",
+      "bom-ref": "pkg:npm/minimatch@11.0.7",
       "name": "minimatch",
-      "version": "11.0.5",
-      "purl": "pkg:npm/minimatch@11.0.5"
+      "version": "11.0.7",
+      "purl": "pkg:npm/minimatch@11.0.7"
     },
     {
       "type": "library",
@@ -6702,13 +6716,6 @@
       "name": "minipass",
       "version": "7.1.3",
       "purl": "pkg:npm/minipass@7.1.3"
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:npm/minizlib@3.1.0",
-      "name": "minizlib",
-      "version": "3.1.0",
-      "purl": "pkg:npm/minizlib@3.1.0"
     },
     {
       "type": "library",
@@ -6845,10 +6852,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/node-forge@1.4.3",
+      "bom-ref": "pkg:npm/node-forge@1.5.0",
       "name": "node-forge",
-      "version": "1.4.3",
-      "purl": "pkg:npm/node-forge@1.4.3"
+      "version": "1.5.0",
+      "purl": "pkg:npm/node-forge@1.5.0"
     },
     {
       "type": "library",
@@ -7314,10 +7321,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/plist@3.1.1",
+      "bom-ref": "pkg:npm/plist@5.2.2",
       "name": "plist",
-      "version": "3.1.1",
-      "purl": "pkg:npm/plist@3.1.1"
+      "version": "5.2.2",
+      "purl": "pkg:npm/plist@5.2.2"
     },
     {
       "type": "library",
@@ -8574,10 +8581,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/tar@7.5.22",
+      "bom-ref": "pkg:npm/tar@8.0.2",
       "name": "tar",
-      "version": "7.5.22",
-      "purl": "pkg:npm/tar@7.5.22"
+      "version": "8.0.2",
+      "purl": "pkg:npm/tar@8.0.2"
     },
     {
       "type": "library",
@@ -8938,10 +8945,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/vite@7.3.7",
+      "bom-ref": "pkg:npm/vite@7.3.8",
       "name": "vite",
-      "version": "7.3.7",
-      "purl": "pkg:npm/vite@7.3.7"
+      "version": "7.3.8",
+      "purl": "pkg:npm/vite@7.3.8"
     },
     {
       "type": "library",
@@ -9036,17 +9043,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/ws@8.21.3",
+      "bom-ref": "pkg:npm/ws@8.23.0",
       "name": "ws",
-      "version": "8.21.3",
-      "purl": "pkg:npm/ws@8.21.3"
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:npm/ws@8.22.2",
-      "name": "ws",
-      "version": "8.22.2",
-      "purl": "pkg:npm/ws@8.22.2"
+      "version": "8.23.0",
+      "purl": "pkg:npm/ws@8.23.0"
     },
     {
       "type": "library",
@@ -9124,13 +9124,6 @@
       "name": "yallist",
       "version": "3.1.1",
       "purl": "pkg:npm/yallist@3.1.1"
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:npm/yallist@5.0.0",
-      "name": "yallist",
-      "version": "5.0.0",
-      "purl": "pkg:npm/yallist@5.0.0"
     },
     {
       "type": "library",

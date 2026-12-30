@@ -36,7 +36,11 @@ test('external-help challenge resumes after reload, expires without a send, and 
   const fresh={id:'fixture-fresh',label:'New destination',kind:'external',status:'active',verification:{status:'not_started',expiresAt:null,attemptsRemaining:null,smsDeliveryConfirmed:false}};
   const internal={id:'fixture-internal',label:'Internal queue',kind:'queue',status:'active',verification:{status:'not_applicable',expiresAt:null,attemptsRemaining:null,smsDeliveryConfirmed:false}};
   const failed={id:'fixture-failed',label:'Prior failure',kind:'external',status:'active',verification:{status:'failed',expiresAt:null,attemptsRemaining:null,smsDeliveryConfirmed:false}};
-  const product={channels:[],profiles:[],targets:[pending,fresh,internal,failed],flows:[],rules:[],calls:[],tickets:[],leads:[],tasks:[],sessions:[],actionRuns:[],analytics:{},usage:[],providers:{telephony:{configured:true}}};
+  const verified={id:'fixture-verified',label:'After-hours team',kind:'external',status:'active',verification:{status:'verified',expiresAt:null,attemptsRemaining:null,smsDeliveryConfirmed:true}};
+  const priorHours={always:false,timezone:'America/New_York',weekly:{mon:[{open:'08:00',close:'12:00'},{open:'13:00',close:'16:00'}],tue:[],wed:[],thu:[],fri:[],sat:[{open:'10:00',close:'14:00'}],sun:[]}};
+  const changedHours={...priorHours,weekly:{...priorHours.weekly,sat:[{open:'10:00',close:'15:00'}]}};
+  let hours=priorHours;
+  const product={channels:[],profiles:[],targets:[pending,fresh,internal,failed,verified],flows:[],rules:[],calls:[],tickets:[],leads:[],tasks:[],sessions:[],actionRuns:[],analytics:{},usage:[],providers:{telephony:{configured:true}}};
   const mutations:string[]=[];
   await page.route('**/*',async route=>{
     const req=route.request(),url=new URL(req.url());
@@ -51,6 +55,14 @@ test('external-help challenge resumes after reload, expires without a send, and 
       mutations.push('explicit mocked check');
       pending.verification.attemptsRemaining=2;
       return route.fulfill({status:409,json:{code:'TWILIO_VERIFY_CHALLENGE_FAILED',verification:{status:'pending',attemptsRemaining:2}}});
+    }
+    if(url.pathname===root+'/ticket-routing/transfer-targets/fixture-verified/availability'){
+      const digest=(hours===priorHours?'a':'b').repeat(64);
+      if(req.method()==='PATCH'){
+        expect(req.postDataJSON()).toEqual({digest,schedule:changedHours,confirmed:true});
+        hours=changedHours;mutations.push('explicit transfer schedule save');
+      }else expect(req.method()).toBe('GET');
+      return route.fulfill({headers:{'cache-control':'private, no-store'},json:{targetId:verified.id,label:verified.label,affectedLines:[],eligible:true,reasons:[],schedule:hours,digest:(hours===priorHours?'a':'b').repeat(64),legacyTimezoneRelative:false}});
     }
     throw Error('Unexpected '+req.method()+' '+url.pathname);
   });
@@ -78,4 +90,17 @@ test('external-help challenge resumes after reload, expires without a send, and 
   await expect(challenge.getByRole('textbox')).toHaveCount(0);
   await expect(challenge.getByRole('button',{name:'Request new code'})).toBeEnabled();
   expect(mutations).toEqual(['explicit mocked check']);
+  const destination=page.getByTestId('transfer-destination-fixture-verified');
+  await destination.getByText('Schedule available hours for AI transfers',{exact:true}).click();
+  await destination.getByRole('button',{name:'Load availability of After-hours team'}).click();
+  await destination.getByRole('button',{name:'Review replacement transfer hours'}).click();
+  await expect(destination.getByLabel('Start mon shift 1')).toHaveValue('08:00');
+  await expect(destination.getByLabel('End mon shift 2')).toHaveValue('16:00');
+  await expect(destination.getByLabel('Start sat shift 1')).toHaveValue('10:00');
+  await destination.getByLabel('End sat shift 1').fill('15:00');
+  await destination.getByRole('checkbox',{name:'I reviewed all affected lines and the replacement availability schedule.'}).check();
+  await destination.getByRole('button',{name:'Save reviewed transfer hours'}).click();
+  await expect(destination).toContainText('Saved human destination availability');
+  expect(mutations).toEqual(['explicit mocked check','explicit transfer schedule save']);
+
 });

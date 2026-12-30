@@ -3,6 +3,15 @@ import {useState,type CSSProperties,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import type {useIndustryRecords,IndustryRecord,IndustryData} from './useIndustryRecords';
+import PropertyAssetIntake from './PropertyAssetIntake';
+import PropertyAssetMultiLocationIntake from './PropertyAssetMultiLocationIntake';
+import PropertyAssetMultiLocationInspection from './PropertyAssetMultiLocationInspection';
+import PropertyMaintenanceIntakeBatch from './PropertyMaintenanceIntakeBatch';
+import PropertyAssetInspection from './PropertyAssetInspection';
+import PropertyAssetReplacement from './PropertyAssetReplacement';
+import PropertyAssetRelocation from './PropertyAssetRelocation';
+import PropertyAssetAcceptedObservation from './PropertyAssetAcceptedObservation';
+import PropertyAssetConditionFollowup from './PropertyAssetConditionFollowup';
 import {confirmsNewMaintenanceOrder} from './property-maintenance-exact';
 
 type Ops=ReturnType<typeof useIndustryRecords>;
@@ -65,6 +74,16 @@ export default function PropertyAssetRegister({tenantId,ops,canEdit,onOpenOrder}
     await ops.update(row,{data},saved=>confirmsAssetUpdate(row,'active',data,saved));
     setNotice('Asset condition recorded.');
   }
+  async function correctIdentification(form:FormData,before:IndustryRecord){
+    const row=current(before);
+    if(form.get('sameAsset')!=='on'||openLinked.length)throw new Error('Confirm the same physical asset and resolve open linked work.');
+    const data:IndustryData={manufacturer:optional(form,'manufacturer'),model:optional(form,'model'),
+      serialNumber:optional(form,'serialNumber'),installedOn:optional(form,'installedOn')};
+    if(Object.keys(data).every(key=>data[key]===row.data[key]))throw new Error('Enter an actual verified transcription correction.');
+    const input={data,propertyAssetCorrectionReason:value(form,'reason')};
+    await ops.update(row,input,saved=>confirmsAssetUpdate(row,'active',data,saved));
+    setNotice('Same asset identification corrected; prior details retained privately.');
+  }
   async function retire(form:FormData,before:IndustryRecord){
     const row=current(before);
     if(form.get('confirm')!=='on')throw new Error('Confirm the retirement and verify no outstanding work.');
@@ -89,6 +108,11 @@ export default function PropertyAssetRegister({tenantId,ops,canEdit,onOpenOrder}
     <h2 style={{margin:0}}>Asset and common-area register</h2>
     <p>Track physical equipment against existing unit or shared-area codes. Classify the asset from association records, not ownership or residency. An asset is not a unit, access grant, dispatch or charge.</p>
     {error&&<p role="alert" style={wrap}>{error}</p>}{notice&&<p role="status">{notice}</p>}
+    <PropertyAssetIntake tenantId={tenantId} units={units} assets={assets} allowed={allowed&&!ops.working&&!ops.refreshRequired} onChanged={ops.reload}/>
+    <PropertyMaintenanceIntakeBatch tenantId={tenantId} units={units} assets={assets} disabled={!allowed||ops.working||ops.refreshRequired} onChanged={ops.reload}/>
+    <PropertyAssetMultiLocationIntake tenantId={tenantId} units={units} assets={assets} allowed={allowed&&!ops.working&&!ops.refreshRequired} onChanged={ops.reload}/>
+    <PropertyAssetMultiLocationInspection tenantId={tenantId} units={units} assets={assets} allowed={allowed&&!ops.working&&!ops.refreshRequired} onChanged={ops.reload}/>
+    <PropertyAssetInspection tenantId={tenantId} units={units} assets={assets} allowed={allowed&&!ops.working&&!ops.refreshRequired} onChanged={ops.reload}/>
     <div style={{display:'grid',gap:space.md,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,19rem),1fr))'}}>
       <section aria-label="Registered assets" style={card}>
         <h3 style={{margin:0}}>Registered assets</h3>
@@ -120,6 +144,9 @@ export default function PropertyAssetRegister({tenantId,ops,canEdit,onOpenOrder}
         <button type="submit" style={buttonStyles.primary} disabled={!allowed||!units.length}>Save asset</button>
       </form>
     </div>
+    <PropertyAssetReplacement tenantId={tenantId} asset={asset} unit={units.find(row=>row.id===asset?.data.unitId)} openWork={openLinked.length>0} allowed={allowed&&!ops.working&&!ops.refreshRequired} onChanged={ops.reload} onOpen={setSelected}/>
+    {asset&&<PropertyAssetRelocation key={asset.id} tenantId={tenantId} asset={asset} units={units} openWork={openLinked.length>0} allowed={allowed&&!ops.working&&!ops.refreshRequired} onChanged={ops.reload}/>}
+    {asset&&<PropertyAssetAcceptedObservation key={asset.id} tenantId={tenantId} asset={asset} unit={units.find(row=>row.id===asset.data.unitId)} work={linked} allowed={allowed&&!ops.working&&!ops.refreshRequired} onChanged={ops.reload}/>}
     {asset&&<section aria-label="Registered asset details" key={asset.id+':'+asset.version} style={card}>
       <h3 style={wrap}>{asset.title} · {String(asset.data.assetTag)}</h3>
       <div style={wrap}>{location(asset.data.unitId)} · {String(asset.data.locationDetail)}</div>
@@ -134,6 +161,7 @@ export default function PropertyAssetRegister({tenantId,ops,canEdit,onOpenOrder}
           <label style={field}>Current observation<textarea name="conditionNote" rows={3} maxLength={1000} defaultValue={String(asset.data.conditionNote??'')} disabled={!allowed}/></label>
           <button style={buttonStyles.secondary} disabled={!allowed}>Save observed condition</button>
         </form>
+        {units.find(u=>u.id===asset.data.unitId)&&<PropertyAssetConditionFollowup key={asset.id+':'+asset.version} tenantId={tenantId} asset={asset} unit={units.find(u=>u.id===asset.data.unitId)!} disabled={!allowed||ops.working||ops.refreshRequired} onChanged={ops.reload}/>}
         <form aria-label="Create asset work order" style={card} onSubmit={e=>void attempt(e,form=>order(form,asset))}>
           <h4 style={{margin:0}}>Create linked maintenance work</h4>
           <label style={field}>Asset work title<input name="title" required maxLength={160} defaultValue={('Maintain '+asset.title).slice(0,160)} disabled={!allowed}/></label>
@@ -143,6 +171,20 @@ export default function PropertyAssetRegister({tenantId,ops,canEdit,onOpenOrder}
           <p>Creates an unassigned native work order pinned to asset version {asset.version} and its current unit or shared-area code. It does not schedule, dispatch or complete anything.</p>
           <label><input type="checkbox" name="confirm" required disabled={!allowed}/> I reviewed this asset and actual work need.</label>
           <button style={buttonStyles.primary} disabled={!allowed}>Record linked work order</button>
+        </form>
+        <form aria-label="Correct asset identification" style={card} onSubmit={e=>void attempt(e,form=>correctIdentification(form,asset))}>
+          <h4 style={{margin:0}}>Correct identification details</h4>
+          <p>Use only for verified transcription corrections on the same physical asset. Do not use for replacement, relocation or changes to its current condition.</p>
+          {!!openLinked.length&&<p>Resolve linked open work before correcting identification details.</p>}
+          <fieldset style={field} disabled={!allowed||ops.working||ops.refreshRequired||!!openLinked.length}>
+            <label style={field}>Verified manufacturer<input name="manufacturer" maxLength={100} defaultValue={String(asset.data.manufacturer??'')}/></label>
+            <label style={field}>Verified model<input name="model" maxLength={100} defaultValue={String(asset.data.model??'')}/></label>
+            <label style={field}>Verified serial number<input name="serialNumber" maxLength={120} defaultValue={String(asset.data.serialNumber??'')}/></label>
+            <label style={field}>Verified installed date<input type="date" name="installedOn" defaultValue={String(asset.data.installedOn??'')}/></label>
+            <label style={field}>Correction reason<textarea name="reason" minLength={8} maxLength={500} required rows={2}/></label>
+            <label><input name="sameAsset" type="checkbox" required/> I verified this is the same physical asset and these are corrected recorded facts.</label>
+            <button type="submit" style={buttonStyles.secondary}>Save verified identification correction</button>
+          </fieldset>
         </form>
         <form aria-label="Retire an asset" style={card} onSubmit={e=>void attempt(e,form=>retire(form,asset))}>
           <h4 style={{margin:0}}>Retire an asset</h4>
@@ -155,7 +197,7 @@ export default function PropertyAssetRegister({tenantId,ops,canEdit,onOpenOrder}
       <section aria-label="Asset linked work history" style={card}>
         <h4 style={{margin:0}}>Linked maintenance history</h4>
         {!linked.length&&<p>No linked work recorded.</p>}
-        {linked.map(row=><article key={row.id} style={card}><strong style={wrap}>{row.title}</strong><span>{row.status} · Due {String(row.data.dueDate)} · Original asset version {String(row.data.assetVersion)}</span>
+        {linked.map(row=><article key={row.id} style={card}><strong style={wrap}>{row.title}</strong><span>{row.status} · Recorded work location {location(row.data.unitId)} · Due {String(row.data.dueDate)} · Original asset version {String(row.data.assetVersion)}</span>
           <button type="button" style={buttonStyles.secondary} onClick={()=>onOpenOrder(row.id)}>Open linked work<span className="sr-only">: {row.title}</span></button></article>)}
       </section>
     </section>}

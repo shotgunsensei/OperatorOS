@@ -69,6 +69,33 @@ test('Internal Church communication review rejects stale same-count consent and 
     const reviewed=check(await patch(doc,'reviewed',owner,current),200);
     assert.equal(reviewed.status,'reviewed');
     assert.equal(reviewed.data.audienceCount,'1');
+    const template=check(await post('communication_draft','Service reminder',{...draft,message:'Service starts at [date and local time].'}),201);
+    check(await patch(template,'reviewed',owner,current),409);
+    check(await patch(template,'draft',staff,{message:'Unauthorized edit'}),404);
+    const edited=check(await patch(template,'draft',owner,{message:'Service starts Sunday at 09:00.'}),200);
+    assert.equal(edited.version,template.version+1);assert.equal(edited.data.audienceDigest,'');assert.equal(edited.data.audienceCount,'');
+    check(await patch(template,'reviewed',owner,current),409);
+    const fresh=check(await patch(edited,'reviewed',owner,current),200);assert.equal(fresh.status,'reviewed');
+    const clone=check(await post('communication_draft',reviewed.title,{team:reviewed.data.team,channel:reviewed.data.channel,message:reviewed.data.message,
+      audienceDigest:'',audienceCount:''}),201);
+    assert.notEqual(clone.id,reviewed.id);assert.equal(clone.status,'draft');assert.equal(clone.data.audienceDigest,'');
+
+    // Native service-derived reminders retain only the exact internal plan identity and version.
+    const serviceFields={date:'2027-12-06',time:'10:00',location:'Synthetic North campus',handoff:''};
+    const plan=check(await post('service','Synthetic service',serviceFields),201);
+    const foreignPlan=check(await post('service','Foreign service',serviceFields,outsider),201);
+    const linked={...draft,message:'Service starts 2027-12-06 at 10:00 local time.',serviceId:plan.id,serviceVersion:String(plan.version)};
+    check(await post('communication_draft','Stale service', {...linked,serviceVersion:String(plan.version+1)}),409);
+    check(await post('communication_draft','Foreign service', {...linked,serviceId:foreignPlan.id}),409);
+    const linkedDraft=check(await post('communication_draft','Current reminder',linked),201);
+    assert.equal(linkedDraft.data.serviceId,plan.id);
+    check(await patch(linkedDraft,'reviewed',owner,{...current,serviceVersion:String(plan.version+1)}),409);
+    check(await patch(plan,'cancelled'),200);
+    check(await patch(linkedDraft,'reviewed',owner,current),409);
+    const cancelled=check(await patch(linkedDraft,'cancelled'),200);
+    assert.equal(cancelled.data.serviceId,plan.id);
+    assert.equal(cancelled.status,'cancelled');
+
     check(await patch(reviewed,'reviewed',owner,current),409);
     check(await patch(second,'withdrawn'),200);
     const stored=check(await list(),200).records as Array<{id:string;kind:string;status:string;data:Record<string,unknown>}>;

@@ -3,7 +3,7 @@ import {and,asc,eq,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {moduleWorkflowItems as rows} from '../../schema.js';
 import {petIntakeClearanceEvidence} from './pet-intake.js';
-import {currentPetEligibilityReview} from './pet-eligibility.js';
+import {currentPetEligibilityReview,petServiceHoldEvidence} from './pet-eligibility.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Row=typeof rows.$inferSelect;
@@ -25,11 +25,12 @@ export async function appointmentProof(tx:Tx,tenantId:string,visit:Row){
   const [edition]=await tx.select({id:rows.id,version:rows.version}).from(rows).where(and(scope(tenantId,'waiver_edition'),
     eq(rows.status,'published'))).orderBy(sql`(${rows.data}->>'revision')::int desc`).limit(1);
   const through=typeof review?.data.validThrough==='string'?review.data.validThrough:null;
-  const code=!intake.cleared?'intake_pending':!review?'not_tracked':String(review.data.effectiveFrom)>date?'not_effective':
+  const serviceHold=await petServiceHoldEvidence(tx,tenantId,petId,date,visit.data.serviceType);
+  const code=serviceHold.blocked?'service_hold':!intake.cleared?'intake_pending':!review?'not_tracked':String(review.data.effectiveFrom)>date?'not_effective':
     review.data.decision==='hold'?'on_hold':!through||through<date?'expired_on_visit':through<=addDays(date,7)?'expiring_after_visit':null;
   if(!code)return null;
   const proof=createHash('sha256').update(JSON.stringify([visit.id,visit.version,pet.id,pet.version,review?.id,review?.version,
-    edition?.id,edition?.version,intake.cleared,intake.revisionSet,code,date,through])).digest('hex');
+    edition?.id,edition?.version,intake.cleared,intake.revisionSet,code,date,through,...(serviceHold.blocked?[serviceHold.evidence]:[])])).digest('hex');
   const [receipt]=await tx.select({id:rows.id,data:rows.data}).from(rows).where(and(scope(tenantId,'eligibility_desk_receipt'),
     sql`${rows.data}->>'visitId'=${visit.id} and ${rows.data}->>'proof'=${proof}`)).limit(1);
   return {visitId:visit.id,visitVersion:visit.version,pet:pet.title,date,localTime:String(visit.data.startTime),

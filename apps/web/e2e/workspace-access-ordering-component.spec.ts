@@ -28,7 +28,7 @@ test.beforeAll(async () => {
         'next/link': `import React from'react';export default function Link({children,...props}){return React.createElement('a',props,children)}`,
         'next/image': `import React from'react';export default function Image({src,fill,priority,unoptimized,...props}){return React.createElement('img',{...props,src:typeof src==='string'?src:src.src})}`,
         '@/lib/launch': `export const isNativeLaunchRuntime=()=>false;export const navigateToModuleProgrammatically=async()=>{};`,
-        '@/lib/auth': `const pending=(group,kind)=>new Promise((resolve,reject)=>window.fixture[group].push({resolve,reject,kind,user:window.fixture.user}));export const modulesApi={list:()=>pending('requests','modules')};export const trialApi={status:()=>pending('trials','status'),start:()=>pending('actions','start')};export const authApi={requestEmailVerification:()=>pending('actions','verify')};export const tenantApi={};`,
+        '@/lib/auth': `export const getActiveTenantId=()=>window.fixture.tenantId;const pending=(group,kind)=>new Promise((resolve,reject)=>window.fixture[group].push({resolve,reject,kind,user:window.fixture.user}));export const modulesApi={list:()=>pending('requests','modules')};export const trialApi={status:()=>pending('trials','status'),start:()=>pending('actions','start')};export const authApi={requestEmailVerification:()=>pending('actions','verify')};export const tenantApi={};`,
       }[args.path]!, loader: 'js' }));
     } }],
   });
@@ -41,7 +41,7 @@ async function mount(page: Page, standard = true) {
   await page.route('**/*', route => {
     const { hostname, pathname } = new URL(route.request().url());
     if (hostname !== 'localhost') return route.abort();
-    if (/^\/(?:app-logos|brand)\/[a-z0-9-]+\.(?:png|svg)$/.test(pathname)) {
+    if (/^\/(?:app-logos|brand|app-brand)\/[a-z0-9-]+\.(?:png|svg|webp)$/.test(pathname)) {
       return route.fulfill({ path: resolve(root, 'public', pathname.slice(1)) });
     }
     return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body style="margin:0"><div id="root" style="height:100dvh"></div></body></html>' });
@@ -156,7 +156,7 @@ for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 940 });
     await page.addInitScript(() => {
       // A new browser with no saved layout starts on the desktop.
-      localStorage.setItem('operatoros.recentApps', JSON.stringify(['tradeflowkit']));
+      localStorage.setItem('operatoros.recentApps.v2:'+JSON.stringify(['user-a','tenant-a']), JSON.stringify(['tradeflowkit']));
     });
     await mount(page, false);
     await page.evaluate(() => {
@@ -226,3 +226,31 @@ for (const width of [390, 1440]) {
     await expect(page.getByRole('button', { name: 'Workspace desktop view' })).toBeVisible();
   });
 }
+
+
+test('390px scoped recent workspace apps reopens native home without crossing organization or withdrawn access',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ await page.addInitScript(()=>{localStorage.setItem('operatoros.recentApps',JSON.stringify(['tradeflowkit']));});
+ await mount(page,false);
+ const complete=(index:number,slugs:string[])=>page.evaluate(({index,slugs})=>(window as any).fixture.requests[index].resolve({modules:slugs.map(slug=>({module:{slug,name:slug,status:'live'},unlocked:true,cta:'open',access_source:'plan'}))}),{index,slugs});
+ await complete(0,['tradeflowkit','church-ops']);
+ const resume=page.getByRole('region',{name:'Reopen recent workspace apps'});
+ await expect(page.getByRole('region',{name:'Industry apps'}).getByRole('link',{name:'Church Ops'})).toBeVisible();
+ await expect(resume).toHaveCount(0); // Never import a legacy unscoped recent.
+ await page.evaluate(()=>document.addEventListener('click',event=>{if((event.target as HTMLElement)?.closest('a'))event.preventDefault();}));
+ await page.getByRole('region',{name:'Industry apps'}).getByRole('link',{name:'Church Ops'}).click();
+ await expect(resume.getByRole('link',{name:'Reopen Church Ops'})).toHaveAttribute('href','/app/apps/church-ops');
+ expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('operatoros.recentApps.v2:'+JSON.stringify(['user-a','tenant-a']))??'[]'))).toEqual(['church-ops']);
+ await page.evaluate(()=>(window as any).fixture.change('tenant-b'));
+ await expect.poll(()=>page.evaluate(()=>(window as any).fixture.requests.length)).toBe(2);await complete(1,['church-ops']);
+ await expect(page.getByRole('region',{name:'Industry apps'}).getByRole('link',{name:'Church Ops'})).toBeVisible();await expect(resume).toHaveCount(0);
+ await page.evaluate(()=>(window as any).fixture.change('tenant-a'));
+ await expect.poll(()=>page.evaluate(()=>(window as any).fixture.requests.length)).toBe(3);await complete(2,['tradeflowkit']);
+ await expect(page.getByTestId('button-launch-tradeflowkit')).toBeVisible();await expect(resume).toHaveCount(0);
+ await page.evaluate(()=>(window as any).fixture.change('tenant-a'));
+ await expect.poll(()=>page.evaluate(()=>(window as any).fixture.requests.length)).toBe(4);await complete(3,['church-ops']);
+ await expect(resume.getByRole('link',{name:'Reopen Church Ops'})).toBeVisible();
+ await resume.getByRole('button',{name:'Clear recent apps'}).click();await expect(resume).toHaveCount(0);
+ expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('operatoros.recentApps.v2:'+JSON.stringify(['user-a','tenant-a']))??'[]'))).toEqual([]);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

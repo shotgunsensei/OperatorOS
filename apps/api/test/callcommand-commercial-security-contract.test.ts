@@ -90,7 +90,7 @@ test('forward overflow accepts only a verified active external target in the cur
   // A normal settings update uses the validated target; guided activation
   // must preserve the stored overflow policy and cannot supply a replacement.
   assert.match(runtime, /activationOnly && [\s\S]*?Object\.hasOwn\(value,key\)[\s\S]*?CALLCOMMAND_ACTIVATION_ONLY_INVALID/);
-  assert.match(runtime, /overflow_forward_target_id=CASE WHEN \$\{activationOnly\} THEN callcommand_tenant_runtime_settings\.overflow_forward_target_id ELSE EXCLUDED\.overflow_forward_target_id END/);
+  assert.match(runtime, /overflow_forward_target_id=CASE WHEN \$\{preserveRuntimePolicy\} THEN callcommand_tenant_runtime_settings\.overflow_forward_target_id ELSE EXCLUDED\.overflow_forward_target_id END/);
   assert.ok(runtime.indexOf('CALLCOMMAND_OVERFLOW_TARGET_UNAVAILABLE') < runtime.indexOf('const saved = await db.transaction'));
   assert.match(runtime, /activationChannelId/);
   assert.match(runtime, /c\.id=\$\{activationChannelId\}/);

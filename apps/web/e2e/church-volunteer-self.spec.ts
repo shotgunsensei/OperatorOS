@@ -9,13 +9,13 @@ const {build}=require('esbuild') as typeof import('esbuild');
 test('Volunteer phone filters exact service dates and keeps retry tied to the original response',async({page})=>{
   const origin='http://127.0.0.1:41892',tenant='church-volunteer-fixture';
   const path='/api/modules/church-ops/industry-operations/volunteer-self';
-  const audits:unknown[]=[];
+  const audits:unknown[]=[],batchWrites:unknown[]=[];let batchReceipt:any=null,batchReads=0;
   let scheduleReads=0;
   const row={coverageId:'97e994c7-293e-40e9-b9d9-6d29c919a4fc',coverageVersion:2,serviceVersion:1,role:'Sound',
     service:'Sunday',date:'2027-12-05',time:'09:00',location:'Sanctuary',status:'assigned'};
   const alternatives=[
-    {...row,coverageId:'other-confirmed',date:'2027-12-12',location:'Sanctuary Annex',status:'confirmed'},
-    {...row,coverageId:'other-assigned',date:'2027-12-19',location:'Sanctuary Annex'},
+    {...row,coverageId:'11111111-1111-4111-8111-111111111111',role:'Lighting',date:'2027-12-12',location:'Sanctuary Annex',status:'confirmed'},
+    {...row,coverageId:'22222222-2222-4222-8222-222222222222',role:'Welcome',date:'2027-12-19',location:'Sanctuary Annex'},
   ];
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';
@@ -40,6 +40,10 @@ test('Volunteer phone filters exact service dates and keeps retry tied to the or
       if(audits.length===1)return route.abort();
       return route.fulfill({json:{receiptId:'one-receipt',response:'accept'}});
     }
+    if(url.pathname===path+'/respond-batch'){
+      const cmd=route.request().postDataJSON();batchWrites.push(cmd);batchReceipt={batchId:cmd.batchId,receiptId:'33333333-3333-4333-8333-333333333333',results:cmd.responses.map((r:any,i:number)=>({...r,receiptId:'44444444-4444-4444-8444-'+String(i).padStart(12,'0'),resultingCoverageVersion:r.coverageVersion+1,recordedAt:'2027-12-01T00:00:00Z'}))};return route.abort();
+    }
+    if(url.pathname===path+'/batch-response-receipts/'+batchReceipt?.batchId){batchReads++;return route.fulfill({json:batchReceipt});}
     return route.abort();
   });
   await page.setViewportSize({width:390,height:844});
@@ -105,6 +109,12 @@ test('Volunteer phone filters exact service dates and keeps retry tied to the or
   await page.getByRole('button',{name:'Load my assignments'}).click();
   await expect(page.getByText('Showing 3 of 3 assignments')).toBeVisible();
   await expect(dateFilter).toHaveValue('');
+  const batch=page.getByRole('region',{name:'Review multiple assignments'});await batch.getByRole('button',{name:'Review several assignments together'}).click();
+  await batch.getByLabel('Response for Lighting').selectOption('decline');await batch.getByLabel('Response for Welcome').selectOption('accept');
+  await expect(batch.getByRole('button',{name:'Save selected assignment responses'})).toBeDisabled();await batch.getByLabel(/I reviewed each selected assignment/).check();
+  await batch.getByRole('button',{name:'Save selected assignment responses'}).click();const recovery=page.getByRole('region',{name:'Original batch recovery'});
+  await expect(recovery).toBeVisible();await recovery.getByRole('button',{name:'Check original saved batch'}).click();await expect(page.getByText(/Original batch recorded: 1 accepted, 1 declined/)).toBeVisible();
+  expect(batchWrites).toHaveLength(1);expect(batchReads).toBe(1);expect(batchWrites[0]).toMatchObject({responses:[{coverageId:alternatives[0].coverageId,response:'decline'},{coverageId:alternatives[1].coverageId,response:'accept'}]});
 });
 
 test('Volunteer phone keeps confirmed response receipt when schedule refresh fails and recovers read-only',async({page})=>{
@@ -160,4 +170,51 @@ test('Volunteer phone keeps confirmed response receipt when schedule refresh fai
   await expect(page.getByRole('status')).toContainText('Receipt: exact-saved-receipt');
   expect(commands).toHaveLength(1);
   expect(scheduleReads).toBe(3);
+});
+
+
+test('Mobile manager finds the exact existing account and explicitly links only the reviewed roster revision',async({page})=>{
+  const tenant='church-volunteer-link',origin='http://127.0.0.1:41922';
+  const path='/api/modules/church-ops/industry-operations/volunteer-self';
+  const volunteerId='11111111-1111-4111-8111-111111111111',userId='22222222-2222-4222-8222-222222222222',membershipId='33333333-3333-4333-8333-333333333333';
+  const roster=[{id:volunteerId,tenantId:tenant,kind:'volunteer',title:'Roster Alice',status:'active',version:3,data:{team:'AV'}}];
+  const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';
+    import {createRoot} from 'react-dom/client';
+    import {ChurchVolunteerAccountLinks} from './src/components/industry/ChurchVolunteerSelf';
+    localStorage.setItem('activeTenantId', ${JSON.stringify(tenant)});
+    createRoot(document.getElementById('root')!).render(<ChurchVolunteerAccountLinks tenantId={${JSON.stringify(tenant)}} roster={${JSON.stringify(roster)}} disabled={false}/>);
+  `},bundle:true,write:false,outfile:'church-volunteer-link-fixture.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+  let linked=false;
+  const writes:unknown[]=[];
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+    expect(req.headers()['x-tenant-id']).toBe(tenant);
+    if(url.pathname===path+'/link-lookup'){
+      expect(req.postDataJSON()).toEqual({email:'alice@example.invalid',volunteerId,rosterVersion:3});
+      return route.fulfill({json:{userId,volunteerId,membershipId,rosterVersion:3,name:'Exact existing member'}});
+    }
+    if(url.pathname===path+'/link'&&req.method()==='GET')return route.fulfill({json:{userId,volunteerId,state:linked?'linked':'available'}});
+    if(url.pathname===path+'/link'&&req.method()==='POST'){
+      writes.push(req.postDataJSON());linked=true;
+      return route.fulfill({json:{linked}});
+    }
+    return route.abort();
+  });
+  await page.setViewportSize({width:390,height:844});await page.goto(origin);
+  await page.addScriptTag({content:bundle.outputFiles.find(f=>f.path.endsWith('.js'))!.text});
+  await page.getByText('Link a volunteer to an existing account',{exact:true}).click();
+  await page.getByLabel('Roster entry').selectOption(volunteerId);
+  await page.getByLabel('Exact existing account email').fill('alice@example.invalid');
+  await page.getByRole('button',{name:'Find exact existing account'}).click();
+  await expect(page.getByRole('region',{name:'Verified roster account'})).toContainText('Exact existing member');
+  await expect(page.getByLabel('Exact existing account email')).toHaveValue('');
+  expect(writes).toEqual([]);
+  await page.getByRole('button',{name:'Link exact account'}).click();
+  await expect(page.getByRole('status')).toContainText('currently active');
+  expect(writes).toEqual([{action:'link',userId,volunteerId,verifiedPair:{membershipId,rosterVersion:3}}]);
 });

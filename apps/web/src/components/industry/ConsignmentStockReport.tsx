@@ -16,6 +16,7 @@ type Line={
 type StockReport={
   asOf:string;range:{start:string;end:string};agingCounts:Record<string,number>;
   counts:{cohortIntake:number;verifiedSold:number;reversed:number;unsoldActive:number;unsoldExited:number;unresolved:number;unknownCohort:number};
+  proofDigest?:string;proofTotals?:{nativeSales:number;nativeReturns:number;manualSalesOrReturns:number;unresolvedNative:number};
   lines:Line[];sellThrough:{sold:number;intake:number}|null;
 };
 const outcomeOptions=['All sources','Current aging','Floor items 60+ days','Intake cohort','Unresolved'] as const;
@@ -32,7 +33,7 @@ const dateOnly=(day:unknown):day is string=>typeof day==='string'&&/^20[0-9]{2}-
 
 function verifiedReport(value:unknown,start:string,end:string):value is StockReport{
   if(!value||typeof value!=='object')return false;
-  const {asOf,range,agingCounts,counts,lines,sellThrough}=value as StockReport;
+  const {asOf,range,agingCounts,counts,lines,sellThrough,proofDigest,proofTotals}=value as StockReport;
   if(!dateOnly(start)||!dateOnly(end)||start>end||range?.start!==start||range.end!==end||
     typeof asOf!=='string'||!Number.isFinite(Date.parse(asOf))||new Date(asOf).toISOString()!==asOf||
     !agingCounts||typeof agingCounts!=='object'||!counts||!Array.isArray(lines)||lines.length>2000)return false;
@@ -67,12 +68,14 @@ function verifiedReport(value:unknown,start:string,end:string):value is StockRep
   if(Object.entries(totals).some(([key,total])=>counts[key as keyof typeof totals]!==total)||
     Object.entries(agingCounts).some(([key,total])=>!(bucketNames as readonly string[]).includes(key)||!count(total)||total!==(aging.get(key)??0))||
     [...aging].some(([key,total])=>agingCounts[key]!==total))return false;
+  if(proofDigest!==undefined||proofTotals!==undefined){if(typeof proofDigest!=='string'||! /^[a-f0-9]{64}$/.test(proofDigest)||!proofTotals||Object.keys(proofTotals).length!==4||Object.values(proofTotals).some(v=>!count(v))||proofTotals.nativeSales+proofTotals.nativeReturns+proofTotals.manualSalesOrReturns!==totals.verifiedSold+totals.reversed||proofTotals.unresolvedNative>totals.unresolved)return false;}
   if(!totals.cohortIntake||totals.unknownCohort||totals.unresolved)return sellThrough===null;
   return sellThrough?.sold===totals.verifiedSold&&sellThrough.intake===totals.cohortIntake;
 }
 
-export default function ConsignmentStockReport({tenantId,consignors,onReviewMarkdown}:{tenantId:string;consignors:IndustryRecord[];
-  onReviewMarkdown?:(pin:AgedMarkdownPin)=>boolean}){
+export default function ConsignmentStockReport({tenantId,consignors,onReviewMarkdown,onReviewMarkdownBatch}:{tenantId:string;consignors:IndustryRecord[];
+  onReviewMarkdown?:(pin:AgedMarkdownPin)=>boolean;onReviewMarkdownBatch?:(pins:AgedMarkdownPin[])=>boolean}){
+  const [batchIds,setBatchIds]=useState<string[]>([]);
   const [report,setReport]=useState<StockReport|null>(null);
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
@@ -88,7 +91,7 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
   const recent=new Date(Date.now()-29*86_400_000).toISOString().slice(0,10);
   useEffect(()=>()=>request.current?.abort(),[]);
   async function load(event:FormEvent<HTMLFormElement>){
-    event.preventDefault();setReport(null);setError('');setBusy(true);setPage(0);setBin('all');setAgeBucket('');setCohortOutcome(null);
+    event.preventDefault();setBatchIds([]);setReport(null);setError('');setBusy(true);setPage(0);setBin('all');setAgeBucket('');setCohortOutcome(null);
     request.current?.abort();
     const ctl=new AbortController();
     request.current=ctl;
@@ -134,6 +137,39 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
     }catch{if(!ctl.signal.aborted)setError('This floor item changed or could not be verified. Rerun the report and refresh inventory before opening it.');}
     finally{if(!ctl.signal.aborted)setBusy(false);}
   }
+  async function reviewMarkdownBatch(){
+    if(!report||!onReviewMarkdownBatch||busy||getActiveTenantId()!==tenantId||batchIds.length<2||batchIds.length>8)return;
+    const selected=report.lines.filter(r=>batchIds.includes(r.id));
+    if(selected.length!==batchIds.length||selected.some(r=>!isAgedFloor(r)||!r.sku))return;
+    request.current?.abort();const ctl=new AbortController();request.current=ctl;setBusy(true);setError('');
+    try{
+      const {start,end}=report.range,q=new URLSearchParams({from:start,through:end});
+      const res=await fetch('/api/modules/consignment/industry-operations/stock-report?'+q,{credentials:'same-origin',redirect:'error',cache:'no-store',headers:{'X-Tenant-Id':tenantId},signal:ctl.signal});
+      if(!res.ok)throw Error();const fresh:unknown=await res.json();
+      if(ctl.signal.aborted)return;
+      if(getActiveTenantId()!==tenantId||!verifiedReport(fresh,start,end))throw Error();
+      const pins=selected.map(row=>{
+        const exact=fresh.lines.filter(r=>r.id===row.id),tagMatches=fresh.lines.filter(r=>r.sku?.trim().toUpperCase()===row.sku!.trim().toUpperCase());
+        if(exact.length!==1||tagMatches.length!==1||!isAgedFloor(exact[0])||exact[0].version!==row.version||exact[0].sku!==row.sku||exact[0].title!==row.title)throw Error();
+        return {id:row.id,version:row.version,sku:row.sku!,title:row.title};
+      });
+      if(!onReviewMarkdownBatch(pins))throw Error();
+    }catch{if(!ctl.signal.aborted)setError('One or more selected aged items changed. Rerun the report and refresh stock before reviewing a batch. Nothing was scheduled.');}finally{if(!ctl.signal.aborted)setBusy(false);}
+  }
+  async function exportExact(){
+    if(!report?.proofDigest||! /^[a-f0-9]{64}$/.test(report.proofDigest)||busy||getActiveTenantId()!==tenantId)return;
+    const p=report;request.current?.abort();const ctl=new AbortController();request.current=ctl;setBusy(true);setError('');
+    try{
+      const q=new URLSearchParams({from:p.range.start,through:p.range.end,digest:p.proofDigest!});
+      const res=await fetch('/api/modules/consignment/industry-operations/stock-report.csv?'+q,{credentials:'same-origin',redirect:'error',cache:'no-store',headers:{'X-Tenant-Id':tenantId},signal:ctl.signal});
+      if(!res.ok)throw Error('The original stock report changed. Run a fresh report before exporting.');
+      const text=await res.text(),lines=text.trimEnd().split('\r\n'),prefix='"'+p.proofDigest+'","'+p.range.start+'","'+p.range.end+'",';
+      if(!res.headers.get('content-type')?.startsWith('text/csv')||res.headers.get('x-consignment-stock-report-digest')!==p.proofDigest||!lines[0]?.startsWith('"report_sha256","cohort_from_utc","cohort_through_utc",')||lines.length!==p.lines.length+1||!lines.slice(1).every(l=>l.startsWith(prefix)))throw Error('The export does not match the exact reviewed inventory report.');
+      if(ctl.signal.aborted||getActiveTenantId()!==tenantId)return;
+      const url=URL.createObjectURL(new Blob([text],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='verified-stock-'+p.range.start+'-'+p.range.end+'.csv';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),0);
+    }catch(e){if(!ctl.signal.aborted){setReport(null);setError(e instanceof Error?e.message:'The exact stock report export could not be verified.');}}
+    finally{if(!ctl.signal.aborted)setBusy(false);}
+  }
   const search=lookup.trim().toLowerCase();
   const rows=report?.lines??[];
   const bins=Array.from(new Set(rows.flatMap(row=>row.bin?[row.bin]:[]))).sort((a,b)=>a.localeCompare(b,'en-US'));
@@ -157,6 +193,7 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
     {busy&&<p role="status">Reading current stock records.</p>}
     {error&&<p role="alert">{error}</p>}
     {report&&<>
+      {report.proofDigest&&report.proofTotals&&Object.values(report.proofTotals).every(count)&&<section style={panel} aria-label="Reconciled native stock evidence"><strong>Original source reconciliation</strong><span>{report.proofTotals.nativeSales} verified native sales · {report.proofTotals.nativeReturns} verified native returns</span><span>{report.proofTotals.manualSalesOrReturns} manually recorded sale/reversal facts (not provider verified) · {report.proofTotals.unresolvedNative} unresolved native sources</span><p>Exact original checkout and return evidence checked against current stock. A mismatched native source withholds the cohort ratio. CSV excludes tender references and private notes.</p><button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>void exportExact()}>Download exact reconciled stock report</button></section>}
       <p>Snapshot {report.asOf.replace('T',' ').slice(0,19)} UTC · Intake cohort {report.range.start} through {report.range.end}</p>
       <section aria-label="Aging totals" style={panel}>
         <h3>Current aging</h3>
@@ -210,7 +247,7 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
         </select></label>
         {bin!=='all'&&<small>Matches the current or last recorded bin in this snapshot. Report totals are unchanged.</small>}
         <label>Find source by item, tag, bin or ID <input type="search" value={lookup} disabled={busy} onChange={event=>{setLookup(event.target.value);setPage(0);}}/></label>
-        {filter==='Floor items 60+ days'&&<p>Oldest recorded intake first. Held and sold stock is excluded. Reviewing never changes prices.</p>}
+        {filter==='Floor items 60+ days'&&<p>Oldest recorded intake first. Held and sold stock is excluded. Reviewing never changes prices.</p>}{onReviewMarkdownBatch&&(filter==='Floor items 60+ days'||batchIds.length>0)&&<section style={panel} aria-label="Aged markdown batch selection"><strong>{batchIds.length} / 8 aged tags selected</strong><p>Choose two to eight actual aged floor items from the current report. Selections remain visible across pages; original source is freshly checked before opening the native markdown batch.</p>{report.lines.filter(r=>batchIds.includes(r.id)).map(r=><small key={r.id}>{r.sku} · {r.title} · {r.ageDays} days</small>)}<button type="button" style={buttonStyles.primary} disabled={busy||batchIds.length<2} onClick={()=>void reviewMarkdownBatch()}>Review selected aged items as markdown batch</button><button type="button" disabled={busy||!batchIds.length} style={buttonStyles.secondary} onClick={()=>setBatchIds([])}>Clear aged item selection</button></section>}
         {!sources.length&&<p>No source records match this view.</p>}
         {sources.slice(page*25,(page+1)*25).map(row=><details key={row.id} style={{overflowWrap:'anywhere'}}>
           <summary>{row.sku??'No tag'} · {row.title} · {row.outcome}</summary>
@@ -221,7 +258,7 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
           {row.checkoutReceiptId&&<p>Linked checkout {row.checkoutReceiptId} · Recorded external reference {row.tenderReference}</p>}
           {row.refundReference&&<p>Recorded refund reference: {row.refundReference}</p>}
           {row.evidence&&<p>{row.evidence}</p>}
-          {filter==='Floor items 60+ days'&&row.sku&&onReviewMarkdown&&<button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>void reviewMarkdown(row)}>Review this exact floor item for markdown</button>}
+          {filter==='Floor items 60+ days'&&row.sku&&onReviewMarkdownBatch&&<label><input type="checkbox" disabled={busy||!isAgedFloor(row)||!batchIds.includes(row.id)&&batchIds.length>=8} checked={batchIds.includes(row.id)} onChange={e=>setBatchIds(old=>e.target.checked?[...old,row.id]:old.filter(id=>id!==row.id))}/> Select exact aged tag {row.sku} for batch</label>}{filter==='Floor items 60+ days'&&row.sku&&onReviewMarkdown&&<button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>void reviewMarkdown(row)}>Review this exact floor item for markdown</button>}
         </details>)}
         {sources.length>25&&<div>
           <button type="button" style={buttonStyles.secondary} disabled={page===0} onClick={()=>setPage(n=>n-1)}>Previous sources</button>{' '}

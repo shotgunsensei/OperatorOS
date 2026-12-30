@@ -111,7 +111,7 @@ export async function enforcePetRequestSlotReview({tx,tenantId,next,current,acto
     // Existing guards only read or modify this local candidate object in the
     // booked→booked path. No reservation, work shift or credit write is run.
     await check('schedule_conflict',()=>enforcePetVisitSchedule(common));
-    await check('eligibility_blocked',()=>assertPetEligibleOnDate(tx,tenantId,pet.id,date,common.badState));
+    await check('eligibility_blocked',()=>assertPetEligibleOnDate(tx,tenantId,pet.id,date,common.badState,booking.data.serviceType));
     await check('worker_blocked',()=>enforcePetWorker({...common,manager:true}));
     await check('package_blocked',()=>enforcePetPackage(common));
     await check('class_conflict',()=>enforcePetGroupClass(common));

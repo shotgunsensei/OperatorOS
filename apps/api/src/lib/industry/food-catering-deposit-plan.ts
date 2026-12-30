@@ -2,7 +2,7 @@ import type {Pool} from 'pg';
 import {sql} from 'drizzle-orm';
 import {z} from 'zod';
 import {databasePool,db} from '../../db.js';
-import {authorizeFoodCatering,FoodCateringError} from './food-catering.js';
+import {isCateringQuoteWithdrawn,authorizeFoodCatering,FoodCateringError} from './food-catering.js';
 import {cateringApproval,cateringSubtotal} from './food-catering-shape.js';
 
 type Scope={tenant:string;actor:string;inquiry:string;quote:string};
@@ -60,7 +60,7 @@ async function quote(tx:Tx,s:Scope,write:boolean){
     JOIN food_catering_inquiries i ON i.tenant_id=q.tenant_id AND i.id=q.inquiry_id
     WHERE q.tenant_id=${s.tenant} AND q.inquiry_id=${s.inquiry}::uuid AND q.command_id=${s.quote}::uuid
     ${write?sql`FOR NO KEY UPDATE OF q`:sql``}`)).rows[0];
-  if(!row)throw fail('DEPOSIT_PLAN_NOT_FOUND');
+  if(!row||await isCateringQuoteWithdrawn(tx,s.tenant,s.quote))throw fail('DEPOSIT_PLAN_NOT_FOUND');
   const approval=cateringApproval.parse({requestId:s.quote,prepDueAt:iso(row.prepDue),managerApproved:true,lines:row.lines});
   if(cateringSubtotal(approval.lines)!==row.subtotal)throw fail('DEPOSIT_PLAN_CHANGED');
   return row;

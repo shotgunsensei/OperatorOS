@@ -14,6 +14,7 @@ const productionEnv = {
   NODE_ENV: 'production',
   INTERNAL_API_URL: 'http://localhost:5001',
 };
+const syntaxPreflight = { id: 'source-transform-preflight', command: process.execPath, args: ['scripts/parity/check-release-source-syntax.mjs'] };
 const steps = [
   { id: 'faultlinelab-source-catalog', command: PNPM, args: ['verify:faultlinelab:catalog'], env: process.env },
   { id: 'phase39-production-hardening', command: PNPM, args: ['verify:hardening:phase39'], env: testEnv },
@@ -32,11 +33,27 @@ const steps = [
 ];
 
 if (planOnly) {
-  process.stdout.write(`${JSON.stringify({ schemaVersion: 1, steps: steps.map(({ id, command, args }) => ({ id, command, args })) }, null, 2)}\n`);
+  process.stdout.write(`${JSON.stringify({ schemaVersion: 1, preflight: syntaxPreflight, steps: steps.map(({ id, command, args }) => ({ id, command, args })) }, null, 2)}\n`);
   process.exit(0);
 }
 
 mkdirSync(BUILD_ROOT, { recursive: true });
+// This is only an early parse/transform prerequisite. Preserve the existing
+// fourteen required evidence gates and all runtime/type/browser assertions.
+const syntaxStartedAt = new Date().toISOString();
+const syntaxStarted = Date.now();
+process.stdout.write(`\n[verify:release] START ${syntaxPreflight.id}\n`);
+let syntaxStatus = 1;
+try { syntaxStatus = run(syntaxPreflight.command, syntaxPreflight.args, { cwd: REPOSITORY_ROOT, env: testEnv }); }
+catch (error) { process.stderr.write(`[verify:release] Syntax preflight could not start: ${error instanceof Error ? error.message : 'unknown error'}\n`); }
+const preflight = { id: syntaxPreflight.id, status: syntaxStatus === 0 ? 'PASS' : 'FAIL', exitCode: syntaxStatus, startedAt: syntaxStartedAt, durationMs: Date.now() - syntaxStarted };
+process.stdout.write(`[verify:release] ${preflight.status} ${preflight.id} (${preflight.durationMs}ms)\n`);
+if (syntaxStatus !== 0) {
+  writeFileSync(join(BUILD_ROOT, 'release-gate-results.json'), `${JSON.stringify({ schemaVersion: 1, complete: false, passed: 0, failed: 1, results: [], preflight, stoppedAfter: preflight.id, notRun: steps.map(({ id }) => id) }, null, 2)}\n`, 'utf8');
+  process.stderr.write('[verify:release] No expensive qualification gate ran after failed source preflight.\n');
+  process.exit(1);
+}
+
 const results = [];
 let stoppedAfter = null;
 // A failed prerequisite makes any release impossible. Preserve its report
@@ -67,6 +84,7 @@ for (const step of steps) {
     passed: results.filter((entry) => entry.status === 'PASS').length,
     failed: results.filter((entry) => entry.status === 'FAIL').length,
     results,
+    preflight,
     ...(stoppedAfter ? { stoppedAfter, notRun: steps.slice(results.length).map(({ id }) => id) } : {}),
   };
   writeFileSync(join(BUILD_ROOT, 'release-gate-results.json'), `${JSON.stringify(report, null, 2)}\n`, 'utf8');

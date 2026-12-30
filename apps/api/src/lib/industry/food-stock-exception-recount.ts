@@ -4,6 +4,7 @@ import {z} from 'zod';
 import {db} from '../../db.js';
 import {authorizeFoodStockManager,exceptionRecountReasonPrefix,RegisterStockError,stockId,recipeKey} from './food-register-stock.js';
 import {fixedRequirements,type SaleUsageStatus} from './food-register-sale-usage.js';
+import {readModifierRecipe,modifierSelection} from './food-modifier-recipe-evidence.js';
 
 type Scope={tenant:string;station:string;actor:string;receipt:string};
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -20,8 +21,8 @@ type Input=z.infer<typeof exceptionRecountInput>;
 type Ingredient={ingredientId:string;unit:Unit;name:string;requiredQuantity:number;onHand:number|null;revision:number};
 type Usage={usageStatus:SaleUsageStatus;menuId:string;coverage:unknown;requirements:unknown;recipeLines:unknown;acceptedLines:unknown;sourceValid:boolean};
 const selectable=z.object({itemId:recipeKey,variantId:recipeKey,quantity:z.number().int().min(1).max(100)}).strict();
-const accepted=selectable.extend({modifierIds:z.array(recipeKey).length(0)}).strict().array().min(1).max(50);
-const pinned=selectable.extend({recipeId:stockId,recipeRevision:z.number().int().positive()}).strict().array().min(1).max(50);
+const accepted=selectable.extend({modifierIds:z.array(recipeKey).max(64)}).strict().array().min(1).max(50);
+const pinned=selectable.extend({recipeId:stockId,recipeRevision:z.number().int().positive(),modifierRecipeId:stockId.optional(),modifierIds:modifierSelection.optional()}).strict().array().min(1).max(50);
 const unavailable=(receiptId:string,usageStatus:SaleUsageStatus)=>({state:'unavailable' as const,receiptId,usageStatus,ingredients:[] as Ingredient[]});
 const notFound=()=>new RegisterStockError('REGISTER_STOCK_NOT_FOUND');
 const changed=()=>new RegisterStockError('REGISTER_STOCK_CHANGED');
@@ -54,12 +55,14 @@ async function readBasis(tx:Tx,s:Scope,lock:boolean){
   const lines=pinned.safeParse(original.recipeLines),selection=accepted.safeParse(original.acceptedLines);
   if(!requirements.success||!requirements.data.length||requirements.data.length>limit||!lines.success||!selection.success||
     lines.data.length!==selection.data.length||lines.data.some((line,i)=>line.itemId!==selection.data[i].itemId
-      ||line.variantId!==selection.data[i].variantId||line.quantity!==selection.data[i].quantity))return failed;
+      ||line.variantId!==selection.data[i].variantId||line.quantity!==selection.data[i].quantity||
+      JSON.stringify(line.modifierIds??[])!==JSON.stringify([...selection.data[i].modifierIds].sort())||
+      (selection.data[i].modifierIds.length>0?line.modifierRecipeId!==line.recipeId:line.modifierRecipeId!==undefined)))return failed;
 
   // Recompute the stored requirement set from the exact immutable recipe
   // editions originally pinned. Missing, duplicate, drifted or invalid
   // components never silently shrink the list of ingredients to count.
-  const recipeIds=[...new Set(lines.data.map(line=>line.recipeId))];
+  const recipeIds=[...new Set(lines.data.filter(line=>!line.modifierRecipeId).map(line=>line.recipeId))];
   const recipes=await tx.execute<{id:string;itemId:string;variantId:string;revision:number;components:unknown}>(sql`
     SELECT r.id,r.item_id AS "itemId",r.variant_id AS "variantId",r.revision,
       (SELECT coalesce(jsonb_agg(jsonb_build_object('ingredientId',c.ingredient_id,'unit',c.ingredient_unit,
@@ -70,9 +73,18 @@ async function readBasis(tx:Tx,s:Scope,lock:boolean){
   if(recipes.rows.length!==recipeIds.length)return failed;
   const totals=new Map<string,{ingredientId:string;unit:Unit;quantity:number}>();
   for(const line of lines.data){
-    const recipe=recipes.rows.find(r=>r.id===line.recipeId);
-    if(!recipe||recipe.itemId!==line.itemId||recipe.variantId!==line.variantId||recipe.revision!==line.recipeRevision)return failed;
-    const components=fixedRequirements.safeParse(recipe.components);
+    let raw:unknown;
+    if(line.modifierRecipeId&&line.modifierIds){
+      const recipe=await readModifierRecipe(tx,{tenant:s.tenant,station:s.station,menu:original.menuId,itemId:line.itemId,
+        variantId:line.variantId,modifierIds:line.modifierIds},line.modifierRecipeId);
+      if(recipe.state!=='found'||recipe.value.revision!==line.recipeRevision)return failed;
+      raw=recipe.value.ingredients;
+    }else{
+      const recipe=recipes.rows.find(r=>r.id===line.recipeId);
+      if(!recipe||recipe.itemId!==line.itemId||recipe.variantId!==line.variantId||recipe.revision!==line.recipeRevision)return failed;
+      raw=recipe.components;
+    }
+    const components=fixedRequirements.safeParse(raw);
     if(!components.success||!components.data.length)return failed;
     for(const row of components.data){
       const prior=totals.get(row.ingredientId),quantity=BigInt(prior?.quantity??0)+BigInt(row.quantity)*BigInt(line.quantity);
@@ -177,3 +189,15 @@ export async function recordExceptionRecount(s:Scope,commandId:string,input:Inpu
     return {created:true,value:recorded(s,commandId,basis,result.rows)};
   });
 }
+
+const reviewKind='private_food_paid_stock_exception_review_v1';
+const reviewOutcome=z.enum(['physical_balance_reconciled','recipe_process_followup_required']);
+export const exceptionFollowupInput=z.object({recountCommandId:stockId,basis:z.string().regex(/^[a-f0-9]{64}$/),outcome:reviewOutcome,reason:z.string().trim().min(5).max(240),reviewed:z.literal(true)}).strict();
+type FollowupInput=z.infer<typeof exceptionFollowupInput>;
+const witnessCount=z.object({ingredientId:stockId,movementId:stockId,unit:z.enum(['g','mL','each']),quantity:z.number().int().min(0).max(maximum),revision:z.number().int().positive()}).strict();
+const followupReceipt=z.object({commandId:stockId,stationId:stockId,receiptId:stockId,actorId:stockId,recountActorId:stockId,input:exceptionFollowupInput,counts:z.array(witnessCount).min(1).max(limit),recordedAt:z.string().datetime()}).strict();
+async function historicalRecount(tx:Tx,s:Scope,commandId:string,basis:Basis){const keys=movementKeys(s,commandId,basis);const actorRows=await tx.execute<{actor:string|null}>(sql`SELECT DISTINCT m.recorded_by AS actor FROM food_register_stock_movements m JOIN jsonb_to_recordset(${JSON.stringify(keys)}::jsonb) AS k("ingredientId" uuid,"movementId" uuid) ON k."ingredientId"=m.ingredient_id AND k."movementId"=m.id WHERE m.tenant_id=${s.tenant} AND m.station_id=${s.station}`);if(actorRows.rows.length!==1||!actorRows.rows[0]?.actor)throw unusable();const recountActorId=actorRows.rows[0].actor,original=await readSaved(tx,{...s,actor:recountActorId},commandId,basis);if(!original)throw unusable();const digest=createHash('sha256').update(JSON.stringify([s.station,s.receipt,commandId,recountActorId,original.counts])).digest('hex');return {recountActorId,counts:original.counts,basis:digest};}
+async function priorReview(tx:Tx,s:Scope){const rows=await tx.execute<{data:unknown;actorId:string;id:string;version:number;status:string}>(sql`SELECT id,data,created_by_user_id AS "actorId",version,status FROM module_workflow_items WHERE tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${reviewKind} AND deleted_at IS NULL AND data->>'stationId'=${s.station} AND data->>'receiptId'=${s.receipt}`);if(!rows.rows.length)return null;if(rows.rows.length!==1)throw conflict();const r=rows.rows[0],v=followupReceipt.safeParse(r.data);if(!v.success||r.version!==1||r.status!=='recorded'||v.data.commandId!==r.id||v.data.actorId!==r.actorId||v.data.stationId!==s.station||v.data.receiptId!==s.receipt)throw conflict();return v.data;}
+export async function readExceptionFollowup(s:Scope,recountCommandId?:string){return db.transaction(async tx=>{await authorizeFoodStockManager(tx,s,false);const basis=await readBasis(tx,s,false);if(basis.state!=='countable')throw unusable();const prior=await priorReview(tx,s);if(prior){const original=await historicalRecount(tx,s,prior.input.recountCommandId,basis);if(original.basis!==prior.input.basis||original.recountActorId!==prior.recountActorId||JSON.stringify(original.counts)!==JSON.stringify(prior.counts))throw conflict();return {state:'recorded' as const,receiptId:s.receipt,review:prior};}if(!recountCommandId)return {state:'awaiting_recount_reference' as const,receiptId:s.receipt};const witness=await historicalRecount(tx,s,recountCommandId,basis);return {state:'reviewable' as const,receiptId:s.receipt,stationId:s.station,recountCommandId,...witness};});}
+export async function recordExceptionFollowup(s:Scope,commandId:string,input:FollowupInput){return db.transaction(async tx=>{await authorizeFoodStockManager(tx,s,true);const basis=await readBasis(tx,s,false);if(basis.state!=='countable')throw unusable();const witness=await historicalRecount(tx,s,input.recountCommandId,basis);if(witness.basis!==input.basis)throw changed();const prior=await priorReview(tx,s);if(prior){if(prior.commandId!==commandId||prior.actorId!==s.actor||JSON.stringify(prior.input)!==JSON.stringify(input))throw conflict();return {created:false,value:prior};}
+ const receipt=followupReceipt.parse({commandId,stationId:s.station,receiptId:s.receipt,actorId:s.actor,recountActorId:witness.recountActorId,input,counts:witness.counts,recordedAt:new Date().toISOString()});const result=await tx.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version) VALUES(${commandId},${s.tenant},${s.actor},'food-truck-ops',${reviewKind},'Paid stock exception physical recount follow-up','recorded',${JSON.stringify(receipt)}::jsonb,1) ON CONFLICT DO NOTHING RETURNING id`);if(result.rows.length!==1)throw conflict();return {created:true,value:receipt};});}

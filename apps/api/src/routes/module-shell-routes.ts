@@ -1,3 +1,4 @@
+import {isFieldOfficeDraft,verifyFieldOfficeDraftForHandoff} from './tradeflowkit-job-revenue-desk.js';
 import { registerFoodRegisterStationRoutes } from './food-register-station-routes.js';
 import { registerFoodRegisterRoutes } from './food-register-routes.js';
 import { registerPropertyCaseRoutes } from './property-case-routes.js';
@@ -134,6 +135,7 @@ import { registerNinjaLaunchKitRoutes } from './ninja-launch-kit-routes.js';
 import { registerNinjaLaunchKitPhase34Routes } from './ninja-launch-kit-phase34-routes.js';
 import { registerCallCommandRoutes } from './callcommand-routes.js';
 import { registerCallCommandPhase35Routes } from './callcommand-phase35-routes.js';
+import {registerCallCommandFailureFollowupRoutes} from './callcommand-failure-followup-routes.js';
 import {registerCallCommandTicketRoutingRoutes} from './callcommand-ticket-routing-routes.js';
 import {registerCallCommandSecurityConfirmationRoutes} from './callcommand-security-confirmation-routes.js';
 import { registerCallCommandCommercialRoutes } from './callcommand-commercial-routes.js';
@@ -697,6 +699,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
   await registerCallCommandPhase35Routes(app);
   await registerCallCommandCommercialRoutes(app);
   registerCallCommandTicketRoutingRoutes(app);
+  registerCallCommandFailureFollowupRoutes(app);
   registerCallCommandSecurityConfirmationRoutes(app);
   await registerCallCommandRealtimeRoutes(app);
   await registerCallCommandMspRoutes(app);
@@ -2080,6 +2083,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
       eq(tradeflowkitInvoices.id, id), eq(tradeflowkitInvoices.tenantId, ctx.tenantId), isNull(tradeflowkitInvoices.deletedAt),
     )).limit(1);
     if (!current) return reply.code(404).send({ error: 'Invoice not found', code: 'INVOICE_NOT_FOUND' });
+    if (isFieldOfficeDraft(current.sourceId)) return reply.code(409).send({error:'Field-reviewed drafts preserve the original accepted quote. Use reviewed withdrawal before preparing a new draft.',code:'FIELD_DRAFT_REVIEW_REQUIRED'});
     if (current.status !== 'draft' || current.paidCents !== 0) {
       return reply.code(409).send({ error: 'Only unpaid draft invoices can be edited', code: 'INVOICE_NOT_EDITABLE' });
     }
@@ -2136,6 +2140,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
       eq(tradeflowkitInvoices.id, id), eq(tradeflowkitInvoices.tenantId, ctx.tenantId), isNull(tradeflowkitInvoices.deletedAt),
     )).limit(1);
     if (!current) return reply.code(404).send({ error: 'Invoice not found', code: 'INVOICE_NOT_FOUND' });
+    if (isFieldOfficeDraft(current.sourceId)&&current.status==='draft') return reply.code(409).send({error:'Use exact reviewed withdrawal for a field-reviewed draft.',code:'FIELD_DRAFT_REVIEW_REQUIRED'});
     if (!['draft', 'void'].includes(current.status) || current.paidCents !== 0) {
       return reply.code(409).send({ error: 'Only unpaid draft or void invoices can be archived', code: 'INVOICE_NOT_ARCHIVABLE' });
     }
@@ -2170,9 +2175,11 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
     const user = (request as any).user;
     const [current] = await db.select().from(tradeflowkitInvoices).where(and(eq(tradeflowkitInvoices.id, id), eq(tradeflowkitInvoices.tenantId, ctx.tenantId), isNull(tradeflowkitInvoices.deletedAt))).limit(1);
     if (!current) return reply.code(404).send({ error: 'Invoice not found', code: 'INVOICE_NOT_FOUND' });
+    if (isFieldOfficeDraft(current.sourceId)&&current.status==='draft'&&input.status!=='sent')return reply.code(409).send({error:'Use exact reviewed withdrawal for a field-reviewed draft.',code:'FIELD_DRAFT_REVIEW_REQUIRED'});
     const allowed = current.status === 'draft' ? ['sent', 'void'] : current.status === 'sent' ? ['processing', 'void'] : current.status === 'processing' ? ['void'] : [];
     if (!allowed.includes(input.status)) return reply.code(409).send({ error: 'Invalid invoice transition', code: 'INVOICE_TRANSITION_INVALID' });
     const [updated] = await db.transaction(async (tx) => {
+      if(isFieldOfficeDraft(current.sourceId)&&current.status==='draft'&&!(await verifyFieldOfficeDraftForHandoff(tx,ctx.tenantId,id,input.expectedVersion)))return [];
       const rows = await tx.update(tradeflowkitInvoices).set({
         status: input.status, ...(input.status === 'sent' ? { sentAt: new Date() } : {}),
         version: sql`${tradeflowkitInvoices.version} + 1`, updatedAt: new Date(),

@@ -151,6 +151,20 @@ test('Phase 26 literal workflows preserve source outcomes behind tenant, scope, 
   assert.equal(statusPage.statusCode, 201, statusPage.body);
   const component = await inject('POST', `/v1/modules/techdeck/status/pages/${statusPage.json().id}/components`, owner, { name: 'Remote support', status: 'operational' });
   assert.equal(component.statusCode, 201, component.body);
+  const detailPath=`/v1/modules/techdeck/status/pages/${statusPage.json().id}/work`;
+  const exact=await inject('GET',detailPath,owner);
+  assert.equal(exact.statusCode,200,exact.body);assert.equal(exact.headers['cache-control'],'private, no-store');
+  assert.equal(exact.json().page.id,statusPage.json().id);
+  assert.equal(exact.json().components[0].id,component.json().id);assert.equal(exact.json().components[0].version,component.json().version);
+  assert.equal((await inject('GET',detailPath,portalUser)).statusCode,403);
+  assert.equal((await inject('GET',detailPath,foreignOwner)).statusCode,404);
+  const componentPath=`/v1/modules/techdeck/status/components/${component.json().id}`;
+  assert.equal((await inject('PATCH',componentPath,portalUser,{expectedVersion:component.json().version,status:'maintenance'})).statusCode,403);
+  assert.equal((await inject('PATCH',componentPath,foreignOwner,{expectedVersion:component.json().version,status:'maintenance'})).statusCode,409);
+  const observed=await inject('PATCH',componentPath,owner,{expectedVersion:component.json().version,status:'maintenance'});assert.equal(observed.statusCode,200,observed.body);
+  assert.equal((await inject('PATCH',componentPath,owner,{expectedVersion:component.json().version,status:'operational'})).statusCode,409);
+  const afterObserved=await inject('GET',detailPath,owner);assert.equal(afterObserved.json().components[0].status,'maintenance');assert.equal(afterObserved.json().components[0].version,component.json().version+1);
+
   const incident = await inject('POST', `/v1/modules/techdeck/status/pages/${statusPage.json().id}/incidents`, owner, { title: 'Elevated latency', description: 'Investigating elevated response time.', severity: 'minor' });
   assert.equal(incident.statusCode, 201, incident.body);
   const resolved = await inject('PATCH', `/v1/modules/techdeck/status/incidents/${incident.json().id}`, owner, { expectedVersion: incident.json().version, status: 'resolved', message: 'Service response returned to normal.' });

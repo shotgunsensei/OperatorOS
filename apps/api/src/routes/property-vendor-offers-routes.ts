@@ -16,7 +16,7 @@ const revision=z.number().int().min(0).max(99);
 const reason=z.string().trim().min(5).max(400);
 const response=z.object({revision,offerDigest:digest,decision:z.enum(['acknowledged','declined']),reason:reason.nullable()}).strict()
   .refine(input=>(input.decision==='declined')===(input.reason!==null));
-const reassignment=z.object({revision,declineHash:digest,nextVendorId:uuid,reason,internalOnlyConfirmed:z.literal(true)}).strict();
+const reassignment=z.union([z.object({revision,declineHash:digest,nextVendorId:uuid,reason,internalOnlyConfirmed:z.literal(true)}).strict(),z.object({revision,activeOfferDigest:digest,nextVendorId:uuid,reason,internalOnlyConfirmed:z.literal(true)}).strict()]);
 function actor(request:FastifyRequest):PropertyActor{
   const auth=request as FastifyRequest & {tenantContext:TenantContext;user:{id:string};tenantModuleAccessLevel:string;hoaPortalOnly?:boolean};
   const manager=!auth.hoaPortalOnly&&(auth.tenantModuleAccessLevel==='manager'||(auth.tenantModuleAccessLevel==='user'&&

@@ -48,6 +48,11 @@ export function registerPropertyTimeZoneRoutes(app:FastifyInstance,enabled=false
     return {enabled:true};
    }catch(error){return sendError(reply,request,error);}
  });
+ const initialBatch=z.object({zone:declaration.shape.zone,entries:z.array(z.object({unitId:uuid,unitVersion:z.number().int().positive(),eventId:uuid}).strict()).min(2).max(50),eachLocationZoneConfirmed:z.literal(true)}).strict();
+ const batchPath=z.object({batchId:uuid}).strict();
+ app.get(base+'/undeclared-options',read,async(request,reply)=>{try{empty.parse(request.query);return await service.undeclaredOptions(actor(request));}catch(error){return sendError(reply,request,error);}});
+ app.put(base+'/initial-batches/:batchId',{...write,bodyLimit:16384},async(request,reply)=>{try{empty.parse(request.query);const {batchId}=batchPath.parse(request.params),p=initialBatch.parse(request.body),{created,...result}=await service.initialBatch(actor(request),batchId,p);return reply.code(created?201:200).send(result);}catch(error){return sendError(reply,request,error);}});
+ app.post(base+'/initial-batches/:batchId/recover',{...read,bodyLimit:16384},async(request,reply)=>{try{empty.parse(request.query);const {batchId}=batchPath.parse(request.params),p=initialBatch.parse(request.body),{created,...result}=await service.initialBatch(actor(request),batchId,p,true);return result;}catch(error){return sendError(reply,request,error);}});
  app.get(base+'/:unitId',read,async(request,reply)=>{
   try{empty.parse(request.query);return await service.read(actor(request),path.parse(request.params).unitId);}
   catch(error){return sendError(reply,request,error);}

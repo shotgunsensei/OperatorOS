@@ -32,3 +32,25 @@ test('even a reviewed stop cannot show item contribution if refunds are nonzero 
   assert.equal(canShowItemContribution(true,0,1),false);
   assert.equal(canShowItemContribution(false,0,0),false);
 });
+
+test('exact modified receipt plan conserves costs; mismatched private evidence withholds allocation',()=>{
+  const stationId='33333333-3333-4333-8333-333333333333',menuId='44444444-4444-4444-8444-444444444444',
+    actorId='55555555-5555-4555-8555-555555555555',modifierId='66666666-6666-4666-8666-666666666666';
+  const modified={...used,quantity:2},selected=['beans'];
+  const source={id:modifierId,actorId,status:'published',version:1,data:{stationId,menuId,itemId:'a',variantId:'regular',
+    modifierIds:selected,actorId,revision:1,baseRecipeId:null,publishedAt:'2026-12-27T10:00:00.000Z',ingredients:[modified]}};
+  const expected={...plans[0].expected,recipeId:modifierId,modifierRecipeId:modifierId,modifierIds:selected};
+  const mixed={...input,stationId,menuId,issuedAt:'2026-12-27T11:00:00.000Z',
+    quote:{...quote,lines:[{...lines[0],modifiers:[{id:'beans',name:'Beans',cents:0}]},lines[1]]},
+    plans:[{expected,ingredients:[modified],modifierSource:source},plans[1]],
+    components:[{...components[0],quantity:3}]};
+  const exact=traceReceiptItems(mixed)!;
+  assert.deepEqual(exact.groups.map(g=>[g.itemId,g.cost]),[['a',3n],['b',2n]]);
+  assert.equal(exact.groups.reduce((sum,g)=>sum+(g.cost??0n),0n),5n);
+  const changed=[{...source,data:{...source.data,modifierIds:['rice']}},{...source,data:{...source.data,revision:2}},
+    {...source,data:{...source.data,stationId:menuId}},{...source,data:{...source.data,publishedAt:'2026-12-27T12:00:00.000Z'}},
+    {...source,data:{...source.data,ingredients:[{...modified,quantity:3}]}}];
+  for(const modifierSource of changed)assert.ok(traceReceiptItems({...mixed,plans:[{expected,ingredients:[modified],modifierSource},plans[1]]})!.groups.every(g=>g.cost===null));
+  assert.ok(traceReceiptItems({...mixed,plans:[{expected,ingredients:[modified]},plans[1]]})!.groups.every(g=>g.cost===null));
+  assert.ok(traceReceiptItems({...mixed,components:[{...components[0],quantity:2}]})!.groups.every(g=>g.cost===null));
+});

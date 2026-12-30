@@ -145,5 +145,19 @@ test('legacy readiness viewers cannot mutate status, tasks, artifacts, exports, 
   assert.match(source, /data-testid=\{`button-launchkit-export-\$\{format\}`\}[\s\S]{0,120}disabled=\{!canWrite \|\| !!busy\}/);
 
   // Opening an existing workspace remains a read operation.
-  assert.match(source, /data-testid=\{`button-launchkit-open-\$\{item\.id\}`\}[\s\S]{0,120}onClick=\{\(\) => void load\(item\.id\)\}/);
+  // The exact open button now clears prior launch attestation locally before
+  // the read. Check only this button, not a nearby unrelated click handler.
+  const openButton = functionBody(source, 'data-testid={`button-launchkit-open-${item.id}`}', 'style={{');
+  assert.match(openButton, /disabled=\{!!busy\|\|loading\}/);
+  assert.match(openButton, /onClick=\{\(\)\s*=>\s*\{\s*setExternalLaunchConfirmed\(false\);\s*setExternalLaunchEvidence\(''\);\s*void load\(item\.id\);\s*\}\}/);
+  assert.doesNotMatch(openButton, /canWrite|moduleShellApi/);
+  const load = functionBody(source, 'const load = useCallback(', 'useEffect(() => {');
+  assert.match(load, /tenant===getActiveTenantId\(\)/);
+  assert.match(load, /detail\.selected\?\.id!==id/);
+  assert.deepEqual(
+    [...load.matchAll(/moduleShellApi\.launchkit\.(\w+)\(/g)].map(match => match[1]),
+    ['workspace', 'templates', 'detail'],
+    'opening a workspace must use only the three existing read calls',
+  );
+  assert.doesNotMatch(load, /if\s*\(!canWrite\)/);
 });

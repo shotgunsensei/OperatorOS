@@ -38,7 +38,11 @@ test('SnapProofOS UI mirrors ordinary-write and organization-admin server guards
   assert.match(field, /<Customers[\s\S]{0,200}canWrite=\{canWrite\} canManage=\{canManage\}/);
   assert.match(field, /canManage && <div[\s\S]{0,300}archiveCustomer/);
   assert.match(field, /canManage \? <Form onSubmit=\{submit\}>[\s\S]{0,1400}Save branding/);
-  assert.match(field, /disabled=\{!canWrite \|\| saving \|\| !job\}/);
+  // The draft composer is now unmounted for viewers or a missing job; the
+  // submit handler independently checks the same authority before native work.
+  assert.match(field, /\{job&&canWrite&&<form aria-label="Compose a private field report" onSubmit=\{create\}/);
+  assert.match(field, /const create = \(event:FormEvent<HTMLFormElement>\) => \{[\s\S]{0,220}if \(!canWrite \|\| !job \|\| saving \|\| draftLock\.current/);
+  assert.match(field, /disabled=\{saving\|\|draftUnknown\|\|!!draftReceipt\|\|!draftTitle\.trim\(\)\}>Generate draft report/);
   assert.match(field, /if \(!canWrite\) return;[\s\S]{0,450}createReportExport/);
 });
 
@@ -65,7 +69,8 @@ test('TechDeck keeps viewers read-only while contributors work and organization 
 
   assert.match(tickets, /data-testid="techdeck-ticket-read-only"/);
   assert.ok((tickets.match(/if \(!canWriteTickets \|\|/g) ?? []).length >= 4);
-  assert.match(tickets, /\{canWriteTickets && <details className="techdeck-ticket-compose">[^]*?<form className="techdeck-ticket-form"/);
+  assert.match(tickets, /\{canWriteTickets && <details ref=\{composeRef\} className="techdeck-ticket-compose">[^]*?<form className="techdeck-ticket-form" onSubmit=\{createTicket\}/);
+  assert.match(tickets, /async function createTicket[\s\S]{0,240}if \(!canWriteTickets \|\| submitting \|\| !form\.title\.trim\(\)\) return;/);
   assert.ok((tickets.match(/disabled=\{!canWriteTickets \|\| Boolean\(updatingId\)/g) ?? []).length >= 3);
   assert.match(tickets, /\{canManageTickets && \([\s\S]{0,250}techdeck-ticket-archive/);
 

@@ -1,0 +1,40 @@
+import type {FastifyInstance} from 'fastify';
+import {and,eq,isNull,ne,sql} from 'drizzle-orm';
+import {createHash} from 'node:crypto';
+import {activityFeed,tenantUsers,tradeflowkitCustomers,tradeflowkitJobs,tradeflowkitQuotes,tradeflowkitTasks,users} from '../schema.js';
+import {db} from '../db.js';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+const path='/v1/modules/tradeflowkit/quotes/:id/internal-followup',guards=[requireTenantMember,requireTenantModuleAccess('tradeflowkit'),requireTenantModuleWriteAccess];
+const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
+const keys=['requestId','version','customerId','jobId','totalCents','dueOn','reviewed'];
+type Command={requestId:string;version:number;customerId:string;jobId:string;totalCents:number;dueOn:string;reviewed:true};
+function parse(raw:unknown):Command|null{if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).length!==keys.length||!keys.every(k=>Object.hasOwn(raw,k)))return null;const c=raw as Record<string,unknown>;if(!uuid(c.requestId)||!uuid(c.customerId)||!uuid(c.jobId)||typeof c.version!=='number'||!Number.isSafeInteger(c.version)||c.version<1||typeof c.totalCents!=='number'||!Number.isSafeInteger(c.totalCents)||c.totalCents<0||typeof c.dueOn!=='string'||!/^20\d{2}-\d{2}-\d{2}$/.test(c.dueOn)||!Number.isFinite(Date.parse(c.dueOn))||new Date(c.dueOn).toISOString().slice(0,10)!==c.dueOn||c.reviewed!==true)return null;return Object.fromEntries(keys.map(k=>[k,c[k]])) as Command;}
+const actor=(r:unknown)=>{const a=r as {tenantContext:{tenantId:string};user:{id:string};params:{id:string}};return {tenant:a.tenantContext.tenantId,user:a.user.id,quoteId:a.params.id};};type Scope=ReturnType<typeof actor>;
+const hash=(s:Scope,c:Command)=>createHash('sha256').update(JSON.stringify([s.tenant,s.user,s.quoteId,c])).digest('hex');
+const source=(quoteId:string,version:number)=>'tfk_quote_followup_v1:'+quoteId+':'+version;
+async function original(tx:Tx,s:Scope,requestId:string){return tx.select().from(activityFeed).where(and(eq(activityFeed.tenantId,s.tenant),eq(activityFeed.entityType,'tradeflowkit_quote'),eq(activityFeed.entityId,s.quoteId),eq(activityFeed.action,'internal_followup_created'),sql`${activityFeed.metadata}->>'requestId'=${requestId}`)).limit(2);}
+function view(row:typeof activityFeed.$inferSelect,s:Scope){try{const c=parse(JSON.parse(String(row.metadata?.command)));if(!c||row.tenantId!==s.tenant||row.userId!==s.user||row.entityId!==s.quoteId||row.metadata?.digest!==hash(s,c)||!uuid(row.metadata.taskId))return null;return {receiptId:row.id,taskId:row.metadata.taskId,requestId:c.requestId,quoteId:s.quoteId,quoteVersion:c.version,jobId:c.jobId,customerId:c.customerId,totalCents:c.totalCents,dueOn:c.dueOn,assignedToUserId:s.user};}catch{return null;}}
+export function registerTradeFlowKitQuoteFollowupRoutes(app:FastifyInstance){
+ app.get(path,{preHandler:guards},async(r,reply)=>{reply.header('Cache-Control','private, no-store');const s=actor(r),q=r.query as {requestId?:unknown};if(!uuid(s.quoteId)||!q||Object.keys(q).length!==1||!uuid(q.requestId))return reply.code(400).send({error:'Use exact original task reference.'});const requestId=q.requestId,rows=await db.transaction(tx=>original(tx,s,requestId)),receipt=rows.length===1?view(rows[0],s):null;return receipt??reply.code(404).send({error:'Original internal follow-up was not confirmed.'});});
+ app.post(path,{preHandler:guards,bodyLimit:1400},async(r,reply)=>{reply.header('Cache-Control','private, no-store');const s=actor(r),c=parse(r.body);if(!uuid(s.quoteId)||!c)return reply.code(400).send({error:'Review one exact sent quote associated with an open job and choose a follow-up date.'});
+ try{const result=await db.transaction(async tx=>{
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${s.tenant}),hashtext(${'tradeflowkit-quote-followup:'+s.quoteId}))`);
+  const prior=await original(tx,s,c.requestId);if(prior.length){const receipt=prior.length===1&&prior[0].metadata?.digest===hash(s,c)?view(prior[0],s):null;return receipt?{status:200,body:receipt}:{status:409,body:{error:'Original follow-up reference belongs to another request.'}};}
+  const today=new Date().toISOString().slice(0,10),latest=new Date(Date.parse(today)+365*86400000).toISOString().slice(0,10);
+  if(c.dueOn<today||c.dueOn>latest)return {status:400,body:{error:'Choose a follow-up date within the next year (UTC).'}};
+  const [quote]=await tx.select().from(tradeflowkitQuotes).where(and(eq(tradeflowkitQuotes.tenantId,s.tenant),eq(tradeflowkitQuotes.id,s.quoteId),isNull(tradeflowkitQuotes.deletedAt))).limit(1).for('update');
+  if(!quote)return {status:404,body:{error:'Quote not found.'}};
+  if(quote.status!=='sent'||quote.version!==c.version||quote.customerId!==c.customerId||quote.jobId!==c.jobId||quote.totalCents!==c.totalCents)return {status:409,body:{error:'Exact sent quote or customer/job basis changed. Refresh before scheduling.',code:'QUOTE_FOLLOWUP_CHANGED'}};
+  const [job]=await tx.select().from(tradeflowkitJobs).where(and(eq(tradeflowkitJobs.tenantId,s.tenant),eq(tradeflowkitJobs.id,c.jobId),eq(tradeflowkitJobs.customerId,c.customerId),isNull(tradeflowkitJobs.deletedAt))).limit(1).for('update');
+  const [customer]=await tx.select({id:tradeflowkitCustomers.id}).from(tradeflowkitCustomers).where(and(eq(tradeflowkitCustomers.tenantId,s.tenant),eq(tradeflowkitCustomers.id,c.customerId),isNull(tradeflowkitCustomers.deletedAt))).limit(1);
+  const [member]=await tx.select({id:users.id}).from(tenantUsers).innerJoin(users,eq(tenantUsers.userId,users.id)).where(and(eq(tenantUsers.tenantId,s.tenant),eq(tenantUsers.userId,s.user),ne(tenantUsers.role,'viewer'),eq(users.status,'active'),isNull(users.deletedAt))).limit(1);
+  if(!job||!customer||!member||!['lead','quoted','scheduled','in_progress'].includes(job.status))return {status:409,body:{error:'Current customer, open job or your assignment eligibility changed.',code:'QUOTE_FOLLOWUP_CHANGED'}};
+  const sourceId=source(s.quoteId,c.version),[existing]=await tx.select({id:tradeflowkitTasks.id,jobId:tradeflowkitTasks.jobId,deletedAt:tradeflowkitTasks.deletedAt}).from(tradeflowkitTasks).where(and(eq(tradeflowkitTasks.tenantId,s.tenant),eq(tradeflowkitTasks.sourceId,sourceId))).limit(1);
+  if(existing)return {status:409,body:{error:'An original follow-up task already exists for this exact quote revision. Review the job tasks instead.',code:'QUOTE_FOLLOWUP_EXISTS',...(existing.jobId===c.jobId&&!existing.deletedAt?{taskId:existing.id}:{})}};
+  const [task]=await tx.insert(tradeflowkitTasks).values({tenantId:s.tenant,jobId:c.jobId,createdByUserId:s.user,assignedToUserId:s.user,title:'Review customer decision for quote '+(quote.number?'#'+quote.number:quote.id),description:'Internal follow-up for exact quote '+quote.id+' (revision '+c.version+'). Verify current quote and actual customer decision before acting. No delivery or contact was performed.',priority:'normal',status:'todo',dueAt:new Date(c.dueOn+'T00:00:00.000Z'),sourceId}).returning();
+  const [saved]=await tx.insert(activityFeed).values({tenantId:s.tenant,userId:s.user,action:'internal_followup_created',entityType:'tradeflowkit_quote',entityId:s.quoteId,metadata:{requestId:c.requestId,command:JSON.stringify(c),digest:hash(s,c),taskId:task.id}}).returning();
+  await tx.insert(activityFeed).values({tenantId:s.tenant,userId:s.user,action:'created',entityType:'tradeflowkit_task',entityId:task.id,metadata:{jobId:c.jobId,quoteId:s.quoteId}});
+  const receipt=view(saved,s);if(!receipt)throw Error('Invalid internal follow-up receipt');return {status:201,body:receipt};
+ });return reply.code(result.status).send(result.body);}catch{r.log.error('TradeFlowKit internal quote follow-up could not be confirmed');return reply.code(503).send({error:'Original follow-up could not be confirmed. Recover the original task before another write.'});}});
+}

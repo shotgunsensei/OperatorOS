@@ -1,0 +1,22 @@
+import {test,expect} from '@playwright/test';
+import {createHash} from 'node:crypto';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+import {readFile} from 'node:fs/promises';
+const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
+test('390px POS reconciliation verifies every original row and downloads only a fresh exact worksheet',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const tenant='shop-fixture',sourceId='00000000-0000-4000-8000-000000000011',sourceSha256='a'.repeat(64),link='00000000-0000-4000-8000-000000000012',sourceVersion=1;
+ const lines=[{line:2,reason:'matched',basis:2001},{line:3,reason:'matched',basis:-2001},{line:4,reason:'invalid',basis:0}];
+ const built=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:`import React from 'react';import {createRoot} from 'react-dom/client';import C from './src/components/industry/PosImportReconciliation';import {encodeConsignmentPosEvidence} from '@operatoros/sdk/consignment-pos-evidence';localStorage.setItem('activeTenantId','${tenant}');const source={id:'${sourceId}',version:1,tenantId:'${tenant}',data:{...encodeConsignmentPosEvidence(${JSON.stringify(lines)}),sourceSha256:'${sourceSha256}',totalRows:3,reviewed:2,duplicates:0,conflicts:0,invalid:1,unresolved:0,saleBasisCents:2001,refundBasisCents:2001}};createRoot(document.getElementById('root')).render(<C source={source} ops={{records:[],error:null}} canEdit={false}/>);`},write:false,bundle:true,outfile:'reconcile.js',platform:'browser',format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+ let mode='tampered',reads=0;
+ await page.route('**/*',route=>{const u=new URL(route.request().url());if(u.origin!=='https://desk.invalid')return route.abort();if(u.pathname==='/fixture')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});expect(route.request().method()).toBe('GET');expect(u.pathname).toContain(sourceId);expect(route.request().headers()['x-tenant-id']).toBe(tenant);reads++;
+ const records=[{row:2,basis:mode==='tampered'?2002:2001,state:'linked',linkId:link},{row:3,basis:-2001,state:mode==='changed'?'linked':'unmatched',linkId:mode==='changed'?'00000000-0000-4000-8000-000000000013':null},{row:4,basis:0,state:'excluded',linkId:null}];
+ const totals={sourceRows:3,linkedCount:mode==='changed'?2:1,linkedSalesCents:records[0].basis,linkedRefundCents:mode==='changed'?2001:0,unmatchedCount:mode==='changed'?0:1,excludedCount:1,sourceSalesCents:2001,sourceRefundCents:2001};
+ const digest=createHash('sha256').update(JSON.stringify({tenant,sourceId,sourceVersion,sourceSha256,records,totals})).digest('hex');
+ return route.fulfill({json:{state:'ready',tenantId:tenant,sourceId,sourceVersion,sourceSha256,digest,totals,records,writeEnabled:false}});});
+ await page.goto('https://desk.invalid/fixture');await page.addScriptTag({content:built.outputFiles.find(f=>f.path.endsWith('.js'))!.text});const load=page.getByRole('button',{name:'Compare saved source with native records'});const exportButton=page.getByRole('button',{name:'Download freshly verified original row reconciliation CSV'});
+ await load.click();await expect(page.getByRole('alert')).toContainText('could not be verified');await expect(exportButton).toHaveCount(0);
+ mode='original';await load.click();await expect(page.getByText('1 linked · 1 unmatched · 1 excluded')).toBeVisible();mode='changed';await exportButton.click();await expect(page.getByRole('alert')).toContainText('reconciliation changed');await expect(exportButton).toHaveCount(0);
+ await load.click();await expect(page.getByText('2 linked · 0 unmatched · 1 excluded')).toBeVisible();const [download]=await Promise.all([page.waitForEvent('download'),exportButton.click()]);const bytes=await readFile((await download.path())!,'utf8');expect(bytes).toContain(',2,2001,linked,'+link);expect(bytes).toContain(',3,-2001,linked,');expect(bytes).toContain(',4,0,excluded,');expect(download.suggestedFilename()).toBe('pos-reconciliation-'+sourceId+'.csv');expect(reads).toBe(5);
+});

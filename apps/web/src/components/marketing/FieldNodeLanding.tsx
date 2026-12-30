@@ -29,7 +29,7 @@ export default function FieldNodeLanding({ purchaseHref, manageHref, checkoutHre
       <section aria-labelledby="fieldnode-owner-title" className="fieldnode-section">
         <h2 id="fieldnode-owner-title">Already own a FieldNode?</h2>
         <p>Use your OperatorOS account to open management. Device access requires verified ownership and pairing with your organization. Remote device management is not connected in this release; your appliance’s local console remains separate.</p>
-        <Link href={manageHref} prefetch={false}>Manage my FieldNodes</Link>
+        <Link href={manageHref} prefetch={false}>Manage my FieldNodes</Link> <Link href="https://fieldnode.operatoros.net/manage/device-status" prefetch={false}>Check registered device status</Link>
       </section>
     </main>
   );

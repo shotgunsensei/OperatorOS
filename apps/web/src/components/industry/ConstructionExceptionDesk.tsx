@@ -1,6 +1,7 @@
 'use client';
 
 import {useEffect,useRef,useState} from 'react';
+import {ConstructionExceptionFollowthrough,ConstructionTakeExceptionFollowthrough} from './ConstructionExceptionFollowthrough';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
@@ -53,6 +54,7 @@ export function ConstructionExceptionDesk({tenantId,canManage,canWrite=false,ope
   const [report,setReport]=useState<Report>();
   const [error,setError]=useState('');
   const [revision,setRevision]=useState(0);
+  const [followRevision,setFollowRevision]=useState(0);
   const [loading,setLoading]=useState(true);
   const request=useRef<AbortController>();
   const sourcePages=useRef(new Map<string,Cursor>());
@@ -170,6 +172,7 @@ export function ConstructionExceptionDesk({tenantId,canManage,canWrite=false,ope
     {search&&<div><button type="button" style={buttonStyles.secondary} onClick={()=>{setSearch('');findInput.current?.focus();}}>
       Clear exception search</button></div>}
     {manager&&<RecentTriageHistory tenantId={tenantId}/>}
+    {manager&&<ConstructionExceptionFollowthrough tenantId={tenantId} canWrite={canWrite} revision={followRevision}/>}
     {error&&<p role="alert">{error}</p>}
     {loading&&<p role="status">Loading open deadlines…</p>}
     {report&&<p>As of {report.asOf} · Includes deadlines through {report.through}</p>}
@@ -184,6 +187,7 @@ export function ConstructionExceptionDesk({tenantId,canManage,canWrite=false,ope
         {row.sourceReference&&<p>Recorded inspection reference: {row.sourceReference}</p>}
         <button type="button" style={buttonStyles.secondary} aria-label={'Open '+row.title+' in '+row.jobTitle} disabled={loading}
           onClick={()=>void openRow(row)}>Open in job</button>
+        {manager&&canWrite&&report&&<ConstructionTakeExceptionFollowthrough key={'follow:'+row.id+':'+row.version} tenantId={tenantId} row={row} asOf={report.asOf} changed={()=>setFollowRevision(n=>n+1)}/>}
         {manager&&report&&<ExceptionTriage key={row.id+':'+row.version} tenantId={tenantId} row={row} asOf={report.asOf} canWrite={canWrite}/>}
       </li>)}
     </ol>:null}

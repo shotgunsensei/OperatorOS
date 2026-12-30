@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { isCallCommandProviderCallback } from '../../../packages/modules/callcommand-provider-callbacks.mjs';
 import { fieldNodeManagementPath } from '../../../packages/modules/fieldnode-management-paths.js';
 import { findAudienceLane } from './lib/audience-lanes';
+import { LINKABLE_CONSOLE_PAGES } from './lib/console-page-route';
 import { LUNCH_BREAK_HOST, lunchBreakHostPathAllowed } from '../../../packages/modules/lunch-break.js';
 import {
   getModuleById,
@@ -267,14 +268,18 @@ function canonicalizeLegacyAppPath(
   if (req.nextUrl.pathname !== '/app') return null;
   if (!context.isOperatorOSHost || (context.surface !== 'root' && context.surface !== 'app')) return null;
 
-  // Local development still mounts the console at /app. Production aliases
-  // never inspect or forward next/return/redirect parameters: the only target
-  // is the validated configuration value, which prevents open redirects.
-  const destination = resolveOperatorOSAppsUrl(
+  // Keep bookmarked console tabs (e.g. Browse tools) when normalizing
+  // the legacy path. Only one known symbolic page may be forwarded; no
+  // next/return/redirect or other caller-controlled parameters are copied.
+  const destination = new URL(resolveOperatorOSAppsUrl(
     process.env.OPERATOROS_APPS_URL,
     isLocalHost(context.host) ? (process.env.NODE_ENV ?? 'development') : 'production',
-  );
-  return withAuthSecurityHeaders(NextResponse.redirect(new URL(destination), 308));
+  ));
+  const pages = req.nextUrl.searchParams.getAll('page');
+  if (pages.length === 1 && pages[0] !== 'my-apps' && LINKABLE_CONSOLE_PAGES.has(pages[0])) {
+    destination.searchParams.set('page', pages[0]);
+  }
+  return withAuthSecurityHeaders(NextResponse.redirect(destination, 308));
 }
 
 function clearLoopCounter(res: NextResponse): NextResponse {
@@ -566,7 +571,7 @@ export async function middleware(req: NextRequest) {
       if (!registered) return withAuthSecurityHeaders(NextResponse.json({
         error: 'FieldNode management route is not registered', code: 'FIELDNODE_GATEWAY_ROUTE_NOT_REGISTERED',
       }, { status: 404 }));
-      if (registered.kind === 'html' && !req.cookies.has(AUTH_COOKIE)) return await redirectToLogin(req, context);
+      if ((registered.kind === 'html'||registered.kind==='fleet_status') && !req.cookies.has(AUTH_COOKIE)) return await redirectToLogin(req, context);
       if (context.surface === 'local-module') {
         return withAuthSecurityHeaders(rewriteTo(`/api/modules/fieldnode${managementApi}`, req));
       }

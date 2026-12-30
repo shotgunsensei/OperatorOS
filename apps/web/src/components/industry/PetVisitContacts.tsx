@@ -8,7 +8,7 @@ const endpoint='/api/modules/pet-service-manager/industry-operations/visit-conta
 const labels={emergency:'Emergency contact',pickup:'Authorized pickup contact'};
 const purposes=['emergency','pickup'] as const;
 type Purpose=typeof purposes[number];
-type Contact={purpose:Purpose;state:string;contactId?:string;version?:number;expiresAt?:string};
+type Contact={purpose:Purpose;state:string;contactId?:string;version?:number;expiresAt?:string;replacesContactId?:string;replacedAt?:string};
 type View={enabled:boolean;contacts:Contact[]};
 const panel={...cardStyle,padding:12,minWidth:0,overflowWrap:'anywhere' as const};
 const quiet={color:semantic.textMuted};
@@ -30,15 +30,15 @@ export function PetContactManager({tenantId,households,pets,ready}:{
     const pair={householdId:household,petId:pet};
     const signal=controller.signal;
     try{
-      if(input&&!(await request(tenantId,controller,{...pair,...input})).ok)throw new Error('Private authorization could not be recorded.');
+      if(input&&!(await request(tenantId,controller,{...pair,...input})).ok)throw new Error('The authorization result could not be verified. Check current authorizations before any retry.');
       const response=await request(tenantId,controller,undefined,'?'+new URLSearchParams(pair));
       if(!response.ok)throw new Error('Private authorizations could not be checked.');
       const next=await response.json() as View;
       if(!signal.aborted&&getActiveTenantId()===tenantId)setView(next);
-    }catch(error){if(!signal.aborted){setView(null);setError(error instanceof Error?error.message:'Private authorization could not be recorded.');}}
+    }catch(error){if(!signal.aborted){setView(null);setError(input?'The authorization result could not be verified. Check current authorizations before any retry.':error instanceof Error?error.message:'Private authorizations could not be checked.');}}
     finally{if(!signal.aborted){pending.current=null;setBusy(false);}}
   }
-  function issue(event:FormEvent<HTMLFormElement>,purpose:Purpose){
+  function issue(event:FormEvent<HTMLFormElement>,item:Contact){
     event.preventDefault();
     const form=new FormData(event.currentTarget);
     if(!form.has('verified'))return;
@@ -46,7 +46,10 @@ export function PetContactManager({tenantId,households,pets,ready}:{
     const expires=Date.parse(end+'T23:59:59.999Z');
     if(!Number.isFinite(expires))return;
     event.currentTarget.reset(); // Never keep the number in component state.
-    void run({action:'issue',purpose,phone,expiresAt:new Date(expires).toISOString(),consentVerified:true});
+    const replacing=item.state==='active';
+    if(replacing&&(!item.contactId||!item.version))return;
+    void run({action:replacing?'replace':'issue',purpose:item.purpose,phone,expiresAt:new Date(expires).toISOString(),consentVerified:true,
+      ...(replacing?{contactId:item.contactId,expectedVersion:item.version}:{})});
   }
   return <details aria-label="Private visit contact authorizations" style={panel}>
     <summary>Private visit contact authorizations</summary>
@@ -69,13 +72,16 @@ export function PetContactManager({tenantId,households,pets,ready}:{
       {item.state==='active'&&item.contactId&&<button type="button" style={buttonStyles.secondary} disabled={!ready||busy}
         onClick={()=>{if(window.confirm('Revoke this one purpose now?'))void run({action:'revoke',purpose:item.purpose,
           contactId:item.contactId,expectedVersion:item.version});}}>Revoke this purpose</button>}
-      {view.enabled&&['not_configured','expired'].includes(item.state)&&<form aria-label={'Authorize '+labels[item.purpose]}
-        onSubmit={event=>issue(event,item.purpose)}>
+      {item.replacesContactId&&<p role="status">Replacement recorded {item.replacedAt}. Previous authorization reference: {item.replacesContactId}.</p>}
+      {view.enabled&&['not_configured','expired','active'].includes(item.state)&&<form key={item.contactId??item.purpose}
+        aria-label={(item.state==='active'?'Replace ':'Authorize ')+labels[item.purpose]}
+        onSubmit={event=>issue(event,item)}>
+        {item.state==='active'&&<p>Replace this exact purpose with freshly verified consent. The prior number will be revoked only if the new authorization is saved.</p>}
         <label>Contact phone in international format <input name="phone" type="tel" autoComplete="off" required
           pattern="[+][1-9][0-9]{7,14}" maxLength={16} disabled={busy}/></label>{' '}
         <label>Valid through (UTC) <input name="end" type="date" required disabled={busy}/></label>{' '}
         <label><input name="verified" type="checkbox" required disabled={busy}/> I verified permission to use this number for this purpose.</label>{' '}
-        <button type="submit" style={buttonStyles.primary} disabled={!ready||busy}>Authorize this purpose</button>
+        <button type="submit" style={buttonStyles.primary} disabled={!ready||busy}>{item.state==='active'?'Replace this purpose':'Authorize this purpose'}</button>
       </form>}
     </section>)}
   </details>;

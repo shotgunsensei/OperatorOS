@@ -16,8 +16,8 @@ export function getChurchRunOfShow<T extends ChurchCue>(
   records: readonly T[],
 ) {
   const cues = records.filter(row => row.kind === 'service_cue' && row.tenantId === service.tenantId &&
-    row.data.serviceId === service.id && (row.status === 'waiting' || row.status === 'done'))
+    row.data.serviceId === service.id && (row.status === 'waiting' || row.status === 'done' || row.status === 'skipped'))
     .sort((a, b) => compare(String(a.data.time), String(b.data.time)) || compare(a.title, b.title) || compare(a.id, b.id));
   const waiting = service.status === 'planned' ? cues.filter(row => row.status === 'waiting') : [];
-  return { cues, completed: cues.filter(row => row.status === 'done').length, current: waiting[0], next: waiting[1] };
+  return { cues, completed: cues.filter(row => row.status === 'done').length, skipped: cues.filter(row=>row.status==='skipped').length, current: waiting[0], next: waiting[1] };
 }

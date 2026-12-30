@@ -1,0 +1,24 @@
+import {expect,test} from '@playwright/test';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
+test('390px manager records mixed independent punch decisions across actual jobs and recovers original batch',async({page})=>{
+ const tenant='synthetic-tenant',origin='https://punch-manager.invalid',base='/api/modules/permit-warranty/punch-agenda';
+ const rows=[{id:'one',projectId:'job-a',jobTitle:'East job',title:'Panel A',version:2,status:'ready',location:'East room',trade:'Electrical',assigneeId:'worker-a',beforeReference:'BEFORE-A',afterReference:'AFTER-A',canReview:true},{id:'two',projectId:'job-b',jobTitle:'West job',title:'Panel B',version:3,status:'ready',location:'West room',trade:'Electrical',assigneeId:'worker-b',beforeReference:'BEFORE-B',afterReference:'AFTER-B',canReview:true}];
+ let writes=0,original:unknown;const digest='a'.repeat(64);
+ const fact=(x:any,i:number)=>({projectId:x.projectId,id:x.id,version:x.expectedVersion,assigneeId:x.expectedAssigneeId,location:rows[i].location,trade:rows[i].trade,before:{id:'before-'+i,reference:rows[i].beforeReference,observed:'2026-12-27'},after:{id:'after-'+i,reference:rows[i].afterReference,observed:'2026-12-28'},decision:x.decision,note:x.note});
+ const built=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:`import {createRoot} from 'react-dom/client';import {ConstructionPunchManagerBatch} from './src/components/industry/ConstructionPunchManagerBatch';localStorage.setItem('activeTenantId','${tenant}');createRoot(document.getElementById('root')!).render(<ConstructionPunchManagerBatch tenantId="${tenant}" openJob={()=>{}}/>);`},write:false,bundle:true,outfile:'punch-manager-batch.js',format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+ await page.route('**/*',async route=>{const r=route.request(),u=new URL(r.url());if(u.origin!==origin)return route.abort();if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+  expect(r.headers()['x-tenant-id']).toBe(tenant);
+  if(u.pathname===base)return route.fulfill({headers:{'cache-control':'private, no-store'},json:{rows,truncated:false}});
+  if(u.pathname===base+'/manager-review'){const c=r.postDataJSON();expect(c.items.map((x:any)=>[x.id,x.decision,x.expectedVersion])).toEqual([['one','accept',2],['two','return',3]]);return route.fulfill({headers:{'cache-control':'private, no-store'},json:{sha256:digest,selected:c.items.map(fact)}});}
+  if(u.pathname===base+'/manager-apply'){writes++;const c=r.postDataJSON();expect(c.expectedSha256).toBe(digest);if(writes===1){original=c;return route.fulfill({status:503,headers:{'cache-control':'private, no-store'},json:{error:'Response lost'}});}
+   expect(c).toEqual(original);return route.fulfill({headers:{'cache-control':'private, no-store'},json:{receipt:{id:'review-batch',requestId:c.input.requestId,expectedSha256:digest,items:c.input.items.map((x:any,i:number)=>({...fact(x,i),nextVersion:x.expectedVersion+1,status:x.decision==='accept'?'accepted':'rework',witnessId:'witness-'+i}))},replayed:true}});
+  }return route.abort();
+ });
+ await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:built.outputFiles[0].text});
+ await page.getByRole('button',{name:'Review multiple submitted punch items'}).click();await page.getByRole('button',{name:'Load independently reviewable punch items'}).click();
+ await page.getByLabel('Independent decision for Panel A').selectOption('accept');await page.getByLabel('Independent finding for Panel A').fill('Repair independently confirmed.');await page.getByLabel('Independent decision for Panel B').selectOption('return');await page.getByLabel('Independent finding for Panel B').fill('Fresh reference needed.');
+ await page.getByRole('button',{name:'Review exact selected before and after proof'}).click();await page.getByLabel('I independently reviewed each exact before/after reference').check();await page.getByRole('button',{name:'Record or recover exact independent punch batch'}).click();await expect(page.getByRole('alert')).toContainText('Recover only the original batch');
+ await page.getByRole('button',{name:'Record or recover exact independent punch batch'}).click();await expect(page.getByRole('status')).toContainText('Confirmed 2 independent native punch decisions');expect(writes).toBe(2);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});

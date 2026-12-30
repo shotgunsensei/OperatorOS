@@ -1,8 +1,8 @@
 diff --git a/lib/rsa.js b/lib/rsa.js
-index a4264822b4dcd6dca44ca3e59e410c982eed7183..7a7daa62a2c9dbffa939e7d1d2ce324f39bfaa31 100644
---- a/lib/rsa.js	
+index 767ffaede09dd85c24cdb6691337ca29dbd5ecf0..5d3f754ea5bbe8f0aff83ab8d715dbfa6d99a051 100644
+--- a/lib/rsa.js
 +++ b/lib/rsa.js
-@@ -1201,7 +1201,9 @@ pki.setRsaPublicKey = pki.rsa.setPublicKey = function(n, e) {
+@@ -1231,7 +1231,9 @@
            var capture = {};
            var errors = [];
            if(!asn1.validate(obj, digestInfoValidator, capture, errors) ||
