@@ -51,6 +51,20 @@ export function registerNinjamationReviewedCatalogRoutes(app:FastifyInstance,ent
   }
   return {tenantId:a.tenantId,entries:listed};
  });
+ // The release-owned, independently reviewed catalog is already approved for
+ // read-only redistribution. Organization adoption is needed for native
+ // workflow records, not for an authorized member to inspect the exact bytes.
+ app.get(base+'/:manifestDigest/source',{preHandler:read},async(request,reply)=>{
+  reply.header('Cache-Control','private, no-store');
+  const a=scope(request),digest=(request.params as {manifestDigest?:unknown}).manifestDigest;
+  if(!a.normal||typeof digest!=='string'||!/^[a-f0-9]{64}$/.test(digest)||
+    Object.keys((request.query??{}) as object).length)return reply.code(404).send({error:'Exact reviewed edition is not available.'});
+  const entry=catalog.find(row=>row.manifestDigest===digest);
+  if(!entry||sha256(entry.script.content)!==entry.evidence.contentSha256)return reply.code(404).send({error:'Exact reviewed edition is not available.'});
+  return {tenantId:a.tenantId,manifestDigest:digest,contentSha256:entry.evidence.contentSha256,commit:entry.evidence.commit,
+    path:entry.evidence.path,license:entry.evidence.review.license,reviewReference:entry.evidence.review.reference,
+    fileName:entry.script.fileName,content:entry.script.content,executionEnabled:false,organizationAdoptionRequiredForRunbook:true};
+ });
  app.post(base+'/adopt',{preHandler:write,bodyLimit:2048},async(request,reply)=>{
   reply.header('Cache-Control','private, no-store');const a=scope(request),input=adoptionInput.safeParse(request.body);
   if(!a.normal)return reply.code(403).send({error:'Current organization administrator required.'});
