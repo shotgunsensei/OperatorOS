@@ -101,7 +101,7 @@ function Schedule({value}:{value:Preview}){
    <strong>{d.label}</strong><div>{d.plannedStart} through {d.plannedThrough}</div>{d.selectionPrompt&&<div>Selection to discuss: {d.selectionPrompt}</div>}
   </li>)}</ol>
   {value.documents.length>0&&<section aria-label="Reviewed document references"><h3>Document references</h3>
-   <ul>{value.documents.map((d,i)=><li key={i}>{d.label} · Reference only</li>)}</ul><p>No files are attached or downloadable.</p></section>}</>;
+   <ul>{value.documents.map((d,i)=><li key={i}>{d.label} · Reference only</li>)}</ul><p>These labels do not grant file access. Separately authorized originals appear under Shared documents.</p></section>}</>;
 }
 
 function RequestStatus({request,item}:{request:RequestRow;item:Fact}){
@@ -234,6 +234,53 @@ function RequestBatch({grant,busy,submit}:{grant:Grant;busy:boolean;submit:(v:Ow
  </section>;
 }
 
+type FilePin={id:string;version:number;attachmentVersion:number;sha256:string};
+type Candidate=FilePin&{purpose:string;mimeType:string;sizeBytes:number};
+type ReleasedFile={id:string;pin:FilePin;status:'released'|'revoked'|'withheld';purpose?:string;mimeType?:string;sizeBytes?:number;commandId?:string;revokeCommandId?:string|null};
+function SharedJobDocuments({tenantId,grantId,recipientId,expiresAt,managerEndpoint,current}:{tenantId:string;grantId:string;recipientId:string;expiresAt:string;managerEndpoint?:string;current:()=>boolean}){
+ const {user,captureIdentity}=useAuth(),[candidates,setCandidates]=useState<Candidate[]>([]),[rows,setRows]=useState<ReleasedFile[]>([]),[message,setMessage]=useState(''),[busy,setBusy]=useState(false),[checked,setChecked]=useState(false),[selected,setSelected]=useState('');
+ const active=useRef<AbortController|null>(null),live=useRef(current);live.current=current;
+ const path=managerEndpoint?managerEndpoint+'/files':modulePath+'/homeowner-schedules/files';
+ const query=new URLSearchParams(managerEndpoint?{grantId,recipientId}:{grantId});
+ useEffect(()=>{const clear=()=>{active.current?.abort();active.current=null;setRows([]);setCandidates([]);setChecked(false);setSelected('');setBusy(false);};const timer=window.setInterval(()=>{if(!live.current()||Date.now()>=Date.parse(expiresAt)||document.visibilityState!=='visible')clear();},1000);
+  window.addEventListener('offline',clear);window.addEventListener('storage',clear);
+  return()=>{window.clearInterval(timer);window.removeEventListener('offline',clear);window.removeEventListener('storage',clear);active.current?.abort();};
+ },[grantId,tenantId,recipientId,expiresAt]);
+ function valid(r:any){return r&&r.grantId===grantId&&r.recipientId===recipientId&&Array.isArray(r.releases)&&r.releases.length<=32&&r.releases.every((x:ReleasedFile)=>uuid(x.id)&&uuid(x.pin?.id)&&digest(x.pin?.sha256)&&Number.isInteger(x.pin?.version)&&Number.isInteger(x.pin?.attachmentVersion)&&['released','revoked','withheld'].includes(x.status));}
+ async function run(action?:'release'|'revoke',target?:ReleasedFile){
+  if(!user||!live.current()||active.current||Date.now()>=Date.parse(expiresAt))return;
+  const ctl=new AbortController(),identity=captureIdentity(user),chosen=candidates.find(c=>c.id===selected);active.current=ctl;setBusy(true);setMessage('');
+  const fresh=()=>identity()&&getActiveTenantId()===tenantId&&live.current()&&navigator.onLine&&document.visibilityState==='visible'&&!ctl.signal.aborted&&Date.now()<Date.parse(expiresAt);
+  try{let commandId:string|undefined;
+   if(action){if(!managerEndpoint||!checked||(!target&&!chosen))throw Error();commandId=crypto.randomUUID();
+    const body=action==='revoke'?{action,recipientId,grantId,releaseId:target!.id,commandId,confirmed:true}:{action,recipientId,grantId,pin:{id:chosen!.id,version:chosen!.version,attachmentVersion:chosen!.attachmentVersion,sha256:chosen!.sha256},commandId,confirmed:true};
+    try{await readApi(tenantId,path,ctl.signal,body);}catch{/* exact read only */}
+   }
+   const r=await readApi(tenantId,path+'?'+query,ctl.signal);if(!fresh()||!valid(r))throw Error();
+   setRows(r.releases);setCandidates(managerEndpoint&&Array.isArray(r.candidates)?r.candidates.filter((c:Candidate)=>uuid(c.id)&&digest(c.sha256)&&Number.isInteger(c.version)&&Number.isInteger(c.attachmentVersion)):[]);setChecked(false);setSelected('');
+   if(action)setMessage(r.releases.some((x:ReleasedFile)=>action==='release'?x.commandId===commandId&&x.status==='released':x.id===target?.id&&x.status==='revoked'&&x.revokeCommandId===commandId)?'Exact authorization recorded.':'Action not confirmed; review current authorization.');
+  }catch{if(fresh()){setRows([]);setCandidates([]);setMessage('Document authorization unavailable. No new action confirmed.');}}finally{if(active.current===ctl){active.current=null;setBusy(false);}}
+ }
+ async function download(row:ReleasedFile){
+  if(!user||managerEndpoint||!live.current()||active.current||row.status!=='released'||!row.mimeType||!row.sizeBytes)return;
+  const ctl=new AbortController(),identity=captureIdentity(user);active.current=ctl;setBusy(true);setMessage('');
+  const fresh=()=>identity()&&getActiveTenantId()===tenantId&&live.current()&&!ctl.signal.aborted&&navigator.onLine&&Date.now()<Date.parse(expiresAt)&&document.visibilityState==='visible';
+  let bytes:Uint8Array|undefined;
+  try{const q=new URLSearchParams({grantId,sha256:row.pin.sha256}),r=await fetch(path+'/'+row.id+'/download?'+q,{credentials:'same-origin',cache:'no-store',redirect:'error',signal:ctl.signal,headers:{'X-Tenant-Id':tenantId}});
+   if(!fresh()||!r.ok||r.headers.get('content-type')!==row.mimeType||!r.headers.get('cache-control')?.includes('no-store'))throw Error();bytes=new Uint8Array(await r.arrayBuffer());
+   if(bytes.length!==row.sizeBytes||Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes.buffer as ArrayBuffer)),x=>x.toString(16).padStart(2,'0')).join('')!==row.pin.sha256)throw Error();
+   const reread=await readApi(tenantId,path+'?'+query,ctl.signal);if(!fresh()||!valid(reread)||!reread.releases.some((x:ReleasedFile)=>x.id===row.id&&x.status==='released'&&JSON.stringify(x.pin)===JSON.stringify(row.pin)))throw Error();
+   const url=URL.createObjectURL(new Blob([bytes.buffer as ArrayBuffer],{type:row.mimeType})),a=document.createElement('a');a.href=url;a.download='homeowner-document.'+(row.mimeType==='application/pdf'?'pdf':row.mimeType==='image/png'?'png':'jpg');a.click();window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }catch{if(fresh())setMessage('Exact authorized original unavailable. Nothing downloaded.');}finally{bytes?.fill(0);if(active.current===ctl){active.current=null;setBusy(false);}}
+ }
+ return <section style={panel} aria-label="Shared job documents"><h3>Shared documents</h3><p>{managerEndpoint?'Only reviewed current certificates, manuals and issued permits may be released. Verify the recipient and file content first. No notification or public link is created.':'Download only the exact original specifically released to your account.'}</p>
+ <button style={btn} disabled={busy} onClick={()=>void run()}>Check current documents</button>
+ {managerEndpoint&&candidates.length>0&&<label>Reviewed original<select style={field} value={selected} onChange={e=>{setSelected(e.target.value);setChecked(false);}}><option value="">Choose document</option>{candidates.map(c=><option key={c.id} value={c.id}>{c.purpose} · {c.sha256.slice(0,12)}</option>)}</select></label>}
+ {managerEndpoint&&(candidates.length>0||rows.length>0)&&<label><input type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/> Confirm the exact recipient and release or withdrawal.</label>}
+ {managerEndpoint&&selected&&<button style={buttonStyles.primary} disabled={busy||!checked} onClick={()=>void run('release')}>Release selected file</button>}
+ {rows.map(r=><div key={r.id}><strong>{r.purpose??'Previously authorized document'}</strong> · {r.status} · {r.pin.sha256.slice(0,12)} {managerEndpoint&&r.status!=='revoked'?<button style={btn} disabled={!checked||busy} onClick={()=>void run('revoke',r)}>Withdraw access</button>:!managerEndpoint&&r.status==='released'?<button style={btn} disabled={busy} onClick={()=>void download(r)}>Download original</button>:null}</div>)}
+ {message&&<p role="status">{message}</p>}</section>;
+}
 export function HomeownerScheduleRelease({tenantId,projectId,revision,ready,openNative}:{tenantId:string;projectId:string;revision:string;ready:boolean;openNative?:()=>void}){
  const {user,captureIdentity}=useAuth();
  const [enabled,setEnabled]=useState(false),[recipient,setRecipient]=useState(''),[review,setReview]=useState<Review|null>(null);
@@ -329,6 +376,7 @@ export function HomeownerScheduleRelease({tenantId,projectId,revision,ready,open
     I confirm withdrawing this exact authorization.</label>
     <button type="button" style={btn} disabled={!confirmed||busy||!ready} onClick={()=>void run('revoke')}>Revoke exact homeowner schedule</button></>}
    {v.state==='released'&&v.grant&&v.preview&&user&&<HomeownerViewedReceipt key={v.grant.id} tenantId={tenantId} grantId={v.grant.id} preview={v.preview} expiresAt={v.grant.expiresAt} current={()=>latest.current===scope&&captureIdentity(user)()} managerEndpoint={endpoint+'/viewed-receipt'} recipientId={recipientId} disabled={busy}/>}
+   {v.state==='released'&&v.grant&&v.recipient&&<SharedJobDocuments key={'files:'+v.grant.id} managerEndpoint={endpoint} tenantId={tenantId} grantId={v.grant.id} recipientId={recipientId} expiresAt={v.grant.expiresAt} current={()=>latest.current===scope&&!!user&&captureIdentity(user)()}/>}
    <ManagerRequests value={v} busy={busy} decide={(row,d)=>void run('decide',row,d)} createDraft={(row,input)=>void runNative(row,input)} openNative={openNative}/>
    {v.state==='released'&&<p>Homeowner sign-in: <Link href={ownerPath}>Open private schedule page</Link>. The same link requires the verified account and selected organization; it grants no access by itself.</p>}
   </>}
@@ -371,7 +419,7 @@ export default function HomeownerSchedulePortal(){
  }
  return <main style={{maxWidth:'44rem',margin:'auto',padding:'clamp(12px,3vw,24px)',display:'grid',gap:14,minWidth:0}}>
   <h1>My homeowner schedules</h1>
-  <p>Only current planned dates and reviewed selections and document labels explicitly shared to your verified account appear here.</p>
+  <p>Only current planned dates, reviewed selections and separately authorized document originals explicitly shared to your verified account appear here.</p>
   {user&&<label>Organization<select style={field} value={tenant} disabled={busy||loading} onChange={e=>{setSaved(null);void switchTenant(e.target.value);}}>
    <option value="">Choose organization</option>{tenants.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></label>}
   <button type="button" style={buttonStyles.primary} disabled={!user||!tenant||activeRole!=='viewer'||loading||authLoading||busy} onClick={()=>void reload()}>Load my schedules</button>
@@ -379,7 +427,7 @@ export default function HomeownerSchedulePortal(){
   {!shown&&<p style={{color:semantic.textMuted}}>Check current access. Schedules clear after one minute, disconnect, leaving this view or organization change.</p>}
   {shown?.length===0&&<p>No current homeowner schedules are available for this account.</p>}
   {shown?.map(g=><article key={g.grantId} style={panel} aria-label="Shared homeowner schedule"><Schedule value={g.preview}/>
-   <p>Authorization expires: {g.expiresAt}</p><HomeownerViewedReceipt key={'viewed:'+g.grantId} tenantId={tenant} grantId={g.grantId} preview={g.preview} expiresAt={g.expiresAt} current={()=>!!saved&&saved.current()&&Date.now()<saved.cutoff} disabled={busy}/><section aria-label="Request a change" style={{display:'grid',gap:10}}><h3>Request review</h3>
+   <p>Authorization expires: {g.expiresAt}</p>{user&&<SharedJobDocuments key={'files:'+g.grantId} tenantId={tenant} grantId={g.grantId} recipientId={user.id} expiresAt={g.expiresAt} current={()=>!!saved&&saved.current()&&Date.now()<saved.cutoff}/>}<HomeownerViewedReceipt key={'viewed:'+g.grantId} tenantId={tenant} grantId={g.grantId} preview={g.preview} expiresAt={g.expiresAt} current={()=>!!saved&&saved.current()&&Date.now()<saved.cutoff} disabled={busy}/><section aria-label="Request a change" style={{display:'grid',gap:10}}><h3>Request review</h3>
     <p>Ask the contractor to review one planned date or selection. Submitting never changes your schedule, prices or contract.</p>
     <RequestBatch key={'batch:'+g.grantId} grant={g} busy={busy} submit={v=>void reload(v)}/>
     {g.changeOptions.map(o=><RequestItem key={o.itemDigest} grant={g} option={o} busy={busy} submit={v=>void reload(v)}/>)}</section></article>)}

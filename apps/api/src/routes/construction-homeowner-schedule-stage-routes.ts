@@ -13,6 +13,7 @@ import {resolveTenantModuleAccess,tenantHasModuleEntitlement} from '../lib/tenan
 import {createAttachmentWithOutcome,detectAttachmentMimeType,getAttachmentServiceStatus,postgresAttachmentStorage} from '../lib/shared-attachments.js';
 import {permitWarrantyPrivateProofObjectType,readPrivateProofAttachment} from '../lib/private-proof-attachment.js';
 import {configuredPrivateProofPolicy,privateProofPolicyForTenant} from '../lib/industry/construction-private-proof-policy.js';
+import {currentHomeownerDocument,homeownerDocumentCandidates} from './construction-job-document-routes.js';
 import {parsePrivateCorrectionFile,privateCorrectionFileBodyLimit,PrivateCorrectionFileInputError} from '../lib/industry/construction-private-correction-file.js';
 
 const slug='permit-warranty',type='construction_homeowner_schedule_draft_v1';
@@ -476,6 +477,57 @@ export function registerConstructionHomeownerPortal(app:FastifyInstance,manager:
     }
     return {tenantId:a.tenantId,recipientId:a.actorId,grants};
    });
+  }catch(e){return failure(r,reply,e);}
+ });
+ // Explicit file-level release; grant expiry, revocation, membership or source
+ // change immediately withholds bytes. Internal review is not publication.
+ const fileGrantType='industry_v1:private_homeowner_file_release_v1';
+ const filePin=z.object({id:uuid,version,attachmentVersion:version,sha256:digest}).strict();
+ const fileQuery=z.object({recipientId:uuid,grantId:uuid}).strict();
+ const fileCommand=z.discriminatedUnion('action',[
+  z.object({action:z.literal('release'),recipientId:uuid,grantId:uuid,commandId:uuid,pin:filePin,confirmed:z.literal(true)}).strict(),
+  z.object({action:z.literal('revoke'),recipientId:uuid,grantId:uuid,releaseId:uuid,commandId:uuid,confirmed:z.literal(true)}).strict()
+ ]);
+ const fileStored=z.object({projectId:uuid,grantId:uuid,recipientId:uuid,membershipId:uuid,accessId:uuid,pin:filePin,commandId:uuid,revokeCommandId:uuid.optional()}).strict();
+ async function fileRows(tx:Tx,s:Scope,grantId:string,g:Grant){
+  const rows=await tx.select().from(items).where(and(base(s),eq(items.itemType,fileGrantType),sql`${items.data}->>'grantId'=${grantId}`)).limit(33);
+  if(rows.length>32)throw releaseChanged();
+  return rows.map(row=>{const p=fileStored.safeParse(row.data);if(!p.success||p.data.projectId!==s.projectId||p.data.grantId!==grantId||p.data.recipientId!==g.recipientId||p.data.membershipId!==g.membershipId||p.data.accessId!==g.accessId||!['released','revoked'].includes(row.status))throw releaseChanged();return {row,d:p.data};});
+ }
+ async function filesView(tx:Tx,s:Scope,grantId:string,g:Grant,managerView:boolean){
+  const releases=[];for(const {row,d} of await fileRows(tx,s,grantId,g)){
+   if(row.status==='revoked'&&!managerView)continue;const found=row.status==='released'?await currentHomeownerDocument(tx,s,d.pin):null;
+   if(!found&&!managerView)continue;
+   releases.push({id:row.id,pin:d.pin,status:found?'released':row.status==='revoked'?'revoked':'withheld',
+      ...(found?{purpose:found.purpose,mimeType:found.mimeType,sizeBytes:found.sizeBytes}:{}),...(managerView?{commandId:d.commandId,revokeCommandId:d.revokeCommandId??null}:{})});
+  }return releases;
+ }
+ app.get(grantPath+'/files',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+  try{const s=managerScope(r),q=fileQuery.parse(r.query);return await db.transaction(async tx=>{await lock(tx,s);await exactManager(tx,s);const {d}=await requireCurrentGrant(tx,s,q.grantId,q.recipientId);return {grantId:q.grantId,recipientId:q.recipientId,candidates:await homeownerDocumentCandidates(tx,s),releases:await filesView(tx,s,q.grantId,d,true)};});}catch(e){return failure(r,reply,e);}
+ });
+ app.post(grantPath+'/files',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+  try{const s=managerScope(r),c=fileCommand.parse(r.body);empty.parse(r.query);return await db.transaction(async tx=>{await lock(tx,s);await exactManager(tx,s);const {d}=await requireCurrentGrant(tx,s,c.grantId,c.recipientId),rows=await fileRows(tx,s,c.grantId,d);
+    if(c.action==='revoke'){
+     const found=rows.find(x=>x.row.id===c.releaseId);if(!found)throw unavailable();
+     if(found.row.status==='revoked'){if(found.d.revokeCommandId!==c.commandId)throw releaseChanged();}
+     else{await tx.update(items).set({status:'revoked',version:found.row.version+1,updatedAt:new Date(),data:{...found.d,revokeCommandId:c.commandId}}).where(and(base(s),eq(items.id,found.row.id),eq(items.version,found.row.version)));}
+    }else{
+     const prior=rows.find(x=>x.d.commandId===c.commandId);
+     if(prior){if(hash(prior.d.pin)!==hash(c.pin)||prior.row.createdByUserId!==s.actorId)throw releaseChanged();}
+     else{if(rows.length>=32||rows.some(x=>x.row.status==='released'&&x.d.pin.id===c.pin.id)||!await currentHomeownerDocument(tx,s,c.pin))throw releaseChanged();
+      await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:fileGrantType,title:'Private homeowner document authorization',status:'released',createdByUserId:s.actorId,
+       data:{projectId:s.projectId,grantId:c.grantId,recipientId:c.recipientId,membershipId:d.membershipId,accessId:d.accessId,pin:c.pin,commandId:c.commandId}});
+     }
+    }return {grantId:c.grantId,recipientId:c.recipientId,releases:await filesView(tx,s,c.grantId,d,true)};
+  });}catch(e){return failure(r,reply,e);}
+ });
+ app.get(ownerPath+'/files',{onRequest:noStore,preHandler:[authenticate]},async(r,reply)=>{
+  try{const q=viewedQuery.parse(r.query),a=await viewerScope(r);return await db.transaction(async tx=>{await lock(tx,{...a,projectId:''});const {scope,d}=await findViewerGrant(tx,a,q.grantId);return {grantId:q.grantId,recipientId:a.actorId,releases:await filesView(tx,scope,q.grantId,d,false)};});}catch(e){return failure(r,reply,e);}
+ });
+ app.get(ownerPath+'/files/:id/download',{onRequest:noStore,preHandler:[authenticate]},async(r,reply)=>{
+  try{const q=viewedQuery.extend({sha256:digest}).parse(r.query),p=z.object({id:uuid}).strict().parse(r.params),a=await viewerScope(r);
+   const found=await db.transaction(async tx=>{await lock(tx,{...a,projectId:''});const {scope,d}=await findViewerGrant(tx,a,q.grantId),r=(await fileRows(tx,scope,q.grantId,d)).find(x=>x.row.id===p.id&&x.row.status==='released'&&x.d.pin.sha256===q.sha256);if(!r)throw unavailable();const f=await currentHomeownerDocument(tx,scope,r.d.pin);if(!f)throw unavailable();return f;});
+   return reply.type(found.mimeType).header('X-Content-Type-Options','nosniff').header('Content-Disposition','attachment; filename="homeowner-document.'+(found.mimeType==='application/pdf'?'pdf':found.mimeType==='image/jpeg'?'jpg':'png')+'"').send(found.file.content);
   }catch(e){return failure(r,reply,e);}
  });
  app.get(ownerPath+'/viewed-receipt',{onRequest:noStore,preHandler:[authenticate]},async(r,reply)=>{

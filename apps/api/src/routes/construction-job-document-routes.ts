@@ -195,3 +195,27 @@ export function registerConstructionJobDocuments(app:FastifyInstance,isManager:(
   }catch(e){return fail(reply,e);}
  });
 }
+
+// Only the separately authorized homeowner grant route may call these helpers.
+// Internal review alone never creates external access. No arbitrary attachment IDs.
+const homeownerPurposes=['Certificate','Manual','Issued permit document'] as const;
+export type HomeownerDocumentPin={id:string;version:number;attachmentVersion:number;sha256:string};
+export async function currentHomeownerDocument(tx:Tx,s0:{tenantId:string;projectId:string;actorId:string},pin:HomeownerDocumentPin){
+ const s={...s0,manager:true};if(retention(s.tenantId)===null)return null;
+ try{
+  const {row,f}=await readDocument(tx,s,pin.id),m=await moduleId(tx),a=await attachment(tx,s,m,f);
+  if(row.status!=='reviewed'||row.version!==pin.version||f.attachmentSha256!==pin.sha256||a.version!==pin.attachmentVersion||
+    !homeownerPurposes.includes(f.purpose as typeof homeownerPurposes[number])||!await currentTarget(tx,s,f))return null;
+  const file=await readPrivateProofAttachment(tx,{tenantId:s.tenantId,moduleId:m,objectType:permitWarrantyPrivateProofObjectType,objectId:f.objectId,attachmentId:f.attachmentId,version:a.version,sha256:f.attachmentSha256});
+  return file?{file,purpose:f.purpose,sizeBytes:f.sizeBytes,mimeType:f.mimeType}:null;
+ }catch(e){if(e instanceof Refusal)return null;throw e;}
+}
+export async function homeownerDocumentCandidates(tx:Tx,s0:{tenantId:string;projectId:string;actorId:string}){
+ const s={...s0,manager:true};if(retention(s.tenantId)===null)return [];
+ const rows=await tx.select().from(items).where(and(scope(s),eq(items.itemType,documentType),eq(items.status,'reviewed'),sql`${items.data}->>'projectId'=${s.projectId}`)).limit(201);
+ if(rows.length>200)throw stale();
+ const result=[];for(const row of rows){const f=facts(row,s);if(!homeownerPurposes.includes(f.purpose as typeof homeownerPurposes[number]))continue;
+  const pin={id:row.id,version:row.version,attachmentVersion:f.reviewAttachmentVersion!,sha256:f.attachmentSha256};
+  const current=await currentHomeownerDocument(tx,s,pin);if(current)result.push({...pin,purpose:current.purpose,mimeType:current.mimeType,sizeBytes:current.sizeBytes});}
+ return result;
+}
