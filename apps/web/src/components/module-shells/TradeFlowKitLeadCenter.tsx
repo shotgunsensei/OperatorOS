@@ -115,10 +115,11 @@ export default function TradeFlowKitLeadCenter({
       .then(([response, requested]) => {
         if (cancelled||!ownIdentity()||getActiveTenantId()!==tenantKey) return;
         const listed = Array.isArray((response as any)?.leads) ? ((response as any).leads as TradeFlowKitLead[]).filter(lead=>lead.tenantId===tenantKey) : [];
-        setLeads(requested.lead?.tenantId===tenantKey
-          ? [requested.lead, ...listed.filter(lead=>lead.id!==requested.lead?.id)]
+        const exactLead=requested.lead?.tenantId===tenantKey&&requested.lead.id===deepLeadId?requested.lead:null;
+        setLeads(exactLead
+          ? [exactLead, ...listed.filter(lead=>lead.id!==exactLead.id)]
           : listed);
-        if (requested.unavailable) {
+        if (requested.unavailable || (deepLeadId && !exactLead)) {
           setError('The requested lead is not available in this organization. It may have been removed, or your role may not allow access.');
         }
       })

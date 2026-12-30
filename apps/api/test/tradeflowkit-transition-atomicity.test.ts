@@ -65,14 +65,14 @@ type State = Record<string, Row[]>;
 type Column = { name: string; field: string };
 type Table = Record<string, Column>;
 type Predicate = (row: Row) => boolean;
-const table = (name: string): Table => Object.fromEntries(['id', 'tenantId', 'deletedAt', 'version', 'status'].map(field => [field, { name, field }]));
+const table = (name: string): Table => Object.fromEntries(['id', 'tenantId', 'deletedAt', 'version', 'status', 'customerId'].map(field => [field, { name, field }]));
 const invoices = table('invoices'), quotes = table('quotes'), jobs = table('jobs');
 const activity = { name: 'activity' };
 const apps: FastifyInstance[] = [];
 function fixture(kind: Kind, initial: Row = {}) {
-  const row = { id: 'document-owned', tenantId: 'tenant-owned', deletedAt: null, status: 'draft', version: 1, ...initial };
+  const row = { id: 'document-owned', tenantId: 'tenant-owned', customerId: 'customer-owned', deletedAt: null, status: 'draft', version: 1, ...initial };
   let committed: State = { invoices: kind === 'invoice' ? [row] : [], quotes: kind === 'quote' ? [row] : [],
-    jobs: [{ id: 'job-owned', tenantId: 'tenant-owned', deletedAt: null, status: 'lead', version: 1 }], activity: [] };
+    jobs: [{ id: 'job-owned', tenantId: 'tenant-owned', customerId: 'customer-owned', deletedAt: null, status: 'lead', version: 1 }], activity: [] };
   let failures = 0;
   let beforeUpdate: ((data: State) => void) | undefined;
   const trace: string[] = [];
@@ -175,8 +175,15 @@ test('quote failure retains its existing rollback and retry behavior', async () 
 });
 test('quote accepted transition retains rollback of its linked job when activity fails', async () => {
   const f = fixture('quote', { status: 'sent', jobId: 'job-owned' }); const before = f.snapshot(); f.failNextActivity();
-  assert.equal((await f.send('accepted')).status, 500); assert.deepEqual(f.snapshot(), before);
+  const first=await f.send('accepted');assert.equal(first.status,500);assert.equal(first.body.message,'Synthetic activity insert failure');
+  assert.deepEqual(f.snapshot(), before);
   assert.equal((await f.send('accepted')).status, 200); assert.equal(f.snapshot().jobs[0].status, 'quoted');
+  assert.equal(f.snapshot().jobs[0].version,2);assert.equal(f.snapshot().quotes[0].version,2);assert.equal(f.snapshot().activity.length,1);
+  // Retain the strengthened customer lineage guard rather than allowing the
+  // quote transition to mutate a same-tenant but unrelated job.
+  const mismatched=fixture('quote',{status:'sent',jobId:'job-owned',customerId:'other-customer'});
+  const originalJob=mismatched.snapshot().jobs[0];assert.equal((await mismatched.send('accepted')).status,200);
+  assert.deepEqual(mismatched.snapshot().jobs[0],originalJob);
 });
 test('invoice success persists the response and exactly one scoped activity entry', async () => {
   const f = fixture('invoice'); const response = await f.send('sent'); assert.equal(response.status, 200);

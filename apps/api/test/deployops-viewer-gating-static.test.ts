@@ -97,11 +97,17 @@ test('exact Phase 34 package links expose tenant review without widening list or
   );
   assert.match(actorPrivateMutations, /loadKit\(tenant\(request\), actor\(request\), identifier\(request\)\)/);
   assert.doesNotMatch(actorPrivateMutations, /loadReviewableKit/);
-  assert.equal(
-    (api.match(/loadKit\(tenant\(request\), actor\(request\), identifier\(request\)/g) ?? []).length,
-    7,
-    'every Phase 34 kit mutation must keep the actor-owned loader',
-  );
+  // Regeneration now binds the exact request tenant and actor to local
+  // constants because both the private loader and the transaction reuse them.
+  const regenerate = functionBody(api, 'app.post(`${base}/kits/:id/regenerate`', "for (const action of ['archive', 'restore'] as const)");
+  assert.match(regenerate, /const tenantId=tenant\(request\),userId=actor\(request\),current=await loadKit\(tenantId,userId,identifier\(request\)\)/);
+  assert.match(regenerate, /WHERE tenant_id=\$\{tenantId\} AND user_id=\$\{userId\} AND id=\$\{current\.id\} AND version=\$\{expectedVersion\} AND deleted_at IS NULL RETURNING/);
+  assert.doesNotMatch(regenerate, /loadReviewableKit/);
+  assert.match(functionBody(api, 'async function loadKit', 'function mayReviewTenantKit'), /WHERE tenant_id=\$\{tenantId\} AND user_id=\$\{userId\} AND id=\$\{id\}/);
+  const directOwnedLoads = (api.match(/loadKit\(tenant\(request\), actor\(request\), identifier\(request\)/g) ?? []).length;
+  const exactAliasedOwnedLoads = (api.match(/const tenantId=tenant\(request\),userId=actor\(request\),current=await loadKit\(tenantId,userId,identifier\(request\)\)/g) ?? []).length;
+  assert.equal(exactAliasedOwnedLoads, 1, 'regeneration must derive both private owner identifiers from this request');
+  assert.equal(directOwnedLoads + exactAliasedOwnedLoads, 7, 'every Phase 34 kit mutation must keep the actor-owned loader');
   assert.equal(
     (api.match(/await loadReviewableKit\(/g) ?? []).length,
     1,
