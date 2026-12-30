@@ -42,6 +42,7 @@ import {PetWorkerHours} from './PetWorkerHours';
 import {PetFindVisitSlot} from './PetFindVisitSlot';
 import {PetDelegatedDesk} from './PetDelegatedDesk';
 import {PetRenewalPolicy} from './PetRenewalPolicy';
+import {PetOpeningUnitImport} from './PetOpeningUnitImport';
 import {PetDayMove} from './PetDayMove';
 import {PetImportCorrection} from './PetImportCorrection';
 import {getActiveTenantId,industryOperationsApi} from '@/lib/auth';
@@ -1298,6 +1299,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <PetRoomSetup store={store} canWrite={canWrite} ready={ready}/>
       <PetMigrationPreview tenantId={tenantId} canManage={store.canManage}/>
       {store.canManage&&canWrite&&<PetRenewalPolicy key={'renewal-policy:'+tenantId} tenantId={tenantId} records={store.records} ready={ready&&!store.refreshRequired&&!store.error}/>}
+      {store.canManage&&canWrite&&<PetOpeningUnitImport key={'opening-unit-import:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired&&!store.error} reload={store.reload}/>}
       <PetCreditReviewDesk key={'credit-review:'+tenantId} tenantId={tenantId} canManage={store.canManage&&canWrite} ready={ready&&!store.refreshRequired} records={store.records}/>
       {store.canManage&&canWrite&&<PetImportCorrection key={'import-correction:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired} records={store.records} reload={store.reload}/>}
       <PetNativeImport key={'native-import:'+tenantId} tenantId={tenantId} canManage={store.canManage&&canWrite} ready={ready&&!store.refreshRequired} records={store.records} reload={store.reload}/>
