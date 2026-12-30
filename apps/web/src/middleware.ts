@@ -501,21 +501,30 @@ export async function middleware(req: NextRequest) {
 
   // `/modules/<slug>` is a loopback/preview development convenience only.
   // Production root/app requests move to the module's canonical subdomain.
-  // Exact workflow receipts use a host-neutral internal path. Both directions
-  // of the Script Ops / TechDeck package must cross canonical hosts; otherwise
-  // the current host rewrites the foreign path under its own shell and 404s.
+  // Exact workflow receipts use a host-neutral internal path. Script Ops /
+  // TechDeck and CallCommand's native destination receipt must cross canonical
+  // hosts; otherwise the foreign path is rewritten under the current shell.
   // Permit only these registered artifact routes, never a generic redirect
   // or caller-supplied destination. The target host still authenticates and
   // authorizes the exact resource and tenant before exposing it.
   if (context.surface === 'module') {
-    const destinationSlug =
-      context.module?.slug === 'ninjamation' &&
-      /^\/modules\/techdeck\/(?:runbooks|evidence)\/[a-zA-Z0-9_-]+$/u.test(pathname)
-        ? 'techdeck'
-        : context.module?.slug === 'techdeck' &&
-          /^\/modules\/ninjamation\/scripts\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu.test(pathname)
-          ? 'ninjamation'
-          : null;
+    let destinationSlug: 'techdeck' | 'ninjamation' | 'tradeflowkit' | 'pulsedesk' | null = null;
+    if (context.module?.slug === 'ninjamation' &&
+      /^\/modules\/techdeck\/(?:runbooks|evidence)\/[a-zA-Z0-9_-]+$/u.test(pathname)) {
+      destinationSlug = 'techdeck';
+    } else if (context.module?.slug === 'techdeck' &&
+      /^\/modules\/ninjamation\/scripts\/[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$/u.test(pathname)) {
+      destinationSlug = 'ninjamation';
+    } else if (context.module?.slug === 'callcommand-ai') {
+      // Only the manual operator-review or already recorded native work
+      // targets; no callback, provider or external destination is accepted.
+      const match = /^\/modules\/(techdeck\/tickets|tradeflowkit\/leads|pulsedesk\/tickets)\/[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$/u.exec(pathname);
+      if (match) {
+        const route = match[1].toLowerCase();
+        destinationSlug = route === 'techdeck/tickets' ? 'techdeck' :
+          route === 'tradeflowkit/leads' ? 'tradeflowkit' : 'pulsedesk';
+      }
+    }
     if (destinationSlug) {
       const destinationModule = getModuleById(destinationSlug);
       if (destinationModule?.status === 'active') {
