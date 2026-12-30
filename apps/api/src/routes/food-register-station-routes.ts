@@ -5,6 +5,8 @@ import {
 } from '../lib/industry/food-register-stations.js';
 import { publishRegisterMenu, readActiveRegisterMenu, registerMenuDefinition, RegisterMenuError,reviewRegisterMenuModifiers,registerPriceRevisionInput,publishRegisterPriceRevision } from '../lib/industry/food-register-menu.js';
 import {readCurrentRegisterStop,PickupMenuError} from '../lib/industry/food-pickup-menu.js';
+import {NativePosCapError} from '../lib/industry/food-native-pos-cap.js';
+import {readRegisterNativeAvailability} from '../lib/industry/food-register-native-availability.js';
 import { RegisterAvailabilityError, setRegisterAvailability,setRegisterAvailabilityBatch,registerAvailabilityBatchInput,setFleetAvailability,registerFleetAvailabilityInput } from '../lib/industry/food-register-availability.js';
 import {packingInput,readPacking,recordPacking,PackingError} from '../lib/industry/food-kitchen-packing.js';
 import {changeKitchenDelay,kitchenDelayInput,kitchenDelayReviewInput,reviewKitchenDelay,kitchenDelayReviewBatchInput,reviewKitchenDelayBatch} from '../lib/industry/food-kitchen-delay.js';
@@ -497,6 +499,13 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
       return await setRegisterAvailability(tenantContext.tenantId,user.id,path.data.stationId,path.data.itemId,body.data,
         tenantModuleAccessLevel==='manager');
     } catch(error){return errorResponse(request,reply,error);}
+  });
+  app.get(root+'/:stationId/native-availability',write,async(request,reply)=>{
+    const p=stationPath.safeParse(request.params);if(!p.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);if(tenantContext.viaPlatformRole)return reply.code(404).send({code:'REGISTER_STATION_NOT_FOUND'});
+    try{return await readRegisterNativeAvailability({tenant:tenantContext.tenantId,actor:user.id,station:p.data.stationId});}
+    catch(error){if(error instanceof PickupMenuError||error instanceof NativePosCapError)return reply.code(409).send({code:'REGISTER_NATIVE_AVAILABILITY_UNCONFIRMED',error:'The exact stop or native capacity could not be confirmed.'});
+      return errorResponse(request,reply,error);}
   });
   app.get(root+'/:stationId/reviewed-stop',read,async(request,reply)=>{
     const path=stationPath.safeParse(request.params);

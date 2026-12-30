@@ -307,3 +307,20 @@ export async function recordNativePosAdmissions(tx:Tx,s:OrderScope){
     VALUES(${s.tenant},${c.id}::uuid,${s.drawer},${s.order},${qty})`);
  }
 }
+
+// Aggregate exact stock cap facts. Caller must already authenticate and validate the selected stop.
+export async function readNativePosCapSnapshot(tx:Tx,s:{tenant:string;station:string},stop:{stopId:string;menuId:string;planRevision:number;windowStart:string;windowEnd:string}){
+  if(!await capTables(tx))return null;
+  const current=(await tx.execute<Stored>(sql`SELECT ${capFields} FROM food_native_pos_stock_caps WHERE tenant_id=${s.tenant} AND station_id=${s.station}
+    AND window_start<=statement_timestamp() AND window_end>statement_timestamp() ORDER BY item_id LIMIT 101`)).rows.map(capWire);
+  if(current.length>100||new Set(current.map(c=>c.itemId)).size!==current.length||
+    current.some(c=>c.stopId!==stop.stopId||c.menuId!==stop.menuId||c.planRevision!==stop.planRevision||c.windowStart!==stop.windowStart||c.windowEnd!==stop.windowEnd))
+    return null;
+  const caps=[];
+  for(const c of current){
+   const allowance=await effectiveAllowance(tx,s.tenant,c),used=await capUsage(tx,s.tenant,c.id);
+   if(used>allowance.effective)throw refuse('REGISTER_NATIVE_CAP_SCOPE');
+   caps.push({itemId:c.itemId,allowance:allowance.effective,used,remaining:allowance.effective-used});
+  }
+  return caps;
+}

@@ -1,5 +1,6 @@
 'use client';
 
+import FoodTruckNativeAvailability from './FoodTruckNativeAvailability';
 import {quickPickPreview} from './food-quick-pick-preview';
 import FoodTruckTenderCountPad from './FoodTruckTenderCountPad';
 import FoodTruckPreparedChange from './FoodTruckPreparedChange';
@@ -1701,6 +1702,13 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     </div>}
     {composing&&menu&&<div id={deskId('menu')} tabIndex={-1} style={{display:'grid',gap:12,minWidth:0,scrollMarginTop:16}}>
       <header style={{...counterPanel,borderLeft:'4px solid #ffbf6b',padding:'12px 14px'}}><small style={{color:'#ffbf6b',fontWeight:900}}>RING ITEMS / CURRENT MENU</small><h3 style={{margin:0}}>{menu.definition.label}</h3><small>{stopContext?'Current stop: '+stopContext.title+(stopMenuMismatch?' · Recheck menu before new tickets':''):'Ordinary station register'}</small></header>
+      {stopContext&&!stopMenuMismatch&&<FoodTruckNativeAvailability key={JSON.stringify([tenant,stationId,stopContext])}
+        tenant={tenant} station={stationId} stop={stopContext} menu={menu.definition.items}
+        cart={cart.map(({line})=>({itemId:line.itemId,quantity:line.quantity}))} disabled={busy||!!saveAttempt}
+        onChoose={channel==='pickup'&&!saveAttempt?(windows,slot)=>{
+          setPickupChoices({planRevision:stopContext.planRevision,choices:windows.filter(w=>w.future&&w.remaining>0).map(({start,end,limit})=>({start,end,limit}))});
+          setPickupSlot(slot);setNotice('Current pickup window selected. Review the ticket and hold to reserve it; availability is rechecked.');
+        }:undefined}/>}
       <div role="group" aria-label="Register menu view" style={row}>
         {hasQuickPicks&&<>
           <button type="button" style={quickPicksOnly?button:primary} aria-pressed={!quickPicksOnly}

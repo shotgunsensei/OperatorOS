@@ -3428,6 +3428,8 @@ export interface FoodRegisterMenu {
 }
 export interface FoodRegisterSelection { itemId: string; variantId: string; quantity: number; modifierIds: string[] }
 export type FoodRegisterStopBinding={stopId:string;planRevision:number;windowStart:string;windowEnd:string};
+export type FoodRegisterNativeAvailability={stationId:string;stop:FoodRegisterReviewedStop|null;snapshotAt:string;
+  caps:{itemId:string;allowance:number;used:number;remaining:number}[]|null;windows:FoodPickupWindowOccupancy[]|null};
 export type FoodRegisterReviewedStop=FoodRegisterStopBinding&{title:string;menuId:string};
 export interface FoodRegisterOrderInput {
   expectedMenuId: string; stopMenu?:FoodRegisterStopBinding; channel: 'walk-up' | 'pickup'; note: string; tipCents: number; lines: FoodRegisterSelection[];
@@ -3784,6 +3786,8 @@ export const foodRegisterApi = {
   kitchenLanes:(tenant:string,after?:string,signal?:AbortSignal)=>
     foodRegisterFetch<{lanes:FoodKitchenLane[];nextCursor:string|null}>(tenant,'/stations/kitchen'+registerParams(after),'GET',undefined,signal),
   exactStationKitchenLanes:(tenant:string,station:string,signal?:AbortSignal)=>foodRegisterFetch<{lanes:FoodKitchenLane[];nextCursor:string|null}>(tenant,'/stations/kitchen?station='+encodeURIComponent(station),'GET',undefined,signal),
+  nativeAvailability:(tenant:string,station:string,signal?:AbortSignal)=>foodRegisterFetch<FoodRegisterNativeAvailability>(tenant,
+    '/stations/'+encodeURIComponent(station)+'/native-availability','GET',undefined,signal),
   kitchenDelayBatchActor:(tenant:string,station:string,lane:FoodRegisterPrepLane)=>foodRegisterFetch<{actorId:string;stationId:string;lane:FoodRegisterPrepLane}>(tenant,kitchenPath(station,lane)+'/delay-review-batch'),
   reviewKitchenDelayBatch:(tenant:string,station:string,lane:FoodRegisterPrepLane,batchId:string,expectedActorId:string,entries:FoodKitchenDelayReviewBatchEntry[])=>foodRegisterFetch<FoodKitchenDelayReviewBatch>(tenant,kitchenPath(station,lane)+'/delay-review-batch','PUT',{batchId,expectedActorId,entries}),
   reviewKitchenDelay:(tenant:string,station:string,lane:FoodRegisterPrepLane,ticket:FoodKitchenCursor,command:FoodKitchenDelayReviewInput)=>foodRegisterFetch<FoodKitchenDelayReviewReceipt>(tenant,kitchenPath(station,lane)+'/tickets/'+encodeURIComponent(ticket.drawerId)+'/'+encodeURIComponent(ticket.orderId)+'/delay-review','PUT',command),

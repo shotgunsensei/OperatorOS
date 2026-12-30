@@ -62,18 +62,11 @@ async function outstandingStockClaims(tx:Tx,s:Scope,tickets:Pick<Held,'drawerId'
   return new Set(rows.map(row=>row.drawerId+':'+row.orderId));
 }
 
-export async function readPickupAllocations(s:Scope){
-  return db.transaction(async tx=>{
-    const {row,available}=await scope(tx,s,false);
-    const reviewed=available?await readPickupMenuInTransaction(tx,s):null;
-    const menuId=reviewed?.status==='reviewed'?reviewed.menu.id:null;
-    const choices=row&&menuId?validatePersistedPickupCapacity(row).slots:[];
-    // Managers can see anonymous current capacity evidence from the very same
-    // latest nonvoided overlapping allocations used by admission. Existing
-    // held and paid allocations across earlier revisions remain counted.
-    let occupancy:null|{start:string;end:string;limit:number;windowStart:string;windowEnd:string;used:number;remaining:number;future:boolean}[]=null;
-    if(s.manager&&row&&menuId&&choices.length){
-      const plan=validatePersistedPickupCapacity(row),windows=[];
+async function currentWindowOccupancy(tx:Tx,s:Scope,row:NonNullable<Awaited<ReturnType<typeof scope>>['row']>){
+  const plan=validatePersistedPickupCapacity(row),choices=plan.slots;
+  let occupancy:null|{start:string;end:string;limit:number;windowStart:string;windowEnd:string;used:number;remaining:number;future:boolean}[]=null;
+  if(choices.length){
+      const windows=[];
       for(const slot of choices){const w=await resolvePickupMenuWindow(tx,{...plan,slots:[slot]});if(!w){windows.length=0;break;}windows.push({...slot,windowStart:iso(w.start),windowEnd:iso(w.end)});}
       if(windows.length===choices.length){
         const rows=(await tx.execute<{start:string;end:string;limit:number;windowStart:Date|string;windowEnd:Date|string;used:number;future:boolean}>(sql`
@@ -89,6 +82,27 @@ export async function readPickupAllocations(s:Scope){
           occupancy=rows.map(r=>({...r,windowStart:iso(r.windowStart),windowEnd:iso(r.windowEnd),remaining:Math.max(0,r.limit-r.used)}));
       }
     }
+  return occupancy;
+}
+// Anonymous aggregate availability for the exact assigned station/current stop.
+export async function readPickupWindowAvailability(tx:Tx,s:Scope){
+  const {row,available}=await scope(tx,s,false);
+  const reviewed=available?await readPickupMenuInTransaction(tx,s):null;
+  if(!row||reviewed?.status!=='reviewed')return null;
+  const windows=await currentWindowOccupancy(tx,s,row);
+  return windows?{planRevision:row.revision,menuId:reviewed.menu.id,windows}:null;
+}
+
+export async function readPickupAllocations(s:Scope){
+  return db.transaction(async tx=>{
+    const {row,available}=await scope(tx,s,false);
+    const reviewed=available?await readPickupMenuInTransaction(tx,s):null;
+    const menuId=reviewed?.status==='reviewed'?reviewed.menu.id:null;
+    const choices=row&&menuId?validatePersistedPickupCapacity(row).slots:[];
+    // Managers can see anonymous current capacity evidence from the very same
+    // latest nonvoided overlapping allocations used by admission. Existing
+    // held and paid allocations across earlier revisions remain counted.
+    const occupancy=s.manager&&row&&menuId&&choices.length?await currentWindowOccupancy(tx,s,row):null;
     const matches=(await tx.execute<Held>(sql`SELECT ${summaryFields} ${heldJoin(s)}
       AND d.closed_at IS NULL AND o.voided_at IS NULL AND o.remaining_cents=o.total_cents AND o.total_cents>0
       AND NOT EXISTS(SELECT 1 FROM food_register_cash_postings p WHERE p.tenant_id=o.tenant_id AND p.drawer_id=o.drawer_id AND p.order_id=o.id)
