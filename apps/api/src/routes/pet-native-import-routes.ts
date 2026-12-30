@@ -14,6 +14,11 @@ import {parsePetNativeImport,petImportReference,PET_NATIVE_IMPORT_MAX_BYTES,type
 const slug='pet-service-manager',bindingKind='industry_v1:private_pet_import_binding',receiptKind='industry_v1:private_pet_import_receipt';
 const id=z.string().uuid(),digest=z.string().regex(/^[a-f0-9]{64}$/),ref=z.string().regex(petImportReference),count=z.number().int().min(0).max(100),version=z.number().int().positive().max(2147483646);
 const creditReviewKind='industry_v1:private_pet_credit_review';
+const openingKind='industry_v1:private_pet_opening_credit_issue';
+const openingRow=z.object({sourceRef:ref,householdRef:ref,petRef:ref,service:z.enum(['training','walking','in_home']),validFrom:z.string().refine(exactDate),validThrough:z.string().refine(exactDate),units:z.number().int().min(1).max(1000),noShowPolicy:z.enum(['release','consume'])}).strict();
+const openingInput=z.object({importRequestId:id,asOf:z.string().refine(exactDate),expectedCredits:z.number().int().min(1).max(12000),rows:z.array(openingRow).min(1).max(12)}).strict();
+const openingCommand=openingInput.extend({commandId:id,reviewDigest:digest,confirmed:z.literal(true)}).strict();
+
 const correctionKind='industry_v1:private_pet_import_correction';
 const reversalKind='industry_v1:private_pet_import_reversal';
 const reversalBase=z.object({importRequestId:id,action:z.enum(['withdraw','restore'])}).strict();
@@ -382,6 +387,53 @@ export function registerPetNativeImport(app:FastifyInstance,path:string,guards:p
   if(hash(view)!==body.reviewDigest||view.tenantId!==a.tenantId||expected&&(view.sourceDigest!==expected.sourceDigest||view.previewDigest!==expected.previewDigest))throw changed();
   return {...view,requestId,receiptId:row.id,recordedAt:body.recordedAt};
  }
+
+ // Migrate only independently reconciled, positive outstanding SERVICE units.
+ // There are no amount, payment, adjustment, refund, or card fields. Existing
+ // packages (even undated or historical) require the normal reconciliation
+ // desk, not an automatic replacement or balance override.
+ async function openingPlan(tx:Tx,a:Actor,p:z.infer<typeof openingInput>){
+  const original=await savedReceipt(tx,a,p.importRequestId);if(!original)throw missing();
+  const clock=await tx.execute<{day:string}>(sql`select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD') as day`);
+  if(clock.rows[0]?.day!==p.asOf||p.rows.reduce((n,r)=>n+r.units,0)!==p.expectedCredits||
+    new Set(p.rows.map(r=>r.sourceRef)).size!==p.rows.length||new Set(p.rows.map(r=>r.petRef+':'+r.service)).size!==p.rows.length)throw changed('Use current UTC date, independent deduplicated totals and unique source references and pet/service pairs.');
+  const rows=[];
+  for(const r of p.rows){
+   if(r.validFrom!==p.asOf||r.validThrough<r.validFrom||(Date.parse(r.validThrough)-Date.parse(r.validFrom))/86400000>365)throw changed('Opening service units must start on the reconciliation date with an explicit bounded expiry.');
+   const h=original.rows.find(x=>x.kind==='household'&&x.ref===r.householdRef),pet=original.rows.find(x=>x.kind==='pet'&&x.ref===r.petRef);
+   if(!h||!pet||pet.householdId!==h.nativeId)throw changed('Use an exact previously mapped household and pet association.');
+   const [home]=await tx.select().from(items).where(and(scope(a.tenantId,'industry_v1:household'),eq(items.id,h.nativeId),eq(items.status,'active'))).limit(1).for('share');
+   const [animal]=await tx.select().from(items).where(and(scope(a.tenantId,'industry_v1:pet_profile'),eq(items.id,pet.nativeId),eq(items.status,'active'))).limit(1).for('share');
+   if(!home||!animal||animal.data.householdId!==home.id)throw changed();
+   const prior=await tx.select({id:items.id}).from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),
+     eq(items.itemType,'industry_v1:visit_package'),sql`${items.data}->>'petId'=${animal.id} AND (${items.data}->>'serviceType' IS NULL OR ${items.data}->>'serviceType'=${r.service})`)).limit(1);
+   const bound=await tx.select({id:items.id}).from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,openingKind),
+     sql`${items.data}->>'namespace'=${original.namespace} AND (${items.data}->>'refsJson')::jsonb ? ${r.sourceRef}`)).limit(1);
+   if(prior.length||bound.length)throw changed('Already-issued, ambiguous or previously migrated opening service units cannot be issued again.');
+   const data=petContract.visit_package.parse({petId:animal.id,credits:r.units,noShowPolicy:r.noShowPolicy,serviceType:r.service,validFrom:r.validFrom,validThrough:r.validThrough});
+   rows.push({...r,householdId:home.id,householdVersion:home.version,petId:animal.id,petVersion:animal.version,petLabel:animal.title,data});
+  }
+  const reviewDigest=hash(['pet-opening-issue-v1',a.tenantId,a.userId,original.receiptId,original.namespace,p,rows]);
+  return {namespace:original.namespace,rows,reviewDigest};
+ }
+ async function openingReceipt(tx:Tx,a:Actor,commandId:string){
+  const rows=await tx.select().from(items).where(and(scope(a.tenantId,openingKind),sql`${items.data}->>'commandId'=${commandId}`)).limit(2);
+  if(!rows.length)return null;const row=rows[0];if(rows.length!==1||row.createdByUserId!==a.userId||row.status!=='recorded'||row.version!==1||typeof row.data.resultJson!=='string'||hash(row.data.resultJson)!==row.data.resultDigest)throw changed();
+  return {id:row.id,reviewDigest:row.data.reviewDigest,sourceHash:row.data.sourceHash,total:row.data.total,issued:JSON.parse(row.data.resultJson)};
+ }
+ app.post(path+'/opening/preview',options,async(req,reply)=>{try{const a=actor(req),p=openingInput.parse(req.body);return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);const v=await openingPlan(tx,a,p);return {tenantId:a.tenantId,reviewDigest:v.reviewDigest,total:p.expectedCredits,rows:v.rows.map(({data,...r})=>r)};});}catch(e){return fail(reply,e);}});
+ app.post(path+'/opening/issue',options,async(req,reply)=>{try{const a=actor(req),{commandId,reviewDigest,confirmed:_,...p}=openingCommand.parse(req.body);return await db.transaction(async tx=>{
+  await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);const sourceHash=hash(p),prior=await openingReceipt(tx,a,commandId);if(prior){if(prior.reviewDigest!==reviewDigest||prior.sourceHash!==sourceHash)throw changed();return {tenantId:a.tenantId,receipt:prior};}
+  const v=await openingPlan(tx,a,p);if(v.reviewDigest!==reviewDigest)throw changed();const issued=[];
+  for(const r of v.rows){
+   const [pack]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:visit_package',status:'issued',title:'Migrated opening service units · '+r.sourceRef,createdByUserId:a.userId,data:r.data}).returning();
+   if(!pack)throw changed();await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:slug+'_industry_created',entityType:pack.itemType,entityId:pack.id,createdAt:pack.createdAt,metadata:{moduleSlug:slug,status:'issued',source:'explicit_opening_service_unit_migration'}});
+   issued.push({sourceRef:r.sourceRef,packageId:pack.id,petId:r.petId,service:r.service,units:r.units,validFrom:r.validFrom,validThrough:r.validThrough});
+  }
+  const resultJson=JSON.stringify(issued);await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:openingKind,status:'recorded',title:'Reconciled imported service credit issue',createdByUserId:a.userId,data:{namespace:v.namespace,commandId,reviewDigest,sourceHash,total:p.expectedCredits,refsJson:JSON.stringify(p.rows.map(r=>r.sourceRef)),resultJson,resultDigest:hash(resultJson)}});
+  return {tenantId:a.tenantId,receipt:await openingReceipt(tx,a,commandId)};
+ });}catch(e){return fail(reply,e);}});
+ app.get(path+'/opening/receipt',options,async(req,reply)=>{try{const a=actor(req),p=z.object({commandId:id}).strict().parse(req.query);return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);return {tenantId:a.tenantId,receipt:await openingReceipt(tx,a,p.commandId)};});}catch(e){return fail(reply,e);}});
  app.post(path+'/credits/preview',options,async(request,reply)=>{
   try{const a=actor(request),p=creditInput.parse(request.body);
    return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);return creditPlan(tx,a,p);});
