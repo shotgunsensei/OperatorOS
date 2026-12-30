@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
-import { getV2PlanQuote } from '@operatoros/sdk';
+import { getV2PlanQuote, v2PlanContractSlug } from '@operatoros/sdk';
 import { databasePool, db } from '../db.js';
 import { subscriptionPlans, subscriptions, tenants } from '../schema.js';
 import { disposableSandboxDbName, verifiedSandboxSettlement } from './v2-stripe-sandbox-policy.js';
@@ -12,7 +12,7 @@ export async function persistV2SandboxSettlement(tenantId: string, ownerId: stri
   settlement: NonNullable<ReturnType<typeof verifiedSandboxSettlement>>) {
   const expected = disposableSandboxDbName(process.env, databasePool.options.connectionString);
   if (!expected || tenantId !== process.env.OPERATOROS_V2_FIXTURE_TENANT_ID) return 'database_unavailable';
-  const planSlug = scope + '-' + quote.key + '-' + quote.interval;
+  const planSlug = v2PlanContractSlug(quote);
   const marker = 'v2-fixture:' + createHash('sha256').update(settlement.providerSubscriptionId).digest('hex');
   return db.transaction(async tx => {
     const check = await tx.execute<{ db_name: string; server_addr: string | null; client_addr: string | null }>(
