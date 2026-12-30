@@ -18,6 +18,12 @@ export function validCallbackProfile(profiles:ReadonlyArray<{id?:unknown}>,selec
 }
 
 export type OutCallScheduleScope={tenantId:string;userId:string;phoneMasked:string;phoneVerifiedAt:string};
+export function callbackProfileRevision(profile:{version?:unknown}|undefined):number|null{
+ const n=profile?.version;return typeof n==='number'&&Number.isInteger(n)&&n>=1&&n<=2147483647?n:null;
+}
+export function versionedCallbackKey(version:number|null,uuid:string):string{
+ return version===null?uuid:'outcall-profile-v'+version+':'+uuid;
+}
 export type OutCallScheduleRequest={profileId:string;idempotencyKey:string;runAt?:string};
 const finiteDate=(value:unknown):value is string=>typeof value==='string'&&Number.isFinite(Date.parse(value));
 export function outCallScheduleScope(settings:unknown,tenantId:string|null):OutCallScheduleScope|null{

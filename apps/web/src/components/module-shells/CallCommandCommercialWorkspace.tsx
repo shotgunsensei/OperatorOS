@@ -146,6 +146,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
   const [verificationCode, setVerificationCode] = useState<Record<string, string>>({});
   const verificationBusy=useRef(false);
   const [selectedCallId, setSelectedCallId] = useState(recordId ?? '');
+  const historyReview=useRef<{id:string;tenant:string}|null>(null);
   const [callDetail, setCallDetail] = useState<Row | null>(null);
   const [callDetailLoading, setCallDetailLoading] = useState(false);
   const [callQuery, setCallQuery] = useState('');
@@ -192,12 +193,13 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
     if (!selectedCallId || !product) { setCallDetail(null); setCallDetailLoading(false); return; }
     const generalChannelIds = new Set(product.channels.filter(isGeneralProduct).map(item => String(item.id)));
     const selected = product.calls.find(item => String(item.id) === selectedCallId && isLiveProviderCall(item)&&(item.generalHistoryVerified===true||generalChannelIds.has(String(item.channelId ?? ''))));
-    if (!selected && selectedCallId!==recordId) { setCallDetail(null); setCallDetailLoading(false); return; }
+    const tenant=getActiveTenantId();
+    if (!selected && selectedCallId!==recordId && !(historyReview.current?.id===selectedCallId&&historyReview.current.tenant===tenant)) { setCallDetail(null); setCallDetailLoading(false); return; }
     let active = true;
     setCallDetail(null);
     setCallDetailLoading(true);
     moduleShellApi.callcommand.productCall(selectedCallId)
-      .then(value => { if(active){const result=value as Row;if(result.call?.id===selectedCallId&&isLiveProviderCall(result.call)&&(result.call.generalHistoryVerified===true||generalChannelIds.has(String(result.call?.channelId??''))))setCallDetail(result);else setCallDetail(null);}})
+      .then(value => { if(active&&getActiveTenantId()===tenant){const result=value as Row;if(result.call?.id===selectedCallId&&isLiveProviderCall(result.call)&&(result.call.generalHistoryVerified===true||generalChannelIds.has(String(result.call?.channelId??''))))setCallDetail(result);else setCallDetail(null);}})
       .catch(caught => { if (active) { setCallDetail(null); setError(errorMessage(caught, 'This call record could not be loaded.')); } })
       .finally(() => { if (active) setCallDetailLoading(false); });
     return () => { active = false; };
@@ -813,7 +815,8 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
       </section>
       <WorkflowEditor hrefFor={hrefFor} product={commercialProduct} flow={flow} setFlow={setFlow} templateKey={templateKey} setTemplateKey={key=>{setTemplateKey(key);setFlow(current=>({...current,name:`${TEMPLATES[key].label} workflow`,description:TEMPLATES[key].description}));}} alerts={alerts} setAlerts={value=>{setAlerts(value);setAlertConfirmed(false);}} alertReady={alertReady} alertConfirmed={alertConfirmed} onAlertConfirm={setAlertConfirmed} endpoints={endpoints} canAdmin={canAdmin} busy={busy} onSaveAlerts={()=>void saveAlertSettings()} onActivate={()=>void activateWorkflow()}/>
     </div>}
-    {view === 'calls' && <CallsWorkspace historyVerified={Boolean(commercialProduct)&&!commercialUnavailable} hasLiveCalls={generalCalls.length>0} recordId={recordId} onRefresh={()=>void refreshVisibleWorkspace()} calls={callRows} query={callQuery} setQuery={setCallQuery} selectedCallId={selectedCallId} setSelectedCallId={id => { setSelectedCallId(id); router.push(hrefFor(`/calls/${id}`)); }} detail={callDetail} detailLoading={callDetailLoading} canWrite={canWrite} canAdmin={canAdmin} busy={busy} numbers={commercialUnavailable?[]:displayedNumbers} hrefFor={hrefFor}/>}
+    {view === 'calls' && <CallsWorkspace historyVerified={Boolean(commercialProduct)&&!commercialUnavailable} hasLiveCalls={generalCalls.length>0} recordId={recordId} onRefresh={()=>void refreshVisibleWorkspace()} calls={callRows} query={callQuery} setQuery={setCallQuery} selectedCallId={selectedCallId} setSelectedCallId={id => { historyReview.current=null; setSelectedCallId(id); router.push(hrefFor(`/calls/${id}`)); }}
+      reviewHere={id=>{const tenant=getActiveTenantId();if(!tenant||!/^[a-f0-9-]{36}$/i.test(id))return;historyReview.current={id,tenant};setSelectedCallId(id);}} detail={callDetail} detailLoading={callDetailLoading} canWrite={canWrite} canAdmin={canAdmin} busy={busy} numbers={commercialUnavailable?[]:displayedNumbers} hrefFor={hrefFor}/>}
 
     {view === 'actions'&&canAdmin&&<CallTicketReviewWorkday disabled={!!busy||commercialUnavailable} hrefFor={hrefFor}/>}
     {view === 'actions'&&canAdmin&&<NativeTicketResolutionWorkday disabled={!!busy||commercialUnavailable} hrefFor={hrefFor}/>}
@@ -1046,8 +1049,10 @@ function ReadinessPanel({readiness,goLiveReady,lines,selectedLineId,onSelectLine
   return <section style={panel}><Heading icon={<ShieldCheck/>} title="6. Go-live readiness" subtitle="Go Live remains locked until this organization's Twilio connection, incoming route, receptionist workflow, and OpenAI Realtime SIP setup pass their checks."/><Field label="Number to enable"><select style={field} value={selectedLineId} disabled={!canAdmin||!!busy} onChange={e=>onSelectLine(e.target.value)}><option value="">Choose the exact number</option>{lines.map(line=><option key={line.id} value={line.id}>{lineLabel(line)}</option>)}</select></Field>{!selectedLineId&&<p>Select the actual incoming number first; displayed checks are not authorization to enable it.</p>}<div style={{ display: 'grid', gap: 8 }}>{readiness.map(item => <div key={item.label} style={{ display: 'flex', gap: 9, padding: 10, border: '1px solid rgba(94,234,212,.13)', borderRadius: 9 }}><span style={{ color: item.ready ? '#34d399' : '#fbbf24' }}>{item.ready ? <CheckCircle2 size={16}/> : <Clock3 size={16}/>}</span><div><strong>{item.label}</strong><div style={{ color: semantic.textMuted, fontSize: 12, marginTop: 3 }}>{item.detail}</div></div></div>)}</div><label><input type="checkbox" checked={confirmed&&goLiveReady} disabled={!goLiveReady||!canAdmin||!!busy} onChange={e=>onConfirm(e.target.checked)}/> I reviewed this exact selected number and want to enable its saved live routing. Existing organization overflow and lease settings stay unchanged.</label><button style={{ ...primary, marginTop: 13, ...disabledStyle(goLiveReady && confirmed&&canAdmin && !busy) }} disabled={!goLiveReady || !confirmed||!canAdmin || !!busy} onClick={onGoLive}><Radio size={15}/>{goLiveReady ? 'Enable Realtime and Go Live' : 'Go Live locked — complete required checks'}</button></section>;
 }
 
-function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, calls, query, setQuery, selectedCallId, setSelectedCallId, detail, detailLoading, canWrite, canAdmin, busy, numbers, hrefFor }: { historyVerified:boolean;hasLiveCalls:boolean;recordId?:string;onRefresh:()=>void; calls: Row[]; query: string; setQuery: (value: string) => void; selectedCallId: string; setSelectedCallId: (value: string) => void; detail: Row | null; detailLoading: boolean; canWrite: boolean; canAdmin:boolean; busy: string; numbers:Row[]; hrefFor:(path:string)=>string }) {
-  const call = detail?.call as Row | undefined;
+function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, calls, query, setQuery, selectedCallId, setSelectedCallId, reviewHere, detail, detailLoading, canWrite, canAdmin, busy, numbers, hrefFor }: { historyVerified:boolean;hasLiveCalls:boolean;recordId?:string;onRefresh:()=>void; calls: Row[]; query: string; setQuery: (value: string) => void; selectedCallId: string; setSelectedCallId: (value: string) => void; reviewHere:(value:string)=>void; detail: Row | null; detailLoading: boolean; canWrite: boolean; canAdmin:boolean; busy: string; numbers:Row[]; hrefFor:(path:string)=>string }) {
+  const call = detail?.call?.id===selectedCallId?detail.call as Row:undefined;
+  const focusReview=useRef<HTMLElement|null>(null),inPlace=useRef(false);
+  useEffect(()=>{if(inPlace.current&&call?.id===selectedCallId){inPlace.current=false;focusReview.current?.focus();}},[call?.id,selectedCallId]);
   const realCall = isLiveProviderCall(call);
   const assignedLine=call?.channelId ? numbers.find(number=>number.id===call.channelId) : undefined;
   const reference=safeRealtimeFailureReference(call?.realtimeErrorCode);
@@ -1077,7 +1082,7 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
       <section style={panel}>
         <Heading icon={<PhoneCall/>} title="Call history" subtitle="Review recent inbound and outbound calls, or search full saved live history using the filters below."/>
         <button type="button" style={{...quiet,minHeight:44}} disabled={!!busy} onClick={onRefresh}><RefreshCw size={15}/>Refresh call history</button>
-        {historyVerified&&<CallCommandHistorySearch key={getActiveTenantId()??'history'} canAdmin={canAdmin} numbers={numbers} onChoose={setSelectedCallId}/>}
+        {historyVerified&&<CallCommandHistorySearch key={getActiveTenantId()??'history'} canAdmin={canAdmin} numbers={numbers} onChoose={setSelectedCallId} onReviewHere={id=>{inPlace.current=true;reviewHere(id);}}/>}
         <Field label="Search calls">
           <input style={field} type="search" value={query} placeholder="Caller, status, or summary" onChange={event => setQuery(event.target.value)}/>
         </Field>
@@ -1098,9 +1103,10 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
 
       {detailLoading && <section style={panel} role="status"><Loader2 size={16} style={{ verticalAlign: -3, marginRight: 8 }}/>Loading the selected call…</section>}
 
-      {recordId&&!detailLoading&&!detail&&historyVerified&&<p role="status">This live call record is not available.</p>}
+      {selectedCallId&&!detailLoading&&!call&&historyVerified&&<p role="status">This live call record is not available.</p>}
       {detail && call && realCall && (
-        <section style={panel}>
+        <section style={panel} tabIndex={-1} ref={focusReview} aria-label="Selected recorded call review">
+          {!recordId&&<a href={hrefFor('/calls/'+encodeURIComponent(callId))} style={{...quiet,minHeight:44,textDecoration:'none'}}>Open selected call as a standalone record</a>}
           <Heading
             icon={<FileText/>}
             title={call.subjectName ?? call.phoneMasked ?? 'Call detail'}

@@ -12,7 +12,7 @@ import { OutCallExactCancellation } from './OutCallExactCancellation';
 import { OutCallWorkQueue } from './OutCallWorkQueue';
 import { OutCallDeliveryOutcome } from './OutCallDeliveryOutcome';
 import {pendingOutCallOwnerKey,readPendingOutCall,savePendingOutCall,clearPendingOutCall,samePendingOutCall,type PendingOutCall} from './outcall-pending-session';
-import {normalizeOutCallPhone,maskedOutCallPhone,exactVerificationReceipt,initialCallbackProfile,validCallbackProfile,outCallScheduleScope,outCallScheduleScopeMatches,outCallScheduleOwnerMatches,exactOutCallScheduleReceipt,callbackQuickMinute,callbackTimeDraft} from './outcall-exact-setup';
+import {normalizeOutCallPhone,maskedOutCallPhone,exactVerificationReceipt,initialCallbackProfile,validCallbackProfile,outCallScheduleScope,outCallScheduleScopeMatches,outCallScheduleOwnerMatches,exactOutCallScheduleReceipt,callbackQuickMinute,callbackTimeDraft,callbackProfileRevision,versionedCallbackKey} from './outcall-exact-setup';
 
 type Row = Record<string, any>;
 type ProfileReview={tenantId:string;userId:string;profile:{id:string;name:string;message:string;voice:string;language:string;version:number;active:boolean};
@@ -74,7 +74,9 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
   const [quickRunAt,setQuickRunAt]=useState<string|null>(null);
   const [scheduleProfile,setScheduleProfile]=useState('');
   const initializedScheduleProfile=useRef(false);
-  const latestSettings=useRef<Row|null>(null);
+  const latestSettings=useRef<Row|null>(null),loadGeneration=useRef(0),loadingWorkspace=useRef(false),actionLock=useRef(false);
+  const busySnapshot=useRef('');busySnapshot.current=busy;
+  const [workspaceWarning,setWorkspaceWarning]=useState('');
   const [privacyPassword, setPrivacyPassword] = useState('');
   const [deleteConfirmation, setDeleteConfirmation] = useState('');
   const pendingSchedule = useRef<PendingOutCall|null>(null);
@@ -88,10 +90,13 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
   const [uncheckedCancellation, setUncheckedCancellation] = useState<string | null>(null);
   const confirmedCancellations = useRef(new Set<string>());
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (quiet=false) => {
+    if(quiet&&(loadingWorkspace.current||actionLock.current||busySnapshot.current))return;
+    const generation=++loadGeneration.current;loadingWorkspace.current=true;
     try {
       const requestedTenant=getActiveTenantId();
       const next = await moduleShellApi.outcall.workspace() as Workspace;
+      if(loadGeneration.current!==generation)return;
       if(!requestedTenant||getActiveTenantId()!==requestedTenant||(next.settings&&next.settings.tenantId!==requestedTenant))
         throw new Error('Organization changed. Reopen OutCall in the correct workspace.');
       latestSettings.current=next.settings;
@@ -104,6 +109,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
       }
       if (recordId && !next.calls.some(call => call.id === recordId)) {
         const record = await moduleShellApi.outcall.callRecord(recordId) as { call: Row };
+        if(loadGeneration.current!==generation)return;
         if(getActiveTenantId()!==requestedTenant||pendingOwnerKey.current!==ownerKey||record.call?.id!==recordId)throw Error('Exact call ownership changed. Reopen the workspace.');
         setOlderCalls([record.call]);
       }
@@ -122,18 +128,22 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
         }
       }
       setWorkspace({ ...next, calls: next.calls.map(call => call.status === 'scheduled' && confirmedCancellations.current.has(call.id) ? { ...call, status: 'canceled' } : call) });
-      setError('');
+      setWorkspaceWarning('');if(!quiet)setError('');
     } catch (e) {
-      setError(errorMessage(e));
-    }
+      if(loadGeneration.current!==generation)return;
+      latestSettings.current=null;
+      if(quiet)setWorkspaceWarning('Current callback readiness could not be refreshed. Refresh before requesting new work.');
+      else setError(errorMessage(e));
+      setWorkspaceWarning('Current callback readiness could not be refreshed. Refresh before requesting new work.');
+    } finally {if(loadGeneration.current===generation)loadingWorkspace.current=false;}
   }, [recordId]);
 
   useEffect(() => {
     void load();
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void load();
+      if (document.visibilityState === 'visible') void load(true);
     }, 15_000);
-    return () => window.clearInterval(timer);
+    return () => {window.clearInterval(timer);loadGeneration.current++;loadingWorkspace.current=false;};
   }, [load]);
 
   useEffect(()=>{
@@ -143,8 +153,8 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
   },[workspace]);
 
   async function run(name: string, action: () => Promise<unknown>, success: string) {
-    if (!canWrite || busy) return;
-    setBusy(name); setError(''); setNotice('');
+    if (!canWrite || busy || actionLock.current) return;
+    actionLock.current=true;setBusy(name); setError(''); setNotice('');
     try {
       await action();
       setNotice(success);
@@ -152,7 +162,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
     } catch (e) {
       setError(errorMessage(e));
     } finally {
-      setBusy('');
+      actionLock.current=false;setBusy('');
     }
   }
 
@@ -192,6 +202,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
   const guidedSchedule=view==='overview'&&canWrite&&(completedChecks===4||scheduleUnresolved||!!confirmed);
   const scheduleForm=guidedSchedule||['schedules','reminders'].includes(view);
   const selectedProfile=workspace.profiles.find(row=>row.id===scheduleProfile);
+  const reviewedProfileVersion=callbackProfileRevision(selectedProfile);
   const prepareProfile = { href: hrefFor('/contacts'), label: 'Prepare a private profile' };
   const nextAction = !accepted ? { href: '#outcall-readiness', label: 'Review safety acknowledgement' }
     : !providerReady ? (hasProfile ? { href: '#outcall-readiness', label: 'See what is blocking calling' } : prepareProfile)
@@ -513,13 +524,16 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
           <span className={styles.eyebrow}>{scheduleForm?'Callback / Prepare and review':'Callback / Saved records'}</span><h2 style={{ marginTop: 5, fontSize: 20 }}>{view === 'history' ? 'Call delivery history' : view === 'calls' ? 'Call requests' : view === 'reminders' ? 'Exit-call reminders' : 'Schedule an exit call'}</h2>
           <p style={{ color: semantic.textMuted }}>Calls can only go to your verified number.</p>
           {scheduleForm && <>
+          {workspaceWarning&&<div role="status"><p>{workspaceWarning}</p><button type="button" style={button} disabled={!!busy} onClick={()=>void load()}>Refresh callback readiness</button></div>}
+
           {confirmed&&<section aria-label="Confirmed callback request" style={{...cardStyle,marginBottom:space.md,display:'grid',gap:space.sm,overflowWrap:'anywhere'}}>
             <strong>Existing callback request accepted</strong>
             <p style={{margin:0}}>Scheduled for {new Date(confirmed.scheduledAt).toLocaleString()}. This is a saved request, not confirmation of telephone delivery.</p>
             <Link href={hrefFor('/calls/'+encodeURIComponent(confirmed.id))} style={{color:outCallLink,minHeight:44,display:'inline-flex',alignItems:'center'}}>Open accepted callback and check outcome</Link>
             <button type="button" style={{...button,background:semantic.bg,color:semantic.text,border:`1px solid ${semantic.border}`}} disabled={!!busy||scheduleUnresolved} onClick={()=>{setAcceptedCallback(undefined);setRunAt('');setQuickRunAt(null);setNotice('');}}>Prepare a separate callback</button>
           </section>}
-          {!confirmed&&callbackScope&&selectedProfile&&<div className={styles.destinationCard} aria-label="Current callback selection"><PhoneCall size={22} aria-hidden="true"/><div><small>Current selection</small><strong>{callbackScope.phoneMasked} / {String(selectedProfile.name??'Named profile')}</strong><small>Only this verified destination will be called. The linked profile name is current, not a delivery receipt.</small></div></div>}
+          {!confirmed&&callbackScope&&selectedProfile&&<div className={styles.destinationCard} aria-label="Current callback selection"><PhoneCall size={22} aria-hidden="true"/><div><small>Current selection</small><strong>{callbackScope.phoneMasked} / {String(selectedProfile.name??'Named profile')}</strong><small>Only this verified destination will be called. The linked profile name is current, not a delivery receipt.</small>
+          {reviewedProfileVersion!==null&&typeof selectedProfile.message==='string'&&<details><summary>Review the exact message before requesting a call</summary><p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{selectedProfile.message}</p><small>Profile revision {reviewedProfileVersion}. A changed message is rejected before new request acceptance.</small></details>}</div></div>}
           {scheduleStorageBlocked&&<p role="status">Callback recovery storage is unavailable or inconsistent. No new callback will be requested until this is resolved.</p>}
           {scheduleUnresolved&&pendingSchedule.current&&<p role="status">Original request: {pendingSchedule.current.basis.phoneMasked} · {pendingSchedule.current.request.runAt?new Date(pendingSchedule.current.request.runAt).toLocaleString():'as soon as accepted'}. Check its record before changing the request.</p>}
           {verified&&<p>Verified callback destination: {callbackScope?.phoneMasked||'Number verified (masked receipt unavailable)'}</p>}
@@ -565,16 +579,17 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
             <p id="outcall-time-preview" aria-live="polite">{confirmed?'The accepted callback is shown above. Prepare a separate request to change these choices.':timeDraft.kind==='invalid'?'Choose a future time within 31 days.':timeDraft.kind==='scheduled'?`Selected: ${new Date(timeDraft.iso).toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'})} (your device time). No call requested yet.`:'As soon as accepted, after you press Call me now.'}</p>
           </fieldset>
           <button data-testid="button-outcall-schedule" style={button}
-            disabled={!!confirmed||!canWrite||!accepted||!verified||!providerReady||scheduleStorageBlocked||(!scheduleUnresolved&&(!scheduleProfileValid||!callbackScope||timeDraft.kind==='invalid'))||(scheduleUnresolved&&!originalScopeValid)||!!busy||uncheckedCancellation!==null}
+            disabled={!!confirmed||!canWrite||!accepted||!verified||!providerReady||scheduleStorageBlocked||!!workspaceWarning||(!scheduleUnresolved&&(!scheduleProfileValid||!callbackScope||timeDraft.kind==='invalid'))||(scheduleUnresolved&&!originalScopeValid)||!!busy||uncheckedCancellation!==null}
             onClick={() => run('call', async () => {
               if(confirmed)throw new Error('Open the accepted callback or explicitly prepare a separate request.');
               const retry = pendingSchedule.current !== null;
+              if(workspaceWarning)throw new Error('Refresh current callback readiness before requesting a call.');
               if(!retry&&(!scheduleProfileValid||!callbackScope))throw new Error('Choose the exact rescue profile and verified mobile before requesting a call.');
               const draft=callbackTimeDraft(runAt,quickRunAt);
               if(!retry&&draft.kind==='invalid')throw new Error('Choose a future time within 31 days. No call was requested.');
               const original=pendingSchedule.current??{basis:callbackScope!,request:{
                 profileId: scheduleProfile,
-                idempotencyKey: crypto.randomUUID(),
+                idempotencyKey: versionedCallbackKey(reviewedProfileVersion,crypto.randomUUID()),
                 ...(draft.kind==='scheduled' ? { runAt: draft.iso } : {}),
               }};
               if(!outCallScheduleScopeMatches(original.basis,latestSettings.current,getActiveTenantId()))
@@ -599,7 +614,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
                 // An initial, definitive rejection permits correcting the
                 // form. Once an earlier response was lost, retain that key
                 // even if a later retry is denied after access changes.
-                if (!retry && (status != null && [400, 401, 403, 404, 422, 429].includes(status))) {
+                if (!retry && ((status != null && [400, 401, 403, 404, 422, 429].includes(status))||(status===409&&(failure as {code?:string}).code==='OUTCALL_PROFILE_REVIEW_CHANGED'))) {
                   if(pendingSchedule.current===original&&clearPendingOutCall(outCallTabStorage(),key,original)){
                     pendingSchedule.current=null;setScheduleUnresolved(false);setScheduleStorageBlocked(false);
                   }else{setScheduleStorageBlocked(true);}

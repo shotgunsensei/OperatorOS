@@ -1,3 +1,4 @@
+import {reviewedOutCallProfileRevision} from '../lib/outcall.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sql } from 'drizzle-orm';
@@ -913,6 +914,7 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
   app.post('/v1/modules/outcall/calls', { preHandler: writeGuards }, async (request, reply) => {
     try {
       const identity = parseScheduleIdentity(request.body);
+      const reviewedProfileRevision=reviewedOutCallProfileRevision(identity.idempotencyKey);
       const reviewedPhone=parseOutCallReviewedPhone(request.body);
       if(reviewedPhone.kind==='invalid')return reply.code(400).send({error:'Review the verified mobile again before requesting a callback.',code:'OUTCALL_PHONE_REVIEW_INVALID'});
       const { tenantId, userId } = context(request);
@@ -954,11 +956,12 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
         if(!outCallReviewedPhoneMatches(reviewedPhone,current.phone_masked,current.phone_verified_at))
           return {state:'phone-changed' as const};
         const profile = await tx.execute(sql`
-          SELECT id FROM outcall_profiles
+          SELECT id,version FROM outcall_profiles
           WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${input.profileId}
             AND active=TRUE AND deleted_at IS NULL LIMIT 1 FOR SHARE
         `);
         if (!profile.rows[0]) return { state: 'profile' as const };
+        if(reviewedProfileRevision!==null&&Number(profile.rows[0].version)!==reviewedProfileRevision)return {state:'profile-changed' as const};
         if(provider.name!=='test') assertOutCallDestinationAllowed(unprotect(String(current.phone_ciphertext)));
         const inserted = await tx.execute(sql`
           INSERT INTO outcall_call_requests (
@@ -1003,6 +1006,7 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
       if (result.state === 'disclaimer') return reply.code(409).send({ error: 'Accept the safety disclaimer first', code: 'OUTCALL_DISCLAIMER_REQUIRED' });
       if (result.state === 'phone') return reply.code(409).send({ error: 'Verify your own mobile number first', code: 'OUTCALL_PHONE_REQUIRED' });
       if(result.state==='phone-changed')return reply.code(409).send({error:'The verified mobile changed. Review the original callback request before scheduling again.',code:'OUTCALL_PHONE_REVIEW_CHANGED'});
+      if(result.state==='profile-changed')return reply.code(409).send({error:'The callback profile changed before this request was accepted. Review its current message and schedule again.',code:'OUTCALL_PROFILE_REVIEW_CHANGED'});
       if (result.state === 'profile') return reply.code(404).send({ error: 'Rescue profile not found', code: 'OUTCALL_PROFILE_NOT_FOUND' });
       if (result.state === 'conflict') return reply.code(409).send({ error: 'This request key belongs to a different call', code: 'OUTCALL_IDEMPOTENCY_CONFLICT' });
       await activity(request, 'outcall_call', String(result.row.id), 'call.scheduled', 'Verified-self OutCall request scheduled.');
