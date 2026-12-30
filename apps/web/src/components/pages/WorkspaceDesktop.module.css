@@ -141,3 +141,46 @@
 .desktop .appIcon{background:#101c2c9c;border-color:#99bcd52d;box-shadow:0 4px 13px #08101b37}.desktop .appIcon:hover{background:#213b52;border-color:#a6dbf1a6}.iconGrid{gap:8px;grid-template-columns:repeat(auto-fill,minmax(min(100%,106px),120px))}.galleryStatus{background:#214e50;border:1px solid #8ecbc08a;border-radius:6px;padding:3px 6px;color:#d9f4ed!important;overflow-wrap:anywhere}.startAppText{display:grid;gap:3px;min-width:0}.startAppText strong{font-weight:650}.startAppText small{font-size:.64rem;color:#bdd2e4;font-weight:500;overflow-wrap:anywhere}
 @media(max-width:880px){.launcherControls{grid-template-columns:1fr;gap:3px}.collections{padding:2px}.launcherSearch{min-height:44px}.galleryGrid{min-width:0}}
 @media(max-width:680px){.headline{gap:7px}.systemActions{flex-direction:row;flex-wrap:wrap;align-items:center;gap:4px}.systemActions button{min-height:44px;white-space:normal}.desktop{gap:9px}.launcherControls{padding:4px}.iconGrid{grid-template-columns:repeat(auto-fill,minmax(min(100%,96px),1fr));gap:5px}.desktop .appIcon{border-radius:10px}.sectionCount{font-size:.64rem}}
+
+/* Precision-chamfer visual family: the existing launch/access controls are unchanged.
+   Low-contrast instrument texture stays behind content; no moving backdrop or layout shift. */
+.desktop {
+  --workspace-rim:#86cff06b;
+  --workspace-panel:#101d2deb;
+  --workspace-glass:#16273bde;
+  background:radial-gradient(ellipse at 78% 12%,#1c6c80 0%,transparent 35%),
+    radial-gradient(ellipse at 85% 84%,#3d345f 0%,transparent 42%),linear-gradient(122deg,#08111f 10%,#152b40 60%,#1c2a3f);
+}
+.desktop::before {
+  background:linear-gradient(110deg,#080f1df5 5%,#14283ce6 45%,#0b1725ab 100%), var(--workspace-hero, none) right center/cover no-repeat;
+  opacity:.93;
+}
+.desktop::after {
+  content:'';position:absolute;inset:0;z-index:-1;pointer-events:none;
+  background:linear-gradient(90deg,#90dcff0a 1px,transparent 1px),linear-gradient(0deg,#90dcff0a 1px,transparent 1px);
+  background-size:48px 48px;opacity:.48;
+}
+.eyebrow{color:#b7eaff;letter-spacing:.19em}
+.headline h1{color:#f1f9ff;text-shadow:0 2px 22px #69d7ff30}
+.systemActions button,.launcherControls,.launcherSearch,.dock,.startPanel,.controlsDialog{
+  background-image:linear-gradient(145deg,#223952b8,#0d1829e8 75%);
+  border-color:var(--workspace-rim,#86cff06b);box-shadow:inset 0 1px 0 #cbeaff29,0 5px 18px #040a1680;
+}
+.collections button{border-radius:10px;background:linear-gradient(140deg,#1b2e44,#0c1828);border-color:#7396b54d}
+.collections button[aria-pressed=true],.systemActions button[aria-pressed=true]{
+  color:#102333;background:linear-gradient(125deg,#e6faff,#85d9ec);border-color:#b1eaff;
+  box-shadow:0 0 14px #64d5ff36,inset 0 1px 0 #ffffff96;
+}
+.desktop .appIcon,.galleryTile,.resumeTile{
+  background:linear-gradient(145deg,#25405a89,#0c1829de 67%);border-color:#85b4d55c;
+  box-shadow:inset 0 1px 0 #d3e9fc16,0 6px 17px #030a1577;
+}
+.desktop .appIcon:hover,.galleryTile:hover,.resumeTile:hover{
+  border-color:#a5ecffb8;background:linear-gradient(145deg,#35536e,#13283f);
+  box-shadow:inset 0 1px 0 #def5ff44,0 5px 20px #06141f,0 0 13px #65cfff22;
+}
+.galleryBanner,.resumeSection{border-color:#8bc9e58c;box-shadow:inset 0 1px 0 #b3eeff34,0 8px 22px #030c1960}
+.galleryOpen{color:#b8efff;border-top-color:#81cde940}
+.dock{border-radius:16px;box-shadow:0 12px 34px #020711b0,inset 0 1px 0 #ddf9ff37}
+.dockAction:hover,.dockAction[aria-expanded=true]{border-color:#8adfff9e;background:#254b63;box-shadow:inset 0 1px 0 #b1eaff35}
+@media(prefers-reduced-motion:reduce){.desktop .appIcon,.galleryTile,.resumeTile{transition:none}.appIcon:hover{transform:none}}
