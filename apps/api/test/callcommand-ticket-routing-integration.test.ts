@@ -5,7 +5,7 @@ import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import {and,eq,sql,inArray} from 'drizzle-orm';
 import {db,databasePool} from '../src/db.js';
-import {activityFeed,moduleWorkflowItems,tenantModules,tenantUsers,tenantUserModuleAccess,modules} from '../src/schema.js';
+import {activityFeed,moduleWorkflowItems,tenantModules,tenantUsers,tenantUserModuleAccess,modules,users} from '../src/schema.js';
 import {cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady} from './_setup.js';
 import {signToken} from '../src/lib/auth.js';
 import {registerCallCommandFailureFollowupRoutes} from '../src/routes/callcommand-failure-followup-routes.js';
@@ -875,6 +875,31 @@ test('signed preferred published workflow route and reviewed external ticket que
   assert.equal((await call('GET',route+'/flows/'+nativeWorkflowCreated.flowId+'/1',200)).configuration.destination,'none');
   await call('PATCH',labelWorkflowPath,409,{digest:workflowLabelReview.digest,name:'Stale change',confirmed:true});
   assert.deepEqual((await db.execute(sql`SELECT graph_json FROM callcommand_flow_versions WHERE tenant_id=${tenant} AND flow_id=${nativeWorkflowCreated.flowId} AND version=1`)).rows[0].graph_json,savedNewGraph);
+  assert.equal(await count(),externalBeforeManual);
+  // Actual customer shape: signed terminal carrier call, no analysis,
+  // current workflow with no saved destination, existing internal task.
+  const choiceSid='CA'+'8'.repeat(32),choiceCall=String((await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key,terminal_reconciled_at,provider_outcome)
+    SELECT tenant_id,id,profile_id,${'8'.repeat(64)},'***0084','+15550000084','inbound','support','twilio',${choiceSid},'completed',${'manual-choice:'+choiceSid},NOW(),'completed' FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${labelChannel.id} RETURNING id`)).rows[0].id);
+  await db.execute(sql`INSERT INTO callcommand_ingestion_events(tenant_id,source,provider_event_id,payload_sha256,call_id,status,processed_at) VALUES(${tenant},'twilio',${choiceSid+':incoming'},${'8'.repeat(64)},${choiceCall},'processed',NOW())`);
+  const runId=String((await db.execute(sql`INSERT INTO callcommand_action_runs(tenant_id,call_id,action_type,status,idempotency_key,provider,safe_result,reservation_status,completed_at)
+    VALUES(${tenant},${choiceCall},'task','completed',${'workflow-task:'+choiceCall},'operatoros','{}'::jsonb,'completed',NOW()) RETURNING id`)).rows[0].id);
+  const taskId=String((await db.execute(sql`INSERT INTO callcommand_tasks(tenant_id,call_id,action_run_id,title,status) VALUES(${tenant},${choiceCall},${runId},'Synthetic existing follow-up','open') RETURNING id`)).rows[0].id);
+  const choicePath='/failure-followup/'+choiceCall+'/manual-native-intake';
+  const beforeChoice=await call('GET',choicePath,200);assert.equal(beforeChoice.eligible,false);assert.equal(beforeChoice.manualDestination,true);assert.ok(beforeChoice.choices.includes('techdeck'));assert.equal(beforeChoice.internalTasks[0].id,taskId);
+  // A true platform administrator may only use the manual review with
+  // actual active membership and current explicit tenant module authority.
+  await db.update(users).set({role:'super_admin'}).where(eq(users.id,owner.id));
+  const adminOwner={...owner,role:'super_admin' as const};
+  assert.equal((await call('GET',choicePath,200,undefined,adminOwner)).manualDestination,true);
+  await call('GET',choicePath,404,undefined,adminOwner,foreign.currentTenantId);
+  await db.update(users).set({role:owner.role}).where(eq(users.id,owner.id));
+  const reviewedChoice=await call('GET',choicePath+'?destination=techdeck',200);assert.equal(reviewedChoice.eligible,true);assert.equal(reviewedChoice.destination,'techdeck');
+  const choiceInput={sourceVersion:reviewedChoice.sourceVersion,destination:'techdeck',routeDigest:reviewedChoice.routeDigest,manualDestination:true,note:'Reviewed existing internal follow-up.',priority:'medium',confirmed:true,operationsOnlyApproved:false};
+  await call('POST',choicePath,409,{...choiceInput,manualDestination:undefined});
+  const choiceReceipt=await call('POST',choicePath,200,choiceInput);assert.deepEqual(choiceReceipt.receipt.internalTaskIds,[taskId]);
+  assert.deepEqual(await call('POST',choicePath,200,choiceInput),choiceReceipt);
+  assert.equal((await db.execute(sql`SELECT status FROM callcommand_tasks WHERE tenant_id=${tenant} AND id=${taskId}`)).rows[0].status,'open');
+  assert.equal((await call('GET',route+'/flows/'+nativeWorkflowCreated.flowId+'/1',200)).configuration.destination,'none');
   assert.equal(await count(),externalBeforeManual);
 
  }finally{await app.close();for(const u of people){const t=u.currentTenantId;await db.delete(activityFeed).where(eq(activityFeed.tenantId,t));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,t));for(const table of ['shared_delivery_attempts','shared_webhook_deliveries','shared_outbox_messages','shared_webhook_endpoints','shared_secret_references','callcommand_tasks','callcommand_action_runs','callcommand_ingestion_events','callcommand_calls','callcommand_tenant_runtime_settings','callcommand_transfer_targets','callcommand_channels','callcommand_agent_knowledge','callcommand_flow_versions','callcommand_flows','callcommand_profiles','shared_activity_events','shared_usage_events'])await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id=${t}`);await db.delete(tenantUserModuleAccess).where(eq(tenantUserModuleAccess.tenantId,t));await db.delete(tenantModules).where(eq(tenantModules.tenantId,t));}await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),inArray(tenantUsers.userId,[staff.id])));for(const u of people)await cleanupUser(u.id);for(const id of created)await cleanupModule(id);await databasePool.end();}
