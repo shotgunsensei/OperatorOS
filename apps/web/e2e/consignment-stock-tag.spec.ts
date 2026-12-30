@@ -1998,7 +1998,7 @@ test('manager opens balanced closed drawer exact source and incomplete close on 
  await expect(proof).toHaveCount(0);
  responseMode='exact';
  await verify.click();
- await expect(proof.getByRole('heading')).toBeFocused();
+ await expect(proof.getByRole('heading',{level:3,name:'Sealed drawer receipt proof',exact:true})).toBeFocused();
  await expect(proof.getByText('Showing receipts 1–20 of 21.')).toBeVisible();
  expect(reads).toBe(3);
  await expect(proof.getByText('Over or short: $0.00',{exact:true})).toBeVisible();
@@ -2112,7 +2112,7 @@ test('cashier opens counted float, explicitly links cash, then blind seals and r
  await expect(checkout.getByText('Expected: $42.26',{exact:true})).toHaveCount(0);
  await blind.getByLabel('Independently counted drawer (USD)').fill('42.20');
  await blind.getByLabel('Count note').fill('Direct blind count after close.');
- await blind.getByRole('checkbox',{name:/counted the drawer independently/}).check();
+ await blind.getByRole('checkbox',{name:'I counted the remaining drawer independently. Only separately confirmed sealed custody drops reduce expected cash; refunds and other movements are not represented as linked sales.',exact:true}).check();
  await blind.getByRole('button',{name:'Seal blind cash count'}).click();
  const closed=checkout.getByRole('region',{name:'Last sealed cash close'});
  await expect(closed.getByText('Expected: $42.26',{exact:true})).toBeVisible();
