@@ -10,7 +10,7 @@ type Preview={caseVersion:number;assignmentId:string;assignmentVersion:number;ex
 type CareReview={caseId:string;caseVersion:number;access:'subject'|'assigned-care';openedAt:string;retentionUntil:string;checkedAt:string;
  state:'open'|'withdrawn'|'expired'|'purged'|'closed';consent:'inactive'|'not-selected'|'unconfirmed'|'revoked'|'expired'|'recipient-unavailable'|'shared'|'not-shared';
  consentUntil:string|null;storedEncryptedText:boolean;withdrawalReceipt:{caseId:string;caseVersion:number;requestId:string;withdrawnAt:string}|null;purgedAt:string|null};
-type RetentionPolicy={retentionHours:number;rosterHours:number;expiredContentPurgeApproved:boolean;purgeWorkerConfigured:boolean};
+type RetentionPolicy={retentionHours:number;rosterHours:number;expiredContentPurgeApproved:boolean;purgeWorkerConfigured:boolean;workerHealth?:{state:'not-scheduled'|'running'|'not-run'|'succeeded'|'unavailable';lastAttemptAt:string|null;lastCompletedAt:string|null;scope:'process-local-no-case-data'}};
 type Roster={rosterId:string;version:number;state:string;validUntil:string|null;recipientId?:string;displayName?:string};
 type Pending={path:string;body:Record<string,unknown>;kind:'open'|'select'|'grant'|'revoke'|'withdraw'|'volunteer';caseId?:string;recipient?:Recipient;preview?:Preview};
 const endpoint='/api/modules/church-ops/industry-operations/private-care';
@@ -218,6 +218,8 @@ export default function ChurchPrivateCare({tenantId}:{tenantId:string}) {
     {policy&&<div aria-label="Manager retention settings"><h4>Configured tenant policy (read-only)</h4>
       <p>Request access limit: {policy.retentionHours} hours. Recipient approval limit: {policy.rosterHours} hours.</p>
       <p>Expired text cleanup policy: {policy.expiredContentPurgeApproved?'approved in configuration':'not approved in configuration'}. Worker switch: {policy.purgeWorkerConfigured?'configured on':'configured off'}.</p>
+      {policy.workerHealth&&policy.workerHealth.scope==='process-local-no-case-data'&&<p>Worker observation: {policy.workerHealth.state==='succeeded'?'last scheduled batch completed':policy.workerHealth.state==='unavailable'?'last scheduled batch could not complete':policy.workerHealth.state==='running'?'batch in progress':policy.workerHealth.state==='not-run'?'scheduled; no observed completion':'not scheduled'}.
+        {policy.workerHealth.lastCompletedAt&&Number.isFinite(Date.parse(policy.workerHealth.lastCompletedAt))?' Last completion: '+new Date(policy.workerHealth.lastCompletedAt).toLocaleString()+'.':''} This is process-local status only, not confirmation that a particular case was purged or erased from backups.</p>}
       <p>These settings do not confirm a cleanup run, backup erasure, or actual recovery.</p></div>}
     {reviewList&&<><p>{reviewList.length?'Select a record to check its exact latest state.':'No scoped review records.'}</p>
       {reviewList.map(r=><p key={r.caseId}><button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={()=>run(signal=>openReview(r.caseId,signal))}>
