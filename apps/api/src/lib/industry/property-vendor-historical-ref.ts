@@ -162,6 +162,29 @@ export function propertyHistoricalVendorRefService(pool:Pick<Pool,'connect'>){
        row.data.sourceSeal!==basis.sourceSeal||row.data.amountCents!==basis.amountCents)throw conflict();
   }
   return{
+    /** Read only the exact internally approved allocation in the caller's ledger transaction. */
+    async ledgerSource(db:PoolClient,actor:PropertyActor,id:string,expectedDigest:string,fund:'operating'|'reserve'){
+      const basis=await allocationBasis(db,actor,id),row=await allocation(db,actor,id);
+      if(!row||row.status!=='reviewed'||allocationDigest(row)!==expectedDigest)throw conflict();
+      bindAllocation(row,basis);
+      const amountCents=fund==='operating'?row.data.operatingCents:row.data.reserveCents;
+      if(amountCents<=0)throw conflict();
+      return {amountCents,sourceDigest:expectedDigest,sourceKey:'vendor-bill:'+id+':'+fund};
+    },
+    async ledgerChoices(db:PoolClient,actor:PropertyActor,fund:'operating'|'reserve'){
+      const found=await db.query<{data:unknown}>(`SELECT data FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type=$3
+        AND status='reviewed' AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 60`,[actor.tenantId,propertyModuleSlug,allocationKind]);
+      const choices=[];
+      for(const record of found.rows){
+        const parsed=allocationData.safeParse(record.data);if(!parsed.success)continue;
+        try{const id=parsed.data.evidenceId,basis=await allocationBasis(db,actor,id),row=await allocation(db,actor,id);
+          if(!row||row.status!=='reviewed')continue;bindAllocation(row,basis);
+          const amountCents=fund==='operating'?row.data.operatingCents:row.data.reserveCents;
+          if(amountCents>0)choices.push({evidenceId:id,allocationDigest:allocationDigest(row),amountCents});
+        }catch(error){if(!(error instanceof PropertyCaseError))throw error;}
+      }
+      return choices;
+    },
     readAllocation(actor:PropertyActor,id:string){
       return managed(actor,async db=>{
         const basis=await allocationBasis(db,actor,id);

@@ -26,6 +26,7 @@ import PropertyVendorCloseout from './PropertyVendorCloseout';
 import PropertyBoardMinutes from './PropertyBoardMinutes';
 import PropertyAdvisoryPollEntry from './PropertyAdvisoryPollEntry';
 import PropertyGovernanceBudgetEntry from './PropertyGovernanceBudgetEntry';
+import PropertyFinanceLedgerEntry from './PropertyFinanceLedgerEntry';
 import PropertyVendorHistoricalReferenceEntry from './PropertyVendorHistoricalReferenceEntry';
 import PropertyArcConditionEntry from './PropertyArcConditionEntry';
 import PropertyMaintenanceHandoffEntry from './PropertyMaintenanceHandoffEntry';
@@ -866,6 +867,7 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
     </nav>}
     {access.canRoute&&canWrite&&<PropertyAdvisoryPollEntry key={'advisory:'+tenantId} tenantId={tenantId} managerDeskAdmitted={access.canRoute&&canWrite}/>}
     {access.canRoute&&canWrite&&<PropertyGovernanceBudgetEntry key={'budget:'+tenantId} tenantId={tenantId} managerDeskAdmitted={access.canRoute&&canWrite}/>}
+    {access.canRoute&&canWrite&&<PropertyFinanceLedgerEntry key={'finance:'+tenantId} tenantId={tenantId} managerDeskAdmitted={access.canRoute&&canWrite}/>}
     {access.canRoute&&canWrite&&<PropertyVendorHistoricalReferenceEntry key={'vendor-ref:'+tenantId} tenantId={tenantId} managerDeskAdmitted={access.canRoute&&canWrite}/>}
     {access.canRoute&&canWrite&&<PropertyArcConditionEntry key={'arc-conditions:'+tenantId} tenantId={tenantId} managerDeskAdmitted={access.canRoute&&canWrite}/>}
     {access.canRoute&&canWrite&&<PropertyMaintenanceHandoffEntry key={'maintenance-handoff:'+tenantId} tenantId={tenantId} managerDeskAdmitted={access.canRoute&&canWrite}/>}

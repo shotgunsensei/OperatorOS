@@ -176,6 +176,18 @@ export function propertyAssessmentReviewService(pool:Pick<Pool,'connect'>){
         return view(approved.rows[0],scope);
   }
   return{
+    /** Ledger caller must already hold explicit finance authority in this transaction. */
+    async ledgerSource(db:PoolClient,actor:PropertyActor,reviewId:string,expectedDigest:string){
+      const row=await load(db,actor.tenantId,reviewId,true);
+      if(!row||row.state!=='approved'||!row.approved_at||digest(row)!==expectedDigest)throw conflict();
+      const scope=await readScope(db,actor.tenantId,row);
+      if(scope){const current=await scopePins(db,actor.tenantId,row.inputs.map(p=>p.unitId),scope.excluded.map(({unitId,reason})=>({unitId,reason})));
+        if(scopeHash(row.review_id,expectedDigest,current)!==scope.scopeDigest)throw conflict();}
+      const pins=await pinned(db,actor.tenantId,row.inputs.map(p=>p.unitId),row.effective_on);
+      if(pins.some((pin,i)=>pin.unitId!==row.inputs[i]?.unitId||pin.ownerAccountId!==row.inputs[i]?.ownerAccountId||pin.ownershipReceiptId!==row.inputs[i]?.ownershipReceiptId))throw conflict();
+      return {effectiveOn:row.effective_on,reviewDigest:expectedDigest,centsPerUnit:row.cents_per_unit,
+        sourceKey:'assessment:'+reviewId,units:pins.map(p=>({unitId:p.unitId,ownerReceiptId:p.ownershipReceiptId}))};
+    },
     preview(actor:PropertyActor,reviewId:string,input:Preview){
       return managed(actor,async db=>{
         const unitIds=[...input.unitIds].sort();
