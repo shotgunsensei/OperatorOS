@@ -1,6 +1,7 @@
 'use client';
 import { useEffect,useRef,useState,type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
+import {ChurchScopedDoorManager} from './ChurchScopedDoor';
 import {findDoorArrival,reviewDoorArrival} from './church-adult-door-lookup';
 
 const base='/api/modules/church-ops/industry-operations/adult-service-door';
@@ -196,6 +197,7 @@ export default function ChurchAdultServiceDoor({tenantId,serviceId,disabled}:{
         {row.action} · Door v{row.resultVersion} · Receipt {row.id}
       </li>)}</ul>}
     </>}
+    {view&&desk&&!stale&&!pending&&!batchMode&&<ChurchScopedDoorManager key={desk.id+":"+view.service.version} tenantId={tenantId} serviceId={serviceId} serviceVersion={view.service.version} deskId={desk.id} linked={view.linked} disabled={disabled||working}/>}
     {view&&desk&&!pending&&<details open={batchExpanded} onToggle={event=>setBatchExpanded(event.currentTarget.open)}><summary>Individually verified adult arrivals and departures together</summary>
       <p>For a busy staffed entrance or exit, select only the exact adults personally observed. Each gets a native receipt. No blanket check-ins, no child or pickup authority.</p>
       <button type="button" disabled={disabled||working||!!batchMode||stale||view.inside.length+2>desk.capacity} onClick={()=>{setBatchMode('admit');setBatchIds([]);}}>Review several adult arrivals</button>

@@ -1,5 +1,6 @@
 'use client';
 import Link from 'next/link';
+import ChurchScopedDoorWork from './ChurchScopedDoor';
 import { HeartHandshake, Users, CalendarDays, ClipboardCheck, ListChecks, ArrowRight, RefreshCw } from 'lucide-react';
 import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
@@ -59,6 +60,7 @@ export default function ChurchMyWork(){
      <button type="button" disabled={busy} onClick={()=>void load()} style={action}><RefreshCw aria-hidden="true" size={17}/>{busy?'Loading my current Church work':'Load my current Church work'}</button>
    </header>
    {error&&<p role="alert">{error}</p>}
+   <ChurchScopedDoorWork/>
    {data&&<><p role="status">Checked {new Date(data.checkedAt).toLocaleString()}. Counts reflect the last authorized load, not live attendance or permissions.</p>
     {lanes?.length===0&&<p>No current scoped assignments were found. Ask your coordinator if you expected work.</p>}
     {lanes&&lanes.length>0&&<section aria-label="Current work priorities" style={{border:'1px solid #8b6ec0',borderRadius:12,padding:12,display:'flex',alignItems:'center',gap:10,flexWrap:'wrap'}}>
