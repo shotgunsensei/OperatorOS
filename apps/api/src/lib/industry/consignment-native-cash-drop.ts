@@ -41,7 +41,7 @@ export async function readCashDropSet(tx:Tx,t:string,shiftId:string,cashierId:st
 }
 /** V1 legacy seal is byte-for-byte preserved when no received drop exists.
  * A V2 seal binds the independent custody record set as well as sale receipts. */
-export function cashDropCloseSeal(cashReceiptDigest:string,drops:CashDropSet){return drops.count?{receiptDigest:hash(['consignment-cash-drop-close-v2',cashReceiptDigest,drops.dropDigest]),cashReceiptDigest,dropDigest:drops.dropDigest,cashDropCount:drops.count,cashDropCents:drops.cashDropCents}:{receiptDigest:cashReceiptDigest};}
+export function cashDropCloseSeal(cashReceiptDigest:string,drops:CashDropSet):Record<string,string|number>&{receiptDigest:string}{return drops.count?{receiptDigest:hash(['consignment-cash-drop-close-v2',cashReceiptDigest,drops.dropDigest]),cashReceiptDigest,dropDigest:drops.dropDigest,cashDropCount:drops.count,cashDropCents:drops.cashDropCents}:{receiptDigest:cashReceiptDigest};}
 export function cashDropFacts(d:Record<string,unknown>){
  const keys=['cashReceiptDigest','dropDigest','cashDropCount','cashDropCents'];
  if(keys.every(k=>d[k]===undefined))return {cashDropCount:0,cashDropCents:0};
