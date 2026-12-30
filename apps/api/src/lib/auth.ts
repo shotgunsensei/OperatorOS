@@ -5,7 +5,7 @@ import type { FastifyRequest, FastifyReply } from 'fastify';
 import { db } from '../db.js';
 import { users, subscriptions, adminAuditLogs, activityFeed, revokedSessionTokens } from '../schema.js';
 import { eq, and } from 'drizzle-orm';
-import { getUserPlanConfig, checkResourceLimit, checkFeatureAccess, type PlanFeatures, type PlanLimits } from './plans.js';
+import { getUserPlanConfig, checkResourceLimit, checkFeatureAccess, withNativeTrialPlanAccess, type PlanFeatures, type PlanLimits } from './plans.js';
 import { observeBrowserSession } from './auth-browser-sessions.js';
 import { requireSessionSecret } from './session-secret.js';
 import { SESSION_COOKIE_NAME } from '../../../../packages/auth/index.js';
@@ -333,7 +333,8 @@ export async function getUserPlanLimits(userId: string, tenantId?: string): Prom
   hasExports: boolean; hasAutomation: boolean; hasTemplates: boolean;
   hasAdvancedAnalytics: boolean; planSlug: string; planName: string;
 }> {
-  const { config } = await getUserPlanConfig(userId, tenantId);
+  const { config: baseConfig } = await getUserPlanConfig(userId, tenantId);
+  const config = await withNativeTrialPlanAccess(baseConfig, userId, tenantId);
   return {
     maxWorkspaces: config.limits.maxWorkspaces,
     maxProjects: config.limits.maxProjects,

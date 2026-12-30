@@ -28,7 +28,7 @@ import {
 import {
   getActiveSubscriptionForTenant, getUserModules,
 } from './entitlement-service.js';
-import { getUserPlanConfig } from './plans.js';
+import { getUserPlanConfig, withNativeTrialPlanAccess } from './plans.js';
 import {
   tenantRoleToEffective, tenantRoleToPublic,
   moduleAccessLevelToEffective, moduleAccessLevelToPublic,
@@ -212,6 +212,7 @@ export async function resolveEntitlements(
       const tm = tmByModuleId.get(mod.id);
       if (tm?.allowAllMembers && s.unlocked) level = 'user';
       if (isSuper && s.unlocked) level = 'manager';
+      if (s.access_source === 'trial' && s.unlocked) level = s.module_access_level;
     }
     if (!s.unlocked) level = 'none';
     if (internalRole === 'viewer' && level !== 'none') level = 'viewer';
@@ -239,7 +240,8 @@ export async function resolveEntitlements(
 
   // Tenant-authoritative limits + capabilities: derived from the OWNER's
   // plan config, not the calling user's. Same rationale as subscription.
-  const { config } = await getUserPlanConfig(subscriptionOwnerId, tenantId);
+  const { config: baseConfig } = await getUserPlanConfig(subscriptionOwnerId, tenantId);
+  const config = await withNativeTrialPlanAccess(baseConfig, userId, tenantId);
   const limits: Record<string, number | boolean> = { ...config.limits };
   const capabilities: Record<string, boolean> = { ...config.features };
 

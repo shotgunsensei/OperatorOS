@@ -25,6 +25,7 @@ import {
   ensurePersonalTenantWithDatabase,
 } from '../lib/saas-db-init.js';
 import { writeAudit } from '../lib/audit.js';
+import { getTrialConversionSummary } from '../lib/core-suite-trial.js';
 
 const PERSONAL_TENANT_REPAIR_LIMIT = 5;
 const PERSONAL_TENANT_REPAIR_WINDOW_MS = 15 * 60 * 1000;
@@ -104,6 +105,7 @@ export async function registerTenantRoutes(app: FastifyInstance) {
   // List the caller's tenants. Always at least one row (their personal tenant).
   // ──────────────────────────────────────────────────────────────────────
   app.get('/v1/me/tenants', { preHandler: [authenticate] }, async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
     const user = (request as any).user;
     const session = (request as any).authSession;
     if (session?.sessionType === 'module' && session.tenantId) {
@@ -115,7 +117,9 @@ export async function registerTenantRoutes(app: FastifyInstance) {
       const role = membership?.role ?? (hasPlatformAdminAuthority(user) ? 'owner' : null);
       if (!role) return reply.send({ tenants: [], current: null, sessionBound: true });
       return reply.send({
-        tenants: [{ ...tenant, role }],
+        tenants: [{ ...tenant, role, trial:
+          membership?.role === 'owner' && tenant.type === 'personal' && tenant.status === 'active' && tenant.ownerUserId === user.id
+            ? await getTrialConversionSummary(user.id, tenant.id) : null }],
         current: session.tenantId,
         sessionBound: true,
       });
@@ -128,7 +132,9 @@ export async function registerTenantRoutes(app: FastifyInstance) {
     const rows = await db.select().from(tenants).where(inArray(tenants.id, tenantIds));
     const roleByTenant = Object.fromEntries(memberships.map(m => [m.tenantId, m.role]));
     return reply.send({
-      tenants: rows.map(t => ({ ...t, role: roleByTenant[t.id] })),
+      tenants: await Promise.all(rows.map(async t => ({ ...t, role: roleByTenant[t.id], trial:
+        roleByTenant[t.id] === 'owner' && t.type === 'personal' && t.status === 'active' && t.ownerUserId === user.id
+          ? await getTrialConversionSummary(user.id, t.id) : null }))),
       current: user.currentTenantId ?? null,
     });
   });

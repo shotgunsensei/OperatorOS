@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { authenticate, logAudit, logUserActivity } from '../lib/auth.js';
 import { checkRateLimit } from '../lib/rate-limiter.js';
+import { resolveTenantContext } from '../lib/tenant-auth.js';
 import {
   CoreSuiteTrialError,
   getCoreSuiteTrialStatus,
@@ -11,18 +12,22 @@ const TRIAL_START_RATE_LIMIT = 5;
 const TRIAL_START_RATE_WINDOW_MS = 15 * 60 * 1000;
 
 export async function registerCoreSuiteTrialRoutes(app: FastifyInstance) {
-  app.get('/v1/trials/core-suite', { preHandler: [authenticate] }, async request => {
+  app.get('/v1/trials/core-suite', { preHandler: [authenticate] }, async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
     const user = (request as any).user;
-    return { trial: await getCoreSuiteTrialStatus(user.id) };
+    const ctx = await resolveTenantContext(request);
+    return { trial: await getCoreSuiteTrialStatus(user.id, ctx?.membershipRole === 'owner' ? ctx.tenantId : null) };
   });
 
   app.post('/v1/trials/core-suite/start', { preHandler: [authenticate] }, async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
     const user = (request as any).user;
     if (!checkRateLimit(`core-suite-trial:start:${user.id}`, TRIAL_START_RATE_LIMIT, TRIAL_START_RATE_WINDOW_MS)) {
       return reply.code(429).send({ error: 'Too many requests. Please try again later.', code: 'RATE_LIMITED' });
     }
     try {
-      const result = await startCoreSuiteTrial(user.id);
+      const ctx = await resolveTenantContext(request);
+      const result = await startCoreSuiteTrial(user.id, ctx?.membershipRole === 'owner' ? ctx.tenantId : null);
       if (result.created) {
         await logAudit(user.id, 'core_suite_trial_started', user.id, {
           offerCode: result.trial.offerCode,

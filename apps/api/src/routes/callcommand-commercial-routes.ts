@@ -519,6 +519,14 @@ async function provisionManagedNumber(request: FastifyRequest, value: Row): Prom
     let providerNumberId: string | null = null;
     let providerRequestStarted = false;
     try {
+      // A user-bound trial never authorizes platform-funded recurring carrier
+      // capacity, including the otherwise included first local number.
+      if ((request as any).moduleAccess?.source === 'trial') {
+        throw new CallCommandCommercialError(
+          'Your trial includes receptionist setup, but managed carrier provisioning requires paid access.',
+          'CALLCOMMAND_PAID_TELEPHONY_REQUIRED', 403,
+        );
+      }
       if (value.confirmRecurringProviderCharge !== true) {
         throw new CallCommandCommercialError(
           'Explicit confirmation of the recurring telephony provider charge is required',
@@ -2872,6 +2880,9 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
 
   app.post(`${base}/transfer-targets/:id/verification/start`, { preHandler: writes }, async (request, reply) => {
     try {
+      if ((request as any).moduleAccess?.source === 'trial') {
+        throw new CallCommandCommercialError('Platform-funded phone verification requires paid access.', 'CALLCOMMAND_PAID_TELEPHONY_REQUIRED', 403);
+      }
       const targetId = id(request);
       const outcome = await db.transaction(async tx => {
         await tx.execute(sql`
