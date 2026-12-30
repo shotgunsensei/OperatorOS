@@ -65,4 +65,12 @@ test('390px Consignment blocks conflicting stock pages and recovers on one clean
  await expect(scanner.getByRole('button',{name:'Hold and add scanned item'})).toBeEnabled();
  expect(reads).toEqual(['first','page-two','page-three','first','page-two','first']);
  expect(writes).toEqual([]);
+ // A switch through Inventory must unmount checkout UI once; conditional siblings cannot reuse the same tenant-only key.
+ for(let i=0;i<3;i++){
+  await page.getByRole('button',{name:'Inventory',exact:true}).click();
+  await expect(scanner).toHaveCount(0);
+  await page.getByRole('button',{name:'Checkout',exact:true}).click();
+  await expect(scanner).toHaveCount(1);await expect(tag).toHaveCount(1);
+ }
+ expect(writes).toEqual([]);
 });

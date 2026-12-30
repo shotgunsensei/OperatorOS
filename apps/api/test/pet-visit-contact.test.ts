@@ -79,7 +79,7 @@ test('signed Pet purpose contacts disclose only during the exact assigned curren
     assert.equal(result.headers['cache-control'],'private, no-store');
     assert.ok(em.visibleMs>0&&em.visibleMs<=30000);
     assert.equal(check(await viaModule({...reveal,purpose:'pickup'}),200).phone,pickup);
-    const emergencyRecord=entries.find((row:any)=>row.purpose==='emergency');
+    let emergencyRecord=entries.find((row:any)=>row.purpose==='emergency');
     const pickupRecord=entries.find((row:any)=>row.purpose==='pickup');
     for(const who of [manager,workerAccount]){
       const plain=await req('GET',ops,who);
@@ -90,6 +90,30 @@ test('signed Pet purpose contacts disclose only during the exact assigned curren
     assert.match(String(encrypted.data.encryptedPhone),/^[A-Za-z0-9+/]+={0,2}$/);
     assert.doesNotMatch(JSON.stringify(encrypted.data),/12025550100/);
     check(await req('POST',endpoint,manager,{...pair,action:'revoke',purpose:'pickup',contactId:emergencyRecord.contactId,expectedVersion:1}),404);
+    const oldId=emergencyRecord.contactId,newPhone='+12025550102';
+    const replace={...authorization,action:'replace',contactId:oldId,expectedVersion:emergencyRecord.version,phone:newPhone};
+    check(await req('POST',endpoint,workerAccount,replace),404);
+    check(await req('POST',endpoint,manager,{...replace,expectedVersion:2}),409);
+    check(await req('POST',endpoint,manager,{...replace,consentVerified:false}),400);
+    const originalKey=process.env.PET_VISIT_CONTACT_KEY;
+    delete process.env.PET_VISIT_CONTACT_KEY;
+    check(await req('POST',endpoint,manager,replace),503);
+    process.env.PET_VISIT_CONTACT_KEY=originalKey;
+    assert.equal(check(await viaModule(reveal),200).phone,emergency);
+    const replaced=check(await req('POST',endpoint,manager,replace),201);
+    assert.equal(replaced.replacesContactId,oldId);
+    check(await req('POST',endpoint,manager,replace),409);
+    const reopened=await req('GET',url);
+    assert.doesNotMatch(reopened.body,/1202555010|encryptedPhone|nonce/);
+    emergencyRecord=check(reopened,200).contacts.find((row:any)=>row.purpose==='emergency');
+    assert.equal(emergencyRecord.contactId,replaced.contactId);
+    assert.equal(emergencyRecord.replacesContactId,oldId);
+    const [oldContact]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,oldId));
+    assert.equal(oldContact.status,'revoked');assert.equal(oldContact.data.encryptedPhone,undefined);
+    assert.equal(oldContact.data.replacedByContactId,replaced.contactId);
+    assert.equal(check(await viaModule(reveal),200).phone,newPhone);
+    assert.equal(check(await viaModule({...reveal,purpose:'pickup'}),200).phone,pickup);
+
     const revoke={...pair,action:'revoke',purpose:'emergency',contactId:emergencyRecord.contactId,expectedVersion:1};
     const savedKey=process.env.PET_VISIT_CONTACT_KEY;
     delete process.env.PET_VISIT_CONTACT_KEY;
@@ -111,7 +135,7 @@ test('signed Pet purpose contacts disclose only during the exact assigned curren
     await patch(arrived,workerAccount,{status:'completed',data:{followUp:'PRIVATE care note'}});
     check(await viaModule({...reveal,purpose:'pickup'}),404);
     const audited=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,tenantId),eq(activityFeed.action,'pet_private_contact_revealed')));
-    assert.equal(audited.length,2);assert.doesNotMatch(JSON.stringify(audited),/1202555010|PRIVATE/);
+    assert.equal(audited.length,5);assert.doesNotMatch(JSON.stringify(audited),/1202555010|PRIVATE/);
   }finally{
     if(priorKey===undefined)delete process.env.PET_VISIT_CONTACT_KEY;else process.env.PET_VISIT_CONTACT_KEY=priorKey;
     await app.close();

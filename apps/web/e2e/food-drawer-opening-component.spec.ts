@@ -37,13 +37,13 @@ test('390px opening cash recovers the exact original drawer after a lost respons
   return route.abort();
  });
  await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:built.outputFiles[0].text});
- await page.getByLabel('Opening cash').fill('45.25');
+ await page.getByRole('textbox',{name:'Opening cash',exact:true}).fill('45.25');
  await page.getByRole('button',{name:'Open drawer',exact:true}).click();
  await expect(page.getByText('Original opening $45.25 is still unconfirmed.',{exact:false})).toBeVisible();
  await expect(page.getByLabel('Register station')).toBeDisabled();
- await expect(page.getByLabel('Opening cash')).toHaveAttribute('readonly','');
+ await expect(page.getByRole('textbox',{name:'Opening cash',exact:true})).toHaveAttribute('readonly','');
  await page.getByRole('button',{name:'Check saved opening'}).click();
- await expect(page.getByLabel('Opening cash')).toHaveValue('45.25');
+ await expect(page.getByRole('textbox',{name:'Opening cash',exact:true})).toHaveValue('45.25');
  await page.getByRole('button',{name:'Retry original opening'}).click();
  await expect(page.getByRole('alert')).toContainText('Could not verify the exact original opening');
  expect(commands).toHaveLength(2);expect(commands[1]).toEqual(commands[0]);

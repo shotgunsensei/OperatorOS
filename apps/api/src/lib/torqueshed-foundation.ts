@@ -172,6 +172,15 @@ export function torqueDate(value: unknown, field: string): Date | null {
   return date;
 }
 
+// TorqueShed's legacy TIMESTAMP columns store UTC wall-clock values. Raw
+// Drizzle/pg rows may expose a timezone-less PostgreSQL string. Read it as
+// UTC so the saved workshop plan and its receipt identify the same instant.
+export function torqueStoredTimestamp(value: Date | string): string {
+  if (value instanceof Date) return value.toISOString();
+  const naive = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)$/.exec(value);
+  return new Date(naive ? naive[1] + 'T' + naive[2] + 'Z' : value).toISOString();
+}
+
 export function normalizeVin(
   value: unknown,
 ): { hash: string; last6: string; masked: string } | null {

@@ -5,10 +5,11 @@ import * as Dialog from '@radix-ui/react-dialog';
 import OperatorOSAccountMenu from './OperatorOSAccountMenu';
 import { useWorkspaceLayout } from '@/lib/workspace-layout';
 import chrome from './OperatorOSChrome.module.css';
-import { Menu, X, ChevronLeft, Grid2X2, LifeBuoy } from 'lucide-react';
+import { Menu, X, ChevronLeft, LifeBuoy } from 'lucide-react';
 import { useAuth } from './AuthProvider';
 import TenantMessenger from './TenantMessenger';
 import TenantSwitcher from './TenantSwitcher';
+import WorkspaceQuickSwitch from './WorkspaceQuickSwitch';
 import { buildNavSections } from '@/lib/sidebar-nav';
 import { DEFAULT_OPERATOROS_NAVIGATION_URLS } from '../../../../packages/modules/navigation.js';
 import { isSuperAdmin, isTenantAdmin } from '@/lib/rbac';
@@ -305,16 +306,7 @@ export default function SaasLayout({ activePage, onNavigate, children, tenantRol
           )}
           {!isMobile && <div style={{ flex: 1 }} />}
           <TenantMessenger />
-          <button
-            type="button"
-            onClick={() => handleNavigate('my-apps')}
-              aria-label="Switch OperatorOS tool"
-            title="Switch module"
-            style={{ minWidth: isMobile ? 44 : undefined, minHeight: isMobile ? 44 : 38, padding: '7px 10px', borderRadius: 8, border: `1px solid ${colors.border}`, background: 'transparent', color: colors.text, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 7, fontSize: 12, fontWeight: 650 }}
-          >
-            <Grid2X2 size={15} aria-hidden="true" />
-            {!isMobile && 'Switch module'}
-          </button>
+          <WorkspaceQuickSwitch compact={isMobile} onHome={()=>handleNavigate('my-apps')}/>
           <a
             href={DEFAULT_OPERATOROS_NAVIGATION_URLS.supportUrl}
             aria-label="Open help and support"

@@ -12,6 +12,9 @@ import ModuleLaunchLink from '@/components/ModuleLaunchLink';
 import { getModuleById } from '../../../../../packages/modules/registry.js';
 import LunchBreakEntry from '@/components/LunchBreakEntry';
 import IndependentToolsCatalog from '@/components/IndependentToolsCatalog';
+import AppLogo from '@/components/AppLogo';
+import CatalogAppArtwork from '@/components/CatalogAppArtwork';
+import {getAppIdentity} from '@/lib/app-logos';
 
 type AccessSource = 'plan' | 'addon' | 'trial' | 'override' | 'admin_role' | null;
 type ModuleCta = 'open' | 'upgrade' | 'buy_addon' | 'coming_soon' | 'disabled';
@@ -53,6 +56,8 @@ interface ModuleListResponse {
 const sourceLabel: Record<string, { label: string; color: string; bg: string }> = {
   plan:       { label: 'Included',  color: '#3fb950', bg: 'rgba(63,185,80,0.15)' },
   addon:      { label: 'Paid access', color: '#bc8cff', bg: 'rgba(188,140,255,0.15)' },
+  trial:      { label: 'Trial access', color: '#58a6ff', bg: 'rgba(88,166,255,0.15)' },
+  active:     { label: 'Access active', color: '#3fb950', bg: 'rgba(63,185,80,0.15)' },
   override:   { label: 'Access granted', color: '#58a6ff', bg: 'rgba(88,166,255,0.15)' },
   admin_role: { label: 'Administrator', color: '#f0b400', bg: 'rgba(240,180,0,0.15)' },
   locked:     { label: 'Not included', color: '#8b949e', bg: 'rgba(139,148,158,0.15)' },
@@ -190,7 +195,7 @@ export default function AppsPage({ onNavigate }: { onNavigate?: (page: string) =
       if (activeCategory !== 'all' && m.category !== activeCategory) return false;
       if (!matchesStatus(s, statusFilter)) return false;
       if (!q) return true;
-      return (m.name + ' ' + (m.description ?? '')).toLowerCase().includes(q);
+      return (m.name+' '+(m.description??'')+' '+(marketingBySlug.get(m.slug)?.outcome??'')).toLowerCase().includes(q);
     });
   }, [modules, search, activeCategory, statusFilter]);
 
@@ -220,10 +225,11 @@ export default function AppsPage({ onNavigate }: { onNavigate?: (page: string) =
   }, [filtered]);
 
   const renderCard = ({ module: m, unlocked, access_source, cta, reason }: ModuleSummary) => {
-    const srcKey = unlocked && access_source ? access_source : 'locked';
-    const src = sourceLabel[srcKey] || sourceLabel.locked;
-    const status = statusLabel[m.status] || statusLabel.coming_soon;
+    const srcKey=unlocked?(access_source??'active'):'locked';
+    const src=sourceLabel[srcKey]??(unlocked?sourceLabel.active:sourceLabel.locked);
+    const status=statusLabel[m.status]??{label:'Status not confirmed',color:colors.textMuted};
     const marketing = marketingBySlug.get(m.slug);
+    const identity=getAppIdentity(m.slug);
     const launchTarget = catalogLaunchTarget(m, unlocked, cta);
     const nativeHref = launchTarget === 'native' ? '/app/apps/' + m.slug : undefined;
 
@@ -233,8 +239,9 @@ export default function AppsPage({ onNavigate }: { onNavigate?: (page: string) =
         data-testid={`module-card-${m.slug}`}
         style={{
           background: colors.bgSecondary,
-          border: `1px solid ${colors.border}`,
+          border: `1px solid ${identity?.stroke??colors.border}`,
           borderRadius: 12,
+          minWidth:0,
           padding: 0,
           display: 'flex',
           flexDirection: 'column',
@@ -250,40 +257,28 @@ export default function AppsPage({ onNavigate }: { onNavigate?: (page: string) =
         }}
         onMouseLeave={e => {
           e.currentTarget.style.transform = 'none';
-          e.currentTarget.style.borderColor = colors.border;
+          e.currentTarget.style.borderColor = identity?.stroke??colors.border;
           e.currentTarget.style.boxShadow = 'none';
         }}
       >
-        {marketing?.imageSrc && (
-          <img
-            src={marketing.imageSrc}
-            alt={`${m.name} illustration.`}
-            loading="lazy"
-            style={{ width: '100%', height: 128, objectFit: 'cover', display: 'block' }}
-          />
-        )}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: marketing?.imageSrc ? '0 20px' : '20px 20px 0' }}>
-          <div style={{
-            width: 40, height: 40, borderRadius: 10,
-            background: 'linear-gradient(135deg, #58a6ff 0%, #bc8cff 100%)',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            fontSize: 18, fontWeight: 800, color: '#fff', flexShrink: 0,
-          }}>{m.name.charAt(0)}</div>
+        {identity?<div style={{padding:'8px 8px 0'}}><CatalogAppArtwork slug={m.slug}/></div>:marketing?.imageSrc?<img src={marketing.imageSrc} alt="" loading="lazy" decoding="async" style={{width:'100%',height:128,objectFit:'cover',display:'block'}}/>:null}
+        <div style={{ display: 'flex', flexWrap:'wrap',alignItems: 'center', gap: 12, padding: identity||marketing?.imageSrc ? '0 16px' : '16px 16px 0' }}>
+          <AppLogo name={m.name} slug={m.slug} size={44}/>
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontWeight: 600, fontSize: 15, color: '#fff' }} data-testid={`module-name-${m.slug}`}>{m.name}</div>
-            <div style={{ fontSize: 11, color: status.color, fontWeight: 500 }}>{status.label}</div>
+            <div style={{ fontWeight: 700, fontSize: 16, color: '#fff',overflowWrap:'anywhere' }} data-testid={`module-name-${m.slug}`}>{m.name}</div>
+            <div style={{ fontSize: 11,color:identity?.accent??colors.textMuted,fontWeight:650 }}>{m.category?humanize(m.category):'Tool'}</div><div style={{ fontSize: 11, color: status.color, fontWeight: 650,display:'inline-flex',gap:5,alignItems:'center' }}><span aria-hidden="true" style={{width:6,height:6,borderRadius:'50%',background:'currentColor'}}/>{status.label}</div>
           </div>
           <span data-testid={`module-source-${m.slug}`} style={{
-            fontSize: 10, padding: '3px 8px', borderRadius: 6,
+            fontSize: 11, padding: '4px 8px', borderRadius: 6,overflowWrap:'anywhere',maxWidth:'100%',
             background: src.bg, color: src.color, fontWeight: 600,
           }}>{src.label}</span>
         </div>
 
-        <div style={{ fontSize: 13, color: colors.textMuted, minHeight: 36, padding: '0 20px' }}>
+        <div style={{ fontSize: 13, color: colors.textMuted, minHeight: 36, padding: '0 16px',lineHeight:1.45,overflowWrap:'anywhere' }}>
           {marketing?.outcome || m.description || 'A business tool available through OperatorOS.'}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, color: colors.textDim, padding: '0 20px' }}>
+        <div style={{ display: 'flex', flexWrap:'wrap',gap:6,alignItems: 'center', justifyContent: 'space-between', fontSize: 11, color: colors.textDim, padding: '0 16px',overflowWrap:'anywhere' }}>
           <span>
             <strong style={{ color: colors.text }}>{marketing?.packageLabel ?? 'OperatorOS tool'}</strong>
           </span>
@@ -300,14 +295,14 @@ export default function AppsPage({ onNavigate }: { onNavigate?: (page: string) =
           </div>
         )}
 
-        <div style={{ display: 'flex', gap: 8, marginTop: 'auto', padding: '0 20px 20px' }}>
+        <div style={{ display: 'flex', flexWrap:'wrap',gap: 8, marginTop: 'auto', padding: '0 16px 16px' }}>
           {launchTarget && (
             <ModuleLaunchLink
               moduleId={m.slug}
               href={nativeHref}
               data-testid={`button-launch-${m.slug}`}
               style={{
-                flex: 1, minHeight: 40, padding: '8px 14px', borderRadius: 8, border: 'none',
+                flex: 1, minHeight: 44, padding: '8px 14px', borderRadius: 8, border: 'none',
                 background: colors.accent, color: '#fff', fontWeight: 600,
                 fontSize: 13, cursor: 'pointer', textDecoration: 'none',
                 display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
@@ -325,7 +320,7 @@ export default function AppsPage({ onNavigate }: { onNavigate?: (page: string) =
               aria-label={`Open ${m.name} in new tab`}
               title={`Open ${m.name} in new tab`}
               style={{
-                minHeight: 40, padding: '8px 12px', borderRadius: 8,
+                minHeight: 44, padding: '8px 12px', borderRadius: 8,
                 border: `1px solid ${colors.border}`, background: 'transparent',
                 color: colors.textMuted, textDecoration: 'none',
                 display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
@@ -341,7 +336,7 @@ export default function AppsPage({ onNavigate }: { onNavigate?: (page: string) =
               onClick={() => onNavigate ? onNavigate('tenant-modules') : null}
               title={`Manage ${m.name} access for this organization`}
               style={{
-                minHeight: 40, padding: '8px 12px', borderRadius: 8,
+                minHeight: 44, padding: '8px 12px', borderRadius: 8,
                 border: `1px solid ${colors.border}`, background: 'transparent',
                 color: colors.textMuted, fontSize: 12, cursor: 'pointer',
                 display: 'inline-flex', alignItems: 'center', gap: 4,
@@ -356,7 +351,7 @@ export default function AppsPage({ onNavigate }: { onNavigate?: (page: string) =
               disabled
               title={reason ? reason.replace(/_/g, ' ') : 'This module is not available yet'}
               style={{
-                flex: 1, minHeight: 40, padding: '8px 14px', borderRadius: 8, border: `1px solid ${colors.border}`,
+                flex: 1, minHeight: 44, padding: '8px 14px', borderRadius: 8, border: `1px solid ${colors.border}`,
                 background: 'transparent', color: colors.textMuted, fontSize: 13, cursor: 'not-allowed',
               }}
             >Coming soon</button>
@@ -366,7 +361,7 @@ export default function AppsPage({ onNavigate }: { onNavigate?: (page: string) =
               data-testid={`button-stack-${m.slug}`}
               onClick={() => { window.location.href = '/pricing#build-stack'; }}
               style={{
-                flex: 1, minHeight: 40, padding: '8px 14px', borderRadius: 8,
+                flex: 1, minHeight: 44, padding: '8px 14px', borderRadius: 8,
                 border: `1px solid ${colors.accent}`, background: 'transparent',
                 color: colors.accent, fontSize: 13, fontWeight: 600, cursor: 'pointer',
               }}
@@ -379,7 +374,7 @@ export default function AppsPage({ onNavigate }: { onNavigate?: (page: string) =
               data-testid={`button-view-billing-${m.slug}`}
               onClick={() => onNavigate ? onNavigate('tenant-billing') : null}
               style={{
-                flex: 1, minHeight: 40, padding: '8px 14px', borderRadius: 8,
+                flex: 1, minHeight: 44, padding: '8px 14px', borderRadius: 8,
                 border: `1px solid ${colors.border}`, background: 'transparent',
                 color: colors.textMuted, fontSize: 13, fontWeight: 600, cursor: 'pointer',
               }}
@@ -395,7 +390,7 @@ export default function AppsPage({ onNavigate }: { onNavigate?: (page: string) =
                 toast('Ask your organization owner to add this tool through Application Stack.', 'success');
               }}
               style={{
-                flex: 1, minHeight: 40, padding: '8px 14px', borderRadius: 8,
+                flex: 1, minHeight: 44, padding: '8px 14px', borderRadius: 8,
                 border: `1px solid ${colors.accentPurple}`, background: 'transparent',
                 color: colors.accentPurple, fontSize: 13, fontWeight: 600, cursor: 'pointer',
               }}
@@ -420,7 +415,7 @@ export default function AppsPage({ onNavigate }: { onNavigate?: (page: string) =
                     toast('Ask your organization owner or administrator to add this tool under Tool access.', 'success');
                   }}
                   style={{
-                    flex: 1, minHeight: 40, padding: '8px 14px', borderRadius: 8,
+                    flex: 1, minHeight: 44, padding: '8px 14px', borderRadius: 8,
                     border: `1px solid ${colors.accentPurple}`, background: 'transparent',
                     color: colors.accentPurple, fontSize: 13, fontWeight: 600,
                     cursor: 'pointer',
@@ -437,7 +432,7 @@ export default function AppsPage({ onNavigate }: { onNavigate?: (page: string) =
                 disabled
                 title={reason ? reason.replace(/_/g, ' ') : 'This app is currently unavailable'}
                 style={{
-                  flex: 1, minHeight: 40, padding: '8px 14px', borderRadius: 8, border: `1px solid ${colors.border}`,
+                  flex: 1, minHeight: 44, padding: '8px 14px', borderRadius: 8, border: `1px solid ${colors.border}`,
                   background: 'transparent', color: colors.textMuted, fontSize: 13, cursor: 'not-allowed',
                 }}
               >Unavailable</button>
@@ -457,7 +452,7 @@ export default function AppsPage({ onNavigate }: { onNavigate?: (page: string) =
   }
 
   return (
-    <div className="ops-page" style={{ maxWidth: 1200 }} data-testid="apps-page">
+    <div className="ops-page" style={{ maxWidth: 1200,minWidth:0 }} data-testid="apps-page">
       <LunchBreakEntry />
       <PageHeader
         eyebrow="Workspace"
@@ -465,14 +460,14 @@ export default function AppsPage({ onNavigate }: { onNavigate?: (page: string) =
         description="Find the OperatorOS tool that matches the work you need to complete. Each card shows availability and the exact next step for this organization."
       />
 
-      <IndependentToolsCatalog />
+      <section aria-label="Explore OperatorOS applications" style={{display:'grid',gridTemplateColumns:'minmax(0,1fr) minmax(80px,140px)',alignItems:'center',gap:12,padding:14,border:'1px solid '+colors.border,borderRadius:12,background:colors.bgSecondary,marginBottom:18}}><div><strong style={{color:colors.text,fontSize:17}}>Find the right tool for the job.</strong><p style={{margin:'6px 0 0',fontSize:13,color:colors.textMuted,lineHeight:1.45}}>Browse by category or availability. Each tool uses its own approved brand artwork and shows your current access separately.</p></div><img src="/app-brand/operatoros-thumbnail.webp" width={140} height={79} alt="" loading="lazy" decoding="async" style={{width:'100%',height:'auto',borderRadius:8,objectFit:'cover'}}/></section>
 
       {loadError && (
         <div style={{ marginBottom: 24 }}>
           <ErrorState
             title="Tools could not be loaded"
             description="Your access has not changed. Check your connection, then try loading the list again."
-            action={<button type="button" onClick={() => void load()} style={{ minHeight: 40, padding: '8px 14px', borderRadius: 8, border: `1px solid ${colors.border}`, background: colors.bgHover, color: colors.text, cursor: 'pointer', fontWeight: 700 }}>Reload tools</button>}
+            action={<button type="button" onClick={() => void load()} style={{ minHeight: 44, padding: '8px 14px', borderRadius: 8, border: `1px solid ${colors.border}`, background: colors.bgHover, color: colors.text, cursor: 'pointer', fontWeight: 700 }}>Reload tools</button>}
           />
         </div>
       )}
@@ -489,7 +484,7 @@ export default function AppsPage({ onNavigate }: { onNavigate?: (page: string) =
             value={search}
             onChange={e => setSearch(e.target.value)}
             placeholder="Search by tool or outcome"
-            style={{ flex: 1, background: 'transparent', border: 'none', color: colors.text, fontSize: 13, outline: 'none' }}
+            style={{ flex: 1,minWidth:0,minHeight:44, background: 'transparent', border: 'none', color: colors.text, fontSize: 13, outline: 'none' }}
           />
         </div>
         <div role="group" aria-label="Tool category" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', minWidth: 0 }}>
@@ -503,7 +498,7 @@ export default function AppsPage({ onNavigate }: { onNavigate?: (page: string) =
                 onClick={() => setActiveCategory(c)}
                 aria-pressed={isActive}
                 style={{
-                  minHeight: 40, padding: '6px 12px', borderRadius: 999, fontSize: 12, cursor: 'pointer',
+                  minHeight: 44, padding: '6px 12px', borderRadius: 999, fontSize: 12, cursor: 'pointer',
                   border: `1px solid ${isActive ? colors.accent : colors.border}`,
                   background: isActive ? `${colors.accent}22` : 'transparent',
                   color: isActive ? colors.accent : colors.textMuted, fontWeight: 600,
@@ -530,7 +525,7 @@ export default function AppsPage({ onNavigate }: { onNavigate?: (page: string) =
               onClick={() => setStatusFilter(f)}
               aria-pressed={isActive}
               style={{
-                minHeight: 40, padding: '6px 12px', borderRadius: 7, fontSize: 12, cursor: 'pointer',
+                minHeight: 44, padding: '6px 12px', borderRadius: 7, fontSize: 12, cursor: 'pointer',
                 border: `1px solid ${isActive ? colors.accentPurple : colors.border}`,
                 background: isActive ? `${colors.accentPurple}22` : 'transparent',
                 color: isActive ? colors.accentPurple : colors.textMuted, fontWeight: 600,
@@ -553,7 +548,7 @@ export default function AppsPage({ onNavigate }: { onNavigate?: (page: string) =
               <button
                 type="button"
                 onClick={() => { setSearch(''); setActiveCategory('all'); setStatusFilter('all'); }}
-                style={{ minHeight: 40, padding: '8px 14px', borderRadius: 8, border: `1px solid ${colors.border}`, background: colors.bgHover, color: colors.text, cursor: 'pointer', fontWeight: 700 }}
+                style={{ minHeight: 44, padding: '8px 14px', borderRadius: 8, border: `1px solid ${colors.border}`, background: colors.bgHover, color: colors.text, cursor: 'pointer', fontWeight: 700 }}
               >
                 Clear all filters
               </button>
@@ -584,6 +579,7 @@ export default function AppsPage({ onNavigate }: { onNavigate?: (page: string) =
           </div>
         </section>
       ))}
+      <IndependentToolsCatalog />
     </div>
   );
 }

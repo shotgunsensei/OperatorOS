@@ -177,6 +177,8 @@ before(async () => {
   registerCallCommandSecurityConfirmationRoutes(app);
   const {registerCallCommandTicketRoutingRoutes}=await import('../src/routes/callcommand-ticket-routing-routes.js');
   registerCallCommandTicketRoutingRoutes(app);
+  const {registerCallCommandFailureFollowupRoutes}=await import('../src/routes/callcommand-failure-followup-routes.js');
+  registerCallCommandFailureFollowupRoutes(app);
   await commercialRoutes.registerCallCommandCommercialRoutes(app);
   await app.ready();
 });
@@ -615,6 +617,16 @@ test('commercial alerts are channel-scoped, destination-validated, and repeat-sa
   });
   assert.equal(disabled.statusCode, 200, disabled.body);
   assert.equal(disabled.json().rule.enabled, false);
+  const reviewedVersion=Number(disabled.json().rule.version);
+  const lineVersion=Number((await db.execute(sql`SELECT version FROM callcommand_channels WHERE tenant_id=${owner.currentTenantId} AND id=${channelId}`)).rows[0].version);
+  const reviewed={actions:payload.actions,expectedChannelVersion:lineVersion,expectedRuleVersion:reviewedVersion,confirmed:true};
+  const writeReviewed=(body:object)=>app.inject({method:'PUT',url:`/v1/modules/callcommand-ai/product/commercial/channels/${channelId}/alert-rule`,headers:authHeaders(),payload:body});
+  assert.equal((await writeReviewed({...reviewed,expectedChannelVersion:lineVersion+1})).statusCode,409);
+  assert.equal((await writeReviewed({...reviewed,expectedRuleVersion:reviewedVersion-1})).statusCode,409);
+  assert.equal((await writeReviewed({...reviewed,confirmed:false})).statusCode,400);
+  const savedReviewed=await writeReviewed(reviewed);assert.equal(savedReviewed.statusCode,200,savedReviewed.body);
+  assert.equal(savedReviewed.json().rule.version,reviewedVersion+1);assert.equal(savedReviewed.json().rule.conditionsJson.channelId,channelId);
+  assert.equal((await writeReviewed(reviewed)).statusCode,409);
 });
 
 test('workspace capabilities fail closed for an explicit module viewer grant', async () => {
@@ -814,7 +826,15 @@ test('route contract compiles stored profile knowledge and keeps simulation outs
   assert.match(route, /callcommand_agent_knowledge/);
   assert.match(route, /reconcileCallCommandTerminalUsage/);
   assert.match(route, /operator_session_end/);
-  assert.match(route, /<Record maxLength="120"/);
+  const twiml = readFileSync(new URL('../src/lib/callcommand-phase35.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(route, /<Record(?:\s|\/?>)/);
+  assert.match(twiml, /<Record maxLength="180" playBeep="true" recordingStatusCallback="\$\{xml\(input\.recordingCallback\)\}"/);
+  assert.match(twiml, /input\.voicemailAllowed\s*===\s*true\s*&&\s*input\.recordingCallback/);
+  assert.match(twiml, /input\.voicemailAllowed\s*!==\s*true\s*\|\|\s*!input\.recordingCallback/);
+  assert.match(route, /!legacyVoicemailPermitted\(channel,call\)\s*\|\|\s*duplicate/);
+  assert.match(route, /eventId:`\$\{sid\}:voicemail-authorized`/);
+  assert.match(route, /recordingCallback:recording,voicemailAllowed:true/);
+  assert.match(route, /!issued\s*\|\|\s*!legacyVoicemailPermitted\(saved,saved\)/);
   assert.match(route, /<Dial answerOnBridge="true">/);
   assert.match(route, /<Enqueue>/);
   const simulation = route.slice(route.indexOf("app.post(`${base}/simulate`"), route.indexOf("app.post(`${base}/switchboard/sessions/:id/end`"));
@@ -832,11 +852,30 @@ test('Security Confirmation uses signed keypad input and tenant-admin associatio
   const saved=await req('POST',base+'/associations',association);assert.equal(saved.statusCode,201,saved.body);assert.doesNotMatch(saved.body,/061392|codeDigest/);
   assert.equal((await req('POST',base+'/associations',{...association,email:'other@example.invalid'})).statusCode,409);
   const foreign=await req('GET',base,undefined,ownerB);assert.equal(foreign.statusCode,200,foreign.body);assert.equal(foreign.json().associations.length,0);
-  const enabled=await req('PUT',base+'/lines/'+channelId,{enabled:true,expectedRevision:0,flowId:f,flowVersion:1});assert.equal(enabled.statusCode,200,enabled.body);
+  // Ending an operator session releases an assistant lane, but does not prove the
+  // carrier has ended the phone call. Preserve the unfinished-call config fence
+  // until the exact signed parent terminal event arrives.
+  const enablePolicy={enabled:true,expectedRevision:0,flowId:f,flowVersion:1};
+  assert.equal((await req('PUT',base+'/lines/'+channelId,enablePolicy)).statusCode,409);
+  const manualCall=(await db.execute(sql`SELECT id,started_at FROM callcommand_calls WHERE tenant_id=${t} AND provider_call_sid=${MANUAL_END_SID}`)).rows[0];
+  const terminal=await injectSigned(`/v1/modules/callcommand-ai/twilio/voice/status?call_id=${manualCall.id}`,{CallSid:MANUAL_END_SID,CallStatus:'completed',SequenceNumber:'10',CallDuration:'2',Price:'-0.03',PriceUnit:'USD',Timestamp:new Date(Math.max(Date.now()+2000,new Date(String(manualCall.started_at)).getTime()+2000)).toUTCString()});
+  assert.equal(terminal.statusCode,200,terminal.body);assert.equal(terminal.json().reconciled,true);
+  const enabled=await req('PUT',base+'/lines/'+channelId,enablePolicy);assert.equal(enabled.statusCode,200,enabled.body);
   const {securityIdentityForCall}=await import('../src/lib/callcommand-security-confirmation-service.js');
   async function start(marker:string,phone:string){const payload={CallSid:callSid(marker),From:phone,To:GENERAL_PHONE};const incoming=await injectSigned(INCOMING_PATH,payload);assert.equal(incoming.statusCode,200,incoming.body);assert.match(incoming.body,/Security confirmation/i);assert.doesNotMatch(incoming.body,/Lifecycle Works|Synthetic Caller|061392/);const id=String((await db.execute(sql`SELECT id FROM callcommand_calls WHERE tenant_id=${t} AND provider_call_sid=${payload.CallSid}`)).rows[0].id);return {id,payload,path:(attempt:number)=>`/v1/modules/callcommand-ai/twilio/voice/security-confirmation?call_id=${id}&attempt=${attempt}`};}
-  async function end(callId:string){const session=(await db.execute(sql`SELECT id FROM callcommand_live_sessions WHERE tenant_id=${t} AND call_id=${callId}`)).rows[0];const done=await app.inject({method:'POST',url:`/v1/modules/callcommand-ai/product/switchboard/sessions/${session.id}/end`,headers:authHeaders(),payload:{}});assert.equal(done.statusCode,200,done.body);}
-  const matched=await start('i','+15550107120');const forged=await app.inject({method:'POST',url:matched.path(1),payload:{...matched.payload,Digits:'061392'},headers:{'x-twilio-signature':'forged'}});assert.equal(forged.statusCode,403);
+  async function end(callId:string){
+    const session=(await db.execute(sql`SELECT id FROM callcommand_live_sessions WHERE tenant_id=${t} AND call_id=${callId}`)).rows[0];
+    const done=await app.inject({method:'POST',url:`/v1/modules/callcommand-ai/product/switchboard/sessions/${session.id}/end`,headers:authHeaders(),payload:{}});assert.equal(done.statusCode,200,done.body);
+    const parent=(await db.execute(sql`SELECT provider_call_sid,started_at FROM callcommand_calls WHERE tenant_id=${t} AND id=${callId}`)).rows[0];
+    const terminal=await injectSigned(`/v1/modules/callcommand-ai/twilio/voice/status?call_id=${callId}`,{CallSid:String(parent.provider_call_sid),CallStatus:'completed',SequenceNumber:'10',CallDuration:'2',Price:'-0.03',PriceUnit:'USD',Timestamp:new Date(Math.max(Date.now()+2000,new Date(String(parent.started_at)).getTime()+2000)).toUTCString()});
+    assert.equal(terminal.statusCode,200,terminal.body);assert.equal(terminal.json().reconciled,true);
+  }
+  const matched=await start('i','+15550107120');
+  const duringMatching=(await req('GET',base)).json().lines.find((l:Row)=>l.id===channelId);assert.equal(duringMatching.policyChangeBlocked,true);
+  const disableWhileMatching={enabled:false,expectedRevision:enabled.json().revision,flowId:f,flowVersion:1};
+  assert.equal((await req('PUT',base+'/lines/'+channelId,disableWhileMatching)).statusCode,409);
+  assert.equal((await req('GET',base)).json().lines.find((l:Row)=>l.id===channelId).enabled,true);
+  const forged=await app.inject({method:'POST',url:matched.path(1),payload:{...matched.payload,Digits:'061392'},headers:{'x-twilio-signature':'forged'}});assert.equal(forged.statusCode,403);
   const match=await injectSigned(matched.path(1),{...matched.payload,Digits:'061392'});assert.equal(match.statusCode,200,match.body);assert.match(match.body,/Lifecycle Works/);assert.doesNotMatch(match.body,/Synthetic Caller|caller@example.invalid|Fixture Company|061392/);
   assert.deepEqual(await securityIdentityForCall(db,t,matched.id),{outcome:'code_matched',name:'Synthetic Caller',email:'caller@example.invalid',company:'Fixture Company'});assert.equal(await securityIdentityForCall(db,ownerB.currentTenantId,matched.id),null);
   assert.equal((await injectSigned(matched.path(1),{...matched.payload,Digits:'*'})).statusCode,200);assert.equal((await securityIdentityForCall(db,t,matched.id))?.outcome,'code_matched');await end(matched.id);
@@ -853,9 +892,148 @@ test('Security Confirmation uses signed keypad input and tenant-admin associatio
   const {deliverNativeWorkflow}=await import('../src/lib/cross-module-workflow-adapters.js');
   const native=await deliverNativeWorkflow('callcommand.analysis_to_techdeck',{tenantId:t,actorUserId:owner.id,eventId:randomUUID(),workflowRunId:randomUUID(),sourceModuleId:moduleRow.id,destinationModuleId:moduleRow.id,aggregateId:matched.id,sourceCanReviewAll:false,payload:{destinationType:'techdeck_ticket',expectedSourceVersion:sourceVersion},executor:db});
   const ticket=(await db.execute(sql`SELECT description FROM techdeck_tickets WHERE tenant_id=${t} AND id=${native.references[0].resourceId}`)).rows[0];assert.match(String(ticket.description),/Caller: Synthetic Caller/);assert.match(String(ticket.description),/Company: Fixture Company/);assert.match(String(ticket.description),/Contact email: caller@example.invalid/);
-  const revoked=await req('POST',base+'/associations/'+saved.json().id+'/revoke',{expectedRevision:saved.json().revision});assert.equal(revoked.statusCode,200,revoked.body);assert.equal((await securityIdentityForCall(db,t,matched.id))?.outcome,'association_changed');
+  const editPath=base+'/associations/'+saved.json().id;
+  const sameCode=await req('PUT',editPath,{...association,name:'Synthetic changed caller',expectedRevision:saved.json().revision});
+  assert.equal(sameCode.statusCode,409);assert.doesNotMatch(sameCode.body,/061392|codeDigest/);
+  assert.equal((await securityIdentityForCall(db,t,matched.id))?.outcome,'code_matched');
+  const rotated=await req('PUT',editPath,{...association,code:'082963',expectedRevision:saved.json().revision});
+  assert.equal(rotated.statusCode,200,rotated.body);assert.equal(rotated.json().revision,saved.json().revision+1);
+  assert.doesNotMatch(rotated.body,/082963|codeDigest/);
+  assert.equal((await securityIdentityForCall(db,t,matched.id))?.outcome,'association_changed');
+  const storedCode=(await db.execute(sql`SELECT data->>'codeDigest' AS digest FROM module_workflow_items WHERE tenant_id=${t} AND id=${saved.json().id}`)).rows[0].digest;
+  const {securityCodeDigest}=await import('../src/lib/callcommand-security-confirmation.js');
+  assert.equal(storedCode,securityCodeDigest(t,'082963'));assert.notEqual(storedCode,securityCodeDigest(t,'061392'));
+  assert.equal((await req('PUT',editPath,{...association,code:'013974',expectedRevision:saved.json().revision})).statusCode,409);
+  const revoked=await req('POST',editPath+'/revoke',{expectedRevision:rotated.json().revision});assert.equal(revoked.statusCode,200,revoked.body);assert.equal((await securityIdentityForCall(db,t,matched.id))?.outcome,'association_changed');
   const withheld=await req('POST',previewPath,{...basic,includeIdentity:true});assert.equal(withheld.statusCode,409);
-  const privateRows=await db.execute(sql`SELECT data FROM module_workflow_items WHERE tenant_id=${t} AND module_slug='callcommand-security-confirmation-private'`);assert.doesNotMatch(JSON.stringify(privateRows.rows),/061392|111111|222222/);
+  const stateAfterRevoke=await req('GET',base);assert.equal(stateAfterRevoke.json().lines.find((line:Row)=>line.id===channelId).configurationState,'enabled');
+  await db.execute(sql`INSERT INTO callcommand_flow_versions(tenant_id,flow_id,version,graph_json) VALUES(${t},${f},2,'{}'::jsonb)`);
+  await db.execute(sql`UPDATE callcommand_flows SET active_version=2 WHERE tenant_id=${t} AND id=${f}`);
+  const changed=await req('GET',base);
+  assert.equal(changed.json().lines.find((line:Row)=>line.id===channelId).configurationState,'workflow-changed');
+  assert.equal(changed.json().lines.find((line:Row)=>line.id===channelId).enabled,false);
+  const stalePayload={CallSid:callSid('l'),From:'+15550107123',To:GENERAL_PHONE};
+  const staleIncoming=await injectSigned(INCOMING_PATH,stalePayload);
+  assert.equal(staleIncoming.statusCode,200);assert.match(staleIncoming.body,/configuration review/i);assert.doesNotMatch(staleIncoming.body,/Lifecycle Works|Security confirmation/i);
+  const blocked=(await db.execute(sql`SELECT c.id,c.status,c.error_code,c.terminal_reconciled_at,l.status AS lease_status,l.release_reason FROM callcommand_calls c JOIN callcommand_lane_leases l ON l.tenant_id=c.tenant_id AND l.call_id=c.id WHERE c.tenant_id=${t} AND c.provider_call_sid=${stalePayload.CallSid}`)).rows[0];
+  assert.equal(blocked.status,'blocked');assert.equal(blocked.error_code,'CALLCOMMAND_SECURITY_CONFIRMATION_REVIEW_REQUIRED');assert.equal(blocked.lease_status,'released');assert.equal(blocked.release_reason,'security_confirmation_review_required');assert.equal(blocked.terminal_reconciled_at,null);
+  assert.equal((await injectSigned(INCOMING_PATH,stalePayload)).body,staleIncoming.body);
+  const policyFailure='/v1/modules/callcommand-ai/product/failure-followup/'+String(blocked.id);
+  const policyReview=await app.inject({method:'GET',url:policyFailure,headers:authHeaders()});
+  assert.equal(policyReview.statusCode,200,policyReview.body);assert.equal(policyReview.json().failureKind,'local-configuration-blocked');assert.equal(policyReview.json().task,null);
+  const policyCreated=await app.inject({method:'POST',url:policyFailure,headers:authHeaders(),payload:{sourceVersion:policyReview.json().sourceVersion,failureKind:'local-configuration-blocked',confirmed:true}});
+  assert.equal(policyCreated.statusCode,201,policyCreated.body);assert.equal(policyCreated.json().task.status,'open');
+  assert.equal((await app.inject({method:'GET',url:policyFailure,headers:authHeaders(ownerB)})).statusCode,404);
+
+  await db.execute(sql`UPDATE callcommand_flows SET active_version=1 WHERE tenant_id=${t} AND id=${f}`);
+
+  const enrollmentBase=base+'/associations/enroll';
+  const enrollment={requestId:randomUUID(),associations:[
+    {name:'Synthetic enrolled A',email:'enroll-a@example.invalid',company:'Fixture Company',code:'037492',expectedRevision:0},
+    {name:'Synthetic enrolled B',email:'enroll-b@example.invalid',company:'Fixture Company',code:'079183',expectedRevision:0}]};
+  assert.equal((await req('POST',enrollmentBase,{...enrollment,associations:[enrollment.associations[0],{...enrollment.associations[1],code:'037492'}]})).statusCode,400);
+  const enrollmentRace=await Promise.all([req('POST',enrollmentBase,enrollment),req('POST',enrollmentBase,enrollment)]);
+  assert.deepEqual(enrollmentRace.map(r=>r.statusCode).sort(),[201,409]);
+  const enrolled=enrollmentRace.find(r=>r.statusCode===201)!;
+  assert.doesNotMatch(enrolled.body,/037492|079183|codeDigest/);
+  assert.equal(enrolled.json().associations.length,2);
+  const original=await req('GET',enrollmentBase+'/'+enrollment.requestId);
+  assert.equal(original.statusCode,200);assert.deepEqual(original.json(),enrolled.json());
+  assert.equal((await req('GET',enrollmentBase+'/'+enrollment.requestId,undefined,ownerB)).statusCode,404);
+  assert.equal((await req('POST',enrollmentBase,{requestId:randomUUID(),associations:[
+    {...enrollment.associations[0],email:'fresh-enroll@example.invalid',code:'054123'},enrollment.associations[1]]})).statusCode,409);
+  assert.ok(!(await req('GET',base)).json().associations.some((a:Row)=>a.email==='fresh-enroll@example.invalid'));
+  const lineBatchA=await createChannel({phone:'+15550107851'}),lineBatchB=await createChannel({phone:'+15550107852'});
+  await db.execute(sql`UPDATE callcommand_channels SET active_flow_id=${f} WHERE tenant_id=${t} AND id IN (${lineBatchA},${lineBatchB})`);
+  const currentDirectory=(await req('GET',base)).json();
+  const lineBatch={requestId:randomUUID(),expectedActiveCount:currentDirectory.associations.filter((row:Row)=>row.status==='active').length,confirmed:true,
+    lines:[lineBatchA,lineBatchB].map(id=>({id,flowId:f,flowVersion:1,expectedRevision:0}))};
+  const lineBatchPath=base+'/lines/enable-batch';
+  assert.equal((await req('POST',lineBatchPath,{...lineBatch,expectedActiveCount:lineBatch.expectedActiveCount+1})).statusCode,409);
+  assert.equal((await req('POST',lineBatchPath,{...lineBatch,lines:[lineBatch.lines[0],{...lineBatch.lines[1],flowVersion:2}]})).statusCode,409);
+  assert.equal((await req('POST',lineBatchPath,lineBatch,ownerB)).statusCode,409);
+  assert.ok((await req('GET',base)).json().lines.filter((l:Row)=>[lineBatchA,lineBatchB].includes(String(l.id))).every((l:Row)=>!l.enabled&&l.revision===0));
+  const busyPolicySid=callSid('p');
+  const busyPolicyCall=String((await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key,recording_status)
+    SELECT tenant_id,id,profile_id,${'a'.repeat(64)},'***0000','+15550107000','inbound','support','twilio',${busyPolicySid},'queued',${'twilio:'+busyPolicySid},'disabled' FROM callcommand_channels WHERE tenant_id=${t} AND id=${lineBatchA} RETURNING id`)).rows[0].id);
+  assert.equal((await req('POST',lineBatchPath,lineBatch)).statusCode,409);
+  assert.ok((await req('GET',base)).json().lines.filter((l:Row)=>[lineBatchA,lineBatchB].includes(String(l.id))).every((l:Row)=>!l.enabled&&l.revision===0));
+  assert.equal((await req('GET',base)).json().lines.find((l:Row)=>l.id===lineBatchA).policyChangeBlocked,true);
+  await db.execute(sql`UPDATE callcommand_calls SET status='failed',updated_at=NOW() WHERE tenant_id=${t} AND id=${busyPolicyCall}`);
+  const enabledBatch=await req('POST',lineBatchPath,lineBatch);assert.equal(enabledBatch.statusCode,200,enabledBatch.body);
+  const batchReplay=await req('POST',lineBatchPath,lineBatch);assert.equal(batchReplay.statusCode,200,batchReplay.body);assert.deepEqual(batchReplay.json(),enabledBatch.json());
+  assert.ok(enabledBatch.json().lines.every((l:Row)=>l.enabled===true&&l.revision===1));
+  assert.equal((await req('POST',lineBatchPath,{...lineBatch,requestId:randomUUID()})).statusCode,409);
+  assert.equal((await req('POST',lineBatchPath,{...lineBatch,expectedActiveCount:lineBatch.expectedActiveCount+1})).statusCode,409);
+  const replacementFlow=String((await db.execute(sql`INSERT INTO callcommand_flows(tenant_id,created_by_user_id,name,product_mode,status,active_version) VALUES(${t},${owner.id},'Reviewed replacement caller workflow','general','active',1) RETURNING id`)).rows[0].id);
+  await db.execute(sql`INSERT INTO callcommand_flow_versions(tenant_id,flow_id,version,graph_json) VALUES(${t},${replacementFlow},1,'{}'::jsonb)`);
+  const workspaceBefore=await req('GET','/v1/modules/callcommand-ai/product/workspace?history=live');
+  assert.equal(workspaceBefore.json().channels.find((l:Row)=>l.id===lineBatchB).callerConfirmationEnabled,true);
+  const originalAssociations=(await req('GET',base)).json().associations;
+  const preservePath=base+'/lines/'+lineBatchB+'/preserve-assignment',preserveQuery=preservePath+'?profileId='+profileId+'&flowId='+replacementFlow;
+  const preserveReview=await req('GET',preserveQuery);assert.equal(preserveReview.statusCode,200,preserveReview.body);
+  const reviewedAssignment=preserveReview.json();assert.equal(reviewedAssignment.eligible,true);assert.equal(reviewedAssignment.oldFlowId,f);assert.equal(reviewedAssignment.flowId,replacementFlow);
+  assert.doesNotMatch(preserveReview.body,/codeDigest|example\.invalid/);
+  const carryCommand={profileId,flowId:replacementFlow,digest:reviewedAssignment.digest,confirmed:true,keepCallerConfirmation:true};
+  assert.equal((await req('POST',preservePath,{...carryCommand,keepCallerConfirmation:false})).statusCode,409);
+  assert.equal((await req('POST',preservePath,{...carryCommand,digest:'0'.repeat(64)})).statusCode,409);
+  assert.notEqual((await req('POST',preservePath,carryCommand,ownerB)).statusCode,200);
+  const busyCarrySid=callSid('q');
+  const held=String((await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key,recording_status)
+    SELECT tenant_id,id,profile_id,${'b'.repeat(64)},'***0001','+15550107001','inbound','support','twilio',${busyCarrySid},'queued',${'twilio:'+busyCarrySid},'disabled' FROM callcommand_channels WHERE tenant_id=${t} AND id=${lineBatchB} RETURNING id`)).rows[0].id);
+  assert.equal((await req('POST',preservePath,carryCommand)).statusCode,409);
+  const stillBound=(await req('GET',base)).json().lines.find((l:Row)=>l.id===lineBatchB);assert.equal(stillBound.flowId,f);assert.equal(stillBound.enabled,true);assert.equal(stillBound.revision,1);
+  await db.execute(sql`UPDATE callcommand_calls SET status='failed',updated_at=NOW() WHERE tenant_id=${t} AND id=${held}`);
+  const carried=await req('POST',preservePath,carryCommand);assert.equal(carried.statusCode,200,carried.body);assert.equal(carried.json().flowId,replacementFlow);assert.equal(carried.json().enabled,true);assert.equal(carried.json().policyRevision,2);
+  const afterCarry=(await req('GET',base)).json();assert.deepEqual(afterCarry.associations,originalAssociations);
+  const currentCarry=afterCarry.lines.find((l:Row)=>l.id===lineBatchB);assert.equal(currentCarry.flowId,replacementFlow);assert.equal(currentCarry.configurationState,'enabled');assert.equal(currentCarry.revision,2);
+  assert.equal((await req('POST',preservePath,carryCommand)).statusCode,409);
+  assert.equal((await req('PUT',base+'/lines/'+lineBatchA,{enabled:false,expectedRevision:1,flowId:f,flowVersion:1})).statusCode,200);
+  assert.equal((await req('POST',lineBatchPath,lineBatch)).statusCode,409);
+  await db.execute(sql`UPDATE callcommand_channels SET status='archived' WHERE tenant_id=${t} AND id IN (${lineBatchA},${lineBatchB})`);
+  const afterArchived=(await req('GET',base)).json();assert.ok(!afterArchived.lines.some((l:Row)=>[lineBatchA,lineBatchB].includes(String(l.id))));
+  const revokeBatchPath=base+'/associations/revoke-batch';
+  const revokeBatch={requestId:randomUUID(),expectedActiveCount:(await req('GET',base)).json().associations.filter((a:Row)=>a.status==='active').length,confirmed:true,
+    selections:enrolled.json().associations.map((a:Row)=>({id:a.id,expectedRevision:a.revision}))};
+  assert.equal((await req('POST',revokeBatchPath,{...revokeBatch,expectedActiveCount:revokeBatch.expectedActiveCount+1})).statusCode,409);
+  assert.equal((await req('POST',revokeBatchPath,{...revokeBatch,selections:[revokeBatch.selections[0],{...revokeBatch.selections[1],expectedRevision:2}]})).statusCode,409);
+  assert.equal((await req('POST',revokeBatchPath,revokeBatch,ownerB)).statusCode,409);
+  assert.equal((await req('GET',enrollmentBase+'/'+enrollment.requestId)).statusCode,200);
+  const revokedRace=await Promise.all([req('POST',revokeBatchPath,revokeBatch),req('POST',revokeBatchPath,revokeBatch)]);
+  assert.deepEqual(revokedRace.map(r=>r.statusCode),[200,200]);assert.deepEqual(revokedRace[0].json(),revokedRace[1].json());
+  assert.equal(revokedRace[0].json().remainingAtCommit,revokeBatch.expectedActiveCount-2);
+  assert.ok(revokedRace[0].json().associations.every((a:Row)=>a.status==='revoked'&&a.revision===2));
+  assert.doesNotMatch(revokedRace[0].body,/037492|079183|codeDigest/);
+  assert.equal((await req('POST',revokeBatchPath,{...revokeBatch,expectedActiveCount:revokeBatch.expectedActiveCount+1})).statusCode,409);
+  assert.equal((await req('GET',base)).json().lines.find((line:Row)=>line.id===channelId).enabled,true);
+
+  assert.equal((await req('GET',enrollmentBase+'/'+enrollment.requestId)).statusCode,404);
+
+  const rotationEnrollment={requestId:randomUUID(),associations:[
+    {name:'Rotation fixture A',email:'rotate-a@example.invalid',company:'Rotation Fixture',code:'041637',expectedRevision:0},
+    {name:'Rotation fixture B',email:'rotate-b@example.invalid',company:'Rotation Fixture',code:'094825',expectedRevision:0}]};
+  const rotationEnrolled=await req('POST',enrollmentBase,rotationEnrollment);assert.equal(rotationEnrolled.statusCode,201,rotationEnrolled.body);
+  const priorRotation=rotationEnrolled.json().associations as Row[];
+  const rotationPath=base+'/associations/rotate-batch';
+  const rotationCommand={requestId:randomUUID(),confirmed:true,associations:priorRotation.map((a,i)=>({id:a.id,expectedRevision:a.revision,code:['028461','075923'][i]}))};
+  assert.equal((await req('POST',rotationPath,{...rotationCommand,associations:[rotationCommand.associations[0],{...rotationCommand.associations[1],code:'028461'}]})).statusCode,400);
+  assert.equal((await req('POST',rotationPath,{...rotationCommand,associations:[rotationCommand.associations[0],{...rotationCommand.associations[1],code:'041637'}]})).statusCode,409);
+  assert.equal((await req('POST',rotationPath,{...rotationCommand,associations:[rotationCommand.associations[0],{...rotationCommand.associations[1],expectedRevision:2}]})).statusCode,409);
+  for(const a of priorRotation){const unchanged=(await db.execute(sql`SELECT version,data->>'codeDigest' AS digest FROM module_workflow_items WHERE tenant_id=${t} AND id=${a.id}`)).rows[0];assert.equal(unchanged.version,1);assert.equal(unchanged.digest,securityCodeDigest(t,rotationEnrollment.associations.find(i=>i.email===a.email)!.code));}
+  const rotationRace=await Promise.all([req('POST',rotationPath,rotationCommand),req('POST',rotationPath,rotationCommand)]);assert.deepEqual(rotationRace.map(r=>r.statusCode).sort(),[200,409]);
+  const rotatedGroup=rotationRace.find(r=>r.statusCode===200)!;
+  assert.ok(rotatedGroup.json().associations.every((a:Row)=>a.status==='active'&&a.revision===2));assert.doesNotMatch(rotatedGroup.body,/"028461"|"075923"|codeDigest/);
+  const rotationReceipt=await req('GET',rotationPath+'/'+rotationCommand.requestId);assert.equal(rotationReceipt.statusCode,200);assert.deepEqual(rotationReceipt.json(),rotatedGroup.json());
+  assert.equal((await req('GET',rotationPath+'/'+rotationCommand.requestId,undefined,ownerB)).statusCode,404);
+  for(const [i,a] of priorRotation.entries()){
+    const actual=(await db.execute(sql`SELECT version,data FROM module_workflow_items WHERE tenant_id=${t} AND id=${a.id}`)).rows[0];
+    assert.equal(actual.version,2);assert.equal((actual.data as Row).codeDigest,securityCodeDigest(t,rotationCommand.associations[i].code));assert.notEqual((actual.data as Row).codeDigest,securityCodeDigest(t,rotationEnrollment.associations.find(entry=>entry.email===a.email)!.code));assert.equal((actual.data as Row).email,a.email);assert.equal((actual.data as Row).company,a.company);
+    assert.doesNotMatch(JSON.stringify(actual.data),/"028461"|"075923"/);
+  }
+  const cleanRotation={requestId:randomUUID(),expectedActiveCount:(await req('GET',base)).json().associations.filter((a:Row)=>a.status==='active').length,confirmed:true,selections:rotatedGroup.json().associations.map((a:Row)=>({id:a.id,expectedRevision:a.revision}))};
+  assert.equal((await req('POST',revokeBatchPath,cleanRotation)).statusCode,200);assert.equal((await req('GET',rotationPath+'/'+rotationCommand.requestId)).statusCode,404);
+
+  const privateRows=await db.execute(sql`SELECT data FROM module_workflow_items WHERE tenant_id=${t} AND module_slug='callcommand-security-confirmation-private'`);assert.doesNotMatch(JSON.stringify(privateRows.rows),/061392|111111|222222|082963|013974|037492|079183|054123/);
 });
 
 test('expired rejected realtime parent requires exact provider terminal evidence, then next signed inbound continues without changing unknown billing',async()=>{
@@ -869,6 +1047,8 @@ test('expired rejected realtime parent requires exact provider terminal evidence
   const started=new Date(Date.now()-20*60_000),ended=new Date(started.getTime()+30_000);
   await db.execute(sql`UPDATE callcommand_calls SET started_at=${started},realtime_status='failed',openai_realtime_call_id=${`rtc_${randomBytes(16).toString('hex')}`} WHERE tenant_id=${tenantId} AND id=${old.id}`);
   await db.execute(sql`UPDATE callcommand_lane_leases SET acquired_at=${started},expires_at=${new Date(started.getTime()+900_000)} WHERE tenant_id=${tenantId} AND id=${old.lease_id}`);
+  const priorFallback=(await db.execute(sql`SELECT fallback_behavior FROM callcommand_profiles WHERE tenant_id=${tenantId} AND id=${profileId}`)).rows[0].fallback_behavior;
+  await db.execute(sql`UPDATE callcommand_profiles SET fallback_behavior='callback' WHERE tenant_id=${tenantId} AND id=${profileId}`);
   const originalFetch=globalThis.fetch;let providerStatus='in-progress';let calls=0;
   globalThis.fetch=(async (url,options)=>{
     assert.equal(String(url),`https://api.twilio.com/2010-04-01/Accounts/${process.env.TWILIO_ACCOUNT_SID}/Calls/${oldSid}.json`);
@@ -882,8 +1062,46 @@ test('expired rejected realtime parent requires exact provider terminal evidence
     assert.match(blocked.body,/All live assistants are busy/);assert.equal(calls,1);
     const oldBefore=(await db.execute(sql`SELECT status FROM callcommand_lane_leases WHERE id=${old.lease_id}`)).rows[0];assert.equal(oldBefore.status,'active');
     const blockedCall=(await db.execute(sql`SELECT id,started_at,created_at FROM callcommand_calls WHERE tenant_id=${tenantId} AND provider_call_sid=${blockedSid}`)).rows[0];
+    assert.match(blocked.body,/<Gather/);assert.match(blocked.body,/Press 1 to record a request/);
+    const choicePath='/v1/modules/callcommand-ai/twilio/voice/transfer-callback-choice?call_id='+blockedCall.id+'&kind=capacity',choice={CallSid:blockedSid,Digits:'1'};
+    const beforeTask=async()=>Number((await db.execute(sql`SELECT count(*)::int n FROM callcommand_tasks WHERE tenant_id=${tenantId} AND call_id=${blockedCall.id}`)).rows[0].n);
+    assert.equal(await beforeTask(),0);
+    const forged=await app.inject({method:'POST',url:choicePath,payload:choice});assert.equal(forged.statusCode,403);
+    assert.equal(await beforeTask(),0);
+    const choiceResult=await injectSigned(choicePath,choice);assert.equal(choiceResult.statusCode,200,choiceResult.body);assert.match(choiceResult.body,/request for human follow-up has been recorded/);
+    assert.equal((await injectSigned(choicePath,choice)).body,choiceResult.body);assert.equal(await beforeTask(),1);
+    assert.equal((await injectSigned(choicePath,{...choice,Digits:'2'})).statusCode,409);
+    const busyTask=(await db.execute(sql`SELECT task.status,run.safe_result FROM callcommand_tasks task JOIN callcommand_action_runs run ON run.tenant_id=task.tenant_id AND run.id=task.action_run_id WHERE task.tenant_id=${tenantId} AND task.call_id=${blockedCall.id}`)).rows[0];
+    assert.equal(busyTask.status,'open');assert.equal((busyTask.safe_result as any).callerRequestSource,'capacity-busy');assert.equal((busyTask.safe_result as any).externalDelivery,false);
+    assert.equal(Number((await db.execute(sql`SELECT count(*)::int n FROM callcommand_lane_leases WHERE tenant_id=${tenantId} AND call_id=${blockedCall.id} AND status='active'`)).rows[0].n),0);
+    const workday=await app.inject({method:'GET',url:'/v1/modules/callcommand-ai/product/failure-followup/caller-workday',headers:authHeaders()});assert.equal(workday.statusCode,200,workday.body);
+    assert.equal(workday.json().work.find((r:any)=>r.callId===blockedCall.id)?.requestSource,'capacity-busy');
+    assert.equal(calls,1,'Busy caller opt-in did not perform provider read, admission, or outbound contact.');
+
     const blockedTerminal=await injectSigned(`/v1/modules/callcommand-ai/twilio/voice/status?call_id=${blockedCall.id}`,{CallSid:blockedSid,CallStatus:'completed',SequenceNumber:'1',CallDuration:'4',Timestamp:new Date(Date.now()+5_000).toUTCString()});assert.equal(blockedTerminal.statusCode,200,blockedTerminal.body);
     const denied=(await db.execute(sql`SELECT status,error_code,provider_outcome FROM callcommand_calls WHERE id=${blockedCall.id}`)).rows[0];assert.equal(denied.status,'blocked');assert.equal(denied.error_code,'CAPACITY_CALLCOMMAND_RECONCILIATION_REQUIRED');assert.equal(denied.provider_outcome,'completed');
+    const capacityFailure='/v1/modules/callcommand-ai/product/failure-followup/'+String(blockedCall.id);
+    const capacityReview=await app.inject({method:'GET',url:capacityFailure,headers:authHeaders()});
+    assert.equal(capacityReview.statusCode,200,capacityReview.body);assert.equal(capacityReview.json().failureKind,'local-admission-refused');assert.equal(capacityReview.json().task,null);
+    const capacityInvestigationInput={sourceVersion:capacityReview.json().sourceVersion,failureKind:'local-admission-refused',confirmed:true};
+    const capacityInvestigation=await app.inject({method:'POST',url:capacityFailure,headers:authHeaders(),payload:capacityInvestigationInput});
+    assert.equal(capacityInvestigation.statusCode,201,capacityInvestigation.body);assert.equal(capacityInvestigation.json().task.status,'open');assert.equal(await beforeTask(),2);
+    const capacityReplay=await app.inject({method:'POST',url:capacityFailure,headers:authHeaders(),payload:capacityInvestigationInput});
+    assert.equal(capacityReplay.statusCode,200,capacityReplay.body);assert.equal(capacityReplay.json().task.id,capacityInvestigation.json().task.id);assert.equal(await beforeTask(),2);
+    assert.equal(calls,1,'Local refusal investigation never contacts provider or releases existing admitted call.');
+    const admissionWorkday=await app.inject({method:'GET',url:'/v1/modules/callcommand-ai/product/failure-followup/workday',headers:authHeaders()});
+    assert.equal(admissionWorkday.statusCode,200,admissionWorkday.body);assert.equal(admissionWorkday.json().work.find((x:Row)=>x.callId===String(blockedCall.id))?.failureKind,'local-admission-refused');
+
+    const evidencePath='/v1/modules/callcommand-ai/product/ticket-routing/lines/'+channelId+'/evidence';
+    const beforeEvidence=await app.inject({method:'GET',url:evidencePath,headers:authHeaders()});
+    assert.equal(beforeEvidence.statusCode,200,beforeEvidence.body);
+    const admissionEvidence=beforeEvidence.json();
+    assert.equal(admissionEvidence.lastInbound.callId,String(blockedCall.id));
+    assert.equal(admissionEvidence.lastInbound.admissionBlock,'CAPACITY_CALLCOMMAND_RECONCILIATION_REQUIRED');
+    assert.deepEqual({...admissionEvidence.capacity,checkedAt:undefined},{checkedAt:undefined,admittedLanes:1,occupiedLanes:1,unresolvedExpired:1,locallyExpirable:0,availableWithoutExpiry:0,availableAfterLocalExpiry:0,overflowPolicy:'refuse'});
+    assert.equal(calls,1,'read-only evidence did not contact carrier');assert.doesNotMatch(beforeEvidence.body,/15550107130|15550107131|rtc_|providerCallSid/);
+    assert.equal((await db.execute(sql`SELECT status FROM callcommand_lane_leases WHERE id=${old.lease_id}`)).rows[0].status,'active');
+    const foreignEvidence=await app.inject({method:'GET',url:evidencePath,headers:authHeaders(ownerB)});assert.equal(foreignEvidence.statusCode,404);
     providerStatus='completed';
     const admittedSid=`CA${randomBytes(16).toString('hex')}`;
     const admitted=await injectSigned(INCOMING_PATH,{CallSid:admittedSid,From:'+15550107132',To:GENERAL_PHONE});
@@ -894,7 +1112,11 @@ test('expired rejected realtime parent requires exact provider terminal evidence
     assert.equal(recovered.status,'failed');assert.equal(recovered.error_code,'CALLCOMMAND_REALTIME_FAILED_BEFORE_CONNECTION');assert.equal(recovered.provider_outcome,'completed');assert.equal(recovered.terminal_reconciled_at,null);assert.equal(recovered.usage_count,0);assert.equal(recovered.lease_status,'released');assert.equal(recovered.release_reason,'provider_terminal_confirmed_recovery');assert.equal(recovered.session_state,'failed');assert.ok(recovered.ended_at&&recovered.session_end);
     const [{id:newId}]=(await db.execute(sql`SELECT id FROM callcommand_calls WHERE tenant_id=${tenantId} AND provider_call_sid=${admittedSid}`)).rows;
     const { releaseCallCommandLane }=await import('../src/lib/callcommand-capacity.js');await releaseCallCommandLane({tenantId,callId:String(newId),reason:'test_completed'});
-  }finally{globalThis.fetch=originalFetch;}
+    const recoveredCapacity=(await app.inject({method:'GET',url:evidencePath,headers:authHeaders()})).json().capacity;
+    assert.equal(recoveredCapacity.unresolvedExpired,0);assert.equal(recoveredCapacity.availableWithoutExpiry,1);
+    assert.equal(calls,2,'post-recovery evidence did not contact carrier');
+
+  }finally{globalThis.fetch=originalFetch;await db.execute(sql`UPDATE callcommand_profiles SET fallback_behavior=${priorFallback} WHERE tenant_id=${tenantId} AND id=${profileId}`);}
 });
 
 test('managed stale lane uses exact tenant account and fences same-row generation changes before known-cost settlement',async()=>{

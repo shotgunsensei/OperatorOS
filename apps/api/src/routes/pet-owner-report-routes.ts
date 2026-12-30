@@ -1,3 +1,4 @@
+import {registerPetOwnerSummaryRevision} from './pet-owner-summary-revision-routes.js';
 import {createHash} from 'node:crypto';
 import type {FastifyInstance,FastifyReply,FastifyRequest,preHandlerHookHandler} from 'fastify';
 import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
@@ -300,6 +301,104 @@ export function registerPetOwnerReports(app:FastifyInstance,path:string,managerG
     return {releaseId:original.row.id,reportDigest:d.reportDigest,state:'released' as const,addendumId:row.id,
       correctionDigest:approved.correctionDigest,content:approved.content,receipt};
   }
+  // A recipient can request a human review of one exact current report. This
+  // is an internal work item only; no external contact, medical claims or ticket send.
+  const followKind='industry_v1:private_owner_report_followup',followDecisionKind='industry_v1:private_owner_report_followup_decision';
+  const followTopics=z.enum(['report_clarification','future_scheduling_question','service_experience']);
+  const followDecision=z.enum(['owner_withdrawn','manager_reviewed']);
+  const followAsk=exactCorrection.extend({topic:followTopics,confirmed:z.literal(true)}).strict();
+  const followAct=exactCorrection.extend({requestId:id,confirmed:z.literal(true)}).strict();
+  const followStored=exactCorrection.extend({topic:followTopics,membershipId:id,accessId:id,requestedAt:z.string().refine(timestamp)}).strict();
+  const followDecisionStored=exactCorrection.extend({requestId:id,decision:followDecision,recordedAt:z.string().refine(timestamp)}).strict();
+  async function followView(tx:Tx,t:string,original:Awaited<ReturnType<typeof currentOriginal>>){
+    const base={tenantId:t,releaseId:original.row.id,reportDigest:original.d.reportDigest};
+    const all=await tx.select().from(items).where(and(eq(items.tenantId,t),eq(items.moduleSlug,slug),inArray(items.itemType,[followKind,followDecisionKind]),sql`${items.data}->>'releaseId'=${original.row.id}`)).limit(3).for('share');
+    if(!all.length)return {...base,request:null,decision:null};
+    const requests=all.filter(r=>r.itemType===followKind),decisions=all.filter(r=>r.itemType===followDecisionKind);
+    if(requests.length!==1||decisions.length>1||all.some(r=>r.deletedAt||r.version!==1||r.status!=='recorded'))throw conflict();
+    const [r]=requests,stored=followStored.safeParse(r.data);
+    if(!stored.success||r.createdByUserId!==original.d.recipientId||stored.data.reportDigest!==original.d.reportDigest||
+      stored.data.membershipId!==original.d.membershipId||stored.data.accessId!==original.d.accessId||stored.data.requestedAt<original.d.releasedAt)throw conflict();
+    const request={id:r.id,topic:stored.data.topic,requestedAt:stored.data.requestedAt};
+    if(!decisions.length)return {...base,request,decision:null};
+    const [d]=decisions,parsed=followDecisionStored.safeParse(d.data);
+    if(!parsed.success||parsed.data.requestId!==r.id||parsed.data.reportDigest!==original.d.reportDigest||parsed.data.recordedAt<request.requestedAt||
+      !id.safeParse(d.createdByUserId).success||(parsed.data.decision==='owner_withdrawn'?d.createdByUserId!==original.d.recipientId:d.createdByUserId===original.d.recipientId))throw conflict();
+    return {...base,request,decision:{id:d.id,choice:parsed.data.decision,recordedAt:parsed.data.recordedAt}};
+  }
+  async function followRun(req:FastifyRequest,action:'read'|'ask'|'withdraw'|'review',managed:boolean){
+    const actor=managed?managerActor(req):await viewerActor(req);
+    const input=action==='ask'?followAsk.parse(req.body):action==='withdraw'||action==='review'?followAct.parse(req.body):exactCorrection.parse(req.query);
+    return db.transaction(async tx=>{
+      await lock(tx,actor.tenantId);
+      if(managed)await verifyCurrentManager(tx,actor.tenantId,actor.userId);
+      const original=await currentOriginal(tx,actor.tenantId,input,managed?undefined:actor.userId);
+      const previous=await followView(tx,actor.tenantId,original);
+      if(action==='read')return previous;
+      if(action==='ask'&&'topic' in input){
+        if(previous.request){if(previous.request.topic!==input.topic)throw conflict();return previous;}
+        await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,itemType:followKind,status:'recorded',title:'Private household report follow-up requested',createdByUserId:actor.userId,data:followStored.parse({releaseId:input.releaseId,reportDigest:input.reportDigest,topic:input.topic,membershipId:original.d.membershipId,accessId:original.d.accessId,requestedAt:new Date().toISOString()})});
+      }else if((action==='withdraw'||action==='review')&&'requestId' in input){
+        if(!previous.request||previous.request.id!==input.requestId)throw conflict();
+        const choice=action==='withdraw'?'owner_withdrawn':'manager_reviewed';
+        if(previous.decision){if(previous.decision.choice!==choice)throw conflict();return previous;}
+        if(managed&&actor.userId===original.d.recipientId)throw missing();
+        await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,itemType:followDecisionKind,status:'recorded',title:'Private report follow-up reviewed or withdrawn',createdByUserId:actor.userId,data:followDecisionStored.parse({releaseId:input.releaseId,reportDigest:input.reportDigest,requestId:previous.request.id,decision:choice,recordedAt:new Date().toISOString()})});
+      }else throw conflict();
+      return followView(tx,actor.tenantId,original);
+    });
+  }
+
+  // Acknowledging reading is not an approval. An authorized recipient may
+  // independently accept the exact released account or request clarification.
+  // A needs-review decision starts the existing native internal follow-up
+  // queue, without changing the completed visit, original report or care facts.
+  const approvalKind='industry_v1:private_owner_report_approval';
+  const approvalChoice=z.enum(['accept_report','needs_clarification']);
+  const approvalWrite=exactCorrection.extend({choice:approvalChoice,confirmed:z.literal(true)}).strict();
+  const approvalStored=exactCorrection.extend({choice:approvalChoice,membershipId:id,accessId:id,ackId:id,recordedAt:z.string().refine(timestamp),followRequestId:id.nullable()}).strict();
+  async function approvalView(tx:Tx,t:string,original:Awaited<ReturnType<typeof currentOriginal>>){
+   const rows=await tx.select().from(items).where(and(scope(t,approvalKind),sql`${items.data}->>'releaseId'=${original.row.id}`)).limit(2);
+   const ack=await readAck(tx,t,original.row,original.d);if(!rows.length)return {tenantId:t,releaseId:original.row.id,reportDigest:original.d.reportDigest,canDecide:!!ack,approval:null};
+   const row=rows[0],p=approvalStored.safeParse(row.data);if(rows.length!==1||!p.success||!ack||row.status!=='recorded'||row.version!==1||row.createdByUserId!==original.d.recipientId||p.data.ackId!==ack.id||p.data.reportDigest!==original.d.reportDigest||p.data.membershipId!==original.d.membershipId||p.data.accessId!==original.d.accessId||p.data.recordedAt<ack.recordedAt)throw conflict();
+   if(p.data.choice==='needs_clarification'){const follow=await followView(tx,t,original);if(!follow.request||follow.request.id!==p.data.followRequestId||follow.request.topic!=='report_clarification')throw conflict();}else if(p.data.followRequestId)throw conflict();
+   return {tenantId:t,releaseId:original.row.id,reportDigest:original.d.reportDigest,canDecide:false,approval:{id:row.id,choice:p.data.choice,recordedAt:p.data.recordedAt,followRequestId:p.data.followRequestId}};
+  }
+  for(const managed of [false,true]) app.get(path+(managed?'/admin/approval':'/approval'),managed?manager:viewer,async(req,reply)=>{try{const a=managed?managerActor(req):await viewerActor(req),p=exactCorrection.parse(req.query);return await db.transaction(async tx=>{await lock(tx,a.tenantId);if(managed)await verifyCurrentManager(tx,a.tenantId,a.userId);return approvalView(tx,a.tenantId,await currentOriginal(tx,a.tenantId,p,managed?undefined:a.userId));});}catch(e){return failure(reply,req,e);}});
+  app.post(path+'/approval',viewer,async(req,reply)=>{try{const a=await viewerActor(req),p=approvalWrite.parse(req.body);return await db.transaction(async tx=>{await lock(tx,a.tenantId);const original=await currentOriginal(tx,a.tenantId,p,a.userId),prior=await approvalView(tx,a.tenantId,original);if(prior.approval){if(prior.approval.choice!==p.choice)throw conflict();return prior;}const ack=await readAck(tx,a.tenantId,original.row,original.d);if(!ack)throw conflict();let followRequestId:string|null=null;
+   if(p.choice==='needs_clarification'){const existing=await followView(tx,a.tenantId,original);if(existing.request){if(existing.request.topic!=='report_clarification'||existing.decision?.choice==='owner_withdrawn')throw conflict();followRequestId=existing.request.id;}else{const [r]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:followKind,status:'recorded',title:'Private household report clarification requested',createdByUserId:a.userId,data:followStored.parse({releaseId:p.releaseId,reportDigest:p.reportDigest,topic:'report_clarification',membershipId:original.d.membershipId,accessId:original.d.accessId,requestedAt:new Date().toISOString()})}).returning();followRequestId=r.id;}}
+   await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:approvalKind,status:'recorded',title:'Exact household report decision',createdByUserId:a.userId,data:approvalStored.parse({releaseId:p.releaseId,reportDigest:p.reportDigest,choice:p.choice,membershipId:original.d.membershipId,accessId:original.d.accessId,ackId:ack.id,recordedAt:new Date().toISOString(),followRequestId})});return approvalView(tx,a.tenantId,original);
+  });}catch(e){return failure(reply,req,e);}});
+  app.get(path+'/admin/follow-up/queue',manager,async(req,reply)=>{
+    try{
+      const actor=managerActor(req);z.object({}).strict().parse(req.query);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await verifyCurrentManager(tx,actor.tenantId,actor.userId);
+        const queueLimit=100;
+        const known=await tx.select().from(items).where(and(scope(actor.tenantId,followKind),eq(items.status,'recorded'))).orderBy(items.id).limit(queueLimit+1);
+        if(known.length>queueLimit)throw new Refusal(409,'Follow-up history exceeds this workday review bound; open exact household reports individually.');
+        const entries=[];
+        for(const row of known){
+          const pin=followStored.safeParse(row.data);if(!pin.success)throw conflict();
+          try{
+            const current=await currentOriginal(tx,actor.tenantId,{releaseId:pin.data.releaseId,reportDigest:pin.data.reportDigest});
+            const v=await followView(tx,actor.tenantId,current);
+            if(v.request?.id!==row.id)throw conflict();
+            if(v.decision)continue;
+            const report=await readSource(tx,actor.tenantId,current.d);
+            entries.push({releaseId:current.row.id,reportDigest:current.d.reportDigest,requestId:row.id,topic:v.request.topic,requestedAt:v.request.requestedAt,petName:report.petName,date:report.date});
+          }catch(e){if(!(e instanceof Refusal))throw e;/* stale/revoked reports never display */}
+        }
+        return {tenantId:actor.tenantId,entries:entries.sort((a,b)=>a.requestedAt.localeCompare(b.requestedAt))};
+      });
+    }catch(e){return failure(reply,req,e);}
+  });
+  app.get(path+'/follow-up',viewer,async(req,reply)=>{try{return await followRun(req,'read',false);}catch(e){return failure(reply,req,e);}});
+  app.post(path+'/follow-up',viewer,async(req,reply)=>{try{return await followRun(req,'ask',false);}catch(e){return failure(reply,req,e);}});
+  app.post(path+'/follow-up/withdraw',viewer,async(req,reply)=>{try{return await followRun(req,'withdraw',false);}catch(e){return failure(reply,req,e);}});
+  app.get(path+'/admin/follow-up',manager,async(req,reply)=>{try{return await followRun(req,'read',true);}catch(e){return failure(reply,req,e);}});
+  app.post(path+'/admin/follow-up',manager,async(req,reply)=>{try{return await followRun(req,'review',true);}catch(e){return failure(reply,req,e);}});
+  registerPetOwnerSummaryRevision(app,path,{manager,viewer,managerActor,viewerActor,verifyCurrentManager,lock,currentOriginal,missing,conflict,failure});
   registerPetOwnerPractice(app,path,{manager,viewer,managerActor,viewerActor,verifyCurrentManager,lock,currentOriginal,missing,conflict,failure});
   app.get(path+'/admin/correction',manager,async(request,reply)=>{
     try{

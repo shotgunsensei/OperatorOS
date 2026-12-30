@@ -45,7 +45,7 @@ async function installBundle(context:BrowserContext, fixture:(request:{
     if(url.pathname==='/portal.js')return route.fulfill({contentType:'application/javascript',body:javascript.text});
     if(url.pathname==='/portal.css')return route.fulfill({contentType:'text/css',body:stylesheet?.text??''});
     if(nativeOnly==='batch'&&(url.pathname==='/api/modules/hoa-property-management/preventive-maintenance'||
-      url.pathname.startsWith(base+'/batches')||(url.pathname.startsWith(base+'/')&&url.pathname.includes('/occurrences/')))){
+      url.pathname.startsWith(base+'/batches')||url.pathname===base+'/accepted-inspections/batch'||(url.pathname.startsWith(base+'/')&&url.pathname.includes('/occurrences/')))){
       const path=url.pathname.startsWith(base)?url.pathname.slice(base.length):'/agenda';
       const result=fixture({path,method:req.method(),headers:req.headers(),body:req.postData()?req.postDataJSON():null});
       if(result.abort)return route.abort('failed');
@@ -542,4 +542,21 @@ test('390px filters loaded maintenance work by property and title without losing
   await expect(assignee).toHaveValue('Unsent assignment');
   expect(reads).toBe(1);
   expect(writes).toBe(0);
+});
+
+
+test('390px manager records distinct performed preventive inspections from independently accepted work as one cohort',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});const due='2026-02-10',nextDue='2026-02-24';
+ const plans=[1,2].map(n=>({id:randomUUID(),unitId,assetLabel:'Inspection '+n,checkScope:'Exact scope',intervalDays:14,firstDue:due,nextDue:due,timing:'due'}));
+ const bases=plans.map((p,i)=>({planId:p.id,unitId,dueOn:due,workOrderId:randomUUID(),workVersion:5,sourceDigest:String(i+1).repeat(64),workDigest:String(i+3).repeat(64),resolution:'Actual accepted work '+i,reviewNote:'Independent acceptance '+i,nextDueIfRecorded:nextDue}));
+ let writes=0,reads=0;const receipts=new Map<string,unknown>();
+ await installBundle(context,({path,method,body})=>{
+  if(path==='/agenda')return {status:200,body:{plans,units:[{id:unitId,name:'Unit'}],workOrderPilotAvailable:true}};
+  const b=bases.find(b=>path==='/'+b.planId+'/occurrences/'+due+'/accepted-inspection');if(b&&method==='GET')return {status:200,body:{status:'reviewable',basis:b}};
+  if(path==='/accepted-inspections/batch'&&method==='PUT'){writes++;const {entries}=body as {entries:Array<{planId:string;dueOn:string;inspection:{workOrderId:string;workVersion:number;sourceDigest:string;workDigest:string;observation:string;inspectionPerformedConfirmed:true}}>};expect(entries.length).toBe(2);for(const e of entries){const b=bases.find(x=>x.planId===e.planId)!;expect(e.inspection.workDigest).toBe(b.workDigest);receipts.set('/'+e.planId+'/occurrences/'+due+'/accepted-inspection/recover',{...b,completedAt:'2026-02-10T12:00:00Z',nextDue,observationDigest:createHash('sha256').update(JSON.stringify(['hoa-preventive-accepted-inspection-observation-v1',e.inspection.observation])).digest('hex')});}return {status:0,abort:true};}
+  if(receipts.has(path)&&method==='POST'){reads++;return {status:200,body:receipts.get(path)};}return {status:404};
+ },'batch');await page.goto(origin+'/portal');await page.getByText('Complete multiple verified preventive inspections',{exact:true}).click();
+ for(let i=1;i<=2;i++)await page.getByLabel(new RegExp('Review performed inspection: Inspection '+i)).check();await page.getByRole('button',{name:'Load exact accepted inspection evidence'}).click();
+ for(let i=1;i<=2;i++){await page.getByLabel('Actual observation for Inspection '+i).fill('Verified actual performed inspection '+i);await page.getByLabel('Verified actual inspection for Inspection '+i).check();}
+ await page.getByRole('button',{name:'Record selected verified performed inspections'}).click();await expect(page.getByText(/Recorded 2 verified performed inspections/)).toBeVisible();expect(writes).toBe(1);expect(reads).toBe(2);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });

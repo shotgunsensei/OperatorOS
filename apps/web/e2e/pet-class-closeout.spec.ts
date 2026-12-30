@@ -4,18 +4,18 @@ import {dirname,resolve} from 'node:path';
 const web=resolve(import.meta.dirname,'..'),require=createRequire(resolve(web,'package.json'));
 const {build}=require('esbuild') as typeof import('esbuild');
 
-test('phone manager reviews every exact seat, confirms atomic closeout and recovers without a second post',async({page})=>{
+for(const classKind of ['series','standalone'] as const)test('phone manager reviews every exact seat, confirms atomic closeout and recovers without a second post ('+classKind+')',async({page})=>{
  const origin='http://127.0.0.1:42643',path='/api/modules/pet-service-manager/industry-operations/class-closeout';
  const ids=Array.from({length:10},(_,i)=>'00000000-0000-4000-8000-'+String(i+1).padStart(12,'0'));
  const [tenant,manager,classId,seriesId,first,second,pet1,pet2,house,receiptId]=ids;
  const recordedAt=new Date().toISOString(),reviewDigest='b'.repeat(64);
  const base={tenantId:tenant,version:1,updatedAt:recordedAt};
- const session={...base,id:classId,kind:'group_class',status:'open',title:'Synthetic class',data:{classLabel:'Synthetic class',seriesId,date:'2026-01-01',startTime:'09:00',duration:45,capacity:2,timeZone:'UTC',startsAtUtc:'2026-01-01T09:00:00.000Z'}};
+ const session={...base,id:classId,kind:'group_class',status:'open',title:'Synthetic class',data:{classLabel:'Synthetic class',...(classKind==='series'?{seriesId}:{}),date:'2026-01-01',startTime:'09:00',duration:45,capacity:2,timeZone:'UTC',startsAtUtc:'2026-01-01T09:00:00.000Z'}};
  const pets=[{...base,id:pet1,kind:'pet_profile',status:'active',title:'First pet',data:{householdId:house}},{...base,id:pet2,kind:'pet_profile',status:'active',title:'Second pet',data:{householdId:house}}];
  const household={...base,id:house,kind:'household',status:'active',title:'Household A',data:{}};
  const seats=[{...base,id:first,kind:'class_enrollment',status:'reserved',title:'Class reservation',data:{classId,petId:pet1}},{...base,id:second,kind:'class_enrollment',status:'reserved',title:'Class reservation',data:{classId,petId:pet2}}];
  const records=[session,household,...pets,...seats];
- const preview={tenantId:tenant,classId,classVersion:1,reviewDigest,withdrawn:0,seats:[{seatId:first,version:1,petId:pet1,petLabel:'First pet',householdLabel:'Household A'},{seatId:second,version:1,petId:pet2,petLabel:'Second pet',householdLabel:'Household A'}]};
+ const preview={tenantId:tenant,classId,classVersion:1,reviewDigest,withdrawn:0,seats:[{seatId:first,version:1,petId:pet1,petLabel:'First pet',householdLabel:'Household A',arrival:{state:'recorded',recordedAt:'2026-01-01T08:55:00Z'}},{seatId:second,version:1,petId:pet2,petLabel:'Second pet',householdLabel:'Household A',arrival:{state:'none',recordedAt:null}}]};
  const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:
   "import React from 'react';import {createRoot} from 'react-dom/client';import {PetGroupClasses} from './src/components/industry/PetGroupClasses';localStorage.setItem('activeTenantId',"+JSON.stringify(tenant)+");const records="+JSON.stringify(records)+";const pets="+JSON.stringify(pets)+";const store={canManage:true,records,refreshRequired:false,working:false,reload:()=>window.__reloads=(window.__reloads||0)+1};createRoot(document.getElementById('root')!).render(<PetGroupClasses store={store as any} pets={pets as any} tenantId="+JSON.stringify(tenant)+" canWrite ready/>);"},
   bundle:true,write:false,outfile:'pet-class-closeout-fixture.js',format:'iife',platform:'browser',jsx:'automatic',
@@ -48,10 +48,11 @@ test('phone manager reviews every exact seat, confirms atomic closeout and recov
  await desk.getByRole('button',{name:'Review current roster for closeout'}).click();
  await expect(desk).toContainText('2 unresolved reservations');
  const commit=desk.getByRole('button',{name:'Record outcomes and complete class'});
- await expect(commit).toBeDisabled();await desk.getByRole('group',{name:'First pet · Household A'}).getByRole('radio',{name:'Attended'}).check();
+ await expect(commit).toBeDisabled();await expect(desk).toContainText('This is not proof of attendance.');await expect(desk.getByRole('group',{name:/First pet/}).getByRole('radio',{name:'No-show'})).toBeDisabled();await desk.getByRole('group',{name:'First pet · Household A'}).getByRole('radio',{name:'Attended'}).check();
  await expect(commit).toBeDisabled();await desk.getByRole('group',{name:'Second pet · Household A'}).getByRole('radio',{name:'No-show'}).check();
  await expect(commit).toBeDisabled();await desk.getByRole('checkbox').check();await commit.click();
  await expect(desk.getByRole('article')).toContainText('2 exact outcomes recorded; class completed.');
  await expect(desk.getByRole('article')).toContainText(receiptId);
  expect(writes).toBe(1);expect(reads).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+ await page.screenshot({path:test.info().outputPath('pet09-'+classKind+'-390px.png')});
 });

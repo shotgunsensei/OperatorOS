@@ -249,6 +249,15 @@ test('StudyForge persists subjects, private sources, grounded AI drafts, review 
   });
   assert.equal(review.statusCode, 200, review.body);
   assert.equal(review.json().progress.intervalDays, 3);
+  // Two browser tabs submit a rating against the same persisted version.
+  // Exactly one advances the spaced-repetition state, the other must reload.
+  const expectedVersion=review.json().progress.version;
+  const sameProgress=()=>app.inject({method:'POST',url:`/v1/modules/studyforge-ai/cards/${card.id}/reviews`,
+    headers:headers(ownerA,ownerA.currentTenantId),payload:{rating:'good',expectedVersion}});
+  const concurrent=await Promise.all([sameProgress(),sameProgress()]);
+  assert.deepEqual(concurrent.map(r=>r.statusCode).sort(),[200,409]);
+  assert.equal(concurrent.find(r=>r.statusCode===200)!.json().progress.version,expectedVersion+1);
+
   const usage = await db.execute(sql`SELECT units FROM shared_usage_events
     WHERE tenant_id=${ownerA.currentTenantId} AND module_id=${moduleRow.id}
       AND operation='studyforge.ai_generation'`);
@@ -347,6 +356,30 @@ test('StudyForge server-grades published quizzes and persists study-plan complet
   });
   assert.equal(completed.statusCode, 200, completed.body);
   assert.ok(completed.json().session.completedAt);
+
+});
+
+test('StudyForge exact published session completion preserves calendar date and refuses draft, archive, viewer and foreign writes',async()=>{
+  const t=ownerA.currentTenantId;
+  const p=await db.execute<{id:string}>(sql`INSERT INTO studyforge_plans(tenant_id,title,status) VALUES(${t},'Synthetic reviewed schedule','draft') RETURNING id`);
+  const planId=p.rows[0].id;
+  const source=await db.execute<{id:string}>(sql`INSERT INTO studyforge_plan_sessions(tenant_id,plan_id,title,focus,scheduled_for,estimated_minutes) VALUES(${t},${planId},'Exact study session','Review saved notes','2027-01-07',30) RETURNING id`);
+  const sessionId=source.rows[0].id,path='/v1/modules/studyforge-ai/plan-sessions/'+sessionId;
+  const write=(actor:typeof ownerA,scope:string,completed:boolean,expectedVersion:number)=>app.inject({method:'PATCH',url:path,headers:headers(actor,scope),payload:{completed,expectedVersion}});
+  assert.equal((await write(ownerA,t,true,1)).statusCode,409);
+  const status=async(next:string,expectedVersion:number)=>app.inject({method:'PATCH',url:'/v1/modules/studyforge-ai/plans/'+planId+'/status',headers:headers(ownerA,t),payload:{status:next,expectedVersion}});
+  assert.equal((await status('review',1)).statusCode,200);
+  assert.equal((await status('published',2)).statusCode,200);
+  const initial=await app.inject({method:'GET',url:'/v1/modules/studyforge-ai/workspace',headers:headers(ownerA,t)});
+  assert.equal(initial.statusCode,200);const row=initial.json().sessions.find((s:any)=>s.id===sessionId);assert.equal(row.scheduledFor,'2027-01-07');assert.equal(row.completedAt,null);
+  assert.equal((await write(viewer,t,true,1)).statusCode,403);
+  assert.equal((await write(ownerB,ownerB.currentTenantId,true,1)).statusCode,404);
+  const saved=await write(ownerA,t,true,1);assert.equal(saved.statusCode,200,saved.body);assert.equal(saved.json().session.version,2);assert.ok(saved.json().session.completedAt);
+  assert.equal((await write(ownerA,t,true,1)).statusCode,409);
+  assert.equal((await status('archived',3)).statusCode,200);
+  assert.equal((await write(ownerA,t,false,2)).statusCode,409);
+  const final=await app.inject({method:'GET',url:'/v1/modules/studyforge-ai/workspace',headers:headers(ownerA,t)});
+  const exact=final.json().sessions.find((s:any)=>s.id===sessionId);assert.equal(exact.version,2);assert.equal(exact.scheduledFor,'2027-01-07');assert.ok(exact.completedAt);
 });
 
 test('StudyForge prevents cross-tenant enumeration while viewers can read', async () => {

@@ -29,5 +29,6 @@ test('Script Ops keeps approval, retirement, synchronization, and administration
   assert.match(workspace, /canManage && detail\.script\.status !== 'retired'/);
   assert.match(workspace, /if \(!canManage \|\| busy\) return;/);
   assert.match(workspace, /title="Administrator access required"/);
-  assert.match(workspace, /active === 'admin' && canManage && !admin/);
+  assert.match(workspace, /if\s*\(\s*active\s*===\s*'admin'\s*&&\s*canManage\s*&&\s*!admin\s*\)\s*void readAdmin\(\)/);
+  assert.match(workspace, /const readAdmin\s*=\s*useCallback\(async\(\)\s*=>\s*\{\s*if\s*\(\s*!canManage\s*\)\s*return;/);
 });

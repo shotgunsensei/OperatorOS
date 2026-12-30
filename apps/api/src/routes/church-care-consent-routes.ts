@@ -40,10 +40,16 @@ export function registerChurchCareConsentRoutes(app: FastifyInstance, pool: Stor
   // Explicitly enabled only after retention policy and restore/deletion approval.
   // No live worker starts by default; the SQL itself additionally honors each tenant policy.
   let timer:ReturnType<typeof setInterval>|undefined,running=false;
+  // Health is process-local, never a per-case report or proof of backup
+  // erasure. Do not expose batch counts, tenant identifiers or case dates.
+  let lastAttemptAt:string|null=null,lastCompletedAt:string|null=null;
+  let lastOutcome:'not-run'|'succeeded'|'unavailable'='not-run';
   if(process.env.CHURCH_CARE_PURGE_WORKER_ENABLED==='true'){
     app.addHook('onReady',async()=>{timer=setInterval(()=>{
-      if(running)return;running=true;
-      void purgeExpiredChurchCareContent(pool).catch(()=>app.log.warn('Private care retention worker could not complete a batch.')).finally(()=>{running=false;});
+      if(running)return;running=true;lastAttemptAt=new Date().toISOString();
+      void purgeExpiredChurchCareContent(pool).then(()=>{lastOutcome='succeeded';})
+       .catch(()=>{lastOutcome='unavailable';app.log.warn('Private care retention worker could not complete a batch.');})
+       .finally(()=>{lastCompletedAt=new Date().toISOString();running=false;});
     },60_000);timer.unref?.();});
     app.addHook('onClose',async()=>{if(timer)clearInterval(timer);});
   }
@@ -82,7 +88,9 @@ export function registerChurchCareConsentRoutes(app: FastifyInstance, pool: Stor
       return {...review,actorId:c.actor.actorId,policy:c.actor.manager?{
         retentionHours:c.policy.retention_hours,rosterHours:c.policy.roster_hours,
         expiredContentPurgeApproved:c.policy.purge_expired_content,
-        purgeWorkerConfigured:process.env.CHURCH_CARE_PURGE_WORKER_ENABLED==='true'
+        purgeWorkerConfigured:process.env.CHURCH_CARE_PURGE_WORKER_ENABLED==='true',
+        workerHealth:{state:!timer?'not-scheduled':running?'running':lastOutcome,
+          lastAttemptAt,lastCompletedAt,scope:'process-local-no-case-data'}
       }:null};
     }catch{return reply.code(503).send({error:'Private care review could not be confirmed.'});}
   });

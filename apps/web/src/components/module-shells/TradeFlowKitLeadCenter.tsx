@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowRight, Loader2, Mail, MessageSquare, Plus, Search, Trash2, UserRound } from 'lucide-react';
-import { moduleShellApi } from '@/lib/auth';
+import { moduleShellApi, getActiveTenantId } from '@/lib/auth';
+import {useAuth} from '@/components/AuthProvider';
 import TradeFlowKitLeadOperations from './TradeFlowKitLeadOperations';
 
 type LeadStatus = 'new' | 'contacted' | 'qualified' | 'follow_up' | 'converted' | 'lost';
@@ -10,6 +11,8 @@ type LeadUrgency = 'normal' | 'urgent' | 'emergency';
 
 interface TradeFlowKitLead {
   id: string;
+  tenantId:string;
+  version:number;
   status: LeadStatus;
   source: 'manual';
   name: string;
@@ -80,6 +83,8 @@ export default function TradeFlowKitLeadCenter({
   view?: 'leads' | 'settings';
   routePrefix?: string;
 }) {
+  const {user:currentUser,captureIdentity}=useAuth();
+  const ownIdentity=useMemo(()=>captureIdentity(currentUser),[captureIdentity,currentUser]);
   const [leads, setLeads] = useState<TradeFlowKitLead[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -89,6 +94,8 @@ export default function TradeFlowKitLeadCenter({
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [messagingId, setMessagingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const converting=useRef(false),scope=useRef(tenantKey);scope.current=tenantKey;
+  useEffect(()=>{setLeads([]);setNotice(null);setError(null);},[tenantKey,currentUser?.id]);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<LeadStatus | 'all'>('all');
   const deepLeadId = recordId ?? (typeof window === 'undefined' ? '' : window.location.pathname.match(/\/leads\/([a-z0-9-]+)$/i)?.[1] || '');
@@ -106,12 +113,13 @@ export default function TradeFlowKitLeadCenter({
         : Promise.resolve({ lead: null, unavailable: false }),
     ])
       .then(([response, requested]) => {
-        if (cancelled) return;
-        const listed = Array.isArray((response as any)?.leads) ? (response as any).leads as TradeFlowKitLead[] : [];
-        setLeads(requested.lead && !listed.some((lead) => lead.id === requested.lead?.id)
-          ? [requested.lead, ...listed]
+        if (cancelled||!ownIdentity()||getActiveTenantId()!==tenantKey) return;
+        const listed = Array.isArray((response as any)?.leads) ? ((response as any).leads as TradeFlowKitLead[]).filter(lead=>lead.tenantId===tenantKey) : [];
+        const exactLead=requested.lead?.tenantId===tenantKey&&requested.lead.id===deepLeadId?requested.lead:null;
+        setLeads(exactLead
+          ? [exactLead, ...listed.filter(lead=>lead.id!==exactLead.id)]
           : listed);
-        if (requested.unavailable) {
+        if (requested.unavailable || (deepLeadId && !exactLead)) {
           setError('The requested lead is not available in this organization. It may have been removed, or your role may not allow access.');
         }
       })
@@ -122,7 +130,7 @@ export default function TradeFlowKitLeadCenter({
         if (!cancelled) setLoading(false);
       });
     return () => { cancelled = true; };
-  }, [deepLeadId, tenantKey]);
+  }, [deepLeadId, tenantKey,ownIdentity]);
 
   const visibleLeads = useMemo(() => {
     const needle = search.trim().toLowerCase();
@@ -204,15 +212,25 @@ export default function TradeFlowKitLeadCenter({
     }
   }
 
-  async function convertLead(lead: TradeFlowKitLead) {
-    if (!canWrite || updatingId || lead.status === 'converted' || lead.status === 'lost') return;
-    setUpdatingId(lead.id); setError(null);
+  async function convertLead(lead:TradeFlowKitLead){
+    if(!canWrite||updatingId||converting.current||lead.status==='converted'||lead.status==='lost'||!Number.isInteger(lead.version)||lead.tenantId!==tenantKey||!ownIdentity()||getActiveTenantId()!==tenantKey)return;
+    converting.current=true;setUpdatingId(lead.id);setError(null);setNotice(null);
+    const current=()=>scope.current===tenantKey&&ownIdentity()&&getActiveTenantId()===tenantKey;
     try {
-      const result = await moduleShellApi.tradeflowkit.convertLead(lead.id) as { lead: TradeFlowKitLead };
-      setLeads(current => current.map(item => item.id === lead.id ? result.lead : item));
-    } catch (requestError) {
-      setError(errorMessage(requestError, 'Could not convert the lead into a customer and job.'));
-    } finally { setUpdatingId(null); }
+      const response=await fetch('/api/modules/tradeflowkit/leads/'+encodeURIComponent(lead.id)+'/convert',{method:'POST',credentials:'include',cache:'no-store',redirect:'error',
+        headers:{'X-Tenant-Id':tenantKey,'Content-Type':'application/json','Idempotency-Key':'lead-convert:'+lead.id},body:JSON.stringify({expectedVersion:lead.version})});
+      const result=await response.json();
+      if(!response.ok)throw Error(typeof result.error==='string'?result.error:'Could not convert this exact lead.');
+      if(!current())return;
+      const saved=result.lead as TradeFlowKitLead;
+      if(saved?.id!==lead.id||saved.tenantId!==tenantKey||saved.status!=='converted'||!saved.customerId||!saved.jobId||saved.version<lead.version+1)throw Error('Exact converted lead and its linked records could not be verified.');
+      const [customer,job]=await Promise.all([moduleShellApi.tradeflowkit.revenueRecord('customers',saved.customerId,undefined,tenantKey),moduleShellApi.tradeflowkit.revenueRecord('jobs',saved.jobId,undefined,tenantKey)]);
+      if(!current())return;
+      if(customer.item.id!==saved.customerId||job.item.id!==saved.jobId||job.item.customerId!==saved.customerId)throw Error('Converted customer or job no longer matches. Reconcile before preparing a quote.');
+      setLeads(rows=>rows.map(item=>item.id===lead.id?saved:item));
+      setNotice('Customer and exact job verified. Open the job or prepare a quote using those linked records.');
+    }catch(e){if(current()){setError(errorMessage(e,'Could not verify the converted lead. Reload before retrying.'));try{const latest=await moduleShellApi.tradeflowkit.get(lead.id) as TradeFlowKitLead;if(current()&&latest.id===lead.id&&latest.tenantId===tenantKey)setLeads(rows=>rows.map(item=>item.id===lead.id?latest:item));}catch{/* no substitute record */}}}
+    finally{converting.current=false;if(current())setUpdatingId(null);}
   }
 
   async function messageLead(lead: TradeFlowKitLead, channel: 'email' | 'sms') {
@@ -443,7 +461,8 @@ export default function TradeFlowKitLeadCenter({
               </label>
               <div className="tfk-lead-delete">
                 {lead.status === 'converted' && lead.jobId ? (
-                  <a className="tfk-converted-link" href={`${routePrefix}/jobs/${lead.jobId}`}>Job <ArrowRight size={14} /></a>
+                  <><a className="tfk-converted-link" href={`${routePrefix}/jobs/${encodeURIComponent(lead.jobId)}`}>Open job <ArrowRight size={14} /></a>
+                  {canWrite&&lead.customerId&&<a className="tfk-converted-link" href={`${routePrefix}/quotes/new?${new URLSearchParams({customerId:lead.customerId,jobId:lead.jobId})}`}>Prepare quote <ArrowRight size={14}/></a>}</>
                 ) : !canWrite ? (
                   <span className="tfk-lead-read-only-label">Read only</span>
                 ) : pendingDeleteId === lead.id ? (

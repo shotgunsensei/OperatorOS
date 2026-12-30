@@ -6,7 +6,7 @@ import {databasePool,db} from '../../db.js';
 type Scope={tenant:string;station:string;drawer:string;actor:string;manager:boolean};
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 export const safeDropInput=z.object({sourceRef:z.string().regex(/^[A-Z0-9][A-Z0-9-]{5,39}$/),
-  amountCents:z.number().int().min(1).max(999999999),movedAt:z.string().datetime({precision:3}),independentlyReceived:z.literal(true)}).strict();
+  amountCents:z.number().int().min(1).max(999999999),movedAt:z.string().datetime({precision:3}),independentlyReceived:z.literal(true),expectedActorId:z.string().min(1).max(36).optional()}).strict();
 type Input=z.infer<typeof safeDropInput>;
 export class SafeDropError extends Error{
   constructor(readonly code:'DROP_NOT_FOUND'|'DROP_INDEPENDENT_REQUIRED'|'DROP_BASIS_CHANGED'|'DROP_CONFLICT'){super(code);}
@@ -110,9 +110,35 @@ export async function listFoodSafeDrops(s:Scope,after?:string,movement?:string){
   });
 }
 type Saved={commandId:string;sourceRef:string;amountCents:number;movedAt:Date|string;acceptedAt:Date|string;acceptedBy:string|null};
-export async function recordFoodSafeDrop(s:Scope,movement:string,command:string,input:Input){
+/** Read only the original independent manager command; a shared reference string is not proof of authorship. */
+export async function readFoodSafeDropCommand(s:Scope,movement:string,command:string){
   return db.transaction(async tx=>{
     if(!s.manager)throw missing();
+    const {cashier}=await authorize(tx,s);
+    const original=(await tx.execute<{amount:number;actor:string|null;movedAt:Date|string;sealedAt:Date|string}>(sql`
+      SELECT m.amount_cents AS amount,m.actor_id AS actor,m.moved_at AS "movedAt",c.closed_at AS "sealedAt"
+      FROM food_register_movements m JOIN food_register_closes c ON c.tenant_id=m.tenant_id AND c.drawer_id=m.drawer_id
+      WHERE m.tenant_id=${s.tenant} AND m.drawer_id=${s.drawer} AND m.operation_id=${movement}::uuid
+      AND m.kind='drop' AND m.moved_at<=c.closed_at FOR SHARE OF m`)).rows[0];
+    if(!original)throw missing();
+    if(!cashier||!original.actor||s.actor===cashier||s.actor===original.actor)throw new SafeDropError('DROP_INDEPENDENT_REQUIRED');
+    const prior=(await tx.execute<Saved&{sealedAt:Date|string}>(sql`SELECT command_id AS "commandId",source_ref AS "sourceRef",amount_cents AS "amountCents",
+      moved_at AS "movedAt",sealed_at AS "sealedAt",accepted_at AS "acceptedAt",accepted_by AS "acceptedBy" FROM food_safe_drop_receipts
+      WHERE tenant_id=${s.tenant} AND drawer_id=${s.drawer} AND movement_id=${movement}::uuid`)).rows[0];
+    const basis={actorId:s.actor,stationId:s.station,drawerId:s.drawer,movementId:movement,commandId:command,amountCents:original.amount,movedAt:iso(original.movedAt)};
+    if(prior){
+      if(prior.commandId!==command||prior.acceptedBy!==s.actor)throw new SafeDropError('DROP_CONFLICT');
+      if(prior.amountCents!==original.amount||iso(prior.movedAt)!==basis.movedAt||iso(prior.sealedAt)!==iso(original.sealedAt)||new Date(prior.acceptedAt)<new Date(original.sealedAt))throw new SafeDropError('DROP_BASIS_CHANGED');
+      return {...basis,state:'matched' as const,evidence:{sourceRef:prior.sourceRef,acceptedAt:iso(prior.acceptedAt)}};
+    }
+    const elsewhere=await tx.execute(sql`SELECT 1 FROM food_safe_drop_receipts WHERE tenant_id=${s.tenant} AND command_id=${command}::uuid`);
+    if(elsewhere.rows.length)throw new SafeDropError('DROP_CONFLICT');
+    return {...basis,state:'absent' as const,evidence:null};
+  },{isolationLevel:'repeatable read'});
+}
+export async function recordFoodSafeDrop(s:Scope,movement:string,command:string,input:Input){
+  return db.transaction(async tx=>{
+    if(!s.manager||input.expectedActorId!==undefined&&input.expectedActorId!==s.actor)throw missing();
     const {cashier}=await authorize(tx,s);
     const original=(await tx.execute<{amount:number;actor:string|null;movedAt:Date|string;sealedAt:Date|string}>(sql`
       SELECT m.amount_cents AS amount,m.actor_id AS actor,m.moved_at AS "movedAt",c.closed_at AS "sealedAt"

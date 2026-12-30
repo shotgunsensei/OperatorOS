@@ -14,7 +14,7 @@ test.beforeAll(async () => {
   const palette = readFileSync(resolve(root, 'src/components/SaasLayout.tsx'), 'utf8').match(/const colors = \{[\s\S]*?\n\};/)?.[0];
   if (!palette) throw new Error('The canonical palette could not be read');
   const result = await build({
-    stdin: { contents: `import React from 'react'; import {createRoot} from 'react-dom/client'; import Workspace from './src/components/module-shells/OutCallWorkspace'; createRoot(document.getElementById('root')).render(React.createElement(Workspace,{view:window.fixtureView,canWrite:true}));`, resolveDir: root, loader: 'tsx' },
+    stdin: { contents: `import React from 'react'; import {createRoot} from 'react-dom/client'; import Workspace from './src/components/module-shells/OutCallWorkspace'; createRoot(document.getElementById('root')).render(React.createElement(Workspace,{view:window.fixtureView,recordId:window.fixtureRecord,canWrite:true}));`, resolveDir: root, loader: 'tsx' },
     bundle: true, write: false, outdir: 'synthetic-outcall-component', platform: 'browser', format: 'iife', jsx: 'automatic',
     define: { 'process.env.NODE_ENV': '"test"' },
     alias: { '@': resolve(root, 'src'), 'react': dirname(require.resolve('react')), 'react-dom': dirname(require.resolve('react-dom')) },
@@ -33,7 +33,7 @@ test.beforeAll(async () => {
   stylesheet = result.outputFiles.find(file => file.path.endsWith('.css'))!.text;
 });
 
-async function mount(page: Page, view: string, configured = true, ready = true, initialFailure = false, overrides: { accepted?: boolean; verified?: boolean; profile?: boolean; multipleProfiles?:boolean } = {}) {
+async function mount(page: Page, view: string, configured = true, ready = true, initialFailure = false, overrides: { accepted?: boolean; verified?: boolean; profile?: boolean; multipleProfiles?:boolean; recordId?:string } = {}) {
   // Loopback is a secure context for the real Web Crypto request identity.
   // Fulfill locally so no server, external hostname or account is contacted.
   await page.unroute('http://localhost:55499/**');
@@ -41,7 +41,7 @@ async function mount(page: Page, view: string, configured = true, ready = true, 
   await page.goto('http://localhost:55499/');
   await page.evaluate(({ view, configured, ready, initialFailure, overrides }) => {
     const fixture = window as any;
-    fixture.fixtureView = view; fixture.fixtureTenant='fixture-outcall-tenant'; fixture.navigation = []; fixture.scheduleKeys = []; fixture.scheduleRunTimes = []; fixture.reads = 0;fixture.statusReads=[];fixture.originalReceipt=null;fixture.statusMissing=false;
+    fixture.fixtureView = view; fixture.fixtureRecord=overrides.recordId; fixture.fixtureTenant='fixture-outcall-tenant'; fixture.navigation = []; fixture.scheduleKeys = []; fixture.scheduleRunTimes = []; fixture.reads = 0;fixture.statusReads=[];fixture.originalReceipt=null;fixture.statusMissing=false;
     fixture.failSchedule = false; fixture.failLoad = initialFailure; fixture.scheduleProfiles=[];fixture.scheduleReviews=[];fixture.verificationRequests=[];fixture.badReceipt=false; fixture.badScheduleReceipt=false;
     fixture.cancelWrites = []; fixture.callReads = []; fixture.cancelResponseLost = false; fixture.recordMismatch = false;
     fixture.workspace = {
@@ -56,6 +56,25 @@ async function mount(page: Page, view: string, configured = true, ready = true, 
         profileId:payload.profileId,idempotencyKey:fixture.badScheduleReceipt?'wrong-key':payload.idempotencyKey,source:'web',
         destinationMasked:fixture.workspace.settings.phoneMasked,scheduledAt:payload.runAt??new Date().toISOString(),status:'scheduled'},
         replayed:fixture.scheduleKeys.length>1}; },
+      createProfile:async(input:any)=>{
+        fixture.createProfileWrites??=[];fixture.createProfileWrites.push(input);
+        const profile={id:'new-profile-exact',tenantId:fixture.fixtureTenant,userId:fixture.workspace.settings.userId,...input,voice:'alice',language:'en-US',version:1,active:true};
+        fixture.workspace.profiles.push(profile);
+        if(fixture.createProfileLost)throw Error('Synthetic create response lost');
+        return {profile};
+      },
+      profileEditReview:async(id:string)=>{
+        fixture.profileReviewReads??=[];fixture.profileReviewReads.push(id);
+        const p=fixture.workspace.profiles.find((x:any)=>x.id===id);
+        const saved={message:'Original private message.',voice:'alice',version:1,active:true,...p};
+        return {tenantId:fixture.fixtureTenant,userId:fixture.workspace.settings.userId,profile:saved,providerContacted:false,linkedActiveTriggers:1,
+          outstanding:fixture.profilePending?[{id:'call-1',status:'scheduled',scheduledAt:fixture.workspace.calls[1].scheduledAt}]:[],hasMore:false,canEdit:!fixture.profilePending};
+      },
+      updateProfile:async(id:string,input:any)=>{
+        fixture.profileWrites??=[];fixture.profileWrites.push({id,...input});
+        const p=fixture.workspace.profiles.find((x:any)=>x.id===id);Object.assign(p,input,{version:input.expectedVersion+1,active:true});
+        throw Error('Synthetic saved response lost');
+      },
       requestStatus:async(key:string)=>{fixture.statusReads.push(key);if(fixture.statusMissing||fixture.originalReceipt?.call.idempotencyKey!==key)throw {status:404,error:'Not found'};return structuredClone(fixture.originalReceipt);},
       startPhoneVerification: async(phone:string)=>{
         fixture.verificationRequests.push({phone,stage:'start'});
@@ -75,6 +94,28 @@ async function mount(page: Page, view: string, configured = true, ready = true, 
         if (fixture.olderCall?.id === id) fixture.olderCall = call;
         if (fixture.cancelResponseLost) throw new Error('Response lost');
         return { call };
+      },
+      workQueue: async()=>{
+        fixture.queueReads=(fixture.queueReads??0)+1;
+        return {tenantId:fixture.fixtureTenant,userId:fixture.wrongQueueOwner?'foreign-user':fixture.workspace.settings.userId,
+          checkedAt:new Date().toISOString(),hasMore:false,providerContacted:false,rows:[{id:'old-unconfirmed-request',status:'processing',category:'unconfirmed',
+          scheduledAt:'2026-12-01T00:00:00.000Z',updatedAt:'2026-12-01T00:00:01.000Z',startedAt:null,currentProfileName:'Current reminder'}]};
+      },
+      callOutcome: async(id:string)=>{
+        fixture.outcomeReads??=[];fixture.outcomeReads.push(id);
+        const c=fixture.workspace.calls.find((r:any)=>r.id===id);
+        return {tenantId:fixture.fixtureTenant,userId:fixture.wrongOutcomeOwner?'foreign-user':fixture.workspace.settings.userId,
+          call:{id:c.id,status:'processing',category:'unconfirmed',scheduledAt:c.scheduledAt,startedAt:c.scheduledAt,completedAt:null,canceledAt:null,updatedAt:c.scheduledAt},checkedAt:new Date().toISOString(),providerContacted:false};
+      },
+      cancellationReview:async(id:string)=>{
+        fixture.cancelReviewReads??=[];fixture.cancelReviewReads.push(id);const c=fixture.workspace.calls.find((r:any)=>r.id===id);
+        return {tenantId:fixture.fixtureTenant,userId:fixture.workspace.settings.userId,providerContacted:false,reviewToken:'a'.repeat(64),
+          canCancel:c.status==='scheduled',call:{...c,profileId:'profile-1',updatedAt:c.scheduledAt,canceledAt:c.canceledAt??null}};
+      },
+      cancelReviewed:async(id:string,token:string)=>{
+        fixture.reviewedCancelWrites??=[];fixture.reviewedCancelWrites.push({id,token});const c=fixture.workspace.calls.find((r:any)=>r.id===id);
+        c.status='canceled';c.canceledAt=new Date().toISOString();
+        throw Error('Synthetic response lost');
       },
       callRecord: async (id: string) => {
         fixture.callReads.push(id);
@@ -195,7 +236,7 @@ test('a call that already started is not shown as canceled after a conflict', as
   expect(trace).toEqual({ writes: ['call-0'], reads: ['call-0'] });
 });
 
-test('mobile rehearsal points to the next available callback setup step without placing calls', async ({ page }) => {
+test('mobile guided overview points to the next actual callback setup step without placing calls', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const scenarios = [
     { ready: true, overrides: { accepted: false }, next: 'Review safety acknowledgement', href: '#outcall-readiness' },
@@ -203,12 +244,11 @@ test('mobile rehearsal points to the next available callback setup step without 
     { ready: false, overrides: {}, next: 'See what is blocking calling', href: '#outcall-readiness' },
     { ready: true, overrides: { verified: false }, next: 'Verify my mobile', href: '/verification' },
     { ready: true, overrides: { profile: false }, next: 'Prepare a private profile', href: '/contacts' },
-    { ready: true, overrides: {}, next: 'Open verified-self call setup', href: '/schedules' },
+    { ready: true, overrides: {}, next: 'Open verified-self call setup', href: '#outcall-schedule' },
   ];
   for (const { ready, overrides, next, href } of scenarios) {
     await mount(page, 'overview', true, ready, false, overrides);
-    const rehearsal = page.getByRole('region', { name: 'Rehearse a private callback' });
-    await expect(rehearsal.getByRole('link', { name: next, exact: true })).toHaveAttribute('href', href);
+    await expect(page.getByRole('region', { name: 'Rehearse a private callback' })).toHaveCount(0);
     const primary=page.getByRole('region',{name:'Your next callback setup step'}).getByRole('link',{name:next,exact:true});
     await expect(primary).toHaveAttribute('href',href);
     expect((await primary.boundingBox())?.height??0).toBeGreaterThanOrEqual(44);
@@ -221,36 +261,23 @@ test('mobile rehearsal points to the next available callback setup step without 
   expect(await page.evaluate(() => (window as any).scheduleKeys)).toEqual([]);
 });
 
-test('390px business reminder sample revokes stale wording without a send or schedule', async ({page})=>{
-  await page.setViewportSize({width:390,height:844});
-  await mount(page,'overview');
-  const network:string[]=[];
-  page.on('request',request=>network.push(request.url()));
-  await page.getByText('Explore a business appointment reminder',{exact:true}).click();
-  const sample=page.getByRole('region',{name:'Fictional business appointment reminder'});
-  const preview=sample.getByRole('button',{name:'Preview sample reminder'});
-  const wording=sample.getByRole('status',{name:'Sample reminder wording'});
-  await preview.click();
-  await expect(wording).toContainText('Revision 1');
-  await expect(wording).toContainText('15:00 UTC');
-  await expect(wording).toContainText('Demo contact ••42');
-  await preview.click();
-  await expect(wording).toHaveCount(1);
-  await sample.getByRole('button',{name:'Simulate appointment moving'}).click();
-  await expect(wording).toHaveCount(0);
-  await expect(sample.getByText('Preview withheld: the sample appointment changed.')).toBeVisible();
-  await sample.getByRole('button',{name:'Review changed sample appointment'}).click();
-  await expect(wording).toContainText('Revision 2');
-  await expect(wording).toContainText('16:30 UTC');
-  await sample.getByRole('button',{name:'Simulate SMS permission removed'}).click();
-  await expect(wording).toHaveCount(0);
-  await expect(preview).toBeDisabled();
-  await expect(sample.getByText('Preview withheld: this sample no longer has SMS permission.')).toBeVisible();
-  await expect(sample.getByRole('button',{name:/send|schedule/i})).toHaveCount(0);
-  await expect(page.getByText('Readiness and safety',{exact:true})).toBeVisible();
-  expect(await page.evaluate(()=>({scheduled:(window as any).scheduleKeys,canceled:(window as any).cancelWrites}))).toEqual({scheduled:[],canceled:[]});
-  expect(network).toEqual([]);
-  expect(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+test('390px ready overview schedules the exact verified-self callback directly and opens the accepted record',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await mount(page,'overview',true,true,false,{multipleProfiles:true});
+ await expect(page.getByText('Explore a business appointment reminder',{exact:true})).toHaveCount(0);
+ const profile=page.getByLabel('Rescue profile for callback'),submit=page.getByTestId('button-outcall-schedule');
+ await expect(submit).toBeDisabled();await profile.selectOption('profile-2');
+ await expect(page.getByLabel('Current callback selection')).toContainText('Second callback');
+ await page.getByRole('group',{name:'When to call'}).getByRole('button',{name:'In 15 min'}).click();
+ expect(await page.evaluate(()=>(window as any).scheduleKeys)).toEqual([]);
+ await submit.click();
+ const receipt=page.getByRole('region',{name:'Confirmed callback request'});
+ await expect(receipt).toContainText('not confirmation of telephone delivery');
+ await expect(submit).toBeDisabled();await expect(profile).toBeDisabled();
+ await expect(receipt.getByRole('link',{name:'Open accepted callback and check outcome'})).toHaveAttribute('href','/calls/scheduled-once');
+ await receipt.getByRole('button',{name:'Prepare a separate callback'}).click();
+ await expect(receipt).toHaveCount(0);await expect(submit).toBeEnabled();
+ expect(await page.evaluate(()=>({keys:(window as any).scheduleKeys,profiles:(window as any).scheduleProfiles,verification:(window as any).verificationRequests}))).toMatchObject({keys:[expect.any(String)],profiles:['profile-2'],verification:[]});
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 
 test('390px callback choice is explicit and a lost reply cannot switch profile',async({page})=>{
@@ -389,4 +416,87 @@ test('390px blocked session storage stops callback before creating a provider re
  await expect(page.getByRole('alert')).toContainText('No new call was requested.');
  await expect(page.getByTestId('button-outcall-schedule')).toBeDisabled();
  expect(await page.evaluate(()=>(window as any).scheduleKeys)).toHaveLength(0);
+});
+
+
+test('390px actual delivery desk checks one exact owned call and never requests a replacement',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await mount(page,'delivery');
+ const desk=page.getByRole('region',{name:'Actual callback outcome'});await expect(desk).toBeVisible();
+ await desk.getByLabel('Saved callback request').selectOption('call-1');
+ await desk.getByRole('button',{name:'Check exact callback outcome'}).click();
+ await expect(desk.getByRole('region',{name:'Verified retained callback evidence'})).toContainText('Do not request a replacement call');
+ await expect(desk.getByText(/Private support reference: call-1/)).toBeVisible();
+ expect(await page.evaluate(()=>({reads:(window as any).outcomeReads,schedules:(window as any).scheduleKeys,verification:(window as any).verificationRequests}))).toEqual({reads:['call-1'],schedules:[],verification:[]});
+ await page.evaluate(()=>{(window as any).wrongOutcomeOwner=true;});
+ await desk.getByRole('button',{name:'Check exact callback outcome'}).click();
+ await expect(desk.getByRole('alert')).toContainText('exact owner-bound outcome could not be verified');
+ await expect(desk.getByRole('region',{name:'Verified retained callback evidence'})).toHaveCount(0);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px outstanding callback queue finds older requests without contacting a provider',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await mount(page,'delivery');
+ const queue=page.getByRole('region',{name:'Outstanding callback work'});
+ await queue.getByRole('button',{name:'Review current outstanding callbacks'}).click();
+ await expect(queue.getByRole('region',{name:'Needs outcome reconciliation'})).toContainText('Current linked profile: Current reminder');
+ await expect(queue.getByText(/Do not request a replacement/)).toBeVisible();
+ await queue.getByRole('button',{name:'Open exact outstanding request'}).click();
+ expect(await page.evaluate(()=>(window as any).navigation)).toEqual(['/calls/old-unconfirmed-request']);
+ await page.evaluate(()=>{(window as any).wrongQueueOwner=true;});
+ await queue.getByRole('button',{name:'Review current outstanding callbacks'}).click();
+ await expect(queue.getByRole('alert')).toContainText('exact owner-bound queue could not be verified');
+ await expect(queue.getByRole('button',{name:'Open exact outstanding request'})).toHaveCount(0);
+ expect(await page.evaluate(()=>({reads:(window as any).queueReads,calls:(window as any).scheduleKeys,sms:(window as any).verificationRequests,cancels:(window as any).cancelWrites}))).toEqual({reads:2,calls:[],sms:[],cancels:[]});
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px exact callback cancellation reviews one request and checks lost reply without another write',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await mount(page,'calls',true,true,false,{recordId:'call-1'});
+ const desk=page.getByRole('region',{name:'Manage this exact callback'});
+ await desk.getByRole('button',{name:'Review exact callback cancellation'}).click();
+ await desk.getByRole('button',{name:'Confirm cancellation of this exact callback'}).click();
+ await expect(desk.getByRole('alert')).toContainText('Cancellation not confirmed');
+ await expect(desk.getByRole('button',{name:'Confirm cancellation of this exact callback'})).toHaveCount(0);
+ await desk.getByRole('button',{name:'Check uncertain cancellation'}).click();
+ await expect(desk.getByRole('status')).toContainText('Cancellation recorded. No replacement call');
+ expect(await page.evaluate(()=>({reads:(window as any).cancelReviewReads,writes:(window as any).reviewedCancelWrites,schedules:(window as any).scheduleKeys}))).toEqual({reads:['call-1','call-1'],writes:[{id:'call-1',token:'a'.repeat(64)}],schedules:[]});
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px profile edit shows exact linked work and recovers saved change without another write',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await mount(page,'contacts');
+ await page.evaluate(()=>{(window as any).profilePending=true;});
+ await page.getByRole('button',{name:'Edit profile',exact:true}).click();
+ const review=page.getByRole('region',{name:'Reviewed saved profile'});
+ await expect(review).toContainText('Outstanding requests must be checked');
+ await expect(review.getByRole('link',{name:/Open request/})).toHaveAttribute('href','/calls/call-1');
+ await expect(page.getByTestId('button-outcall-create-profile')).toBeDisabled();
+ await page.evaluate(()=>{(window as any).profilePending=false;});
+ await review.getByRole('button',{name:'Refresh current profile review'}).click();
+ await expect(page.getByTestId('input-outcall-profile-message')).toBeEnabled();
+ await page.getByTestId('input-outcall-profile-message').fill('Updated actual reminder.');
+ await page.getByTestId('button-outcall-create-profile').click();
+ await expect(page.getByText('Rescue profile updated.')).toBeVisible();
+ expect(await page.evaluate(()=>({reads:(window as any).profileReviewReads,writes:(window as any).profileWrites,scheduled:(window as any).scheduleKeys}))).toEqual({
+   reads:['profile-1','profile-1','profile-1'],writes:[{id:'profile-1',name:'Neutral callback',message:'Updated actual reminder.',voice:'alice',language:'en-US',expectedVersion:1}],scheduled:[]});
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('OutCall neutral profile starter preserves draft and recovers exact saved private profile without a call',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ await mount(page,'contacts',true,true,false,{profile:false});
+ await page.evaluate(()=>{(window as any).createProfileLost=true;});
+ const starter=page.getByRole('region',{name:'Private callback profile starter choices'}),name=page.getByLabel('Rescue profile name'),message=page.getByLabel('Neutral assistance message');
+ await starter.getByRole('button',{name:'Use personal break'}).click();
+ await expect(name).toHaveValue('Personal break');await expect(message).toHaveValue(/scheduled personal reminder/);
+ await expect(starter.getByRole('button',{name:'Use step outside'})).toBeDisabled();
+ await message.fill('This is my private reminder to take a break.');
+ expect(await page.evaluate(()=>((window as any).createProfileWrites??[]))).toEqual([]);
+ await page.getByTestId('button-outcall-create-profile').click();
+ const pending=page.getByRole('region',{name:'Unconfirmed private profile'});
+ await expect(pending).toBeVisible();await expect(page.getByTestId('button-outcall-create-profile')).toBeDisabled();
+ await pending.getByRole('button',{name:'Check exact saved profile'}).click();await expect(pending).toHaveCount(0);
+ await expect(page.getByText('Personal break', {exact:false}).last()).toBeVisible();
+ expect(await page.evaluate(()=>({writes:(window as any).createProfileWrites,schedules:(window as any).scheduleKeys,reads:(window as any).profileReviewReads}))).toEqual({writes:[{name:'Personal break',message:'This is my private reminder to take a break.'}],schedules:[],reads:['new-profile-exact']});
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

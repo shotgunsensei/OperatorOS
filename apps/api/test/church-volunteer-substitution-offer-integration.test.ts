@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { and, inArray } from 'drizzle-orm';
@@ -17,14 +18,14 @@ test('A named replacement may retract conditional availability and only one exac
   const actor=async()=>{const next=await createTestUser();actors.push(next);return next;};
   let fixture:Awaited<ReturnType<typeof createTestModule>>|undefined;
   try {
-    const owner=await actor(),staff=await actor(),outsider=await actor();
+    const owner=await actor(),staff=await actor(),outsider=await actor(),original=await actor();
     const tenant=owner.currentTenantId;
     const module=fixture=await createTestModule(slug);
-    await db.insert(tenantUsers).values({tenantId:tenant,userId:staff.id,role:'member'});
+    await db.insert(tenantUsers).values([staff,original].map(user=>({tenantId:tenant,userId:user.id,role:'member' as const})));
     await db.insert(tenantModules).values([tenant,outsider.currentTenantId].map(tenantId=>({
       tenantId,moduleId:module.id,source:'admin' as const,allowAllMembers:true,status:'enabled' as const,
     })));
-    await db.insert(tenantUserModuleAccess).values({tenantId:tenant,userId:staff.id,moduleId:module.id,accessLevel:'user'});
+    await db.insert(tenantUserModuleAccess).values([staff,original].map(user=>({tenantId:tenant,userId:user.id,moduleId:module.id,accessLevel:'user' as const})));
     const headers=(user:Actor)=>({authorization:'Bearer '+signToken({
       userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform',
     }),'x-tenant-id':user.id===outsider.id?user.currentTenantId:tenant});
@@ -73,6 +74,23 @@ test('A named replacement may retract conditional availability and only one exac
     const row=()=>list().then(r=>check(r,200).records.find((item:{id:string})=>item.id===slot.id));
     check(await call(staff,'/offer',open),404);
     check(await call(outsider,'/offer',open),404);
+    check(await app.inject({method:'POST',url:base+'/volunteer-self/link',headers:headers(owner),payload:{action:'link',userId:original.id,volunteerId:source.id}}),200);
+    const pin={coverageId:slot.id,coverageVersion:confirmed.version,serviceVersion:1};
+    check(await call(staff,'/request',pin),404);
+    check(await call(outsider,'/request',pin),404);
+    const request=check(await call(original,'/request',pin),200).request;
+    assert.equal(request.status,'requested');
+    assert.deepEqual(check(await call(original,'/request',pin),200).request,request);
+    assert.equal((await row()).status,'confirmed');
+    assert.equal(check(await call(owner,'/manage/'+slot.id),200).request.id,request.id);
+    assert.equal(check(await call(owner,'/requests/manage'),200).requests[0].id,request.id);
+    check(await call(staff,'/requests/manage'),404);
+    assert.deepEqual(check(await call(staff,'/requests'),200).requests,[]);
+    check(await call(staff,'/request/withdraw',{requestId:request.id,requestVersion:request.version}),404);
+    const withdrawnRequest=check(await call(original,'/request/withdraw',{requestId:request.id,requestVersion:request.version}),200).request;
+    assert.equal(withdrawnRequest.status,'withdrawn');
+    const pendingRequest=check(await call(original,'/request',pin),200).request;
+    assert.notEqual(pendingRequest.id,request.id);
     const proposed=check(await call(owner,'/offer',open),200).offer;
     assert.equal((await row()).status,'confirmed');
     assert.equal((await row()).data.volunteerId,source.id);
@@ -125,6 +143,12 @@ test('A named replacement may retract conditional availability and only one exac
     }
     assert.equal((await row()).data.volunteerId,replacement.id);
     assert.equal((await row()).status,'assigned');
+    const historical=check(await call(original,'/requests'),200).requests;
+    assert.equal(historical.find((r:{id:string})=>r.id===pendingRequest.id).status,'fulfilled');
+    assert.equal(historical.find((r:{id:string})=>r.id===request.id).status,'withdrawn');
+    const stored=await db.select().from(moduleWorkflowItems).where(and(inArray(moduleWorkflowItems.tenantId,[tenant]),inArray(moduleWorkflowItems.itemType,['industry_v1:volunteer_substitution_request_receipt'])));
+    assert.equal(stored.filter(r=>r.data.requestId===pendingRequest.id&&r.data.decision==='fulfilled'&&r.data.coverageResultVersion===confirmed.version+1).length,1);
+    check(await call(original,'/request/withdraw',{requestId:pendingRequest.id,requestVersion:pendingRequest.version}),409);
     const entries=check(await list(),200).records as Array<{id:string;kind:string;data:Record<string,unknown>}>;
     assert.equal(entries.filter(row=>row.kind==='coverage_receipt'&&row.data.source==='private-available-substitute'&&row.data.coverageId===slot.id).length,1);
     assert.ok(!entries.some(row=>row.id===again.id||row.kind==='volunteer_substitution_offer_receipt'));
@@ -150,6 +174,39 @@ test('A named replacement may retract conditional availability and only one exac
     const retract=check(await call(staff,'/respond',{offerId:secondAvailable.id,offerVersion:secondAvailable.version,decision:'withdraw-availability'}),200).offer;
     assert.equal(retract.status,'availability-withdrawn');
     check(await call(owner,'/offer',{...open,coverageId:secondSlot.id,coverageVersion:secondConfirmed.version}),409);
+    // Review the actual present qualification gap, not a direct cancellation or guessed substitute.
+    const thirdDate=after(14),thirdPreview=check(await schedule('/preview',{seriesId:series.id,date:thirdDate}),200).review;
+    const thirdServiceId=check(await schedule('/materialize',{seriesId:series.id,date:thirdDate,digest:thirdPreview.digest}),200).serviceId;
+    const gapProof=async(person:{id:string},proofRef:string)=>check(await post('volunteer_qualification','Reviewed adult proof',{volunteerId:person.id,code,from:thirdDate,through:after(16),proofRef,adultAttestation:'verified'}),201);
+    const oldProof=await gapProof(source,'QF-GAPSOURCE');const candidateProof=await gapProof(replacement,'QF-GAPCANDIDATE');
+    const gapRole=check(await post('coverage','Gap audio',{serviceId:thirdServiceId,assignment:'',handoff:'PRIVATE-GAP-HANDOFF',volunteerId:'',qualificationCode:code}),201);
+    const gapAssigned=check(await patch(gapRole,'assigned',owner,{assignment:source.title,volunteerId:source.id}),200);
+    const exactGap={coverageId:gapRole.id,coverageVersion:gapAssigned.version,serviceVersion:1};
+    check(await call(owner,'/qualification-gap/review',exactGap),409);
+    check(await patch(oldProof,'revoked'),200);
+    check(await call(staff,'/qualification-gap/review',exactGap),404);
+    const reviewedGap=await call(owner,'/qualification-gap/review',exactGap);assert.doesNotMatch(reviewedGap.body,/PRIVATE-GAP-HANDOFF|PRIVATE-OFFER-ROSTER|QF-GAP/);
+    const gr=check(reviewedGap,200).review;assert.equal(gr.candidates.length,1);assert.equal(gr.candidates[0].candidateId,replacement.id);
+    const offerCmd={...exactGap,candidateId:replacement.id,candidateVersion:replacement.version,digest:gr.candidates[0].digest,requestId:randomUUID(),verifiedAdult:true,confirmed:true};
+    const gapOffer=check(await call(owner,'/qualification-gap/offer',offerCmd),200).offer;assert.deepEqual(check(await call(owner,'/qualification-gap/offer',offerCmd),200).offer,gapOffer);
+    let kept=check(await list(),200).records.find((r:any)=>r.id===gapRole.id);assert.equal(kept.data.volunteerId,source.id);
+    const availableGap=check(await call(staff,'/respond',{offerId:gapOffer.id,offerVersion:gapOffer.version,decision:'available'}),200).offer;
+    const restored=await gapProof(source,'QF-GAPRESTORED');
+    check(await call(owner,'/manage',{offerId:availableGap.id,offerVersion:availableGap.version,action:'assign'}),409);
+    check(await call(owner,'/manage',{offerId:availableGap.id,offerVersion:availableGap.version,action:'withdraw'}),200);
+    check(await patch(restored,'revoked'),200);
+    const reviewedAgain=check(await call(owner,'/qualification-gap/review',exactGap),200).review;
+    const finalOffer=check(await call(owner,'/qualification-gap/offer',{...offerCmd,requestId:randomUUID(),digest:reviewedAgain.candidates[0].digest}),200).offer;
+    const finalAvailable=check(await call(staff,'/respond',{offerId:finalOffer.id,offerVersion:finalOffer.version,decision:'available'}),200).offer;
+    check(await patch(candidateProof,'revoked'),200);
+    check(await call(owner,'/manage',{offerId:finalAvailable.id,offerVersion:finalAvailable.version,action:'assign'}),409);
+    check(await call(owner,'/manage',{offerId:finalAvailable.id,offerVersion:finalAvailable.version,action:'withdraw'}),200);
+    await gapProof(replacement,'QF-GAPCANDIDATENEW');
+    const thirdReview=check(await call(owner,'/qualification-gap/review',exactGap),200).review;
+    const thirdOffer=check(await call(owner,'/qualification-gap/offer',{...offerCmd,requestId:randomUUID(),digest:thirdReview.candidates[0].digest}),200).offer;
+    const thirdAvailable=check(await call(staff,'/respond',{offerId:thirdOffer.id,offerVersion:thirdOffer.version,decision:'available'}),200).offer;
+    check(await call(owner,'/manage',{offerId:thirdAvailable.id,offerVersion:thirdAvailable.version,action:'assign'}),200);
+    kept=check(await list(),200).records.find((r:any)=>r.id===gapRole.id);assert.equal(kept.data.volunteerId,replacement.id);assert.equal(kept.status,'assigned');assert.equal(kept.version,gapAssigned.version+1);
   } finally {
     await app.close();
     const ids=actors.map(user=>user.currentTenantId);

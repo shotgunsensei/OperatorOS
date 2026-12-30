@@ -54,6 +54,8 @@ The volunteer shortlist shows eligibility only when the response matches every s
 
 HOA-04 remains partial. A property manager can check an uncertain dispatch in the current private work list without assigning it again. The read must match the original work reference, unit, vendor and instructions. An unrelated or missing response leaves the original draft in place; a confirmed revoked assignment is shown as revoked, not active. The existing exact retry remains separate. Phone and signed disposable database verified; not deployed.
 
+HOA-04 additionally supports exact manager replacement of an open, nonrevoked vendor assignment without requiring a fabricated decline. Native reassignment history identifies both vendors and the internal reason, preserves original work, removes the old assignment access, and requires fresh acknowledgment before visit planning. Vendor-specific quote evidence prevents replacement of the underlying record; quote entry after replacement is pinned to the exact current assignment. This remains inside the existing opt-in scoped offer workflow, with no provider notice, payment or schema change.
+
 ## 2026-12-17 - Food Truck drawer reconciliation recovery
 
 A cashier who receives an unconfirmed drawer close can read the saved count without submitting it again. Both the write response and readback must match the original drawer and count, including the opening float and exact-cent arithmetic. Wrong drawer or inconsistent totals leave the register unconfirmed. The existing exact-count retry remains available if no close was saved. Signed-in phone and disposable PostgreSQL verified; not deployed.
@@ -133,6 +135,8 @@ The Pet visit agenda uses the existing scoped worker links to filter appointment
 ## 2026-12-14 - HOA checks native work-order preventive origin
 
 HOA preventive work orders support a manager-only origin check from an exact native work revision, even after the original preventive cadence advances. An unavailable active unit or stale work revision withholds the result. An opted-in manager can also record an actual inspection from a still-current overdue review. The original follow-up is preserved; an exact same-observation retry recovers one native receipt and does not create a work order. HOA-05 remains partial.
+
+HOA-05 additionally supports native cross-unit overdue cohort follow-up scheduling. Managers select 2–8 current unscheduled overdue occurrences across original dates, review exact active unit/version, plan and cadence, then record a common future internal review date/reason atomically. A changed, completed, held or inactive member prevents all new follow-ups. Exact retained receipts can be verified without writing again; original cadence, native completions and work order states stay unchanged. The existing opt-in exception desk and schema remain unchanged; no asset-register relation is inferred, no billing or provider notice.
 
 ## 2026-12-14 - Permit scoped deadline windows
 

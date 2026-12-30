@@ -1,3 +1,4 @@
+import {assessmentScopePrefix} from './property-assessment-review.js';
 import {createHash} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {isPropertyPortalOnly} from './property-case-fence.js';
@@ -103,7 +104,7 @@ export function propertyReceivableReviewService(pool:Pick<Pool,'connect'>){
   const review=(await db.query<Confirmed>(`SELECT review_id,effective_on::text,label,cents_per_unit,inputs,
     state,created_at,approved_at,created_by,approved_by,((now() AT TIME ZONE 'UTC')::date)::text AS today
     FROM hoa_assessment_reviews WHERE tenant_id=$1 AND review_id=$2 FOR UPDATE`,[tenant,reviewId])).rows[0];
-  if(!review||!Array.isArray(review.inputs)||review.inputs.some(pin=>!pin||typeof pin.unitId!=='string'||
+  if(!review||review.label.startsWith(assessmentScopePrefix)||!Array.isArray(review.inputs)||review.inputs.some(pin=>!pin||typeof pin.unitId!=='string'||
       typeof pin.ownerAccountId!=='string'||typeof pin.ownershipReceiptId!=='string'))throw missing();
   const pins=review.inputs.filter(pin=>pin.unitId===unitId);
   if(pins.length!==1)throw missing();

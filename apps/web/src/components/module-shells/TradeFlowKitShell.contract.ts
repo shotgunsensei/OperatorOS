@@ -90,4 +90,4 @@ export const TRADEFLOWKIT_NAVIGATION: readonly ModuleRouteManifestGroup<TradeFlo
   },
 ] as const;
 
-export const TRADEFLOWKIT_MOBILE_ROUTE_IDS = ['dashboard', 'leads', 'jobs', 'settings'] as const;
+export const TRADEFLOWKIT_MOBILE_ROUTE_IDS = ['dashboard', 'leads', 'jobs', 'invoices', 'settings'] as const;

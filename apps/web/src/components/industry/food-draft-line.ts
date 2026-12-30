@@ -29,3 +29,36 @@ export function changeFoodDraftQuantity(entries:FoodDraftEntry[],entry:FoodDraft
  if(!validQuantity(quantity)||!entries.includes(entry)||entry.line.quantity===quantity)return entries;
  return entries.map(value=>value===entry?{...value,line:{...value.line,quantity}}:value);
 }
+
+
+/** Change unsent selections in place, or split one unit into its own reviewed choices. */
+export function reviseFoodDraftEntry(entries:FoodDraftEntry[],original:FoodDraftEntry,item:MenuItem,line:FoodRegisterSelection,oneOnly:boolean):FoodDraftEntry[]{
+ if(!entries.includes(original)||original.line.itemId!==item.id)return entries;
+ const replacement=foodDraftEntry(item,line);
+ if(!replacement)return entries;
+ if(!oneOnly)return entries.map(entry=>entry===original?replacement:entry);
+ if(original.line.quantity<=1||line.quantity!==1||entries.length>=50)return entries;
+ const remaining=foodDraftEntry(item,{...original.line,quantity:original.line.quantity-1});
+ if(!remaining)return entries;
+ return entries.flatMap(entry=>entry===original?[remaining,replacement]:[entry]);
+}
+
+/** Group only uncustomized, single-variant rows explicitly eligible under the current menu.
+ * Preserve the first row position and all other entries; never exceed the native line limit. */
+export function compactSimpleFoodDraft(entries:FoodDraftEntry[],eligible:ReadonlySet<string>):FoodDraftEntry[]{
+ const result:FoodDraftEntry[]=[];
+ const open=new Map<string,number>();
+ let changed=false;
+ for(const entry of entries){
+  const line=entry.line;
+  if(!eligible.has(line.itemId)||line.modifierIds.length||entry.choiceLabel||!validQuantity(line.quantity)){result.push(entry);continue;}
+  const key=JSON.stringify([line.itemId,line.variantId,entry.label]);
+  const at=open.get(key);
+  const prior=at===undefined?undefined:result[at];
+  if(prior&&at!==undefined&&prior.line.quantity+line.quantity<=100){
+   result[at]={...prior,line:{...prior.line,quantity:prior.line.quantity+line.quantity}};
+   changed=true;
+  }else{open.set(key,result.length);result.push(entry);}
+ }
+ return changed?result:entries;
+}

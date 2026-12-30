@@ -24,6 +24,7 @@ export type BoardCompletionInput=z.infer<typeof boardCompletionInput>;
 const baseProof=boardCompletionInput.omit({workPerformedConfirmed:true}).extend({
  followId:z.string().uuid(),recorderId:z.string().uuid(),evidenceDigest:digest,
 }).strict();
+const reviewerReplacement=z.object({prior:baseProof,newEvidenceDigest:digest,reason:z.string().trim().min(8).max(500),replacedAt:z.string().datetime({offset:true})}).strict();
 const returnFields={returnedAt:z.string().datetime({offset:true}),returnReason:boardReturnInput.shape.reason,returnDigest:digest};
 const returnedProof=baseProof.extend(returnFields).strict();
 export type BoardReturnedProof=z.infer<typeof returnedProof>;
@@ -31,6 +32,7 @@ const proofData=baseProof.extend({
  reviewedAt:z.string().datetime({offset:true}).optional(),
  returnedAt:returnFields.returnedAt.optional(),returnReason:returnFields.returnReason.optional(),returnDigest:digest.optional(),
  previousReturns:z.array(returnedProof).min(1).max(maxBoardCompletionReturns).optional(),
+ reviewerReplacement:reviewerReplacement.optional(),
 }).strict();
 export type BoardCompletionProof=z.infer<typeof proofData>;
 export type BoardCompletionStatus='submitted'|'returned'|'internally-reviewed';
@@ -74,6 +76,15 @@ export function boardCompletionState(tenantId:string,link:Link,storage:Map<strin
   p.acknowledgmentDigest===boardAcknowledgmentDigest(link)&&p.recorderId===link.officer_id&&p.reviewerId===proof.reviewerId&&
   p.reviewerId!==p.recorderId&&p.evidenceDigest===boardEvidenceDigest(tenantId,p);
  if(!status||!matches(proof))return {stored:true,proof:null};
+ if(proof.reviewerReplacement){
+  const {prior,newEvidenceDigest}=proof.reviewerReplacement,first=proof.previousReturns?.[0]??proof;
+  if(prior.followId!==link.follow_id||prior.sourceDigest!==link.source_digest||prior.acknowledgmentDigest!==boardAcknowledgmentDigest(link)||
+    prior.recorderId!==link.officer_id||prior.reviewerId===proof.reviewerId||prior.reviewerId===prior.recorderId||prior.supersedesReturnDigest||
+    prior.evidenceDigest!==boardEvidenceDigest(tenantId,prior)||newEvidenceDigest!==first.evidenceDigest||
+    first.evidenceReference!==prior.evidenceReference||first.completionSummary!==prior.completionSummary||
+    newEvidenceDigest!==boardEvidenceDigest(tenantId,{...prior,reviewerId:proof.reviewerId}))return {stored:true,proof:null};
+ }
+
  const seen=new Set<string>();
  let previous:string|undefined;
  for(const p of proof.previousReturns??[]){

@@ -20,6 +20,7 @@ export type LockedCashOrder = {
   drawerOpen: boolean;
   voided?: boolean;
   discounted?: boolean;
+  discountSplitAllowed?: boolean;
 };
 
 export type RegisterCashResult = ReturnType<typeof applyCash> & {
@@ -82,7 +83,7 @@ export async function postRegisterCash(
   if (order.version !== command.expectedVersion) throw new RegisterSettlementError('REGISTER_VERSION_CONFLICT');
   if (order.remainingCents === 0) throw new RegisterSettlementError('REGISTER_ORDER_SETTLED');
 
-  if(order.discounted&&command.receivedCents<order.remainingCents)throw new RegisterSettlementError('REGISTER_DISCOUNT_REQUIRES_FULL_TENDER');
+  if(order.discounted&&!order.discountSplitAllowed&&command.receivedCents<order.remainingCents)throw new RegisterSettlementError('REGISTER_DISCOUNT_REQUIRES_FULL_TENDER');
   const tender = applyCash(order.remainingCents, command.receivedCents);
   const result: RegisterCashResult = {
     ...tender,

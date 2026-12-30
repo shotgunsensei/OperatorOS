@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import type { db } from '../../db.js';
+import {readModifierRecipe} from './food-modifier-recipe-evidence.js';
 
 const maximum=999_999_999;
 const ingredientRequirement=z.object({
@@ -39,10 +40,17 @@ export async function pinRegisterSaleRecipe(tx:Pick<typeof db,'execute'>,s:Recip
     ) list ON true ORDER BY placed.line_index`);
   if(picked.rows.length!==lines.length)throw new Error('Ingredient recipe snapshot repeated or lost a sale line');
 
-  let coverage:Coverage=lines.some(line=>line.modifierIds.length>0)?'unsupported_modifiers':'covered';
+  let coverage:Coverage='covered';
+  const plans=picked.rows.map((line,index)=>({...line,modifierIds:lines[index].modifierIds,modifierRecipeId:null as string|null}));
+  for(const plan of plans){
+    if(!plan.modifierIds.length)continue;
+    const saved=await readModifierRecipe(tx,{tenant:s.tenant,station:s.station,menu:s.menu,itemId:plan.itemId,variantId:plan.variantId,modifierIds:plan.modifierIds});
+    if(saved.state!=='found'){coverage='unsupported_modifiers';break;}
+    plan.recipeId=saved.value.id;plan.recipeRevision=saved.value.revision;plan.components=saved.value.ingredients;plan.modifierRecipeId=saved.value.id;
+  }
   const quantities=new Map<string,{unit:Requirement['unit']; quantity:bigint}>();
   if(coverage==='covered'){
-    for(const line of picked.rows){
+    for(const line of plans){
       const recipe=fixedRequirements.safeParse(line.components);
       if(!line.recipeId||!recipe.success||!recipe.data.length){coverage='missing_recipe';break;}
       for(const component of recipe.data){
@@ -57,8 +65,8 @@ export async function pinRegisterSaleRecipe(tx:Pick<typeof db,'execute'>,s:Recip
   }
   const requirements=coverage==='covered'?[...quantities.entries()].sort(([left],[right])=>left.localeCompare(right))
     .map(([ingredientId,{unit,quantity}])=>({ingredientId,unit,quantity:Number(quantity)})):[];
-  const recipeLines=picked.rows.map(({itemId,variantId,quantity,recipeId,recipeRevision})=>
-    ({itemId,variantId,quantity,recipeId,recipeRevision}));
+  const recipeLines=plans.map(({itemId,variantId,quantity,recipeId,recipeRevision,modifierRecipeId,modifierIds})=>
+    ({itemId,variantId,quantity,recipeId,recipeRevision,...(modifierRecipeId?{modifierRecipeId,modifierIds:[...modifierIds].sort()}:{})}));
   await tx.execute(sql`INSERT INTO food_register_sale_recipe_snapshots
     (tenant_id,station_id,drawer_id,order_id,menu_id,coverage,recipe_lines,requirements)
     VALUES (${s.tenant},${s.station},${s.drawer},${s.order},${s.menu},${coverage},

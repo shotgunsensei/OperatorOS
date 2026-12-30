@@ -153,10 +153,40 @@ export function compileCallCommandInstructions(
   ].join('\n');
   const compiled = `${authority}\n\nBUSINESS CONFIG JSON:\n${JSON.stringify(safeProfile)}\n\nKNOWLEDGE JSON:\n${JSON.stringify(safeKnowledge)}\n\n${finalPolicy}`;
   if (compiled.length <= limit) return compiled;
-  const prefix = `${authority}\n\nBOUNDED BUSINESS REFERENCE:\n`;
-  const suffix = `\n\n${finalPolicy}`;
-  const available = Math.max(0, limit - prefix.length - suffix.length);
-  return `${prefix}${JSON.stringify({ ...safeProfile, tenantAdvancedGuidance: '' }).slice(0, available)}${suffix}`;
+  // Under pressure, do not slice a JSON string or silently discard every
+  // knowledge record. Keep complete structured fields and whole short facts;
+  // reserve space for the actual operator's prioritized business references.
+  const render=(config:Record<string,unknown>,facts:typeof safeKnowledge)=>
+    `${authority}\n\nBUSINESS CONFIG JSON:\n${JSON.stringify(config)}\n\nKNOWLEDGE JSON:\n${JSON.stringify(facts)}\n\n${finalPolicy}`;
+  const room=limit-render({},[]).length;
+  const order: (keyof typeof safeProfile)[]=['name','businessName','department','primaryLanguage','recordingPolicy','transcriptionPolicy','fallbackBehavior',
+    'dataPermissions','purpose','greeting','personality','businessHours','additionalLanguages','holidaySchedule',
+    'businessDescription','voicemailGreeting','afterHoursInstructions','script','tenantAdvancedGuidance'];
+  // The bounded fallback carries no advanced prompt; server authority stays
+  // identical and at both ends regardless of the tenant's content.
+  function compactProfile(budget:number){
+    const out:Record<string,unknown>={};
+    for(const key of order){
+      if(key==='tenantAdvancedGuidance')continue;
+      const value=safeProfile[key];
+      if(value===''||Array.isArray(value)&&value.length===0||value&&typeof value==='object'&&!Object.keys(value).length)continue;
+      if(JSON.stringify({...out,[key]:value}).length-2<=budget){out[key]=value;continue;}
+      // Never cut an object, array, policy or factual text fragment. An unknown
+      // fact is safer than half an instruction. Shorter later fields may fit.
+    }
+    return out;
+  }
+  const reserve=safeKnowledge.length?Math.floor(room*0.4):0;
+  let config=compactProfile(room-reserve);
+  const selected:typeof safeKnowledge=[];
+  for(const fact of safeKnowledge){
+    if(!fact.title||!fact.content)continue;
+    if(render(config,[...selected,fact]).length<=limit)selected.push(fact);
+  }
+  // Reclaim unused knowledge allotment for complete remaining profile fields.
+  const remaining=limit-render({},selected).length;
+  config=compactProfile(remaining);
+  return render(config,selected);
 }
 
 export interface ToolAuthorizationInput {
@@ -380,6 +410,35 @@ export interface AcquireLaneInput {
   providerCallSid?: string | null;
   requestedTtlSeconds?: number;
   now?: Date;
+}
+
+/** Redacted local evidence for the administrator diagnosing "all assistants
+ * busy". Uses the same entitlement projection and expiry predicate as actual
+ * admission, but never expires/releases a lease, contacts a carrier, or
+ * exposes another caller's identity. */
+export async function inspectCallCommandAdmissionCapacity(tenantId:string,now=new Date()){
+  return db.transaction(async tx=>{
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`callcommand-capacity:${tenantId}`},0))`);
+    const entitlement=first(await tx.execute(sql`SELECT base_lanes,additional_lanes,pending_additional_lanes,billing_status,current_period_end FROM callcommand_capacity_entitlements WHERE tenant_id=${tenantId} LIMIT 1`));
+    const admitted=entitlement?calculateCallCommandCapacity({baseLanes:Number(entitlement.base_lanes),additionalLanes:Number(entitlement.additional_lanes),pendingAdditionalLanes:Number(entitlement.pending_additional_lanes),
+      billingStatus:String(entitlement.billing_status) as CapacityProjectionInput['billingStatus'],currentPeriodEnd:entitlement.current_period_end as Date|string|null,now}).admittedLanes:1;
+    const settings=first(await tx.execute(sql`SELECT overflow_policy FROM callcommand_tenant_runtime_settings WHERE tenant_id=${tenantId} LIMIT 1`));
+    const policy=String(settings?.overflow_policy??'refuse');
+    const bound=250;
+    const leases=await tx.execute(sql`SELECT lease.lane_number,lease.expires_at,
+      EXISTS(SELECT 1 FROM callcommand_calls unresolved WHERE unresolved.tenant_id=lease.tenant_id AND unresolved.id=lease.call_id
+        AND unresolved.capacity_lease_id=lease.id AND unresolved.openai_realtime_call_id IS NOT NULL
+        AND unresolved.status IN ('ringing','in_progress','answered','connected') AND unresolved.terminal_reconciled_at IS NULL AND unresolved.ended_at IS NULL) AS unresolved
+      FROM callcommand_lane_leases lease WHERE lease.tenant_id=${tenantId} AND lease.status='active' ORDER BY lease.lane_number LIMIT ${bound+1}`);
+    if(leases.rows.length>bound||leases.rows.some(row=>!Number.isSafeInteger(Number(row.lane_number))||Number(row.lane_number)<1||!Number.isFinite(new Date(row.expires_at as Date|string).getTime()))||
+      new Set(leases.rows.map(row=>Number(row.lane_number))).size!==leases.rows.length)return null;
+    const inScope=leases.rows.filter(row=>Number(row.lane_number)<=admitted);
+    const expired=inScope.filter(row=>new Date(row.expires_at as Date|string).getTime()<=now.getTime());
+    const unresolvedExpired=expired.filter(row=>row.unresolved===true).length,locallyExpirable=expired.length-unresolvedExpired;
+    return {checkedAt:now.toISOString(),admittedLanes:admitted,occupiedLanes:inScope.length,unresolvedExpired,locallyExpirable,
+      availableWithoutExpiry:Math.max(0,admitted-inScope.length),availableAfterLocalExpiry:Math.max(0,admitted-inScope.length+locallyExpirable),
+      overflowPolicy:['refuse','forward','queue','voicemail'].includes(policy)?policy:'refuse'};
+  });
 }
 
 export async function acquireCallCommandLane(input: AcquireLaneInput) {

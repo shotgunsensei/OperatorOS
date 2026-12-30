@@ -392,7 +392,8 @@ export async function registerNinjaLaunchKitPhase34Routes(app: FastifyInstance):
         await completeIdempotentOperation({ tenantId, id: acquired.id, leaseExpiresAt: acquired.leaseExpiresAt, responseStatus: 201, responseJson: payload }, tx);
         return payload;
       });
-      await activity(request, 'launchkit.kit.created', 'launchkit_product_kit', response.kit.id, 'Created a complete launch kit.', { plan: access.plan, generatorMode: response.kit.generatorMode, templateSlug: parsed.templateSlug });
+      usageConsumed=false; // A committed kit and its usage receipt must never be refunded on audit transport failure.
+      await activity(request, 'launchkit.kit.created', 'launchkit_product_kit', response.kit.id, 'Created a complete launch kit.', { plan: access.plan, generatorMode: response.kit.generatorMode, templateSlug: parsed.templateSlug }).catch(error=>request.log.error({err:error},'Committed launch kit audit delivery failed'));
       return reply.code(201).send(response);
     } catch (error) {
       if (usageConsumed) await releaseNinjaLaunchGeneration({ tenantId: tenant(request), userId: actor(request) }).catch(() => undefined);
@@ -460,32 +461,40 @@ export async function registerNinjaLaunchKitPhase34Routes(app: FastifyInstance):
   });
 
   app.post(`${base}/kits/:id/regenerate`, { preHandler: writeGuards }, async (request, reply) => {
+    let operation:Awaited<ReturnType<typeof beginIdempotentOperation>>|null=null,usageConsumed=false;
     try {
-      const current = await loadKit(tenant(request), actor(request), identifier(request));
-      const value = body(request); const access = await resolveNinjaLaunchAccess(actor(request), tenant(request));
-      const expectedVersion = Number(value.expectedVersion);
-      if (expectedVersion !== current.version) throw new InputError('Launch kit version is stale', 'NINJA_LAUNCH_KIT_VERSION_CONFLICT', 409);
-      const mode = String(value.generationMode ?? 'auto');
-      if (!['auto', 'ai', 'deterministic'].includes(mode)) throw new InputError('generationMode is invalid');
-      await consumeNinjaLaunchGeneration({ tenantId: tenant(request), userId: actor(request), limit: access.limits.kitsPerMonth });
-      try {
-        const input = current.input_json as NinjaLaunchInput;
-        const generated = await resolveNinjaLaunchContent(input, access.plan, mode as 'auto' | 'ai' | 'deterministic');
-        const visuals = generateVisualPromos(input, generated.content, access.plan, brandFrom(await loadBrand(tenant(request), actor(request), input.brandProfileId ?? null)));
-        const provenance = { source: generated.generatorMode, provider: generated.provider, model: generated.model, fallbackReason: generated.fallbackReason, regeneratedFromVersion: current.version };
-        const contentHash = sha256(JSON.stringify({ input, content: generated.content, visuals }));
-        const updated = await db.execute(sql`
-          UPDATE launchkit_product_kits SET content_json=${JSON.stringify(generated.content)}::jsonb,visual_promo_json=${JSON.stringify(visuals)}::jsonb,
-            generator_mode=${generated.generatorMode},provider=${generated.provider},provider_model=${generated.model},provenance_json=${JSON.stringify(provenance)}::jsonb,
-            content_sha256=${contentHash},watermarked=${access.limits.watermarked},white_label=${access.limits.whiteLabel},version=version+1,updated_at=NOW()
-          WHERE tenant_id=${tenant(request)} AND user_id=${actor(request)} AND id=${current.id} AND version=${expectedVersion} AND deleted_at IS NULL RETURNING *
-        `);
-        if (!updated.rows[0]) throw new InputError('Launch kit version is stale', 'NINJA_LAUNCH_KIT_VERSION_CONFLICT', 409);
-        await insertRevision(db, updated.rows[0] as Row, actor(request), 'regenerated');
-        await activity(request, 'launchkit.kit.regenerated', 'launchkit_product_kit', current.id, 'Regenerated launch kit content.', { generatorMode: generated.generatorMode });
-        return { kit: kitResponse(updated.rows[0] as Row) };
-      } catch (error) { await releaseNinjaLaunchGeneration({ tenantId: tenant(request), userId: actor(request) }); throw error; }
-    } catch (error) { return failure(reply, error); }
+      const tenantId=tenant(request),userId=actor(request),current=await loadKit(tenantId,userId,identifier(request));
+      const value=body(request),access=await resolveNinjaLaunchAccess(userId,tenantId),expectedVersion=Number(value.expectedVersion);
+      if(!Number.isSafeInteger(expectedVersion)||expectedVersion<1)throw new InputError('Launch kit version is stale','NINJA_LAUNCH_KIT_VERSION_CONFLICT',409);
+      const mode=String(value.generationMode??'auto');
+      if(!['auto','ai','deterministic'].includes(mode))throw new InputError('generationMode is invalid');
+      const key=idempotency(value.idempotencyKey??`regen:${current.id}:${expectedVersion}`);
+      const modId=await moduleId();
+      operation=await beginIdempotentOperation({tenantId,moduleId:modId,scope:`launchkit.phase34.regenerate:${userId}:${current.id}`,idempotencyKey:key,request:{kitId:current.id,expectedVersion,mode},leaseMs:120_000});
+      if(operation.state==='replay')return reply.code(operation.responseStatus).send({...operation.responseJson as Row,replayed:true});
+      if(operation.state!=='acquired')return reply.code(409).send({error:'Original kit regeneration is processing or differs. Recover its original request.',code:operation.state==='conflict'?'IDEMPOTENCY_CONFLICT':'IDEMPOTENCY_IN_PROGRESS'});
+      if(expectedVersion!==current.version)throw new InputError('Launch kit version is stale','NINJA_LAUNCH_KIT_VERSION_CONFLICT',409);
+      const acquired=operation;
+      await consumeNinjaLaunchGeneration({tenantId,userId,limit:access.limits.kitsPerMonth});usageConsumed=true;
+      const input=current.input_json as NinjaLaunchInput,generated=await resolveNinjaLaunchContent(input,access.plan,mode as 'auto'|'ai'|'deterministic');
+      const visuals=generateVisualPromos(input,generated.content,access.plan,brandFrom(await loadBrand(tenantId,userId,input.brandProfileId??null)));
+      const provenance={source:generated.generatorMode,provider:generated.provider,model:generated.model,fallbackReason:generated.fallbackReason,regeneratedFromVersion:expectedVersion};
+      const contentHash=sha256(JSON.stringify({input,content:generated.content,visuals}));
+      const response=await db.transaction(async tx=>{
+        const updated=await tx.execute(sql`UPDATE launchkit_product_kits SET content_json=${JSON.stringify(generated.content)}::jsonb,visual_promo_json=${JSON.stringify(visuals)}::jsonb,generator_mode=${generated.generatorMode},provider=${generated.provider},provider_model=${generated.model},provenance_json=${JSON.stringify(provenance)}::jsonb,content_sha256=${contentHash},watermarked=${access.limits.watermarked},white_label=${access.limits.whiteLabel},version=version+1,updated_at=NOW()
+          WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${current.id} AND version=${expectedVersion} AND deleted_at IS NULL RETURNING *`);
+        if(!updated.rows[0])throw new InputError('Launch kit version is stale','NINJA_LAUNCH_KIT_VERSION_CONFLICT',409);
+        const row=updated.rows[0] as Row;
+        await insertRevision(tx,row,userId,'regenerated');
+        await recordUsageEvent({tenantId,moduleId:modId,userId,operation:'launchkit.complete_generation',units:1,unitKind:'generation',idempotencyKey:`launchkit-regenerate:${current.id}:${row.version}`,externalReference:current.id,metadata:{generatorMode:generated.generatorMode,tokenCount:generated.tokenCount,plan:access.plan}},tx);
+        const payload={kit:kitResponse(row),replayed:false};
+        await completeIdempotentOperation({tenantId,id:acquired.id,leaseExpiresAt:acquired.leaseExpiresAt,responseStatus:200,responseJson:payload},tx);
+        return payload;
+      });
+      usageConsumed=false;
+      await activity(request,'launchkit.kit.regenerated','launchkit_product_kit',current.id,'Regenerated launch kit content.',{generatorMode:generated.generatorMode}).catch(error=>request.log.error({err:error},'Committed regeneration audit delivery failed'));
+      return response;
+    }catch(error){if(usageConsumed)await releaseNinjaLaunchGeneration({tenantId:tenant(request),userId:actor(request)}).catch(()=>undefined);if(operation?.state==='acquired')await failIdempotentOperation({tenantId:tenant(request),id:operation.id,leaseExpiresAt:operation.leaseExpiresAt}).catch(()=>undefined);return failure(reply,error);}
   });
 
   for (const action of ['archive', 'restore'] as const) {

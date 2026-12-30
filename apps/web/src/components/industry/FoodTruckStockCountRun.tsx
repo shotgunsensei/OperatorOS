@@ -1,5 +1,8 @@
 'use client';
 import {useEffect,useId,useRef,useState,type CSSProperties,type FormEvent} from 'react';
+import FoodTruckStockMeasurePad from './FoodTruckStockMeasurePad';
+import FoodTruckMeasuredConversion from './FoodTruckMeasuredConversion';
+import type {MeasuredConversion} from './food-measured-unit';
 import type {FoodStockIngredient} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 
@@ -10,16 +13,18 @@ const field={boxSizing:'border-box',width:'100%',minHeight:44,background:semanti
 export type FoodCountRunBasis=Pick<FoodStockIngredient,'id'|'name'|'unit'|'revision'>;
 type CountRun={items:FoodCountRunBasis[];index:number;priorRecorded:number;reason:string;stale:boolean;skipped:FoodCountRunBasis[]};
 type Props={ingredients:FoodStockIngredient[];disabled:boolean;refresh:()=>void;
-  spotCountRequest?:number; reportDraft?:(hasDraft:boolean)=>void;
+  spotCountRequest?:number; prepCountRequest?:{requestId:string;ingredients:FoodCountRunBasis[]}; reportDraft?:(hasDraft:boolean)=>void;
   record:(basis:FoodCountRunBasis,quantity:number,reason:string,accepted:()=>void,stale:()=>void)=>void};
 const exactBasis=({id,name,unit,revision}:FoodStockIngredient):FoodCountRunBasis=>({id,name,unit,revision});
 
-export default function FoodTruckStockCountRun({ingredients,disabled,refresh,record,spotCountRequest,reportDraft}:Props){
+export default function FoodTruckStockCountRun({ingredients,disabled,refresh,record,spotCountRequest,prepCountRequest,reportDraft}:Props){
   const skipNote=useId();
   const [chosen,setChosen]=useState<string[]>([]);
   const [reason,setReason]=useState('');
   const [ingredientSearch,setIngredientSearch]=useState('');
   const [measured,setMeasured]=useState('');
+  const [conversion,setConversion]=useState<MeasuredConversion|null>(null);
+  function changeMeasured(value:string){setMeasured(value);setConversion(null);}
   const [run,setRun]=useState<CountRun|null>(null);
   const details=useRef<HTMLDetailsElement>(null);
   const summary=useRef<HTMLElement>(null);
@@ -27,6 +32,7 @@ export default function FoodTruckStockCountRun({ingredients,disabled,refresh,rec
   const focus=useRef(false);
   const current=run?.items[run.index];
   const recorded=run?run.priorRecorded+run.index-run.skipped.length:0;
+  const measurementReason=run?run.reason+(conversion?' ['+conversion.note+']':''):'';
   const searchWords=ingredientSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const selected=new Set(chosen);
   const matches=ingredients.filter(item=>!selected.has(item.id)&&searchWords.every(word=>item.name.toLowerCase().includes(word)));
@@ -48,34 +54,44 @@ export default function FoodTruckStockCountRun({ingredients,disabled,refresh,rec
     details.current.open=true;
     summary.current?.focus();
   },[disabled,hasDraft,spotCountRequest]);
+  const handledPrepCount=useRef('');
+  useEffect(()=>{
+    if(disabled||!prepCountRequest||prepCountRequest.requestId===handledPrepCount.current)return;
+    handledPrepCount.current=prepCountRequest.requestId;
+    if(hasDraft||!details.current)return;
+    const expected=prepCountRequest.ingredients;
+    if(!expected.length||expected.length>limit||new Set(expected.map(row=>row.id)).size!==expected.length||!expected.every(item=>ingredients.some(row=>row.id===item.id&&row.name===item.name&&row.unit===item.unit&&row.revision===item.revision)))return;
+    setChosen(expected.map(row=>row.id));setReason('Physical recount from reviewed prep plan');setIngredientSearch('');
+    details.current.open=true;summary.current?.focus();
+  },[disabled,hasDraft,prepCountRequest,ingredients]);
   function start(){
     if(disabled||!reason.trim()||!chosen.length||chosen.length>limit)return;
     const items=chosen.flatMap(id=>ingredients.filter(row=>row.id===id).map(exactBasis));
     if(items.length!==chosen.length||new Set(items.map(row=>row.id)).size!==chosen.length)return;
-    focus.current=true;setMeasured('');setRun({items,index:0,priorRecorded:0,reason:reason.trim(),stale:false,skipped:[]});
+    focus.current=true;changeMeasured('');setRun({items,index:0,priorRecorded:0,reason:reason.trim(),stale:false,skipped:[]});
   }
   function useFresh(){
     if(!run||!current||!latest||disabled||!canAcceptBasis)return;
-    setMeasured('');setRun({...run,stale:false,items:run.items.map((item,index)=>index===run.index?exactBasis(latest):item)});
+    changeMeasured('');setRun({...run,stale:false,items:run.items.map((item,index)=>index===run.index?exactBasis(latest):item)});
   }
   function skipCurrent(){
     if(!run||!current||disabled)return;
-    focus.current=true;setMeasured('');
+    focus.current=true;changeMeasured('');
     setRun(previous=>previous===run
       ?{...previous,index:previous.index+1,stale:false,skipped:[...previous.skipped,current]}
       :previous);
   }
   function revisitSkipped(){
     if(!run||current||!run.skipped.length||disabled)return;
-    focus.current=true;setMeasured('');
+    focus.current=true;changeMeasured('');
     // Keep the original item revisions so a changed ingredient still requires an explicit fresh check.
     setRun({...run,items:run.skipped,index:0,priorRecorded:recorded,stale:false,skipped:[]});
   }
   function submit(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    if(!run||!current||changed||disabled||!/^\d{1,9}$/.test(measured))return;
-    record(current,Number(measured),run.reason,()=>{
-      focus.current=true;setMeasured('');
+    if(!run||!current||changed||disabled||!/^\d{1,9}$/.test(measured)||measurementReason.length>200||(conversion&&(conversion.quantity!==Number(measured)||conversion.target!==current.unit)))return;
+    record(current,Number(measured),measurementReason,()=>{
+      focus.current=true;changeMeasured('');
       setRun(previous=>previous===run?{...previous,index:previous.index+1,stale:false}:previous);
     },()=>{
       setRun(previous=>previous===run?{...previous,stale:true}:previous);
@@ -109,9 +125,13 @@ export default function FoodTruckStockCountRun({ingredients,disabled,refresh,rec
         <button type="button" style={button} disabled={disabled} onClick={refresh}>Refresh ingredient basis</button>
         {canAcceptBasis&&<button type="button" style={button} disabled={disabled} onClick={useFresh}>Use refreshed basis</button>}
       </div>}
-      <label>Measured quantity ({current.unit})<input style={field} value={measured} onChange={event=>setMeasured(event.currentTarget.value)}
+      <label>Measured quantity ({current.unit})<input style={field} value={measured} onChange={event=>changeMeasured(event.currentTarget.value)}
         required inputMode="numeric" maxLength={9} disabled={disabled||changed}/></label>
-      <button type="submit" style={button} disabled={disabled||changed||!/^\d{1,9}$/.test(measured)}>Record count and next</button>
+      <FoodTruckStockMeasurePad name={current.name} unit={current.unit} value={measured} change={changeMeasured} disabled={disabled||changed}/>
+      {(current.unit==='g'||current.unit==='mL')&&<FoodTruckMeasuredConversion key={current.id+':'+current.revision} target={current.unit} disabled={disabled||changed} onUse={value=>{setMeasured(String(value.quantity));setConversion(value);}}/>}
+      {conversion&&<p role="status">Count audit: {conversion.note}</p>}
+      {measurementReason.length>200&&<p role="alert">The private count reason and observed measurement exceed 200 characters. End this count run and use a shorter reason, or enter an actual native-unit measurement.</p>}
+      <button type="submit" style={button} disabled={disabled||changed||!/^\d{1,9}$/.test(measured)||measurementReason.length>200}>Record count and next</button>
       <button type="button" style={button} disabled={disabled} onClick={skipCurrent} aria-describedby={skipNote}>
         Skip ingredient without recording
       </button>
@@ -123,7 +143,7 @@ export default function FoodTruckStockCountRun({ingredients,disabled,refresh,rec
     {!!run?.skipped.length&&!current&&<button type="button" style={button} disabled={disabled} onClick={revisitSkipped}>
       Count skipped ingredients
     </button>}
-    {run&&<button type="button" style={button} disabled={disabled} onClick={()=>{setRun(null);setMeasured('');setChosen([]);setReason('');setIngredientSearch('');}}>
+    {run&&<button type="button" style={button} disabled={disabled} onClick={()=>{setRun(null);changeMeasured('');setChosen([]);setReason('');setIngredientSearch('');}}>
       {current?'End run without recording remaining items':'Start another count run'}
     </button>}
   </section></details>;

@@ -118,3 +118,63 @@ test('390px board desk records an accountable action and independently signs exa
   expect(signatures).toBe(1);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('390px manager starts an independent agenda from selected currently signed deferred topics',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const meetingId=randomUUID(),ownerId=randomUUID(),selectedId=randomUUID();
+  const old={meetingId,draftId:randomUUID(),revision:1,signedAt:'2026-12-13T04:30:00.000Z',digest:'a'.repeat(64),
+    meetingOn:'2026-12-12',title:'Earlier synthetic session',supersedesRevision:null,correctionReason:null,
+    items:[{id:selectedId,topic:'Deferred roof review',minutes:'Prior private notes',decision:'deferred',
+      action:{ownerId,description:'Prior officer task',dueOn:'2026-12-20'}},
+      {id:randomUUID(),topic:'Deferred paint review',minutes:null,decision:'deferred',action:null},
+      {id:randomUUID(),topic:'Completed topic',minutes:null,decision:'recorded',action:null}]};
+  let stale=false,reads=0,writes=0;
+  let saved:Record<string,unknown>|null=null;
+  await installBundle(context,({path,method,body,headers})=>{
+    expect(headers['x-tenant-id']).toBe(tenantId);
+    if(path==='/action-owners')return {status:200,body:{owners:[{id:ownerId,name:'Synthetic officer'}]}};
+    if(path==='')return {status:200,body:{meetings:[{id:meetingId,meetingOn:old.meetingOn,title:old.title}]}};
+    if(method==='GET'&&path==='/'+meetingId){
+      reads++;
+      return {status:200,body:{current:stale?{...old,revision:2,digest:'b'.repeat(64)}:old,canSign:false,history:[]}};
+    }
+    if(method==='PUT'&&path.includes('/drafts/')){
+      writes++;
+      const [,newId,,draftId]=path.split('/');
+      expect(newId).not.toBe(meetingId);
+      const draft=body as {items:Array<Record<string,unknown>>};
+      expect(draft).toMatchObject({title:'Next synthetic session',meetingOn:'2026-12-22',expectedRevision:null,correctionReason:null,
+        items:[{topic:'Deferred roof review',minutes:null,decision:'none',action:null}]});
+      expect(draft.items).toHaveLength(1);
+      expect(draft.items[0]?.id).not.toBe(selectedId);
+      saved={...draft,meetingId:newId,draftId,revision:1,digest:'c'.repeat(64),signedAt:null,supersedesRevision:null};
+      return {status:201,body:saved};
+    }
+    if(method==='GET'&&saved&&path==='/'+saved.meetingId)return {status:200,body:{current:saved,canSign:false,history:[]}};
+    return {status:404};
+  });
+  await openFixture(page);
+  await page.getByRole('combobox',{name:'Open a meeting',exact:true}).selectOption(meetingId);
+  await page.getByRole('checkbox',{name:'Deferred roof review',exact:true}).check();
+  stale=true;
+  await page.getByRole('button',{name:'Start separate agenda with selected topics'}).click();
+  await expect(page.getByRole('alert')).toContainText('This version changed');
+  await expect(page.getByLabel('Meeting title',{exact:true})).toHaveCount(0);
+  expect(writes).toBe(0);
+  stale=false;
+  await page.getByRole('button',{name:'Reload current meeting'}).click();
+  await page.getByRole('checkbox',{name:'Deferred roof review',exact:true}).check();
+  await page.getByRole('button',{name:'Start separate agenda with selected topics'}).click();
+  await expect(page.getByLabel('Agenda topic',{exact:true})).toHaveValue('Deferred roof review');
+  await expect(page.getByLabel('Minutes',{exact:true})).toHaveValue('');
+  await expect(page.getByRole('combobox',{name:'Recorded outcome',exact:true})).toHaveValue('none');
+  await expect(page.getByRole('checkbox',{name:'Add an assigned action'})).not.toBeChecked();
+  await expect(page.getByLabel('Meeting date',{exact:true})).toHaveValue('');
+  expect(reads).toBe(4);expect(writes).toBe(0);
+  await page.getByLabel('Meeting title',{exact:true}).fill('Next synthetic session');
+  await page.getByLabel('Meeting date',{exact:true}).fill('2026-12-22');
+  await page.getByRole('button',{name:'Save frozen draft',exact:true}).click();
+  await expect(page.getByRole('region',{name:'Current minutes'})).toContainText('Draft minutes');
+  expect(writes).toBe(1);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

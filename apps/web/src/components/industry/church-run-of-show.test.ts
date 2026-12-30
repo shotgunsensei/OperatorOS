@@ -31,3 +31,8 @@ test('completing advances, reopening restores order, and terminal plans offer no
     assert.equal(ended.cues.length,2);
   }
 });
+
+test('A skipped program item is retained and never counted as completed',()=>{
+  const run=getChurchRunOfShow(ref,[cue('one','09:00','skipped'),cue('two','09:15','waiting'),cue('three','09:30','done')]);
+  assert.equal(run.cues.length,3);assert.equal(run.completed,1);assert.equal(run.skipped,1);assert.equal(run.current?.id,'two');
+});

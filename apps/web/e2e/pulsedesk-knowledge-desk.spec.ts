@@ -1,0 +1,23 @@
+import {expect,test} from '@playwright/test';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+const web=resolve(import.meta.dirname,'..'),require=createRequire(resolve(web,'package.json'));
+const {build}=require('esbuild') as typeof import('esbuild');
+test('390px internal procedure reading and reviewed exact native revision',async({page})=>{
+ const tenant='00000000-0000-4000-8000-000000000001',worker='00000000-0000-4000-8000-000000000002',id='00000000-0000-4000-8000-000000000003';
+ const origin='http://127.0.0.1:42732',endpoint='/api/modules/pulsedesk/knowledge/'+id;
+ const article={id,tenantId:tenant,title:'Scanner service checklist',summary:'Office equipment',body:'Inspect cable and confirm device response.',visibility:'internal',status:'draft',version:2};
+ const outsider={...article,id:'other',tenantId:'foreign',title:'Foreign procedure'};
+ const requester={...article,id:'requester',visibility:'requester',status:'published',title:'Requester instructions'};
+ const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:"import {createRoot} from 'react-dom/client';import {PulseDeskKnowledgeDesk} from './src/components/module-shells/PulseDeskKnowledgeDesk';localStorage.setItem('activeTenantId',"+JSON.stringify(tenant)+");createRoot(document.getElementById('root')!).render(<PulseDeskKnowledgeDesk tenantKey="+JSON.stringify(tenant)+" articles={"+JSON.stringify([article,outsider,requester])+"} canManage busy={false} onSaved={()=>{}}/>);"},bundle:true,write:false,outfile:'pulsedesk-knowledge-desk.js',format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))},plugins:[{name:'synthetic-auth',setup(b){b.onResolve({filter:/components\/AuthProvider$/},()=>({path:'auth',namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},()=>({loader:'js',contents:"const auth={user:{id:"+JSON.stringify(worker)+"},captureIdentity:()=>()=>true};export function useAuth(){return auth};"}));}}]});
+ let writes=0;
+ await page.route('**/*',route=>{const req=route.request(),url=new URL(req.url());if(url.origin!==origin)return route.abort();if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+ if(url.pathname===endpoint&&req.method()==='PATCH'){writes++;expect(req.headers()['x-tenant-id']).toBe(tenant);expect(req.postDataJSON()).toEqual({expectedVersion:2,title:article.title,summary:article.summary,body:'Confirm cable and run approved scanner test.',status:'published',phiAcknowledged:true});return route.fulfill({json:{...article,version:3,body:'Confirm cable and run approved scanner test.',status:'published'}});}return route.abort();});
+ await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
+ await expect(page.getByText('Foreign procedure')).toHaveCount(0);
+ await page.getByRole('button',{name:'Read procedure: Requester instructions'}).click();await expect(page.getByRole('button',{name:'Revise exact internal procedure'})).toHaveCount(0);
+ await page.getByRole('button',{name:'Read procedure: Scanner service checklist'}).click();await expect(page.getByText(article.body)).toBeVisible();await page.getByRole('button',{name:'Revise exact internal procedure'}).click();
+ await page.getByLabel('Operational procedure text').fill('Confirm cable and run approved scanner test.');await page.getByLabel('Internal release status').selectOption('published');
+ const save=page.getByRole('button',{name:'Save reviewed internal procedure'});await expect(save).toBeDisabled();await page.getByRole('checkbox').check();await save.click();
+ await expect(page.getByRole('status')).toContainText('Internal guidance revision saved at version 3');expect(writes).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

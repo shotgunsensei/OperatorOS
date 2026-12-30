@@ -1,5 +1,5 @@
 import {canonicalPetHomeworkVideo} from './pet-homework-policy.js';
-import {normalizePetClassZone} from './pet-class-calendar.js';
+import {normalizePetClassZone,resolvePetOccurrence} from './pet-class-calendar.js';
 
 type Scalar = string | number | boolean | null;
 type Data = Record<string, Scalar>;
@@ -47,6 +47,15 @@ function actualTime(value:unknown){
 }
 const careFields=['careWater','careActivity','careCondition','shareCareChecklist'] as const;
 const careReceipt=['careRecordedAt','careRecordedBy'] as const;
+const returnFields=['returnPet','returnEntry','returnEquipment','returnFollowup'] as const;
+const returnReceipt=['returnRecordedAt','returnRecordedBy'] as const;
+function returnValues(raw:Record<string,unknown>):Data{
+  const {returnPet,returnEntry,returnEquipment}=raw;
+  if(typeof returnPet!=='string'||typeof returnEntry!=='string'||typeof returnEquipment!=='string'||!['returned_as_instructed','handed_to_authorized_person','not_verified'].includes(returnPet)||!['secured_as_instructed','not_applicable','not_verified'].includes(returnEntry)||!['returned_as_instructed','not_applicable','not_verified'].includes(returnEquipment))throw new Error('PET_RETURN_OBSERVATION_INVALID');
+  const followup=string(raw.returnFollowup,300,false);
+  if([returnPet,returnEntry,returnEquipment].includes('not_verified')?!followup:!!followup)throw new Error('PET_RETURN_FOLLOWUP_INVALID');
+  return {returnPet:String(returnPet),returnEntry:String(returnEntry),returnEquipment:String(returnEquipment),returnFollowup:followup};
+}
 function careValues(raw:Record<string,unknown>):Data{
   if(raw.careWater!=='offered'&&raw.careWater!=='not_needed'&&raw.careWater!=='needs_followup' ||
     raw.careActivity!=='completed'&&raw.careActivity!=='adapted'&&raw.careActivity!=='not_applicable' ||
@@ -403,6 +412,17 @@ export const petContract = {
       return data;
     },
   },
+  worker_availability:{
+    managerOnly:true,initial:'active',transitions:{active:['released'],released:[]},parent:{kind:'worker_qualification',field:'qualificationId'},
+    parse(raw:unknown):Data{
+      const r=exact(raw,['qualificationId','qualificationVersion','workerId','from','through','weekdayMask','opens','closes']);const from=date(r.from),through=date(r.through),opens=time(r.opens),closes=time(r.closes);
+      if(through<from||Date.parse(through)-Date.parse(from)>89*86400000||opens>=closes||typeof r.weekdayMask!=='number'||!Number.isInteger(r.weekdayMask)||r.weekdayMask<1||r.weekdayMask>127||typeof r.qualificationVersion!=='number'||!Number.isSafeInteger(r.qualificationVersion)||r.qualificationVersion<1)throw new Error('PET_WORKER_HOURS_INVALID');
+      return {qualificationId:id(r.qualificationId),qualificationVersion:r.qualificationVersion,workerId:id(r.workerId),from,through,weekdayMask:r.weekdayMask,opens,closes};
+    },
+    validateState(next:{status:string;data:Data},current?:{status:string;data:Data}){
+      if(current&&(current.status!=='active'||next.status!=='released'||Object.keys(current.data).some(k=>current.data[k]!==next.data[k])))throw new Error('Release the recorded schedule before creating revised working hours.');
+    },
+  },
   worker_time_off: {
     managerOnly:true,initial:'draft',transitions:{draft:['active','withdrawn'],active:['withdrawn'],withdrawn:[]},
     parent:{kind:'worker_qualification',field:'qualificationId'},
@@ -637,16 +657,27 @@ export const petContract = {
     managerWriteOnly: true, initial: 'open', transitions: { open: ['completed','cancelled'], completed: [], cancelled: [] },
     parse(raw: unknown): Data {
       const hasPrerequisite=raw!==null&&typeof raw==='object'&&Object.hasOwn(raw,'prerequisiteId');
-      const linked=raw!==null&&typeof raw==='object'&&['seriesId','timeZone','startsAtUtc'].some(key=>Object.hasOwn(raw,key));
-      const r=exact(raw,['classLabel','date','startTime','duration','capacity',...(linked?['seriesId','timeZone','startsAtUtc']:[]),...(hasPrerequisite?['prerequisiteId']:[])]);
+      const hasSeries=raw!==null&&typeof raw==='object'&&Object.hasOwn(raw,'seriesId');
+      const hasZone=raw!==null&&typeof raw==='object'&&Object.hasOwn(raw,'timeZone');
+      const hasInstant=raw!==null&&typeof raw==='object'&&Object.hasOwn(raw,'startsAtUtc');
+      const r=exact(raw,['classLabel','date','startTime','duration','capacity',...(hasSeries?['seriesId']:[]),...(hasZone?['timeZone']:[]),...(hasInstant?['startsAtUtc']:[]),...(hasPrerequisite?['prerequisiteId']:[])]);
+      if(hasSeries&&(!hasZone||!hasInstant)||hasInstant&&!hasZone)throw new Error('PET_CLASS_TIME_ZONE_INVALID');
       if(typeof r.capacity!=='number'||!Number.isInteger(r.capacity)||r.capacity<1||r.capacity>20)
         throw new Error('PET_CLASS_CAPACITY_INVALID');
       const startTime=time(r.startTime), durationMinutes=duration(r.duration);
       const [hour,minute]=startTime.split(':').map(Number);
       if(hour*60+minute+durationMinutes>1440)throw new Error('PET_CLASS_INTERVAL_INVALID');
-      return {classLabel:string(r.classLabel,100),date:date(r.date),startTime,duration:durationMinutes,capacity:r.capacity,
-        ...(hasPrerequisite?{prerequisiteId:id(r.prerequisiteId)}:{}),
-        ...(linked?{seriesId:id(r.seriesId),timeZone:string(r.timeZone,100),startsAtUtc:string(r.startsAtUtc,24)}:{})};
+      const onDate=date(r.date);
+      let zoneFields:Data={};
+      if(hasSeries)zoneFields={seriesId:id(r.seriesId),timeZone:string(r.timeZone,100),startsAtUtc:string(r.startsAtUtc,24)};
+      else if(hasZone){
+        const timeZone=normalizePetClassZone(string(r.timeZone,100));
+        const occurrence=resolvePetOccurrence(onDate,startTime,timeZone,durationMinutes);
+        if(hasInstant&&r.startsAtUtc!==occurrence.startsAtUtc)throw new Error('PET_CLASS_TIME_ZONE_INVALID');
+        zoneFields={timeZone,startsAtUtc:occurrence.startsAtUtc};
+      }
+      return {classLabel:string(r.classLabel,100),date:onDate,startTime,duration:durationMinutes,capacity:r.capacity,
+        ...(hasPrerequisite?{prerequisiteId:id(r.prerequisiteId)}:{}),...zoneFields};
     },
     validateState(next: {status: string; data: Data}, current?: {status: string; data: Data}) {
       if(current&&(current.status!=='open'||next.status==='open'||
@@ -702,7 +733,7 @@ export const petContract = {
       const present=(keys:string[])=>raw!==null&&typeof raw==='object'&&keys.some(key=>Object.hasOwn(raw,key));
       const hasSnapshot=present(snapshot),hasReceipt=present(['enrollmentId']);
       const r=exact(raw,['sourceEnrollmentId','targetClassId','reason',...(hasSnapshot?snapshot:[]),...(hasReceipt?['enrollmentId']:[])]);
-      if(r.reason!=='service_recovery'&&r.reason!=='manager_exception')throw new Error('PET_CLASS_MAKEUP_REASON_INVALID');
+      if(r.reason!=='service_recovery'&&r.reason!=='manager_exception'&&r.reason!=='interrupted_service_recovery')throw new Error('PET_CLASS_MAKEUP_REASON_INVALID');
       const data:Data={sourceEnrollmentId:id(r.sourceEnrollmentId),targetClassId:id(r.targetClassId),reason:r.reason};
       if(hasSnapshot)Object.assign(data,{petId:id(r.petId),sourceClassId:id(r.sourceClassId),sourceDate:date(r.sourceDate),
         targetDate:date(r.targetDate),classLabel:string(r.classLabel,100)});
@@ -788,6 +819,25 @@ export const petContract = {
         throw new Error('Room settings cannot be changed. Retire the room when it has no open visits.');
     },
   },
+  pet_room_closure: {
+    managerOnly:true,initial:'closed_for_booking',transitions:{closed_for_booking:['released'],released:[]},
+    parent:{kind:'pet_room',field:'roomId'},
+    parse(raw:unknown):Data {
+      const partial=!!raw&&typeof raw==='object'&&(Object.hasOwn(raw,'fromTime')||Object.hasOwn(raw,'throughTime'));
+      const r=exact(raw,['roomId','roomVersion','fromDate','throughDate','reason',...(partial?['fromTime','throughTime']:[])]);
+      const fromDate=date(r.fromDate),throughDate=date(r.throughDate);
+      if(throughDate<fromDate||Date.parse(throughDate)-Date.parse(fromDate)>30*86400000||
+        typeof r.roomVersion!=='number'||!Number.isSafeInteger(r.roomVersion)||r.roomVersion<1||
+        !['maintenance','cleaning','operational_unavailability'].includes(String(r.reason)))throw new Error('PET_ROOM_CLOSURE_INVALID');
+      const fromTime=partial?time(r.fromTime):null,throughTime=partial?time(r.throughTime):null;
+      if(partial&&(fromDate!==throughDate||fromTime===null||throughTime===null||fromTime>=throughTime))throw new Error('PET_ROOM_CLOSURE_WINDOW_INVALID');
+      return {roomId:id(r.roomId),roomVersion:r.roomVersion,fromDate,throughDate,reason:String(r.reason),...(partial?{fromTime:fromTime!,throughTime:throughTime!}:{})};
+    },
+    validateState(next:{status:string;data:Data},current?:{status:string;data:Data}) {
+      if(current&&(current.status!=='closed_for_booking'||next.status!=='released'||(Object.keys(current.data).length!==Object.keys(next.data).length||Object.keys(current.data).some(k=>current.data[k]!==next.data[k]))))
+        throw new Error('Release the exact recorded room closure without changing its dates.');
+    },
+  },
   worker_qualification: {
     managerOnly: true, initial: 'qualified', transitions: { qualified: ['revoked'], revoked: [] },
     parse(raw: unknown): Data {
@@ -813,6 +863,17 @@ export const petContract = {
       return {visitId:id(r.visitId),visitVersion:r.visitVersion,proof:r.proof,disposition:r.disposition};
     },
   },
+  service_eligibility_hold: {
+    managerOnly:true,initial:'active',transitions:{active:['released'],released:[]},parent:{kind:'pet_profile',field:'petId'},
+    parse(raw:unknown):Data{
+      const r=exact(raw,['petId','serviceType','from','through','reason']);const from=date(r.from),through=date(r.through);
+      if(through<from||!['documents_pending','service_requirements','operational_review'].includes(String(r.reason)))throw new Error('PET_SERVICE_HOLD_INVALID');
+      return {petId:id(r.petId),serviceType:visitService(r.serviceType),from,through,reason:String(r.reason)};
+    },
+    validateState(next:{status:string;data:Data},current?:{status:string;data:Data}){
+      if(current&&(current.status!=='active'||next.status!=='released'||Object.keys(current.data).some(key=>next.data[key]!==current.data[key])))throw new Error('Recorded service holds cannot be edited. Release the exact hold and record a separate reviewed hold if needed.');
+    },
+  },
   eligibility_review: {
     managerOnly: true, initial: 'recorded', transitions: { recorded: [] },
     parent: { kind: 'pet_profile', field: 'petId' },
@@ -836,7 +897,7 @@ export const petContract = {
     validateState(next: { status: string; data: Data }, current?: { status: string; data: Data }) {
       if (current && ['completed','cancelled','no_show'].includes(current.status)) throw new Error('Recorded visits cannot be changed.');
       if (next.status === 'completed' && !next.data.followUp) throw new Error('Record a follow-up, or note that none is needed, before completing a visit.');
-      if (next.status !== 'completed' && (next.data.followUp || next.data.ownerHomework || next.data.careOutcome || next.data.ownerSummary || next.data.trainingGoalId || next.data.homeworkEditionId || next.data.careWater)) throw new Error('Follow-up belongs to the completed visit.');
+      if (next.status !== 'completed' && (next.data.followUp || next.data.ownerHomework || next.data.careOutcome || next.data.ownerSummary || next.data.trainingGoalId || next.data.homeworkEditionId || next.data.careWater || next.data.returnPet)) throw new Error('Follow-up belongs to the completed visit.');
       if (current && (current.data.packageId ?? null) !== (next.data.packageId ?? null)) throw new Error('A saved visit cannot switch packages.');
       if(current&&current.data.serviceType!==next.data.serviceType)throw new Error('A saved visit cannot change its service category. Cancel and book the correct service.');
       if (current && (current.status === 'arrived' || next.status === 'arrived')) {
@@ -849,6 +910,8 @@ export const petContract = {
     parse(raw: unknown): Data {
       const measure=['trainingGoalId','observedAttempts','observedSuccesses','shareProgress'];
       const snapshots=['goalLabelSnapshot','targetPercentSnapshot','minimumTrialsSnapshot'];
+      const trialSource=['trainingTrialSourceId','trainingTrialGoalVersion'];
+      const hasTrialSource=raw!==null&&typeof raw==='object'&&trialSource.some(key=>Object.hasOwn(raw,key));
       const present=(fields:string[])=>raw!==null&&typeof raw==='object'&&fields.some(key=>Object.hasOwn(raw,key));
       const occurrence=['visitSeriesId','seriesOriginalDate'];
       const command=['applyRequestReviewId','applyRequestReviewVersion'];
@@ -856,19 +919,21 @@ export const petContract = {
       const hasOccurrence=present(occurrence);
       const observed=visitClock.filter(field=>present([field]));
       const hasCare=present([...careFields]),hasCareReceipt=present([...careReceipt]);
+      const hasReturn=present([...returnFields]),hasReturnReceipt=present([...returnReceipt]);
+      if(hasReturnReceipt&&!hasReturn)throw new Error('PET_RETURN_OBSERVATION_REQUIRED');
       if(hasCareReceipt&&!hasCare)throw new Error('PET_CARE_CHECKLIST_REQUIRED');
       const hasServiceType=present(['serviceType']);
       const hasMaterial=present(['homeworkEditionId']);
       const hasMaterialSnapshot=present([...homeworkFields]);
       if(hasMaterialSnapshot&&!hasMaterial)throw new Error('PET_HOMEWORK_EDITION_REQUIRED');
       const hasMeasure=present(measure),hasSnapshot=present(snapshots);
-      if(hasSnapshot&&!hasMeasure)throw new Error('PET_RECORD_INVALID');
+      if((hasSnapshot||hasTrialSource)&&!hasMeasure)throw new Error('PET_RECORD_INVALID');
       const hasRoom = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'roomId');
       const hasWorker = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'workerQualificationId');
       const hasPackage = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'packageId');
       const hasHomework = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'ownerHomework');
       const hasReport = raw !== null && typeof raw === 'object' && (Object.hasOwn(raw, 'careOutcome') || Object.hasOwn(raw, 'ownerSummary'));
-      const r = exact(raw, ['petId', 'date', 'startTime', 'duration', 'staff', 'location', 'instruction', 'followUp', ...(hasPackage ? ['packageId'] : []), ...(hasHomework ? ['ownerHomework'] : []), ...(hasReport ? ['careOutcome','ownerSummary'] : []), ...(hasWorker ? ['workerQualificationId'] : []), ...(hasRoom ? ['roomId'] : []), ...(hasMeasure?measure:[]), ...(hasSnapshot?snapshots:[]), ...(hasMaterial?['homeworkEditionId']:[]), ...(hasMaterialSnapshot?homeworkFields:[]), ...(hasServiceType?['serviceType']:[]), ...(hasCare?careFields:[]), ...(hasCareReceipt?careReceipt:[]), ...observed,...(hasOccurrence?occurrence:[]),...(applySlot?command:[])]);
+      const r = exact(raw, ['petId', 'date', 'startTime', 'duration', 'staff', 'location', 'instruction', 'followUp', ...(hasPackage ? ['packageId'] : []), ...(hasHomework ? ['ownerHomework'] : []), ...(hasReport ? ['careOutcome','ownerSummary'] : []), ...(hasWorker ? ['workerQualificationId'] : []), ...(hasRoom ? ['roomId'] : []), ...(hasMeasure?measure:[]), ...(hasSnapshot?snapshots:[]), ...(hasTrialSource?trialSource:[]), ...(hasMaterial?['homeworkEditionId']:[]), ...(hasMaterialSnapshot?homeworkFields:[]), ...(hasServiceType?['serviceType']:[]), ...(hasCare?careFields:[]), ...(hasCareReceipt?careReceipt:[]), ...(hasReturn?returnFields:[]), ...(hasReturnReceipt?returnReceipt:[]), ...observed,...(hasOccurrence?occurrence:[]),...(applySlot?command:[])]);
       if (hasReport && r.careOutcome !== 'as_planned' && r.careOutcome !== 'adapted' && r.careOutcome !== 'ended_early') throw new Error('PET_CARE_OUTCOME_INVALID');
       if(hasMeasure&&(typeof r.observedAttempts!=='number'||!Number.isInteger(r.observedAttempts)||r.observedAttempts<1||r.observedAttempts>100||
         typeof r.observedSuccesses!=='number'||!Number.isInteger(r.observedSuccesses)||r.observedSuccesses<0||
@@ -878,6 +943,9 @@ export const petContract = {
       for(const field of observed)clocks[field]=field.endsWith('WorkerId')?id(r[field]):actualTime(r[field]);
       const care=hasCare?careValues(r):{};
       if(hasCareReceipt)Object.assign(care,{careRecordedAt:string(r.careRecordedAt,32),careRecordedBy:id(r.careRecordedBy)});
+      const handback=hasReturn?returnValues(r):{};
+      if(hasReturn&&r.serviceType!=='walking'&&r.serviceType!=='in_home')throw new Error('PET_RETURN_SERVICE_INVALID');
+      if(hasReturnReceipt)Object.assign(handback,{returnRecordedAt:string(r.returnRecordedAt,32),returnRecordedBy:id(r.returnRecordedBy)});
       if(hasMaterial&&!hasReport)throw new Error('PET_HOMEWORK_REPORT_REQUIRED');
       const material:Data=hasMaterial?{homeworkEditionId:id(r.homeworkEditionId)}:{};
       if(hasMaterialSnapshot)Object.assign(material,{homeworkLabelSnapshot:string(r.homeworkLabelSnapshot,100),
@@ -890,11 +958,13 @@ export const petContract = {
         throw new Error('PET_PROGRESS_TARGET_INVALID');
       const progress:Data=hasMeasure?{trainingGoalId:id(r.trainingGoalId),observedAttempts:r.observedAttempts as number,
         observedSuccesses:r.observedSuccesses as number,shareProgress:r.shareProgress as boolean}:{};
+      if(hasTrialSource&&(typeof r.trainingTrialGoalVersion!=='number'||!Number.isSafeInteger(r.trainingTrialGoalVersion)||r.trainingTrialGoalVersion<1||r.trainingTrialGoalVersion>2147483646))throw new Error('PET_PROGRESS_SOURCE_INVALID');
+      const imported:Data=hasTrialSource?{trainingTrialSourceId:id(r.trainingTrialSourceId),trainingTrialGoalVersion:r.trainingTrialGoalVersion as number}:{};
       const goal:Data=hasSnapshot?{goalLabelSnapshot:string(r.goalLabelSnapshot,100),targetPercentSnapshot:r.targetPercentSnapshot as number,
         minimumTrialsSnapshot:r.minimumTrialsSnapshot as number}:{};
       if(applySlot&&(typeof r.applyRequestReviewVersion!=='number'||!Number.isSafeInteger(r.applyRequestReviewVersion)||r.applyRequestReviewVersion<1))
         throw new Error('PET_SLOT_APPLY_REVIEW_VERSION_INVALID');
-      return { ...(applySlot?{applyRequestReviewId:id(r.applyRequestReviewId),applyRequestReviewVersion:r.applyRequestReviewVersion as number}:{}), ...(hasOccurrence?{visitSeriesId:id(r.visitSeriesId),seriesOriginalDate:date(r.seriesOriginalDate)}:{}), ...(hasServiceType?{serviceType:visitService(r.serviceType)}:{}), ...clocks, ...care, ...material, ...progress, ...goal, ...(hasRoom ? {roomId: r.roomId === null ? null : id(r.roomId)} : {}), ...(hasWorker ? {workerQualificationId: r.workerQualificationId === null ? null : id(r.workerQualificationId)} : {}), ...(hasPackage ? {packageId: r.packageId === null ? null : id(r.packageId)} : {}), petId: id(r.petId), date: date(r.date), startTime: time(r.startTime), duration: duration(r.duration), staff: string(r.staff, 100), location: string(r.location, 140), instruction: string(r.instruction, 600, false), followUp: string(r.followUp, 600, false), ...(hasHomework ? {ownerHomework: string(r.ownerHomework, 1200, false)} : {}), ...(hasReport ? { careOutcome: string(r.careOutcome, 20), ownerSummary: string(r.ownerSummary, 1000) } : {}) };
+      return { ...(applySlot?{applyRequestReviewId:id(r.applyRequestReviewId),applyRequestReviewVersion:r.applyRequestReviewVersion as number}:{}), ...(hasOccurrence?{visitSeriesId:id(r.visitSeriesId),seriesOriginalDate:date(r.seriesOriginalDate)}:{}), ...(hasServiceType?{serviceType:visitService(r.serviceType)}:{}), ...clocks, ...care, ...handback, ...material, ...progress, ...goal, ...imported, ...(hasRoom ? {roomId: r.roomId === null ? null : id(r.roomId)} : {}), ...(hasWorker ? {workerQualificationId: r.workerQualificationId === null ? null : id(r.workerQualificationId)} : {}), ...(hasPackage ? {packageId: r.packageId === null ? null : id(r.packageId)} : {}), petId: id(r.petId), date: date(r.date), startTime: time(r.startTime), duration: duration(r.duration), staff: string(r.staff, 100), location: string(r.location, 140), instruction: string(r.instruction, 600, false), followUp: string(r.followUp, 600, false), ...(hasHomework ? {ownerHomework: string(r.ownerHomework, 1200, false)} : {}), ...(hasReport ? { careOutcome: string(r.careOutcome, 20), ownerSummary: string(r.ownerSummary, 1000) } : {}) };
     },
   },
 } as const;

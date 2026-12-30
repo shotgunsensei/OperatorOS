@@ -1,0 +1,21 @@
+import {expect,test} from '@playwright/test';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+const web=resolve(import.meta.dirname,'..'),require=createRequire(resolve(web,'package.json'));
+const {build}=require('esbuild') as typeof import('esbuild');
+test('390px manager records exact observed equipment location without reassignment',async({page})=>{
+ const tenant='00000000-0000-4000-8000-000000000001',worker='00000000-0000-4000-8000-000000000002',id='00000000-0000-4000-8000-000000000003';
+ const origin='http://127.0.0.1:42734',endpoint='/api/modules/pulsedesk/assets/'+id;
+ const asset={id,tenantId:tenant,assetTag:'EQ-47',name:'Office scanner',equipmentType:'operational_equipment',status:'maintenance',version:2,locationLabel:'Room A',directoryOrganizationId:'company',directorySiteId:'site',departmentId:'dept'};
+ const outsider={...asset,id:'other',tenantId:'foreign',assetTag:'FOREIGN'};
+ const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:"import {createRoot} from 'react-dom/client';import {PulseDeskAssetLocation} from './src/components/module-shells/PulseDeskAssetLocation';localStorage.setItem('activeTenantId',"+JSON.stringify(tenant)+");createRoot(document.getElementById('root')!).render(<PulseDeskAssetLocation tenantKey="+JSON.stringify(tenant)+" records={"+JSON.stringify([asset,outsider])+"} canManage busy={false} issueHref={id=>'/pulsedesk/assets/'+id+'/report-issue'} onSaved={()=>{}}/>);"},bundle:true,write:false,outfile:'pulsedesk-asset-location.js',format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))},plugins:[{name:'synthetic-auth',setup(b){b.onResolve({filter:/components\/AuthProvider$/},()=>({path:'auth',namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},()=>({loader:'js',contents:"const auth={user:{id:"+JSON.stringify(worker)+"},captureIdentity:()=>()=>true};export function useAuth(){return auth};"}));}}]});
+ let writes=0;
+ await page.route('**/*',route=>{const req=route.request(),url=new URL(req.url());if(url.origin!==origin)return route.abort();if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+ if(url.pathname===endpoint&&req.method()==='PATCH'){writes++;expect(req.headers()['x-tenant-id']).toBe(tenant);expect(req.postDataJSON()).toEqual({expectedVersion:2,locationLabel:'Room B',phiAcknowledged:true});return route.fulfill({json:{...asset,locationLabel:'Room B',version:3,updatedByUserId:worker}});}return route.abort();});
+ await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
+ await expect(page.getByText('FOREIGN')).toHaveCount(0);await expect(page.getByRole('link',{name:'Report issue for EQ-47'})).toHaveAttribute('href','/pulsedesk/assets/'+id+'/report-issue');
+ await page.getByRole('button',{name:'Review exact location: EQ-47'}).click();const review=page.getByRole('region',{name:'Review observed equipment location'}),save=review.getByRole('button',{name:'Record verified equipment location'});
+ await expect(review.getByLabel('Observed physical location')).toHaveValue('Room A');await review.getByLabel('Observed physical location').fill('Room B');await expect(save).toBeDisabled();expect(writes).toBe(0);
+ await review.getByRole('checkbox').check();await save.click();await expect(page.getByRole('status')).toContainText('Exact observed equipment location recorded. Status and directory assignment unchanged.');expect(writes).toBe(1);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

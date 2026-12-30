@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import { and, inArray } from 'drizzle-orm';
 import { db } from '../src/db.js';
@@ -105,6 +106,30 @@ test('Exact campus coverage review reports only bounded unresolved roles and rel
     const missing=check(await query(),200);
     assert.deepEqual(missing.attention.find((row:{id:string})=>row.id===assigned.id).flags,['awaiting-confirmation','proof-missing']);
     assert.deepEqual(receipts(check(await list(),200)),originals);
+    const targetDate=after(7),targetPreview=check(await schedule('/preview',{seriesId:series.id,date:targetDate}),200).review;
+    const targetId=check(await schedule('/materialize',{seriesId:series.id,date:targetDate,digest:targetPreview.digest}),200).serviceId;
+    const template=(path:string,payload?:object,user=owner)=>app.inject({method:payload?'POST':'GET',url:base+'/role-template'+path,headers:headers(user),...(payload?{payload}:{})});
+    const pair={sourceId:serviceId,sourceVersion:1,targetId,targetVersion:1};
+    check(await template('/review',pair,staff),404);
+    check(await template('/review',pair,outsider),404);
+    check(await template('/review',{...pair,sourceVersion:2}),409);
+    const response=await template('/review',pair),copyReview=check(response,200);
+    assert.equal(response.headers['cache-control'],'no-store');
+    assert.equal(copyReview.roles.length,4);
+    assert.doesNotMatch(response.body,/PRIVATE-NOT-IN-REVIEW|First synthetic adult|QF-/);
+    const cmd={...pair,digest:copyReview.digest,requestId:randomUUID(),selected:[assigned.id,projection.id],confirmed:true};
+    check(await template('/confirm',{...cmd,digest:'f'.repeat(64)}),409);
+    const copied=check(await template('/confirm',cmd),201);
+    assert.equal(copied.roles.length,2);
+    assert.deepEqual(check(await template('/confirm',cmd),200),copied);
+    assert.deepEqual(check(await template('/receipt/'+cmd.requestId),200),copied);
+    check(await template('/receipt/'+cmd.requestId,undefined,staff),404);
+    check(await template('/confirm',{...cmd,requestId:randomUUID()}),409);
+    const created=check(await list(),200).records.filter((row:{kind:string;data:Record<string,unknown>})=>row.kind==='coverage'&&row.data.serviceId===targetId);
+    assert.equal(created.length,2);
+    assert.ok(created.every((row:{status:string;data:Record<string,unknown>})=>row.status==='open'&&row.data.assignment===''&&row.data.volunteerId===''&&row.data.handoff===''&&row.data.qualificationCode===code));
+    assert.deepEqual(receipts(check(await list(),200)),originals);
+
   } finally {
     await app.close();
     const ids=actors.map(user=>user.currentTenantId);

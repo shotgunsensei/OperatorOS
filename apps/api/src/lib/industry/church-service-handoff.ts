@@ -1,7 +1,8 @@
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import type { db } from '../../db.js';
-import { moduleWorkflowItems as items, tenantUsers } from '../../schema.js';
+import { moduleWorkflowItems as items } from '../../schema.js';
 import type { ChurchState } from './church-scheduling-policy.js';
+import {activeChurchNewcomerOwner} from './church-newcomer-intake.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Row=typeof items.$inferSelect;
@@ -21,11 +22,7 @@ export async function enforceChurchFollowupCreate({tx,tenantId,slug,kind,next,ba
   tx:Tx;tenantId:string;slug:string;kind:string;next:ChurchState;badState:(message:string)=>Error;notFound:()=>Error;
 }) {
   if(slug!=='church-ops'||kind!=='church_service_followup')return;
-  const [owner]=await tx.select({id:tenantUsers.userId}).from(tenantUsers).where(and(
-    eq(tenantUsers.tenantId,tenantId),eq(tenantUsers.userId,String(next.data.ownerUserId)),
-    inArray(tenantUsers.role,['owner','admin','member']),
-  )).limit(1);
-  if(!owner)throw notFound();
+  if(!await activeChurchNewcomerOwner(tx,tenantId,{id:String(next.data.ownerUserId)}))throw notFound();
   const archive=await getChurchArchive(tx,tenantId,String(next.data.serviceId));
   if(!archive)throw badState('There is no contemporaneous run-sheet archive for this service. Follow-ups can only link to archived concluded services.');
 }

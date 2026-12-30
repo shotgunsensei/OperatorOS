@@ -1,3 +1,6 @@
+import {parsePayoutApprovalRequest,parsePayoutApprovalDecision} from './consignment-payout-approval.js';
+import {parsePosRefundAssociation,parsePosReconciliationReceipt} from './consignment-pos-reconciliation.js';
+import {parseLocationCount,parseLocationReview} from './consignment-location-count.js';
 import {parseOwnedMovement} from './consignment-owned-movement.js';
 import {parseConsignmentOwnedIntake} from './consignment-owned-intake.js';
 import {consignmentCheckoutPricing} from "@operatoros/sdk/consignment-checkout-pricing";
@@ -6,7 +9,7 @@ import { normalizeConsignmentBin, parseConsignmentBinTransfer } from './consignm
 import { parseConsignmentCustodyTerms,readFrozenCustodyTerms,validateFrozenConsignmentCustody } from './consignment-custody-terms.js';
 import {parseConsignmentIntakeFloorResolution} from './consignment-intake-resolution.js';
 import {parseConsignmentIntakeReview} from './consignment-intake-review.js';
-import {parseConsignmentSplitException} from './consignment-split-exception.js';
+import {parseConsignmentSplitException,parseConsignmentSplitCohort} from './consignment-split-exception.js';
 import {parseReturnMediumReview} from './consignment-return-medium-review.js';
 import { BATCH_CONDITIONS,parseConsignmentBatchIntake } from './consignment-batch-intake.js';
 import { parseConsignmentPosUnknownResolution } from './consignment-pos-unknown-resolution.js';
@@ -340,6 +343,12 @@ export function validateConsignmentPayoutRecorded(periodThrough:string,externalP
     throw new Error('The external payout must match the full worksheet amount exactly.');
 }
 export const consignmentContract = {
+  payout_approval_request:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parsePayoutApprovalRequest},
+  payout_approval_decision:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parsePayoutApprovalDecision},
+  pos_refund_association:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parsePosRefundAssociation},
+  pos_reconciliation_receipt:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parsePosReconciliationReceipt},
+  location_cycle_count:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseLocationCount},
+  location_count_review:{initial:'reviewed',managerOnly:true,transitions:{reviewed:[]},parse:parseLocationReview},
   owned_stock_movement:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseOwnedMovement},
   owned_intake:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseConsignmentOwnedIntake},
   owned_stock_item:{initial:'received',managerOnly:true,transitions:{received:[]},parse:(_raw:unknown):Data=>{throw new Error('CONSIGNMENT_OWNED_INTAKE_INVALID');}},
@@ -427,6 +436,7 @@ export const consignmentContract = {
     },
     validateState(_next:Stage,current?:Stage){if(current)throw new Error('A recorded POS review receipt cannot be rewritten.');},
   },
+  intake_split_cohort:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseConsignmentSplitCohort,parent:{kind:'consignor',field:'consignorId'}},
   intake_split_exception:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseConsignmentSplitException,parent:{kind:'consignor',field:'consignorId'}},
   intake_floor_resolution:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseConsignmentIntakeFloorResolution},
   intake_review:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseConsignmentIntakeReview},

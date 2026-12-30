@@ -88,6 +88,18 @@ export async function mountChurchGivingLedgerIfEnabled(app:FastifyInstance,envir
    return await service.reviewEvidence(actor(request),p.batchId,q);
   }catch(e){return failure(request,reply,e);}
  });
+ app.get(base+'/batches/:batchId/aggregate-close',read,async(request,reply)=>{
+  try{empty.parse(request.query);const p=z.object({batchId:uuid}).strict().parse(request.params);
+   return await service.closeHistory(actor(request),p.batchId);
+  }catch(e){return failure(request,reply,e);}
+ });
+ app.post(base+'/batches/:batchId/aggregate-close',write,async(request,reply)=>{
+  try{empty.parse(request.query);const p=z.object({batchId:uuid}).strict().parse(request.params);
+   const input=z.object({requestId:uuid,expectedVersion:version,sourceEventId:uuid,reviewEventId:uuid,reconciliationEventId:uuid,confirmed:z.literal(true)}).strict().parse(request.body);
+   const result=await service.recordClose(actor(request),p.batchId,input);
+   return reply.code(result.replayed?200:201).send(result);
+  }catch(e){return failure(request,reply,e);}
+ });
  app.get(base+'/commands/:commandId',read,async(request,reply)=>{
   try{empty.parse(request.query);const p=z.object({commandId:uuid}).strict().parse(request.params);
     return await service.original(actor(request),p.commandId);

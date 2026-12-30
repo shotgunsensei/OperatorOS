@@ -4,7 +4,7 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import type {IndustryRecord} from './useIndustryRecords';
 import ConsignmentCloseCoverage from './ConsignmentCloseCoverage';
-import ConsignmentPayoutException from './ConsignmentPayoutException';
+import ConsignmentPayoutException,{type PayoutExceptionHandoff} from './ConsignmentPayoutException';
 import ConsignmentPayoutSubset from './ConsignmentPayoutSubset';
 import ConsignmentBatchPayoutReview from './ConsignmentBatchPayoutReview';
 import ConsignmentDocumentPreview from './ConsignmentDocumentPreview';
@@ -19,7 +19,7 @@ export default function ConsignmentPayableProof({tenantId,statements,onOpenWorks
   const [error,setError]=useState('');
   const [working,setWorking]=useState(false);
   const [offset,setOffset]=useState(0);
-  const active=useRef<AbortController|null>(null);
+  const active=useRef<AbortController|null>(null),exception=useRef<PayoutExceptionHandoff>(null);
   useEffect(()=>()=>active.current?.abort(),[]);
   const archives=statements.filter(row=>row.tenantId===tenantId&&row.kind==='period_statement'&&row.status==='closed');
   async function check(id:string,page:number,previous?:Proof){
@@ -60,9 +60,9 @@ export default function ConsignmentPayableProof({tenantId,statements,onOpenWorks
       onInspect={id=>{setSelected(id);void check(id,0);}}/>}
     {!!statements.length&&<ConsignmentBatchPayoutReview key={'batch-review:'+tenantId} tenantId={tenantId} statements={statements}/>}
     {!!statements.length&&<ConsignmentPayoutSubset key={'subset:'+tenantId} tenantId={tenantId} statements={statements}/>}
-    {!!statements.length&&<ConsignmentPayoutException key={'exception:'+tenantId} tenantId={tenantId} statements={statements}/>}
+    {!!statements.length&&<ConsignmentPayoutException key={'exception:'+tenantId} tenantId={tenantId} statements={statements} handoffRef={exception}/>}
     {!!statements.length&&<ConsignmentDocumentPreview key={'document:'+tenantId} tenantId={tenantId} statements={statements}/>}
-    {!!statements.length&&<ConsignmentSettlementWitnesses key={'receipts:'+tenantId} tenantId={tenantId} statements={statements} onOpenWorksheet={onOpenWorksheet}/>}
+    {!!statements.length&&<ConsignmentSettlementWitnesses key={'receipts:'+tenantId} tenantId={tenantId} statements={statements} onOpenWorksheet={onOpenWorksheet} onReviewException={source=>exception.current?.open(source)??false}/>}
     {working&&<p role="status">Rechecking archived source evidence.</p>}
     {error&&<p role="alert">{error}</p>}
     {result&&<>

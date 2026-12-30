@@ -1,5 +1,7 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import PropertyArcReinspectionDate from './PropertyArcReinspectionDate';
+import PropertyArcConditionPlan from './PropertyArcConditionPlan';
 import {getActiveTenantId} from '@/lib/auth';
 import {filterAssignedArcInspections,inspectionWindows,type InspectionWindow} from './property-arc-due-filter';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
@@ -13,7 +15,9 @@ type Condition={id:string;caseId:string;title:string;unitId:string;sourceRevisio
   state:'pending'|'reinspection_due'|'satisfied';count:number;directive?:string;sourceHash?:string;digest?:string};
 type Attempt={id:string;attempt:number;scheduledDue:string;inspectedOn:string;outcome:'satisfied_internally'|'needs_reinspection';
   nextDue:string|null;referenceCode:string;finding:string;receiptHash:string};
-type Detail={condition:Condition;canInspect:boolean;attempts:Attempt[]};
+type Reassignment={conditionId:string;requestId:string;sourceHash:string;previousInspectorId:string;inspectorId:string;snapshotDigest:string;newDigest:string;dueOn:string;sequence:number;reason?:string};
+type Replacement={conditionId:string;requestId:string;sourceHash:string;dueOn:string;previousInspectorId:string;inspectorId:string;snapshotDigest:string;reason:string;confirmed:true};
+type Detail={canReschedule?:true;dateRevisionHistory?:{requestId:string;oldDueOn:string;newDueOn:string;reason:string;expectedCount:number}[];condition:Condition;canInspect:boolean;attempts:Attempt[];canReassign?:true;previousInspectorId?:string;reassignmentHistory?:Reassignment[]};
 type Due={id:string;title:string;unitId:string;sourceRevision:number;sourceHash:string;count:number;dueOn:string;window:InspectionWindow};
 type Overview={dueQueue?:Due[];moreConditions?:boolean;sources:Source[];conditions:Condition[];officers:Array<{id:string;name:string}>};
 type Pending={id:string;path:string;body:unknown;kind:'open'|'inspect'};
@@ -50,6 +54,7 @@ function Desk({tenantId}:{tenantId:string}){
   const [error,setError]=useState('');
   const [note,setNote]=useState('');
   const [retry,setRetry]=useState<Pending|null>(null);
+  const [transferPending,setTransferPending]=useState<Replacement|null>(null);
   const active=useRef<AbortController|null>(null);
   const pending=useRef<Pending|null>(null);
   const detailAnchor=useRef<HTMLElement|null>(null);
@@ -62,7 +67,7 @@ function Desk({tenantId}:{tenantId:string}){
     catch(cause){
       if(!controller.signal.aborted){
         if(cause instanceof ConditionError&&[401,403].includes(cause.status)){
-          setOverview(null);setDetail(null);setSourceId('');setRetry(null);pending.current=null;
+          setOverview(null);setDetail(null);setSourceId('');setRetry(null);setTransferPending(null);pending.current=null;
           setQueueSearch('');setQueueWindow('all');
         }
         if(cause instanceof ConditionError&&[404,409].includes(cause.status))setDetail(null);
@@ -119,7 +124,7 @@ function Desk({tenantId}:{tenantId:string}){
       await read(draft.id,signal);await load(signal);
     });
   }
-  const locked=busy||Boolean(retry),source=overview?.sources.find(row=>row.caseId===sourceId),current=detail?.condition;
+  const locked=busy||Boolean(retry)||Boolean(transferPending),source=overview?.sources.find(row=>row.caseId===sourceId),current=detail?.condition;
   const assigned=overview?.dueQueue??[];
   const filtered=filterAssignedArcInspections(assigned,queueSearch,queueWindow);
   const queueFiltered=Boolean(queueSearch.trim())||queueWindow!=='all';
@@ -130,6 +135,29 @@ function Desk({tenantId}:{tenantId:string}){
     const id=crypto.randomUUID();
     save({id,path:ref(id),kind:'open',body:{caseId:source.caseId,revision:source.revision,decisionHash:source.decisionHash,
       title:value('title'),directive:value('directive'),inspectorId:value('inspector'),dueOn:value('due'),internalOnlyConfirmed:true}});
+  }
+  function replaceInspector(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(!current?.digest||!current.sourceHash||!current.nextDue||!detail?.canReassign||!detail.previousInspectorId||transferPending||pending.current)return;
+    const data=new FormData(event.currentTarget);if(data.get('confirm')!=='on')return;
+    const command:Replacement={conditionId:current.id,requestId:crypto.randomUUID(),sourceHash:current.sourceHash,dueOn:current.nextDue,
+      previousInspectorId:detail.previousInspectorId,inspectorId:String(data.get('officer')??''),snapshotDigest:current.digest,reason:String(data.get('reason')??'').trim(),confirmed:true};
+    if(!command.inspectorId||command.inspectorId===command.previousInspectorId||command.reason.length<8)return;
+    setTransferPending(command);confirmReplacement(command,true);
+  }
+  function confirmReplacement(command:Replacement,write:boolean){
+    if(active.current||pending.current)return;
+    void run(async signal=>{
+      const path=ref(command.conditionId)+'/inspector-reassignments'+ref(command.requestId);
+      if(write){try{const {conditionId:_c,requestId:_r,sourceHash:_s,dueOn:_d,...body}=command;await request(tenantId,path,signal,body);}
+        catch(cause){if(cause instanceof ConditionError&&[400,401,403,404,409].includes(cause.status)){setTransferPending(null);throw cause;}}}
+      const receipt=await request<Reassignment>(tenantId,path,signal);
+      if(signal.aborted)return;
+      if(receipt.conditionId!==command.conditionId||receipt.requestId!==command.requestId||receipt.sourceHash!==command.sourceHash||
+        receipt.previousInspectorId!==command.previousInspectorId||receipt.inspectorId!==command.inspectorId||receipt.snapshotDigest!==command.snapshotDigest||
+        receipt.dueOn!==command.dueOn||!/^([a-f0-9]{64})$/.test(receipt.newDigest))throw new ConditionError(409);
+      setTransferPending(null);setDetail(null);await read(command.conditionId,signal);await load(signal);
+      if(!signal.aborted)setNote('Exact internal inspection reassigned. Existing recommendation, due date and condition unchanged. No notice sent.');
+    });
   }
   function inspect(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(!current?.digest||!detail?.canInspect||pending.current)return;
@@ -145,6 +173,8 @@ function Desk({tenantId}:{tenantId:string}){
     <p>Internal observations tied to an exact recommendation and unit. No permit, notice, legal approval, or enforcement action.</p>
     {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{note&&<p role="status">{note}</p>}
     {retry&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>save(retry)}>Retry the same condition operation</button>}
+    {transferPending&&<><button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>confirmReplacement(transferPending,false)}>Check original inspector reassignment receipt</button>
+      <button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>{setTransferPending(null);refresh();}}>Discard recovery and reload conditions</button></>}
     <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={refresh}>Reload conditions and recommendations</button>
     {overview&&<section aria-label="My due architectural inspections" style={card}>
       <h3>My due architectural inspections</h3>
@@ -178,6 +208,11 @@ function Desk({tenantId}:{tenantId:string}){
       })}
       {overview.moreConditions&&<p>Showing the first 100 accessible conditions, with assigned inspections first.</p>}
     </section>}
+    {overview&&<InspectionVisit tenantId={tenantId} assigned={assigned} disabled={locked} onChanged={refresh}/>}
+    {overview&&<InspectionVisit round tenantId={tenantId} assigned={assigned} disabled={locked} onChanged={refresh}/>}
+    {!!overview?.sources.length&&<details><summary>Build a multi-condition inspection plan</summary>
+      <PropertyArcConditionPlan tenantId={tenantId} sources={overview.sources} officers={overview.officers} disabled={locked} onSaved={refresh}/>
+    </details>}
     {!!overview?.sources.length&&<form style={card} onSubmit={open}>
       <label style={field}>Exact recommended ARC version<select style={{minWidth:0,width:'100%'}} value={sourceId} required disabled={locked}
         onChange={e=>setSourceId(e.target.value)}>
@@ -198,6 +233,19 @@ function Desk({tenantId}:{tenantId:string}){
       <h3 style={wrap}>{current.title}</h3>
       <p>{labels[current.state]}{current.nextDue&&' · Next due '+current.nextDue}</p>
       <p style={wrap}>{current.directive}</p><p style={wrap}>ARC v{current.sourceRevision}: {current.sourceHash}</p>
+      {detail.canReassign&&<form key={current.digest} style={field} onSubmit={replaceInspector}>
+        <h4>Reassign this unstarted inspection</h4>
+        <p>The previous inspector loses access. Keep the same condition, signed recommendation and due date; the replacement must be independently eligible. After an actual finding, reassignment is unavailable.</p>
+        <label style={field}>Replacement inspector<select name="officer" required disabled={locked} defaultValue=""><option value="">Select a different officer</option>{overview?.officers.filter(o=>o.id!==detail.previousInspectorId&&!detail.reassignmentHistory?.some(h=>h.previousInspectorId===o.id)).map(o=><option value={o.id} key={o.id}>{o.name}</option>)}</select></label>
+        <label style={field}>Internal reassignment reason<textarea name="reason" minLength={8} maxLength={500} required rows={3} disabled={locked}/></label>
+        <label><input name="confirm" type="checkbox" required disabled={locked}/> I confirm this exact unstarted inspection reassignment only.</label>
+        <button style={buttonStyles.primary} disabled={locked}>Reassign inspection</button>
+      </form>}
+      {!!detail.reassignmentHistory?.length&&<details><summary>Private reassignment history</summary>{detail.reassignmentHistory.map(h=><p key={h.requestId} style={wrap}>Assignment {h.sequence}: {h.previousInspectorId} → {h.inspectorId}. {h.reason} · Due {h.dueOn}</p>)}</details>}
+      {!!detail.dateRevisionHistory?.length&&<details><summary>Private reinspection date history</summary>{detail.dateRevisionHistory.map(h=><p key={h.requestId} style={wrap}>After attempt {h.expectedCount}: {h.oldDueOn} to {h.newDueOn}. {h.reason}</p>)}</details>}
+      {detail.canReschedule&&current.nextDue&&current.sourceHash&&current.digest&&detail.attempts[0]&&<PropertyArcReinspectionDate tenantId={tenantId}
+        condition={{id:current.id,sourceHash:current.sourceHash,digest:current.digest,nextDue:current.nextDue,count:current.count}} attempt={detail.attempts[0]} disabled={locked}
+        onChanged={()=>void run(async signal=>{setDetail(null);await read(current.id,signal);await load(signal);})}/>}
       {detail.canInspect&&<form key={current.count} style={field} onSubmit={inspect}>
         <label style={field}>Actual inspection date<input name="inspected" type="date" required max={new Date().toISOString().slice(0,10)} disabled={locked}/></label>
         <label style={field}>Internal finding outcome<select value={outcome} required disabled={locked} onChange={e=>setOutcome(e.target.value)}>
@@ -215,4 +263,38 @@ function Desk({tenantId}:{tenantId:string}){
       <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>choose(current.id)}>Reload selected condition</button>
     </section>}
   </section>;
+}
+
+
+type VisitFinding={outcome:Attempt['outcome']|'';nextDue:string;referenceCode:string;finding:string};
+type VisitEntry={conditionId:string;attemptId:string;inspection:{expectedCount:number;snapshotDigest:string;inspectedOn:string;outcome:Attempt['outcome'];nextDue:string|null;referenceCode:string;finding:string;internalOnlyConfirmed:true}};
+function InspectionVisit({tenantId,assigned,disabled,onChanged,round=false}:{tenantId:string;assigned:Due[];disabled:boolean;onChanged:()=>void;round?:boolean}){
+ const [selected,setSelected]=useState<string[]>([]),[details,setDetails]=useState<Condition[]|null>(null),[date,setDate]=useState(''),[findings,setFindings]=useState<Record<string,VisitFinding>>({}),[confirmed,setConfirmed]=useState(false),[pending,setPending]=useState<VisitEntry[]|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const active=useRef<AbortController|null>(null);
+ const today=new Date().toISOString().slice(0,10),blank:VisitFinding={outcome:'',nextDue:'',referenceCode:'',finding:''};
+ useEffect(()=>{const clear=()=>{active.current?.abort();active.current=null;setSelected([]);setDetails(null);setDate('');setFindings({});setConfirmed(false);setPending(null);setBusy(false);setMessage('');};clear();const hide=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hide);return()=>{active.current?.abort();active.current=null;window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hide);};},[tenantId]);
+ async function run(op:(signal:AbortSignal)=>Promise<void>){if(disabled||active.current||getActiveTenantId()!==tenantId||!navigator.onLine)return;const c=new AbortController();active.current=c;setBusy(true);setMessage('');try{await op(c.signal);}catch{if(!c.signal.aborted)setMessage(round?'Exact current round or retained finding could not be verified. Check original receipts before retrying the exact round.':'Exact current inspection or retained finding could not be verified. Do not resend the visit; check the original receipts or reload.');}finally{if(active.current===c){active.current=null;setBusy(false);}}}
+ function load(){const rows=assigned.filter(r=>selected.includes(r.id));if(rows.length<2||rows.length!==selected.length)return;void run(async signal=>{const exact:Condition[]=[];for(const r of rows){const d=await request<Detail>(tenantId,ref(r.id),signal),c=d.condition;if(!d.canInspect||c.id!==r.id||c.unitId!==r.unitId||c.sourceHash!==r.sourceHash||c.sourceRevision!==r.sourceRevision||c.count!==r.count||c.nextDue!==r.dueOn||!c.digest||!c.directive)throw Error();exact.push(c);}if(signal.aborted)return;if(round?new Set(exact.map(c=>c.caseId)).size<2:exact.some(c=>c.caseId!==exact[0].caseId||c.sourceHash!==exact[0].sourceHash||c.unitId!==exact[0].unitId))throw Error();setDetails(exact);setFindings({});setConfirmed(false);});}
+ function change(id:string,patch:Partial<VisitFinding>){setConfirmed(false);setFindings(old=>({...old,[id]:{...(old[id]??blank),...patch}}));}
+ const valid=!!details&&date.length===10&&date<=today&&details.every(c=>{const f=findings[c.id]??blank;return !!f.outcome&&f.referenceCode.trim().length>=4&&f.finding.trim().length>=8&&(f.outcome!=='needs_reinspection'||f.nextDue>date);});
+ function submit(write:boolean,retryExact=false){const entries=write&&!retryExact?details?.map(c=>{const f=findings[c.id];return {conditionId:c.id,attemptId:crypto.randomUUID(),inspection:{expectedCount:c.count,snapshotDigest:c.digest!,inspectedOn:date,outcome:f.outcome as Attempt['outcome'],nextDue:f.outcome==='needs_reinspection'?f.nextDue:null,referenceCode:f.referenceCode.trim(),finding:f.finding.trim(),internalOnlyConfirmed:true as const}};}):pending;
+  if(!entries||write&&!retryExact&&(!valid||!confirmed||pending)||retryExact&&!round)return;
+  void run(async signal=>{if(write){setPending(entries);try{await request(tenantId,round?'/inspection-round':'/visit-inspections',signal,{entries});}catch{/* immutable attempt receipt recovery below */}}
+   for(const e of entries){const d=await request<Detail>(tenantId,ref(e.conditionId),signal),input=e.inspection,r=d.attempts.find(a=>a.id===e.attemptId),prior=details?.find(c=>c.id===e.conditionId);if(!prior||d.condition.id!==e.conditionId||d.condition.unitId!==prior.unitId||d.condition.caseId!==prior.caseId||d.condition.sourceHash!==prior.sourceHash||!r||r.scheduledDue!==prior.nextDue||r.attempt!==input.expectedCount+1||r.inspectedOn!==input.inspectedOn||r.outcome!==input.outcome||r.nextDue!==input.nextDue||r.referenceCode!==input.referenceCode||r.finding!==input.finding||!r.receiptHash||!/^[a-f0-9]{64}$/.test(r.receiptHash))throw Error();}
+   if(!signal.aborted){setPending(null);setSelected([]);setDetails(null);setConfirmed(false);setDate('');setFindings({});setMessage('Verified '+entries.length+' actual inspection findings. Satisfied conditions closed internally; reinspection dates retained. No legal approval or notice.');onChanged();}
+  });
+ }
+ const first=assigned.find(r=>r.id===selected[0]);
+ if((assigned.length<2||round&&new Set(assigned.map(r=>r.sourceHash)).size<2)&&!details&&!message)return null;
+ return <details style={card}><summary>{round?'Record a cross-property architectural inspection round':'Record multiple conditions from one inspection visit'}</summary><section aria-label={round?'Actual ARC inspection round':'Actual ARC inspection visit'} style={card}>
+ <p>{round?'Choose personally inspected assigned conditions from at least two separate recommended cases on the same date. Each native source is independently checked. No legal approval or notification.':'Choose conditions from the same unit and approved recommendation which you personally inspected on one date. Record each actual finding and outcome; satisfied conditions close internally only.'}</p>
+ {!details&&<>{assigned.map(r=><label key={r.id} style={wrap}><input type="checkbox" checked={selected.includes(r.id)} disabled={disabled||busy||(!selected.includes(r.id)&&(selected.length>=10||!round&&!!first&&(first.unitId!==r.unitId||first.sourceHash!==r.sourceHash)))} onChange={e=>setSelected(ids=>e.target.checked?[...ids,r.id]:ids.filter(id=>id!==r.id))}/> {round?'Inspection round:':'Inspect together:'} {r.title}</label>)}<button type="button" style={buttonStyles.secondary} disabled={disabled||busy||selected.length<2||round&&new Set(assigned.filter(r=>selected.includes(r.id)).map(r=>r.sourceHash)).size<2} onClick={load}>{round?'Load exact round conditions':'Load exact visit conditions'}</button></>}
+ {details&&<><label style={field}>{round?'Actual round date':'Actual visit date'}<input type="date" max={today} value={date} disabled={busy||disabled||!!pending} onChange={e=>{setConfirmed(false);setDate(e.target.value);}}/></label>
+ {details.map(c=>{const f=findings[c.id]??blank;return <article key={c.id} style={card}><strong style={wrap}>{c.title}</strong><p style={wrap}>{c.directive}</p><small>Scheduled due {c.nextDue}</small><label style={field}>Outcome for {c.title}<select value={f.outcome} disabled={busy||disabled||!!pending} onChange={e=>change(c.id,{outcome:e.target.value as VisitFinding['outcome']})}><option value="">Select actual outcome</option><option value="satisfied_internally">Satisfied internally</option><option value="needs_reinspection">Needs reinspection</option></select></label>
+ {f.outcome==='needs_reinspection'&&<label style={field}>Next due for {c.title}<input type="date" value={f.nextDue} disabled={busy||disabled||!!pending} onChange={e=>change(c.id,{nextDue:e.target.value})}/></label>}
+ <label style={field}>Evidence reference for {c.title}<input value={f.referenceCode} maxLength={100} disabled={busy||disabled||!!pending} onChange={e=>change(c.id,{referenceCode:e.target.value})}/></label><label style={field}>Finding for {c.title}<textarea value={f.finding} maxLength={600} rows={3} disabled={busy||disabled||!!pending} onChange={e=>change(c.id,{finding:e.target.value})}/></label></article>;})}
+ {!pending?<><label><input type="checkbox" checked={confirmed} disabled={busy||disabled||!valid} onChange={e=>setConfirmed(e.target.checked)}/> I inspected every selected condition and recorded its actual separate finding.</label><button type="button" style={buttonStyles.primary} disabled={busy||disabled||!confirmed||!valid} onClick={()=>submit(true)}>{round?'Record all exact round findings':'Record all exact visit findings'}</button></>:<><button type="button" style={buttonStyles.secondary} disabled={busy||disabled} onClick={()=>submit(false)}>{round?'Check original round inspection receipts':'Check original visit inspection receipts'}</button>{round&&<button type="button" style={buttonStyles.secondary} disabled={busy||disabled} onClick={()=>submit(true,true)}>Retry exact inspection round</button>}</>}
+ {!pending&&<button type="button" style={buttonStyles.secondary} disabled={busy||disabled} onClick={()=>{setDetails(null);setSelected([]);setConfirmed(false);}}>Change visit selection</button>}</>}
+ {message&&<p role="status">{message}</p>}
+ </section></details>;
 }

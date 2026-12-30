@@ -146,6 +146,63 @@ export function registerChurchVolunteerInterestRoutes(app:FastifyInstance,hasMan
    return await db.transaction(async tx=>{await lock(tx,a.tenantId);await exactManager(tx,a);return {tenantId:a.tenantId,accountId:a.userId,enabled:true};});
   }catch(e){return fail(reply,e);}
  });
+
+ // Separate scheduling-purpose consent. Interest alone cannot authorize scheduling.
+ const scheduleKind='industry_v1:private_adult_schedule_consent';
+ const scheduleEdition='adult-role-scheduling-consent-v1';
+ const scheduleTenant=process.env.OPERATOROS_CHURCH_SCHEDULING_CONSENT_PILOT_TENANT_ID;
+ const scheduleEnabled=process.env.OPERATOROS_CHURCH_SCHEDULING_CONSENT_PILOT_ENABLED==='1'&&id.safeParse(scheduleTenant).success;
+ const scheduleSubmit=z.object({requestId:id,qualificationId:id,qualificationVersion:version,adultConfirmed:z.literal(true),
+  consentEdition:z.literal(scheduleEdition),consentConfirmed:z.literal(true)}).strict();
+ const scheduleRevoke=z.object({requestId:id,consentId:id,consentVersion:version,confirmed:z.literal(true)}).strict();
+ const scheduleStored=scheduleSubmit.extend({membershipId:id,linkId:id,linkVersion:version,rosterId:id,rosterVersion:version,
+  code:z.string().min(1).max(100),issuedAt:stamp,expiresAt:stamp,revokeRequestId:id.optional(),revokedAt:stamp.optional()}).strict();
+ const scheduleActor=async(r:FastifyRequest)=>{const ctx=await resolveTenantContext(r);if(!ctx)throw missing();(r as Request).tenantContext=ctx;
+  const a=actor(r,false,false);if(!scheduleEnabled||a.tenantId!==scheduleTenant)throw missing();return a;};
+ const qualify=async(tx:Tx,t:string,rosterId:string)=>tx.select().from(items).where(and(scope(t,'industry_v1:volunteer_qualification'),
+  eq(items.status,'verified'),eq(field('volunteerId'),rosterId))).limit(101);
+ const readConsent=async(tx:Tx,a:Actor,m:Member,linked:NonNullable<Awaited<ReturnType<typeof exactLink>>>,at:number)=>{
+  const proofs=await qualify(tx,a.tenantId,linked.rosterId);if(proofs.length>100)throw changed();
+  const today=new Date(at).toISOString().slice(0,10);
+  const eligible=proofs.filter(p=>typeof p.data.code==='string'&&typeof p.data.from==='string'&&typeof p.data.through==='string'&&p.data.from<=today&&p.data.through>=today);
+  const rows=await tx.select().from(items).where(and(scope(a.tenantId,scheduleKind),eq(items.createdByUserId,a.userId),eq(field('membershipId'),m.id))).orderBy(desc(items.createdAt),desc(items.id)).limit(101);
+  if(rows.length>100)throw changed();
+  const consents=rows.map(r=>{const d=scheduleStored.parse(r.data);if(r.status!==(d.revokedAt?'revoked':'active')||r.version!==(d.revokedAt?2:1))throw changed();
+   return {id:r.id,version:r.version,requestId:d.requestId,qualificationId:d.qualificationId,qualificationVersion:d.qualificationVersion,code:d.code,expiresAt:d.expiresAt,
+    revokeRequestId:d.revokeRequestId??null,status:d.revokedAt?'revoked':Date.parse(d.expiresAt)<=at?'expired':
+     !same(d,linked)||!eligible.some(p=>p.id===d.qualificationId&&p.version===d.qualificationVersion)?'review-required':'active'};});
+  return {tenantId:a.tenantId,accountId:a.userId,proofs:eligible.map(p=>({id:p.id,version:p.version,code:p.data.code,through:p.data.through})),consents};
+ };
+ app.get(base+'/scheduling-consent',self,async(r,reply)=>{try{
+  const a=await scheduleActor(r);return await db.transaction(async tx=>{await lock(tx,a.tenantId);const m=await exactMember(tx,a),linked=await exactLink(tx,a.tenantId,a.userId,m.id);
+   if(!linked)throw missing();return readConsent(tx,a,m,linked,await clock(tx));});
+ }catch(e){return fail(reply,e);}});
+ app.post(base+'/scheduling-consent',self,async(r,reply)=>{try{
+  const a=await scheduleActor(r),cmd=scheduleSubmit.parse(r.body);
+  return await db.transaction(async tx=>{await lock(tx,a.tenantId);const m=await exactMember(tx,a),linked=await exactLink(tx,a.tenantId,a.userId,m.id);
+   if(!linked)throw missing();const at=await clock(tx),v=await readConsent(tx,a,m,linked,at),proof=v.proofs.find(p=>p.id===cmd.qualificationId&&p.version===cmd.qualificationVersion);
+   const old=v.consents.filter(c=>c.requestId===cmd.requestId);if(old.length>1||old[0]&&(old[0].qualificationId!==cmd.qualificationId||old[0].qualificationVersion!==cmd.qualificationVersion))throw changed();
+   if(old[0])return {...v,receipt:old[0]};if(!proof||typeof proof.code!=='string'||!proof.code||typeof proof.through!=='string'||v.consents.length>=100||v.consents.some(c=>c.code===proof.code&&c.status==='active'))throw changed();
+   const cutoff=Math.min(at+30*86400000,Date.parse(proof.through+'T00:00:00Z')+86400000);
+   if(!Number.isFinite(cutoff)||cutoff<=at)throw changed();
+   const {rosterName:_,...pins}=linked;
+   await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:scheduleKind,title:'Private adult role scheduling consent',status:'active',createdByUserId:a.userId,
+    data:{...cmd,...pins,membershipId:m.id,code:proof.code,issuedAt:new Date(at).toISOString(),expiresAt:new Date(cutoff).toISOString()}}).returning();
+   const latest=await readConsent(tx,a,m,linked,at);return {...latest,receipt:latest.consents.find(c=>c.requestId===cmd.requestId)};
+  });
+ }catch(e){return fail(reply,e);}});
+ app.post(base+'/scheduling-consent/revoke',self,async(r,reply)=>{try{
+  const a=await scheduleActor(r),cmd=scheduleRevoke.parse(r.body);
+  return await db.transaction(async tx=>{await lock(tx,a.tenantId);const m=await exactMember(tx,a),linked=await exactLink(tx,a.tenantId,a.userId,m.id);
+   if(!linked)throw missing();const at=await clock(tx);
+   const rows=await tx.select().from(items).where(and(scope(a.tenantId,scheduleKind),eq(items.id,cmd.consentId),eq(items.createdByUserId,a.userId),eq(field('membershipId'),m.id))).limit(2);
+   if(rows.length!==1)throw missing();const row=rows[0],d=scheduleStored.parse(row.data);
+   if(row.status==='revoked'){if(d.revokeRequestId!==cmd.requestId||row.version!==cmd.consentVersion+1)throw changed();}
+   else {if(row.version!==cmd.consentVersion||row.status!=='active'||d.revokedAt)throw changed();
+    const [saved]=await tx.update(items).set({status:'revoked',version:row.version+1,updatedAt:new Date(at),data:{...d,revokedAt:new Date(at).toISOString(),revokeRequestId:cmd.requestId}}).where(and(eq(items.id,row.id),eq(items.version,row.version))).returning();if(!saved)throw changed();}
+   const latest=await readConsent(tx,a,m,linked,at);return {...latest,receipt:latest.consents.find(c=>c.id===cmd.consentId)};
+  });
+ }catch(e){return fail(reply,e);}});
  if(!enabled)return;
  app.get(base,self,async(r,reply)=>{
   try{

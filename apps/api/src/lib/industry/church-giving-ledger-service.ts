@@ -1,12 +1,14 @@
 import {createHash} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
-import {GivingRefusal,absent,forbidden,canRead,authorizeGivingCommand,canonicalGivingCommand,planGivingEvent,
+import {GivingRefusal,absent,forbidden,canRead,canReview,authorizeGivingCommand,canonicalGivingCommand,planGivingEvent,
  projectGivingEvents,givingTotals,givingComparisonEvidence,type GivingEvidenceSelection,type Authority,type FinanceRole,type GivingCommand,type Event,type Batch} from './church-giving-ledger-domain.js';
 
 type Actor={tenantId:string;userId:string;moduleAccess:string};
 type EventRow={event_id:string;actor_id:string;kind:string;command:GivingCommand;occurred_at:Date|string;command_hash:string};
 type MemberRow={user_id:string;role:string;name:string};
 type Membership={role:string;membership_id:string};
+type CloseSelection={requestId:string;expectedVersion:number;sourceEventId:string;reviewEventId:string;reconciliationEventId:string;confirmed:true};
+type CloseRow={id:string;created_by_user_id:string;data:Record<string,unknown>;created_at:Date|string};
 const clash=()=>new GivingRefusal(409,'CHURCH_GIVING_COMMAND_CONFLICT','This original command cannot be reused with different terms.');
 const unavailable=()=>new GivingRefusal(503,'CHURCH_GIVING_UNAVAILABLE','Could not verify the saved giving ledger.');
 const hash=(command:GivingCommand)=>createHash('sha256').update(JSON.stringify(command)).digest('hex');
@@ -29,8 +31,27 @@ function receipt(id:string,command:GivingCommand,replayed:boolean){
  return {commandId:id,kind:command.kind,batchId:commandBatch(command),version:'expectedVersion' in command?
    command.expectedVersion+(command.kind==='correct'?1:0):command.kind==='create'?1:null,replayed};
 }
+const closeKind='industry_v1:church_giving_close_receipt';
+const closeConflict=()=>new GivingRefusal(409,'CHURCH_GIVING_CLOSE_CONFLICT','Review the exact latest matched source, independent count and zero-variance deposit before closing.');
+const closeUnavailable=()=>new GivingRefusal(404,'CHURCH_GIVING_CLOSE_UNAVAILABLE','The reviewed aggregate close pilot is not available.');
+const closeEnabled=()=>process.env.OPERATOROS_CHURCH_GIVING_CLOSE_PILOT_ENABLED==='1';
+function closeDigest(batchId:string,p:CloseSelection){
+ return createHash('sha256').update(JSON.stringify([batchId,p.requestId,p.expectedVersion,p.sourceEventId,p.reviewEventId,p.reconciliationEventId])).digest('hex');
+}
+function closeFacts(row:CloseRow,batch:Batch){
+ const d=row.data;
+ const revision=batch.revisions.find(r=>r.version===d.expectedVersion);
+ if(d.batchId!==batch.batchId||!revision||revision.eventId!==d.sourceEventId||!revision.review?.matches||
+  revision.review.eventId!==d.reviewEventId||!revision.reconciliation||revision.reconciliation.eventId!==d.reconciliationEventId||
+  revision.reconciliation.varianceCents!==0||row.created_by_user_id===revision.preparedBy||
+  typeof d.requestId!=='string'||typeof d.membershipId!=='string'||typeof d.commandDigest!=='string'||
+  closeDigest(batch.batchId,{requestId:d.requestId,expectedVersion:revision.version,sourceEventId:revision.eventId,reviewEventId:revision.review.eventId,
+   reconciliationEventId:revision.reconciliation.eventId,confirmed:true})!==d.commandDigest)throw unavailable();
+ return {id:row.id,requestId:d.requestId,version:revision.version,sourceEventId:revision.eventId,reviewEventId:revision.review.eventId,
+  reconciliationEventId:revision.reconciliation.eventId,recordedAt:stamp(row.created_at),standing:current(batch).version===revision.version?'current-closed':'superseded'};
+}
 export function churchGivingLedgerService(pool:Pick<Pool,'connect'>){
- async function transaction<T>(actor:Actor,work:(client:PoolClient,authority:Authority)=>Promise<T>):Promise<T>{
+ async function transaction<T>(actor:Actor,work:(client:PoolClient,authority:Authority,membershipId:string)=>Promise<T>):Promise<T>{
   const client=await pool.connect();
   try{
    await client.query('begin');
@@ -47,7 +68,7 @@ export function churchGivingLedgerService(pool:Pick<Pool,'connect'>){
    const grant=allowed?await client.query<{role:FinanceRole}>(
      'select role from church_giving_finance_grants where tenant_id=$1 and user_id=$2 and membership_id=$3',[actor.tenantId,actor.userId,membership_id]):null;
    const authority={admin:allowed&&['owner','admin'].includes(role),role:grant?.rows[0]?.role??'none' as FinanceRole};
-   const result=await work(client,authority);
+   const result=await work(client,authority,membership_id);
    await client.query('commit');return result;
   }catch(error){try{await client.query('rollback');}catch{/* retain the original error */}throw error;}
   finally{client.release();}
@@ -71,7 +92,7 @@ export function churchGivingLedgerService(pool:Pick<Pool,'connect'>){
  const finance=(a:Authority)=>{if(!canRead(a))throw forbidden();};
  return {
   access:(actor:Actor)=>transaction(actor,async(client,a)=>({
-    ...a,...(canRead(a)?{fundCodes:[...await funds(client,actor.tenantId)]}:{fundCodes:[]})
+    ...a,...(canRead(a)?{fundCodes:[...await funds(client,actor.tenantId)]}:{fundCodes:[]}),...(closeEnabled()?{aggregateCloseEnabled:true}:{})
   })),
   members:(actor:Actor)=>transaction(actor,async(client,a)=>{
    if(!a.admin)throw forbidden();
@@ -103,6 +124,51 @@ export function churchGivingLedgerService(pool:Pick<Pool,'connect'>){
    finance(a);const batch=await load(client,actor.tenantId,batchId);if(!batch)throw absent();
    const packet={tenantId:actor.tenantId,...givingComparisonEvidence(batch,expected)};
    return {packet,sha256:createHash('sha256').update(JSON.stringify(packet)).digest('hex')};
+  }),
+  closeHistory:(actor:Actor,batchId:string)=>transaction(actor,async(client,a)=>{
+   finance(a);if(!closeEnabled())throw closeUnavailable();const batch=await load(client,actor.tenantId,batchId);if(!batch)throw absent();
+   const {rows}=await client.query<CloseRow>(`
+    select id,created_by_user_id,data,created_at from module_workflow_items
+    where tenant_id=$1 and module_slug='church-ops' and item_type=$2 and status='recorded'
+      and deleted_at is null and data->>'batchId'=$3 order by created_at,id limit 101`,[actor.tenantId,closeKind,batchId]);
+   if(rows.length>100)throw unavailable();
+   const receipts=rows.map(r=>closeFacts(r,batch));
+   if(new Set(receipts.map(r=>r.version)).size!==receipts.length)throw unavailable();
+   return {batchId,latestVersion:current(batch).version,receipts};
+  }),
+  recordClose:(actor:Actor,batchId:string,p:CloseSelection)=>transaction(actor,async(client,a,membershipId)=>{
+   if(!closeEnabled())throw closeUnavailable();if(!canReview(a))throw forbidden();
+   const batch=await load(client,actor.tenantId,batchId);if(!batch)throw absent();
+   const digest=closeDigest(batchId,p);
+   const prior=await client.query<CloseRow>(`select id,created_by_user_id,data,created_at from module_workflow_items
+     where tenant_id=$1 and module_slug='church-ops' and item_type=$2 and status='recorded'
+     and deleted_at is null and data->>'requestId'=$3 limit 2`,[actor.tenantId,closeKind,p.requestId]);
+   if(prior.rows.length>1)throw unavailable();
+   if(prior.rows[0]){
+    const row=prior.rows[0];
+    if(row.created_by_user_id!==actor.userId||row.data.membershipId!==membershipId||row.data.commandDigest!==digest)throw clash();
+    return {receipt:closeFacts(row,batch),replayed:true};
+   }
+   const r=current(batch);
+   if(r.version!==p.expectedVersion||r.eventId!==p.sourceEventId||r.preparedBy===actor.userId||
+      !r.review?.matches||r.review.eventId!==p.reviewEventId||!r.reconciliation||r.reconciliation.eventId!==p.reconciliationEventId||
+      r.reconciliation.varianceCents!==0)throw closeConflict();
+   // Close is append-only evidence, not a bank posting or payout. Do not copy
+   // amounts into the shared workflow table. Exact event ids refer to the
+   // privately authorized giving ledger, and the same giving lock protects
+   // the source, independent count, reconciliation and new closure.
+   const duplicate=await client.query(`select id from module_workflow_items where tenant_id=$1 and module_slug='church-ops'
+     and item_type=$2 and status='recorded' and deleted_at is null and data->>'batchId'=$3 and data->>'expectedVersion'=$4 limit 1`,
+     [actor.tenantId,closeKind,batchId,String(r.version)]);
+   if(duplicate.rows.length)throw closeConflict();
+   const saved=await client.query<CloseRow>(`insert into module_workflow_items
+     (tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+     values($1,$2,'church-ops',$3,'Reviewed internal aggregate giving close','recorded',$4::jsonb)
+     returning id,created_by_user_id,data,created_at`,[actor.tenantId,actor.userId,closeKind,JSON.stringify({batchId,requestId:p.requestId,
+      expectedVersion:p.expectedVersion,sourceEventId:p.sourceEventId,reviewEventId:p.reviewEventId,reconciliationEventId:p.reconciliationEventId,
+      membershipId,commandDigest:digest})]);
+   if(saved.rows.length!==1)throw unavailable();
+   return {receipt:closeFacts(saved.rows[0],batch),replayed:false};
   }),
   original:(actor:Actor,commandId:string)=>transaction(actor,async(client,a)=>{
    if(!a.admin&&!canRead(a))throw forbidden();

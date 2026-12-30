@@ -2551,6 +2551,9 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
       `);
       const current = loaded.rows[0] as Row | undefined;
       if (!current) throw new CallCommandCommercialError('Receptionist was not found', 'CALLCOMMAND_PROFILE_NOT_FOUND', 404);
+      if (value.expectedVersion!==undefined&&(!Number.isSafeInteger(value.expectedVersion)||Number(value.expectedVersion)!==Number(current.version))) {
+        throw new CallCommandCommercialError('The receptionist changed. Refresh and review again.', 'CALLCOMMAND_PROFILE_VERSION_CONFLICT', 409);
+      }
       if (String(current.product_mode)==='general' && (current.status==='archived'||value.status!==undefined&&value.status!==current.status)) {
         throw new CallCommandCommercialError('Use the saved receptionist archive control to retire an unused configuration.', 'CALLCOMMAND_PROFILE_LIFECYCLE_CONTROL', 409);
       }
@@ -2603,6 +2606,14 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
         );
       }
       const updated = await withCallCommandRoutingLock(tenant(request), async tx => {
+        if(String(current.product_mode)==='general'){
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-capacity:'+tenant(request)},0))`);
+          const open=await tx.execute(sql`SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant(request)}
+            AND (profile_id=${profileId} OR channel_id IN (SELECT id FROM callcommand_channels WHERE tenant_id=${tenant(request)} AND profile_id=${profileId} AND deleted_at IS NULL))
+            AND provider='twilio' AND (status IN ('queued','ringing','in_progress','answered','connected')
+             OR EXISTS(SELECT 1 FROM callcommand_lane_leases l WHERE l.tenant_id=callcommand_calls.tenant_id AND l.call_id=callcommand_calls.id AND l.status='active')) LIMIT 1`);
+          if(open.rows.length)throw new CallCommandCommercialError('An incoming or outgoing call is still active. Wait until the call finishes before editing this receptionist.','CALLCOMMAND_PROFILE_CALL_ACTIVE',409);
+        }
         const fresh = await tx.execute(sql`SELECT status,version FROM callcommand_profiles WHERE tenant_id=${tenant(request)} AND id=${profileId} AND deleted_at IS NULL FOR UPDATE`);
         if (!fresh.rows[0]||fresh.rows[0].status==='archived'||Number(fresh.rows[0].version)!==Number(current.version)) throw new CallCommandCommercialError('The receptionist changed. Refresh and review again.', 'CALLCOMMAND_PROFILE_VERSION_CONFLICT', 409);
         if (value.isDefault === true) {
@@ -2764,13 +2775,18 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
   });
 
   app.put(`${base}/commercial/channels/:channelId/alert-rule`, { preHandler: admins }, async (request, reply) => {
+    reply.header('Cache-Control','private, no-store');
     try {
       const value = body(request);
       const channelId = id(request, 'channelId');
+      const reviewed=value.expectedChannelVersion!==undefined||value.expectedRuleVersion!==undefined;
+      if(reviewed&&(!Number.isSafeInteger(value.expectedChannelVersion)||Number(value.expectedChannelVersion)<1||!Number.isSafeInteger(value.expectedRuleVersion)||Number(value.expectedRuleVersion)<0||value.confirmed!==true)){
+        throw new CallCommandCommercialError('Review the exact phone line and current alert rule.','CALLCOMMAND_ALERT_REVIEW_INVALID',400);
+      }
       const channel = await db.execute(sql`
         SELECT id,name FROM callcommand_channels
         WHERE tenant_id=${tenant(request)} AND id=${channelId} AND product_mode='general'
-          AND routing_mode<>'msp' AND deleted_at IS NULL LIMIT 1
+          AND routing_mode<>'msp' AND deleted_at IS NULL AND status<>'archived' AND lifecycle_state NOT IN ('RELEASED','RELEASE_PENDING') LIMIT 1
       `);
       if (!channel.rows[0]) {
         throw new CallCommandCommercialError('Phone number was not found', 'CALLCOMMAND_NUMBER_NOT_FOUND', 404);
@@ -2788,11 +2804,19 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
       const enabled = actions.some(action => action.enabled !== false);
       const rule = await db.transaction(async tx => {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`callcommand-alerts:${tenant(request)}:${channelId}`},0))`);
+        const currentLine=(await tx.execute(sql`SELECT id,name,version FROM callcommand_channels WHERE tenant_id=${tenant(request)} AND id=${channelId}
+          AND product_mode='general' AND routing_mode<>'msp' AND deleted_at IS NULL AND status<>'archived'
+          AND lifecycle_state NOT IN ('RELEASED','RELEASE_PENDING') LIMIT 1 FOR SHARE`)).rows[0];
+        if(!currentLine||reviewed&&Number(currentLine.version)!==Number(value.expectedChannelVersion))throw new CallCommandCommercialError('The selected number changed. Refresh its saved alert settings.','CALLCOMMAND_ALERT_LINE_CONFLICT',409);
+        if(reviewed){
+          const existing=await tx.execute(sql`SELECT id,version FROM callcommand_automation_rules WHERE tenant_id=${tenant(request)} AND managed_key=${managedKey} AND deleted_at IS NULL LIMIT 2 FOR UPDATE`);
+          if(existing.rows.length>1||Number(existing.rows[0]?.version??0)!==Number(value.expectedRuleVersion))throw new CallCommandCommercialError('The saved alert rule changed. Review the current rule before saving.','CALLCOMMAND_ALERT_RULE_CONFLICT',409);
+        }
         const saved = await tx.execute(sql`
           INSERT INTO callcommand_automation_rules(
             tenant_id,created_by_user_id,name,priority,enabled,conditions_json,actions_json,managed_key
           ) VALUES (
-            ${tenant(request)},${actor(request)},${`Commercial alerts for ${String((channel.rows[0] as Row).name).slice(0, 120)}`},
+            ${tenant(request)},${actor(request)},${`Commercial alerts for ${String(currentLine.name).slice(0, 120)}`},
             50,${enabled},${JSON.stringify({ channelId })}::jsonb,${JSON.stringify(actions)}::jsonb,${managedKey}
           )
           ON CONFLICT (tenant_id,managed_key)
@@ -3072,9 +3096,17 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
   });
 
   app.patch(`${base}/commercial/runtime-settings`, { preHandler: admins }, async (request, reply) => {
+    reply.header('Cache-Control','private, no-store');
     try {
       const value = body(request);
       const activationOnly = value.activationOnly === true;
+      const reviewedExistingLineActivation=value.reviewedExistingLineActivation===true;
+      const preserveRuntimePolicy=activationOnly||reviewedExistingLineActivation;
+      if(reviewedExistingLineActivation&&(activationOnly||value.realtimeEnabled!==true||value.confirmed!==true||
+         ![value.expectedChannelVersion,value.expectedProfileVersion,value.expectedFlowVersion].every(v=>Number.isSafeInteger(v)&&Number(v)>0)||
+         ['overflowPolicy','overflowForwardTargetId','defaultLeaseSeconds','maximumLeaseSeconds','activationSetupOrderId'].some(key=>Object.hasOwn(value,key)))){
+        throw new CallCommandCommercialError('Review the exact selected number and saved receptionist/workflow versions without altering organization-wide runtime policy.','CALLCOMMAND_EXISTING_ACTIVATION_REVIEW_INVALID',409);
+      }
       const activationSetupOrderId = activationOnly ? optionalId(value.activationSetupOrderId, 'activationSetupOrderId') : null;
       if (activationOnly && (value.realtimeEnabled !== true || !activationSetupOrderId ||
         ['overflowPolicy','overflowForwardTargetId','defaultLeaseSeconds','maximumLeaseSeconds'].some(key => Object.hasOwn(value,key)))) {
@@ -3137,10 +3169,15 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
         }
       }
       const saved = await db.transaction(async tx => {
+        if(reviewedExistingLineActivation){
+          const routeLock=await tx.execute(sql`SELECT pg_try_advisory_xact_lock(hashtextextended(${'callcommand-number-purchase:'+tenant(request)},0)) AS acquired`);
+          if(routeLock.rows[0]?.acquired!==true)throw new CallCommandCommercialError('Another phone number or routing change is in progress. Refresh and review before activating.','CALLCOMMAND_ROUTING_BUSY',409);
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-security-confirmation:'+tenant(request)},0))`);
+        }
         await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`callcommand-activation:${tenant(request)}`},0))`);
         if (realtimeEnabled && activationChannelId) {
           const ready = await tx.execute(sql`
-            SELECT c.id
+            SELECT c.id,c.version AS channel_version,p.version AS profile_version,f.active_version AS flow_version,f.id AS flow_id
             FROM callcommand_channels c
             JOIN callcommand_profiles p
               ON p.tenant_id=c.tenant_id AND p.id=c.profile_id AND p.product_mode='general'
@@ -3168,6 +3205,20 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
               409,
             );
           }
+          if(reviewedExistingLineActivation){
+            const current=ready.rows[0];
+            if(Number(current.channel_version)!==Number(value.expectedChannelVersion)||Number(current.profile_version)!==Number(value.expectedProfileVersion)||Number(current.flow_version)!==Number(value.expectedFlowVersion)||
+              !(await tx.execute(sql`SELECT 1 FROM callcommand_flow_versions WHERE tenant_id=${tenant(request)} AND flow_id=${current.flow_id} AND version=${current.flow_version} LIMIT 1`)).rows.length)
+              throw new CallCommandCommercialError('The selected number or its assigned receptionist/workflow changed. Review current settings.','CALLCOMMAND_ACTIVATION_REVIEW_CHANGED',409);
+            const policy=await tx.execute(sql`SELECT status,data FROM module_workflow_items WHERE tenant_id=${tenant(request)} AND module_slug='callcommand-security-confirmation-private'
+              AND item_type='security_confirmation_config_v1' AND deleted_at IS NULL AND data->>'channelId'=${activationChannelId} LIMIT 2 FOR SHARE`);
+            const data=policy.rows[0]?.data as Row|undefined;
+            if(policy.rows.length>1||policy.rows.length===1&&(policy.rows[0].status!=='recorded'||typeof data?.enabled!=='boolean'||
+                data.enabled===true&&(data.flowId!==current.flow_id||Number(data.flowVersion)!==Number(current.flow_version))))
+              throw new CallCommandCommercialError('Review the exact caller Security Confirmation policy before enabling this number.','CALLCOMMAND_ACTIVATION_CALLER_POLICY_REVIEW_REQUIRED',409);
+            if(data?.enabled===true&&!(await tx.execute(sql`SELECT id FROM module_workflow_items WHERE tenant_id=${tenant(request)} AND module_slug='callcommand-security-confirmation-private' AND item_type='security_confirmation_association_v1' AND status='active' AND deleted_at IS NULL LIMIT 1`)).rows.length)
+              throw new CallCommandCommercialError('There are no active caller identity associations for the enabled policy. Review Security Confirmation first.','CALLCOMMAND_ACTIVATION_CALLER_POLICY_REVIEW_REQUIRED',409);
+          }
           if (activationOnly) {
             const setup = await tx.execute(sql`
               SELECT o.id
@@ -3191,10 +3242,10 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
             ${maximumLeaseSeconds},${realtimeEnabled}
           )
           ON CONFLICT (tenant_id) DO UPDATE SET
-            overflow_policy=CASE WHEN ${activationOnly} THEN callcommand_tenant_runtime_settings.overflow_policy ELSE EXCLUDED.overflow_policy END,
-            overflow_forward_target_id=CASE WHEN ${activationOnly} THEN callcommand_tenant_runtime_settings.overflow_forward_target_id ELSE EXCLUDED.overflow_forward_target_id END,
-            default_lease_seconds=CASE WHEN ${activationOnly} THEN callcommand_tenant_runtime_settings.default_lease_seconds ELSE EXCLUDED.default_lease_seconds END,
-            maximum_lease_seconds=CASE WHEN ${activationOnly} THEN callcommand_tenant_runtime_settings.maximum_lease_seconds ELSE EXCLUDED.maximum_lease_seconds END,
+            overflow_policy=CASE WHEN ${preserveRuntimePolicy} THEN callcommand_tenant_runtime_settings.overflow_policy ELSE EXCLUDED.overflow_policy END,
+            overflow_forward_target_id=CASE WHEN ${preserveRuntimePolicy} THEN callcommand_tenant_runtime_settings.overflow_forward_target_id ELSE EXCLUDED.overflow_forward_target_id END,
+            default_lease_seconds=CASE WHEN ${preserveRuntimePolicy} THEN callcommand_tenant_runtime_settings.default_lease_seconds ELSE EXCLUDED.default_lease_seconds END,
+            maximum_lease_seconds=CASE WHEN ${preserveRuntimePolicy} THEN callcommand_tenant_runtime_settings.maximum_lease_seconds ELSE EXCLUDED.maximum_lease_seconds END,
             realtime_enabled=EXCLUDED.realtime_enabled,
             version=callcommand_tenant_runtime_settings.version+1,
             updated_at=NOW()

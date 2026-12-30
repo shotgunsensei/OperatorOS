@@ -80,6 +80,7 @@ test.describe('Deploy Ops exact-host product (stable Phase 34 API contract)', ()
     await page.getByLabel('Generation policy').selectOption('deterministic');
     await page.getByRole('button', { name: 'Preview without usage' }).click();
     await expect(page.getByText(/9 visual brief\(s\) unlocked/)).toBeVisible();
+    page.once('dialog',dialog=>dialog.accept());
     await page.getByRole('button', { name: 'Generate and persist full kit' }).click();
     await expect(page).toHaveURL(WEB + prefix + '/deliverables');
     await expect(page.getByRole('heading', { name: 'Campaign copy and production briefs' })).toBeVisible();

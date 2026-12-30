@@ -83,6 +83,47 @@ test('signed Pet manager queues only verified current coverage gaps in native di
     const final=check(await req('GET',url),200).evidence;
     assert.equal(final[0].dispatch,'already_open');
     assert.equal(final[0].proof,null);
+    const nextWorker=await post('worker_qualification','Second assigned account',{workerId:otherWorker.id,effectiveFrom:date,validThrough:date});
+    const nextVisit=(startTime:string)=>post('service_booking','PRIVATE customer appointment',{petId:pet.id,date,startTime,duration:30,staff:otherWorker.name,location:'PRIVATE home location',instruction:'PRIVATE visit notes',followUp:'',workerQualificationId:nextWorker.id});
+    const first=await nextVisit('11:00'),second=await nextVisit('12:00');await patch(nextWorker,{status:'revoked'});
+    const pins=check(await req('GET',url),200).evidence.filter((e:any)=>[first.id,second.id].includes(e.visitId)).map((e:any)=>({visitId:e.visitId,visitVersion:e.visitVersion,proof:e.proof}));
+    assert.equal(pins.length,2);assert.ok(pins.every((e:any)=>e.proof));
+    const batch={date,commandId:'4b2aec3c-587b-48a2-b0d8-c1be908cda34',selection:pins,confirmed:true},cohort=endpoint+'/cohort';
+    check(await req('POST',cohort,otherWorker,batch),404);
+    check(await req('POST',cohort,manager,{...batch,selection:[pins[0],{...pins[1],proof:'f'.repeat(64)}]}),409);
+    assert.equal(check(await req('GET',url),200).evidence.filter((e:any)=>[first.id,second.id].includes(e.visitId)&&e.dispatch==='ready').length,2);
+    const batchReceipt=check(await req('POST',cohort,manager,batch),200).receipt;
+    assert.equal(batchReceipt.entries.length,2);assert.deepEqual(check(await req('POST',cohort,manager,batch),200).receipt,batchReceipt);
+    assert.deepEqual(check(await req('GET',cohort+'/receipt?commandId='+batch.commandId,manager),200).receipt,batchReceipt);
+    for(const original of [first,second]){const [same]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,original.id));assert.equal(same.version,original.version);assert.deepEqual(same.data,original.data);}
+    const backup=await post('worker_qualification','Replacement account',{workerId:workerAccount.id,effectiveFrom:date,validThrough:date});
+    const reassignPath=endpoint+'/backup-cohort',backupCommand={date,commandId:'746a9829-fb85-4383-80bf-b13ee0abce21',qualificationId:backup.id,qualificationVersion:backup.version,selection:batchReceipt.entries.map((e:any)=>({incidentId:e.incidentId,incidentVersion:1,visitId:e.visitId,visitVersion:e.visitVersion})),confirmed:true};
+    check(await req('POST',reassignPath,otherWorker,backupCommand),404);
+    check(await req('POST',reassignPath,manager,{...backupCommand,selection:[backupCommand.selection[0],{...backupCommand.selection[1],visitVersion:99}]}),409);
+    for(const original of [first,second]){const [same]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,original.id));assert.equal(same.version,original.version);assert.deepEqual(same.data,original.data);}
+    const assigned=check(await req('POST',reassignPath,manager,backupCommand),200).receipt;
+    assert.equal(assigned.entries.length,2);assert.deepEqual(check(await req('POST',reassignPath,manager,backupCommand),200).receipt,assigned);
+    for(const original of [first,second]){const [updated]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,original.id));assert.equal(updated.version,original.version+1);assert.equal(updated.data.workerQualificationId,backup.id);assert.equal(updated.data.startTime,original.data.startTime);assert.equal(updated.data.petId,original.data.petId);assert.equal(updated.status,'booked');}
+    const renewalWorker=await post('worker_qualification','Renewal account',{workerId:otherWorker.id,effectiveFrom:date,validThrough:date});
+    const renewalVisit=await post('service_booking','Future ordinary appointment',{petId:pet.id,date,startTime:'13:00',duration:30,staff:otherWorker.name,location:'PRIVATE home location',instruction:'',followUp:'',workerQualificationId:renewalWorker.id});
+    const renewEndpoint=ops+'/worker-qualification-renewal',renewal={qualificationId:renewalWorker.id,qualificationVersion:renewalWorker.version,commandId:'827c1131-1cb7-46d0-be56-6f3b1969e8ac',effectiveFrom:new Date().toISOString().slice(0,10),validThrough:'2027-06-11',selection:[{visitId:renewalVisit.id,visitVersion:renewalVisit.version}],confirmed:true};
+    check(await req('POST',renewEndpoint,otherWorker,renewal),404);
+    check(await req('POST',renewEndpoint,manager,{...renewal,selection:[]}),409);
+    const [intact]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,renewalWorker.id));assert.equal(intact.status,'qualified');assert.equal(intact.version,renewalWorker.version);
+    const renewed=check(await req('POST',renewEndpoint,manager,renewal),200).receipt;assert.deepEqual(check(await req('POST',renewEndpoint,manager,renewal),200).receipt,renewed);
+    const [sameWorkerVisit]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,renewalVisit.id));assert.equal(sameWorkerVisit.version,renewalVisit.version+1);assert.equal(sameWorkerVisit.data.workerQualificationId,renewed.replacementId);assert.equal(sameWorkerVisit.data.startTime,renewalVisit.data.startTime);assert.equal(sameWorkerVisit.data.staff,renewalVisit.data.staff);
+    const unlinkedFirst=await make('14:00',false),unlinkedSecond=await make('15:00',false);
+    const assignEndpoint=ops+'/unlinked-visit-assignment',assignInput={date,commandId:'2b484654-426f-4863-b6b9-fccce8db059c',qualificationId:renewed.replacementId,qualificationVersion:1,selection:[{visitId:unlinkedFirst.id,visitVersion:unlinkedFirst.version},{visitId:unlinkedSecond.id,visitVersion:unlinkedSecond.version}],confirmed:true};
+    check(await req('POST',assignEndpoint,otherWorker,assignInput),404);check(await req('POST',assignEndpoint,manager,assignInput),409); // no verified hours
+    await post('worker_availability','Recorded hours',{workerId:otherWorker.id,qualificationId:renewed.replacementId,qualificationVersion:1,from:date,through:date,weekdayMask:1<<new Date(date+'T00:00:00Z').getUTCDay(),opens:'08:00',closes:'17:00'});
+    check(await req('POST',assignEndpoint,manager,{...assignInput,selection:[assignInput.selection[0],{...assignInput.selection[1],visitVersion:99}]}),409);
+    const [unchangedNamed]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,unlinkedFirst.id));assert.equal(unchangedNamed.version,unlinkedFirst.version);assert.deepEqual(unchangedNamed.data,unlinkedFirst.data);
+    const linked=check(await req('POST',assignEndpoint,manager,assignInput),200).receipt;assert.deepEqual(check(await req('POST',assignEndpoint,manager,assignInput),200).receipt,linked);
+    for(const original of [unlinkedFirst,unlinkedSecond]){const [updated]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,original.id));assert.equal(updated.version,original.version+1);assert.equal(updated.data.workerQualificationId,renewed.replacementId);assert.equal(updated.data.staff,otherWorker.name);assert.equal(updated.data.startTime,original.data.startTime);assert.equal(updated.data.petId,original.data.petId);}
+
+
+
+
   }finally{
     await app.close();
     const ids=people.map(person=>person.currentTenantId);

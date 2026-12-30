@@ -22,7 +22,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { moduleShellApi } from '@/lib/auth';
+import { getActiveTenantId,moduleShellApi } from '@/lib/auth';
+import {useAuth} from '@/components/AuthProvider';
 import NinjaLaunchKitShell from './NinjaLaunchKitShell';
 import { ShellWorkspaceBadge, ShellLaunchButton } from './ShellChrome';
 import CoreSuiteWorkdayBrief from './CoreSuiteWorkdayBrief';
@@ -57,7 +58,7 @@ const emptyForm = {
   promoDeadline: '',
   websiteUrl: '',
   socialLinks: '',
-  generationMode: 'auto',
+  generationMode: 'deterministic',
 };
 
 const panel: React.CSSProperties = {
@@ -176,6 +177,18 @@ export default function NinjaLaunchKitCompleteWorkspace({
   canWrite?: boolean;
   openCampaignView?: (next: '/brief' | '/deliverables') => void;
 }) {
+  const {user,captureIdentity}=useAuth();
+  const pendingRequest=useRef<{kind:string;fingerprint:string;key:string}|null>(null);
+  const [regenerationMode,setRegenerationMode]=useState<'deterministic'|'auto'|'ai'>('deterministic');
+  const [generationConfirmed,setGenerationConfirmed]=useState(false);
+  const [retryRequired,setRetryRequired]=useState(false);
+  useEffect(()=>{pendingRequest.current=null;setRetryRequired(false);setGenerationConfirmed(false);},[user?.id,user?.currentTenantId]);
+  function exactKey(kind:string,input:unknown){
+    const fingerprint=JSON.stringify(input);
+    if(pendingRequest.current&&(pendingRequest.current.kind!==kind||pendingRequest.current.fingerprint!==fingerprint))throw Error('Recover the exact original request before starting another generation, duplicate or export.');
+    pendingRequest.current??={kind,fingerprint,key:slugId()};setRetryRequired(true);return pendingRequest.current.key;
+  }
+  function confirmedRequest(){pendingRequest.current=null;setRetryRequired(false);}
   const [overview, setOverview] = useState<Overview | null>(null);
   const [executionSummary, setExecutionSummary] = useState<DeployOpsExecutionSummary | null>(null);
   const [templates, setTemplates] = useState<Row[]>([]);
@@ -329,21 +342,21 @@ export default function NinjaLaunchKitCompleteWorkspace({
 
   async function createKit(event: React.FormEvent) {
     event.preventDefault();
-    if (!canWrite) {
+    if (!canWrite||!user||!getActiveTenantId()||busy) {
       setError(READ_ONLY_MESSAGE);
       return;
     }
+    const identity=captureIdentity(user),tenant=getActiveTenantId();
+    if(!pendingRequest.current&&!window.confirm('Create this campaign package using one generation from your allowance?'))return;
     setBusy('create');
     setError(null);
     setNotice(null);
     try {
-      const result = (await moduleShellApi.launchkit.createProductKit({
-        title: form.title || undefined,
-        templateSlug: form.templateSlug || undefined,
-        input: formInput,
-        generationMode: form.generationMode,
-        idempotencyKey: slugId(),
-      })) as Row;
+      const input={title:form.title||undefined,templateSlug:form.templateSlug||undefined,input:formInput,generationMode:form.generationMode};
+      const result=(await moduleShellApi.launchkit.createProductKit({...input,idempotencyKey:exactKey('create',input)})) as Row;
+      if(!identity()||getActiveTenantId()!==tenant)return;
+      if(typeof result.kit?.id!=='string')throw Error('Original saved package receipt unconfirmed.');
+      confirmedRequest();
       setPreview(null);
       setNotice(`Created ${result.kit.title}.`);
       await load(result.kit.id);
@@ -356,7 +369,10 @@ export default function NinjaLaunchKitCompleteWorkspace({
   }
 
   async function kitAction(action: 'duplicate' | 'regenerate' | 'archive' | 'restore' | 'delete') {
-    if (!selected) return;
+    if (!selected||!user||!getActiveTenantId()||busy) return;
+    const tenant=getActiveTenantId(),identity=captureIdentity(user);
+    if(action==='regenerate'&&!generationConfirmed&&!pendingRequest.current){setError('Confirm the exact generation mode and use of one allowance first.');return;}
+    if(pendingRequest.current&&!['duplicate','regenerate'].includes(action)){setError('Recover the original package action before changing its state.');return;}
     if (!canManageSelected) {
       setError(reviewingSharedKit ? SHARED_REVIEW_MESSAGE : READ_ONLY_MESSAGE);
       return;
@@ -367,15 +383,18 @@ export default function NinjaLaunchKitCompleteWorkspace({
       if (action === 'duplicate') {
         const result = (await moduleShellApi.launchkit.duplicateProductKit(selected.id, {
           title: `${selected.title} Copy`,
-          idempotencyKey: slugId(),
+          idempotencyKey: exactKey('duplicate',{id:selected.id,title:`${selected.title} Copy`}),
         })) as Row;
-        await load(result.kit.id);
+        if(!identity()||getActiveTenantId()!==tenant)return;
+        if(typeof result.kit?.id!=='string')throw Error('Original duplicate receipt unconfirmed.');confirmedRequest();await load(result.kit.id);
       } else if (action === 'regenerate') {
         const result = (await moduleShellApi.launchkit.regenerateProductKit(selected.id, {
           expectedVersion: selected.version,
-          generationMode: 'auto',
+          generationMode: regenerationMode,
+          idempotencyKey:exactKey('regenerate',{id:selected.id,version:selected.version,mode:regenerationMode}),
         })) as Row;
-        await load(result.kit.id);
+        if(!identity()||getActiveTenantId()!==tenant)return;
+        if(result.kit?.id!==selected.id||result.kit.version!==selected.version+1)throw Error('Original regeneration receipt unconfirmed.');confirmedRequest();setGenerationConfirmed(false);await load(result.kit.id);
       } else if (action === 'delete') {
         await moduleShellApi.launchkit.deleteProductKit(selected.id);
         setSelected(null);
@@ -425,7 +444,8 @@ export default function NinjaLaunchKitCompleteWorkspace({
   }
 
   async function exportKit(format: 'txt' | 'markdown' | 'json') {
-    if (!selected) return;
+    if (!selected||!user||!getActiveTenantId()||busy) return;
+    const tenant=getActiveTenantId(),identity=captureIdentity(user);
     if (!canManageSelected) {
       setError(reviewingSharedKit ? SHARED_REVIEW_MESSAGE : READ_ONLY_MESSAGE);
       return;
@@ -435,9 +455,13 @@ export default function NinjaLaunchKitCompleteWorkspace({
     try {
       const result = (await moduleShellApi.launchkit.exportProductKit(selected.id, {
         format,
-        idempotencyKey: slugId(),
+        idempotencyKey: exactKey('export',{id:selected.id,format}),
       })) as Row;
-      download(result.content, result.export.fileName, result.export.mimeType);
+      if(!identity()||getActiveTenantId()!==tenant)return;
+      if(typeof result.content!=='string'||result.export?.kitId!==selected.id||result.export?.format!==format)throw Error('Exact export receipt unconfirmed.');
+      const bytes=new TextEncoder().encode(result.content),hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes.buffer as ArrayBuffer)),n=>n.toString(16).padStart(2,'0')).join('');
+      if(!identity()||getActiveTenantId()!==tenant||hash!==result.export.contentSha256||bytes.length!==Number(result.export.sizeBytes))throw Error('Export hash or size differs. No file downloaded.');
+      confirmedRequest();download(result.content, result.export.fileName, result.export.mimeType);
       setNotice(`${format.toUpperCase()} campaign package created, checked, and downloaded.`);
       await load(selected.id);
     } catch (caught) {
@@ -1048,14 +1072,19 @@ export default function NinjaLaunchKitCompleteWorkspace({
                 </div>
                 <ShieldCheck color="#4ade80" />
               </div>
+              <div style={{display:'grid',gap:8,marginTop:12}}>
+                <label>Regenerate content using<select value={regenerationMode} disabled={!!busy||retryRequired||!canManageSelected} onChange={e=>{setRegenerationMode(e.target.value as typeof regenerationMode);setGenerationConfirmed(false);}}><option value="deterministic">Template engine (no AI provider)</option><option value="ai">AI provider</option><option value="auto">Automatic provider selection</option></select></label>
+                <label><input type="checkbox" checked={generationConfirmed} disabled={!!busy||retryRequired||!canManageSelected} onChange={e=>setGenerationConfirmed(e.target.checked)}/> Confirm one generation from my allowance and preserve previous revision.</label>
+                {retryRequired&&<p role="status">An original package request is unresolved. Retry only the same action, package and inputs.</p>}
+              </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 16 }}>
                 <button
                   className="nlk-button"
                   onClick={() => void kitAction('regenerate')}
-                  disabled={!!busy || !canManageSelected}
+                  disabled={!!busy || !canManageSelected || (!generationConfirmed&&!retryRequired)}
                   style={primary}
                 >
-                  <RefreshCw size={15} /> Regenerate
+                  <RefreshCw size={15} /> {retryRequired?'Recover original regeneration':'Regenerate'}
                 </button>
                 <button
                   className="nlk-button"

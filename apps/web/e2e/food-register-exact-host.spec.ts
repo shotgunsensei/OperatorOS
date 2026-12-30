@@ -277,7 +277,7 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
     };
     await assertBoard([]);
     await expoPage.getByRole('button',{name:'Open kitchen',exact:true}).click();
-    const lanePicker=expoPage.getByLabel('Prep lane');
+    const lanePicker=expoPage.getByRole('combobox',{name:/^Prep lane/});
     const paidLabel='Ticket '+paid.slice(-6).toUpperCase();
     const focusLane=async(lane:'hot'|'cold')=>{
       await lanePicker.selectOption(station+':'+lane);
@@ -301,7 +301,7 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
     try{
       const worker=await login(prep,cashierEmail);
       await worker.getByRole('button',{name:'Open kitchen',exact:true}).click();
-      await worker.getByLabel('Prep lane').selectOption(station+':hot');
+      await worker.getByRole('combobox',{name:/^Prep lane/}).selectOption(station+':hot');
       const queue=worker.getByRole('region',{name:'Hot prep queue'});
       const actionPath=stationRoot+'/kitchen/hot/tickets/'+drawer+'/'+paid+'/action';
       const receiptPath=actionPath+'-receipt';
@@ -349,7 +349,7 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
       worker.on('request',req=>{if(req.method()==='PUT'&&new URL(req.url()).pathname===actionPath)lateWrites.push(req.postData()??'');});
       await worker.reload();
       await worker.getByRole('button',{name:'Open kitchen',exact:true}).click();
-      await expect(worker.getByLabel('Prep lane')).toHaveValue(station+':hot');
+      await expect(worker.getByRole('combobox',{name:/^Prep lane/})).toHaveValue(station+':hot');
       await expect(queue.getByText(/Saved action: Ticket/)).toBeVisible();
       await expect(queue.getByRole('button',{name:'Ready tickets'})).toBeDisabled();
       await expect(queue.getByRole('button',{name:'Retry ticket action'})).toHaveCount(0);
@@ -378,7 +378,7 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
     await assertBoard([]);
     if(customerPilot)expect((await publicCheck(customerToken)).body).toEqual({state:'preparing'});
     const finish=desk.getByRole('form',{name:'Remove pickup code'});
-    await finish.getByLabel('Pickup code').fill(code);
+    await finish.getByRole('textbox',{name:'Pickup code',exact:true}).fill(code);
     await finish.getByRole('button',{name:'Record disposition'}).click();
     await expect(desk.getByRole('alert')).toContainText('Pickup is not ready for handoff');
     await ready('cold');await assertBoard([code]);
@@ -401,7 +401,7 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
         expect(await send(counterPage,terminalPath,'PUT',201,originalCommand)).toEqual({code,action:'collected'});
       }finally{await route.abort();}
     },{times:1});
-    await finish.getByLabel('Pickup code').fill(code);
+    await finish.getByRole('textbox',{name:'Pickup code',exact:true}).fill(code);
     await finish.getByRole('button',{name:'Record disposition'}).click();
     await expect(finish.getByRole('button',{name:'Check saved pickup action'})).toBeVisible();
     await expect(desk.getByRole('alert')).toContainText('Could not verify the original pickup action');
@@ -805,7 +805,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await approval.getByRole('button',{name:'Add quote line'}).click();
   const second=approval.getByRole('group',{name:'Quote line 2'});
   await second.getByLabel('Prep item').fill('Iced tea carafes');
-  await second.getByLabel('Prep lane').selectOption('cold');
+  await second.getByRole('combobox',{name:/^Prep lane/}).selectOption('cold');
   await second.getByLabel('Quantity').fill('2');
   await second.getByLabel('Price each (cents)').fill('417');
   await approval.getByRole('checkbox').check();
@@ -920,13 +920,102 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await page.getByRole('button',{name:'Plan a stop',exact:true}).click();
   const planningStop=page.getByRole('form',{name:'Plan a stop'});
   await planningStop.getByLabel('Event name').fill('Exact phone pickup stop');
-  await planningStop.getByLabel('Service date').fill('2090-10-19');
+  await planningStop.getByLabel('Service date',{exact:true}).fill('2090-10-19');
   await planningStop.getByLabel('Local start time').fill('17:00');
   await planningStop.getByLabel('Venue or service location').fill('Disposable field');
-  await planningStop.getByLabel('Crew lead').fill('Fixture manager');
+  await planningStop.getByRole('textbox',{name:'Crew lead',exact:true}).fill('Fixture manager');
   await planningStop.getByRole('button',{name:'Save planned stop'}).click();
   const capacitySection=page.getByRole('region',{name:'Selected stop run sheet'});
   await expect(capacitySection.getByRole('heading',{name:'Exact phone pickup stop'})).toBeVisible();
+  await capacitySection.getByRole('button',{name:'Add prep item',exact:true}).click();
+  const sourcePrep=capacitySection.getByRole('form',{name:'Add prep item'});
+  await sourcePrep.getByLabel('Item or task').fill('Pack fixture cooler');
+  await sourcePrep.getByLabel('Prep quantity').fill('2');
+  await sourcePrep.getByLabel('Unit',{exact:true}).fill('tubs');
+  await sourcePrep.getByLabel('Crew owner').fill('Original fixture lead');
+  await sourcePrep.getByLabel('Handoff (optional)').fill('Obsolete source note');
+  await sourcePrep.getByRole('button',{name:'Save prep item'}).click();
+  const sourceTask=capacitySection.getByRole('article').filter({hasText:'Pack fixture cooler'});
+  await sourceTask.getByRole('button',{name:'Mark Pack fixture cooler physically packed and ready'}).click();
+  await expect(sourceTask).toContainText('Packed and ready');
+  await capacitySection.getByRole('button',{name:'Plan return to this location'}).click();
+  await expect(planningStop.getByLabel('Venue or service location')).toHaveValue('Disposable field');
+  await expect(planningStop.getByLabel('Local start time')).toHaveValue('17:00');
+  await expect(planningStop.getByLabel('Service date',{exact:true})).toHaveValue('');
+  await expect(planningStop.getByRole('textbox',{name:'Crew lead',exact:true})).toHaveValue('');
+  await planningStop.getByLabel('Event name').fill('Exact return pickup stop');
+  await planningStop.getByRole('textbox',{name:'Crew lead',exact:true}).fill('Return fixture lead');
+  await planningStop.getByLabel('Service date',{exact:true}).fill('2090-10-19');
+  await planningStop.getByLabel('I reviewed the new service date, location, time and crew lead.').check();
+  await planningStop.getByRole('button',{name:'Save planned stop'}).click();
+  await expect(planningStop.getByRole('alert')).toContainText('Choose a new service date after the original stop');
+  await planningStop.getByLabel('Service date',{exact:true}).fill('2090-10-26');
+  await planningStop.getByRole('button',{name:'Save planned stop'}).click();
+  await expect(capacitySection.getByRole('heading',{name:'Exact return pickup stop'})).toBeVisible();
+  await expect(capacitySection).toContainText('No prep lines yet.');
+  const reuse=capacitySection.getByRole('region',{name:'Reuse prior stop prep'});
+  await reuse.getByLabel('Prior prep task').selectOption({label:'Pack fixture cooler · 2 tubs · 2090-10-19'});
+  await reuse.getByRole('button',{name:'Use prior task as draft'}).click();
+  const prepTask=capacitySection.getByRole('form',{name:'Add prep item'});
+  await expect(prepTask.getByLabel('Item or task')).toHaveValue('Pack fixture cooler');
+  await expect(prepTask.getByLabel('Prep quantity')).toHaveValue('2');
+  await expect(prepTask.getByLabel('Unit',{exact:true})).toHaveValue('tubs');
+  await expect(prepTask.getByLabel('Crew owner')).toHaveValue('');
+  await expect(prepTask.getByLabel('Handoff (optional)')).toHaveValue('');
+  await prepTask.getByLabel('Crew owner').fill('Return fixture lead');
+  await prepTask.getByLabel('Handoff (optional)').fill('Keep actual packing note');
+  await prepTask.getByLabel('I reviewed the current task quantity and crew assignment.').check();
+  await prepTask.getByRole('button',{name:'Save prep item'}).click();
+  const taskRow=capacitySection.getByRole('article').filter({hasText:'Pack fixture cooler'});
+  await taskRow.getByRole('button',{name:'Mark Pack fixture cooler physically packed and ready'}).click();
+  await expect(taskRow).toContainText('Packed and ready');
+  await expect(taskRow).toContainText('2 tubs');
+  await expect(taskRow).toContainText('Keep actual packing note');
+  await taskRow.getByRole('button',{name:'Return Pack fixture cooler to prep'}).click();
+  await expect(taskRow).toContainText('To prep');
+  await expect(taskRow).toContainText('Keep actual packing note');
+  await taskRow.getByRole('button',{name:'Hand off Pack fixture cooler to another crew member'}).click();
+  const ownerHandoff=taskRow.getByRole('form',{name:'Reassign prep owner for Pack fixture cooler'});
+  await expect(ownerHandoff).toContainText('Current owner: Return fixture lead');
+  await expect(ownerHandoff.getByRole('button',{name:'Confirm prep owner handoff'})).toBeDisabled();
+  await ownerHandoff.getByLabel('New prep owner').fill('Replacement prep crew');
+  await ownerHandoff.getByRole('button',{name:'Confirm prep owner handoff'}).click();
+  await expect(taskRow).toContainText('Replacement prep crew');
+  await expect(taskRow).toContainText('To prep');
+  await expect(taskRow).toContainText('2 tubs');
+  await expect(taskRow).toContainText('Keep actual packing note');
+
+  // Deliberately delay the actual signed cancellation request until the
+  // operator has navigated to the original stop; no fabricated response.
+  const cancelPath=/^https:\/\/app\.operatoros\.net\/api\/modules\/food-truck-ops\/industry-operations\/[a-f0-9-]+$/i;
+  let releaseCancel:()=>void=()=>{};
+  const holdCancel=new Promise<void>(resolve=>{releaseCancel=resolve;});
+  let cancellationWaiting=false;
+  const interceptCancel=async(route:import('@playwright/test').Route)=>{
+    const req=route.request();
+    if(req.method()!=='PATCH'||req.postDataJSON()?.status!=='cancelled')return route.fallback();
+    cancellationWaiting=true;
+    await holdCancel;
+    return route.continue();
+  };
+  const stopSchedule=page.getByRole('region',{name:'Stop schedule'});
+  await page.route(cancelPath,interceptCancel);
+  try{
+    page.once('dialog',dialog=>void dialog.accept());
+    await capacitySection.getByRole('button',{name:'Cancel stop',exact:true}).click();
+    await expect.poll(()=>cancellationWaiting,{timeout:12_000}).toBe(true);
+    await stopSchedule.getByLabel('Show stops').selectOption('active');
+    await stopSchedule.getByRole('button',{name:/Exact phone pickup stop/}).click();
+    await expect(capacitySection.getByRole('heading',{name:'Exact phone pickup stop'})).toBeVisible();
+    const cancelled=page.waitForResponse(response=>cancelPath.test(response.url())&&response.request().method()==='PATCH'&&response.request().postDataJSON()?.status==='cancelled');
+    releaseCancel();
+    expect((await cancelled).status()).toBe(200);
+    await expect(page.getByRole('region',{name:'Food Truck Operations'}).locator(':scope > header').getByRole('button',{name:'Refresh',exact:true})).toBeEnabled();
+    await expect(stopSchedule.getByLabel('Show stops')).toHaveValue('active');
+    await expect(stopSchedule.getByRole('button',{name:/Exact return pickup stop/})).toHaveCount(0);
+    await expect(capacitySection.getByRole('heading',{name:'Exact phone pickup stop'})).toBeVisible();
+  }finally{releaseCancel();await page.unroute(cancelPath,interceptCancel);}
+
   await capacitySection.getByText('Private pickup slot plan',{exact:true}).click();
   const capacityDesk=capacitySection.getByRole('region',{name:'Private pickup slot plan'});
   await capacityDesk.getByRole('button',{name:'Load pickup stations'}).click();
@@ -1219,7 +1308,29 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(recipeDesk.getByText('Brewed tea: 250 mL',{exact:true})).toBeVisible();
   await expect(recipeDesk.getByText(/1000 mL per batch/)).toBeVisible();
   await expect(teaStock.getByText('850 mL on hand',{exact:true})).toBeVisible();
-  await page.getByLabel('Opening cash').fill('10.00');
+  await page.getByText('Configure opening cash reserve',{exact:true}).click();
+  const reserve=page.getByRole('region',{name:'Configure opening cash reserve'});
+  await reserve.getByRole('button',{name:'Load opening reserve plan'}).click();
+  const plan=reserve.getByRole('form',{name:'Review opening cash reserve'});
+  await plan.getByLabel('Planned $1 bills',{exact:true}).fill('10');
+  await plan.getByRole('checkbox').check();
+  await plan.getByRole('button',{name:'Save reviewed opening reserve plan'}).click();
+  await expect(reserve).toContainText('Opening reserve plan saved. No cash counted, moved or drawer opened.');
+  await page.getByText('Opening cash reserve guide',{exact:true}).click();
+  const guide=page.getByRole('region',{name:'Opening cash reserve guide'});
+  await guide.getByRole('button',{name:'Load opening reserve plan'}).click();
+  await expect(guide).toContainText('Planned reserve $10.00');
+  const countedOpening=page.getByRole('form',{name:'Start a physically counted cash drawer'});
+  await expect(countedOpening.getByLabel('Opening cash',{exact:true})).toHaveValue('');
+  await countedOpening.getByText('Count bills and coins',{exact:true}).click();
+  await expect(countedOpening.getByText('Plan: 10. Not yet physically checked.',{exact:true})).toBeVisible();
+  await countedOpening.getByRole('button',{name:'Add 5 $1 bills',exact:true}).click();
+  await expect(countedOpening.getByText('Plan: 10. 5 fewer than reserve.',{exact:true})).toBeVisible();
+  await countedOpening.getByRole('button',{name:'Add 5 $1 bills',exact:true}).click();
+  await expect(countedOpening.getByText('Plan: 10. Actual count matches reserve.',{exact:true})).toBeVisible();
+  await countedOpening.getByRole('button',{name:'Use physically counted total'}).click();
+  await expect(countedOpening.getByLabel('Opening cash',{exact:true})).toHaveValue('10.00');
+  await expect(countedOpening.getByText('Physical total copied to Opening cash. No drawer opening has been submitted.')).toBeVisible();
   await page.getByRole('button', { name: 'Open drawer' }).click();
   await page.getByRole('button', { name: /Iced tea.*2.50/ }).click();
   await page.getByRole('button', { name: 'Add to ticket' }).click();
@@ -1238,6 +1349,11 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(draft.getByRole('button',{name:'Remove Iced tea 1'})).toBeEnabled();
   await page.reload();
   await page.getByRole('button',{name:'Open register'}).click();
+  const unsent=page.getByRole('region',{name:'Saved unsent cart'});
+  await expect(unsent.getByText(/1 original item lines/)).toBeVisible();
+  await unsent.getByRole('button',{name:'Restore exact unsent cart'}).click();
+  await expect(page.getByText('An original item or modifier is unavailable. Review the current menu and discard this unsent draft deliberately.')).toBeVisible();
+  await unsent.getByRole('button',{name:'Discard unsent cart'}).click();
   await expect(tiles.getByRole('button',{name:/Iced tea.*Sold out/})).toBeDisabled();
   await page.getByText('Manager discounts',{exact:true}).click();
   const discountDesk=page.getByRole('region',{name:'Manager discounts',exact:true});
@@ -1253,8 +1369,12 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(page.getByRole('heading',{name:'Balance due $2.00'})).toBeVisible();
   await page.getByLabel('Cash received').fill('1.00');
   await page.getByRole('button',{name:'Record cash'}).click();
-  await expect(page.getByRole('alert').filter({hasText:'A discounted ticket must be paid in one cash tender. No cash was posted.'})).toBeVisible();
-  await page.getByLabel('Cash received').fill('3.00');
+  await expect(page.getByRole('heading',{name:'Balance due $1.00'})).toBeVisible();
+  await expect(page.getByRole('article',{name:'Receipt',exact:true})).toHaveCount(0);
+  await page.getByText('Count mixed cash tender',{exact:true}).click();const countPad=page.getByRole('region',{name:'Count physically received mixed cash'});
+  await countPad.getByRole('button',{name:'Add one $2 bill',exact:true}).click();await countPad.getByRole('button',{name:'Add one 25-cent coin',exact:true}).click();await countPad.getByRole('button',{name:'Undo last counted denomination'}).click();
+  await expect(countPad.getByText('Counted received: $2.00')).toBeVisible();await countPad.getByRole('button',{name:'Use counted tender amount'}).click();await expect(page.getByLabel('Cash received')).toHaveValue('2.00');
+  await expect(countPad.getByText('Amount transferred to Cash received. No cash recorded yet.')).toBeVisible();
   await page.getByRole('button', { name: 'Record cash' }).click();
   const receipt = page.getByRole('article', { name: 'Receipt', exact: true });
   await expect(receipt.getByText(/Total \$2\.00/)).toBeVisible();
@@ -1335,7 +1455,14 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     try{
       await page.getByText('Cash movements',{exact:true}).click();
       await page.getByLabel('Movement type').selectOption('drop');
-      await page.getByLabel('Movement amount').fill('1.00');
+      const physicalMovement=page.getByRole('form',{name:'Record physical cash movement'});
+      await physicalMovement.getByText('Count bills and coins',{exact:true}).click();
+      await physicalMovement.getByRole('button',{name:'Add 5 25¢ coins',exact:true}).click();
+      await physicalMovement.getByRole('button',{name:'Remove 1 25¢ coins',exact:true}).click();
+      await physicalMovement.getByRole('button',{name:'Use physically counted total'}).click();
+      await expect(physicalMovement.getByLabel('Movement amount')).toHaveValue('1.00');
+      await expect(physicalMovement.getByText('Physical total copied to Movement amount. No cash movement has been submitted.')).toBeVisible();
+      expect(writes).toHaveLength(0);
       await page.getByLabel('Movement reason').fill('Deposited in shift safe');
       await page.getByRole('button',{name:'Record cash movement'}).click();
       await expect(page.getByText('Last cash movement unconfirmed. Do not move the cash again.')).toBeVisible();
@@ -1488,8 +1615,11 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(blind.getByRole('alert')).toHaveText('This count exceeds the maximum for this drawer.');
   await expect(blind.getByRole('button',{name:'Use physically counted total'})).toBeDisabled();
   await blind.getByRole('button',{name:'Clear bill and coin counts'}).click();
-  await blind.getByLabel('$10 bills',{exact:true}).fill('1');
+  await blind.getByRole('button',{name:'Add 1 $10 bills',exact:true}).click();
+  await blind.getByRole('group',{name:/Physically counted 25.* coins/}).getByRole('button',{name:/Add 5/}).click();
+  await blind.getByRole('group',{name:/Physically counted 25.* coins/}).getByRole('button',{name:/Remove 1/}).click();
   const quarters=blind.getByLabel('25¢ coins',{exact:true});
+  await expect(quarters).toHaveValue('4');
   await quarters.fill('2');
   await quarters.press('Enter');
   expect(submittedCounts).toEqual([]);
@@ -1615,7 +1745,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
       const selected=await lookup;
       expect(selected.status()).toBe(200);
       const exact=await selected.json();
-      expect(exact.receipt).toMatchObject({id:receiptId,drawerId:sealedDrawer,totalCents:200});
+      expect(exact.receipt).toMatchObject({id:receiptId,drawerId:sealedDrawer,totalCents:200,tenders:[{receivedCents:100,appliedCents:100,changeCents:0},{receivedCents:200,appliedCents:100,changeCents:100}]});
       const pane=history.getByRole('article',{name:'Original receipt details'});
       await expect(pane.getByRole('heading',{name:'Original receipt '+receiptId})).toBeFocused();
       await expect(pane.getByText('Read-only original from this closed shift. No cash or receipt records are changed.')).toBeVisible();
@@ -1686,9 +1816,9 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await page.getByRole('button',{name:'Open kitchen'}).click();
   const lobby=page.getByRole('region',{name:'Kitchen',exact:true});
   const stationId=station.split('/').at(-1)!;
-  await lobby.getByLabel('Prep lane').selectOption(stationId+':cold');
+  await lobby.getByRole('combobox',{name:/^Prep lane/}).selectOption(stationId+':cold');
   const kitchen=lobby.getByRole('region',{name:'Cold prep queue'});
-  await expect(kitchen.getByText('Iced tea',{exact:false}).first()).toBeVisible();
+  await expect(kitchen.getByRole('article').filter({has:page.getByRole('heading',{name:/Ticket /})}).getByText('Iced tea',{exact:false}).first()).toBeVisible();
   await kitchen.getByRole('button',{name:'Manage lane staff'}).click();
   const editorForm=kitchen.getByRole('form',{name:'Lane staff assignment'});
   await editorForm.getByLabel('Assigned prep staff').selectOption({label:staffName});
@@ -1707,10 +1837,10 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     await expect(staffPage).toHaveURL(appOrigin+'/app/apps/food-truck-ops');
     await staffPage.getByRole('button',{name:'Open kitchen'}).click();
     await expect(staffPage.getByRole('button',{name:'Open private catering'})).toHaveCount(0);
-    const selector=staffPage.getByLabel('Prep lane');
+    const selector=staffPage.getByRole('combobox',{name:/^Prep lane/});
     await selector.selectOption(stationId+':cold');
     await expect(selector.getByRole('option')).toHaveCount(2);
-    await expect(staffPage.getByText('Iced tea',{exact:false}).first()).toBeVisible();
+    await expect(staffPage.getByRole('region',{name:'Cold prep queue'}).getByRole('article').filter({has:staffPage.getByRole('heading',{name:/Ticket /})}).getByText('Iced tea',{exact:false}).first()).toBeVisible();
     await expect(staffPage.getByRole('button',{name:'Manage lane staff'})).toHaveCount(0);
     const activeQueue=staffPage.getByRole('region',{name:'Cold prep queue'});
     const ticket=activeQueue.getByRole('article').filter({hasText:'Iced tea'});
@@ -1961,7 +2091,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
       await expect(kitchen.getByText('Recorded as already fulfilled. Not sent to prep.')).toBeVisible();
       await expect(recoveryTicket).toHaveCount(0);
       await kitchen.getByRole('button',{name:'Active tickets'}).click();
-      await expect(kitchen.getByText('Iced tea',{exact:false}).first()).toBeVisible();
+      await expect(kitchen.getByRole('article').filter({has:page.getByRole('heading',{name:/Ticket /})}).getByText('Iced tea',{exact:false}).first()).toBeVisible();
       await expect(recoveryTicket).toHaveCount(0);
       const audit=await pg.query(`SELECT offline_recovery_state AS state,offline_receipt_id AS receipt,
         offline_recovery_actor_id AS actor FROM food_register_kitchen_tickets
@@ -2008,14 +2138,39 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     await assigning.getByRole('button',{name:'Assign pickup slot',exact:true}).click();
     await expect(assigning.getByText('Recorded slot 17:15 local · Plan revision 1',{exact:true})).toBeVisible();
     await assigning.getByLabel('Held pickup ticket').selectOption(staffDrawer+':'+staffOrderB);
-    await assigning.getByRole('combobox',{name:'Pickup slot',exact:true}).selectOption('17:15');
-    await assigning.getByRole('button',{name:'Assign pickup slot',exact:true}).click();
-    await expect(assigning.getByRole('alert')).toContainText('This slot is at its planned limit');
+    // The live admission read now disables a known-full choice before a native
+    // form submission. Verify the UI guard and the authoritative stale-writer
+    // rejection independently against the same signed-in disposable fixture.
+    await expect(assigning.getByRole('region',{name:'Current native pickup slot admission'})).toContainText('1/1 reserved');
+    const blockedSlot=assigning.getByRole('combobox',{name:'Pickup slot',exact:true});
+    // Verify the native option, not the Playwright accessibility matcher which
+    // can report enabled for a DOM option that already has disabled=true.
+    await expect(blockedSlot.locator('option[value="17:15"]')).toHaveJSProperty('disabled',true);
+    expect(await blockedSlot.evaluate(node=>{
+      const select=node as HTMLSelectElement;
+      return {value:select.value,required:select.required,valueMissing:select.validity.valueMissing,
+        selectable:[...select.options].filter(option=>option.value&&!option.matches(':disabled')).map(option=>option.value)};
+    })).toEqual({value:'',required:true,valueMissing:true,selectable:[]});
+    await expect(assigning.getByRole('status').filter({hasText:'No eligible pickup window for this ticket at the last check.'})).toBeVisible();
+    await expect(assigning.getByRole('button',{name:'Assign pickup slot',exact:true})).toBeDisabled();
+    const rejectedCommand=planPath+'/allocations/'+staffDrawer+'/'+staffOrderB+'/'+randomUUID();
+    const rejected=await page.evaluate(async({path,tenant,actorId})=>{
+      const headers={'X-Tenant-Id':tenant,'Content-Type':'application/json'};
+      const response=await fetch(path,{method:'PUT',credentials:'same-origin',headers,
+        body:JSON.stringify({action:'allocate',planRevision:1,slotStart:'17:15',revision:0,orderVersion:1,expectedActorId:actorId})});
+      const body=await response.json();
+      const evidence=await fetch(path,{credentials:'same-origin',headers});
+      return {status:response.status,body,evidenceStatus:evidence.status,evidence:await evidence.json()};
+    },{path:rejectedCommand,tenant:actor.tenant_id,actorId:actor.id});
+    expect(rejected).toMatchObject({status:409,body:{code:'PICKUP_ALLOCATION_FULL',error:'This slot is at its planned limit. Choose another window.'},
+      evidenceStatus:200,evidence:{state:'not_recorded',input:null,value:null}});
     await assigning.getByLabel('Held pickup ticket').selectOption(staffDrawer+':'+staffOrderA);
     await assigning.getByRole('button',{name:'Release pickup slot',exact:true}).click();
     await expect(assigning.getByText('Internal slot released.',{exact:true})).toBeVisible();
     await assigning.getByLabel('Held pickup ticket').selectOption(staffDrawer+':'+staffOrderB);
-    await assigning.getByRole('combobox',{name:'Pickup slot',exact:true}).selectOption('17:15');
+    await expect(blockedSlot.locator('option[value="17:15"]')).toHaveJSProperty('disabled',false);
+    await expect(assigning.getByRole('button',{name:'Assign pickup slot',exact:true})).toBeEnabled();
+    await blockedSlot.selectOption('17:15');
     await assigning.getByRole('button',{name:'Assign pickup slot',exact:true}).click();
     await expect(assigning.getByText('Recorded slot 17:15 local · Plan revision 1',{exact:true})).toBeVisible();
     await expect(assigning.getByText('Private test note')).toHaveCount(0);
@@ -2051,7 +2206,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     const label='Ticket '+ticketIds[1].slice(-6).toUpperCase();
     await page.reload();
     await page.getByRole('button',{name:'Open kitchen',exact:true}).click();
-    await page.getByLabel('Prep lane').selectOption(testStation+':hot');
+    await page.getByRole('combobox',{name:/^Prep lane/}).selectOption(testStation+':hot');
     const lane=page.getByRole('region',{name:'Hot prep queue'});
     const delayed=lane.getByRole('article').filter({hasText:label});
     await expect(delayed.getByText('Contains wheat',{exact:false})).toBeVisible();
@@ -2089,7 +2244,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
       await reviewer.getByTestId('input-password').fill(password);
       await reviewer.getByTestId('button-login').click();
       await reviewer.getByRole('button',{name:'Open kitchen',exact:true}).click();
-      await reviewer.getByLabel('Prep lane').selectOption(testStation+':hot');
+      await reviewer.getByRole('combobox',{name:/^Prep lane/}).selectOption(testStation+':hot');
       const reviewingLane=reviewer.getByRole('region',{name:'Hot prep queue'});
       const reviewingTicket=reviewingLane.getByRole('article').filter({hasText:label});
       await reviewingTicket.getByText('Manager expedite review',{exact:true}).click();
@@ -2132,7 +2287,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     await page.reload();
     await page.getByRole('button',{name:'Open register',exact:true}).click();
     await page.getByLabel('Register station').selectOption({label:'Phone comp test window'});
-    await page.getByLabel('Opening cash').fill('10.00');
+    await page.getByRole('textbox',{name:'Opening cash',exact:true}).fill('10.00');
     await page.getByRole('button',{name:'Open drawer',exact:true}).click();
     const compTiles=page.getByRole('group',{name:'Menu tiles'});
     await compTiles.getByRole('button',{name:/Comp test entree.*20\.00/}).click();
@@ -2173,7 +2328,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     await page.reload();
     await page.getByRole('button',{name:'Open register',exact:true}).click();
     await page.getByLabel('Register station').selectOption({label:'Phone modifier window'});
-    await page.getByLabel('Opening cash').fill('10.00');
+    await page.getByRole('textbox',{name:'Opening cash',exact:true}).fill('10.00');
     await page.getByRole('button',{name:'Open drawer',exact:true}).click();
     await page.getByRole('group',{name:'Menu tiles'}).getByRole('button',{name:/Fixture pita.*2[.]50/}).click();
     const add=page.getByRole('button',{name:'Add to ticket',exact:true});
@@ -2275,7 +2430,7 @@ test('Food Truck exact-host paid modifier prompts a blank physical stock count',
     await page.reload();
     await page.getByRole('button',{name:'Open register',exact:true}).click();
     await page.getByLabel('Register station').selectOption({label:'Phone modifier window'});
-    await page.getByLabel('Opening cash').fill('10.00');
+    await page.getByRole('textbox',{name:'Opening cash',exact:true}).fill('10.00');
     await page.getByRole('button',{name:'Open drawer',exact:true}).click();
     await page.getByRole('group',{name:'Menu tiles'}).getByRole('button',{name:/Fixture pita.*2[.]50/}).click();
     const add=page.getByRole('button',{name:'Add to ticket',exact:true});

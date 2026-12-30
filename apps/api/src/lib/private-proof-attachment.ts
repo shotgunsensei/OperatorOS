@@ -3,6 +3,8 @@ import {sql,type SQL} from 'drizzle-orm';
 
 // This object class is never served by generic download helpers or bearer grants.
 export const permitWarrantyPrivateProofObjectType='permit_warranty_private_proof_v1';
+export const consignmentPrivateIntakePhotoObjectType='consignment_private_intake_photo_v1';
+export const petPrivateHouseholdMediaObjectType='pet_private_household_media_v1';
 
 type ProofScope={
   tenantId:string;moduleId:string;objectType:string;objectId:string;

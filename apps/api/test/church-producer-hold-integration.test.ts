@@ -98,6 +98,8 @@ test('Exact named cue holds survive transfer, need independent safety clearance 
     check(await api(outsider,monitorPath),404);
     check(await patch(one,'done'),409);
     check(await api(first,producer,request('advance',after.control.version,exact)),409);
+    check(await api(first,producer,request('skip',after.control.version,{...exact,reason:'program-item-cancelled',confirmed:true})),409);
+    assert.equal(check(await now(first),200).canSkip,undefined);
     check(await api(first,producer,request('resume',after.control.version,{...exact,reason:'checks-complete'})),409);
     check(await api(owner,manager,{action:'release',expectedVersion:after.control.version}),409);
     const oversight=(user:Actor,expectedVersion:number,reason='manager-verified-safe')=>api(user,manager,{action:'clear-hold',

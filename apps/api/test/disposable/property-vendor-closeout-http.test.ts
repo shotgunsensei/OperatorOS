@@ -118,6 +118,18 @@ test('HOA vendor quote/actual closeout checks acceptance, exact cents and indepe
     assert.equal((await call('PUT','/'+id+'/confirm',reviewer,{...ack,digest:'0'.repeat(64)})).statusCode,409);
     assert.equal((await call('GET','/'+id,vendor)).statusCode,403);
     assert.equal((await call('GET','/'+id,outsider,undefined,outsider.currentTenantId)).statusCode,404);
+    const secondActual=await call('PUT','/'+secondId+'/invoice',manager,{invoiceReference:'REFERENCE-I02',invoiceCents:10001,varianceReason:null});
+    assert.equal(secondActual.statusCode,200,secondActual.body);
+    const batch={entries:[{id,digest:ack.digest},{id:secondId,digest:secondActual.json().digest}],internalOnlyConfirmed:true};
+    assert.equal((await call('PUT','/confirm-batch',manager,batch)).statusCode,409);
+    assert.equal((await call('PUT','/confirm-batch',vendor,batch)).statusCode,403);
+    assert.equal((await call('PUT','/confirm-batch',reviewer,{...batch,entries:[batch.entries[0],{...batch.entries[1],digest:'0'.repeat(64)}]})).statusCode,409);
+    assert.equal((await call('GET','/'+id,manager)).json().review.state,'invoice_recorded');
+    const batchResult=await call('PUT','/confirm-batch',reviewer,batch);
+    assert.equal(batchResult.statusCode,200,batchResult.body);
+    assert.equal(batchResult.json().reviews.length,2);
+    assert.ok(batchResult.json().reviews.every((r:{state:string})=>r.state==='reviewed'));
+    assert.equal((await call('PUT','/confirm-batch',reviewer,batch)).statusCode,409);
     const reviewed=await Promise.all([1,2].map(()=>call('PUT','/'+id+'/confirm',reviewer,ack)));
     assert.ok(reviewed.every(r=>r.statusCode===200),reviewed.map(r=>r.body).join('\n'));
     assert.deepEqual(reviewed[0].json(),reviewed[1].json());

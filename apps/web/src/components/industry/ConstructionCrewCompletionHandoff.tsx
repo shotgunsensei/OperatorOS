@@ -14,18 +14,20 @@ type Desk={appointmentId:string;appointmentVersion:number;milestoneVersion:numbe
   offer:(Receipt&{workOn:string;reference:string})|null;review:Receipt|null;history:Receipt[];canComplete?:boolean;completion?:Completion|null};
 type Draft={requestId:string;expectedVersion:number;expectedMilestoneVersion:number}&({action:'offer';previousReceiptId:string|null;workOn:string;reference:string}|
   {action:'review';offerId:string;offerSha256:string;decision:'ready_for_manager_completion'|'return_for_new_reference'});
-type Scope={tenantId:string;path:string;appointmentId:string;appointmentVersion:number;milestoneVersion:number;disabled:boolean;milestoneId?:string;onCompleted?:()=>void};
+type Scope={tenantId:string;path:string;appointmentId:string;appointmentVersion:number;milestoneVersion:number;disabled:boolean;milestoneId?:string;onCompleted?:()=>void;onWorkPending?:(pending:boolean)=>void};
 class HandoffRefused extends Error {}
 const invalidReceipt=(row:Receipt|undefined)=>!row||!row.id||!/^[a-f0-9]{64}$/.test(row.sha256);
 const formStyle={display:'grid',gap:space.sm,minWidth:0,maxWidth:'36rem'};
 const inputStyle={maxWidth:'100%',minHeight:36};
 
-export function ConstructionCrewCompletionHandoff({tenantId,path,appointmentId,appointmentVersion,milestoneVersion,disabled,milestoneId,onCompleted}:Scope){
+export function ConstructionCrewCompletionHandoff({tenantId,path,appointmentId,appointmentVersion,milestoneVersion,disabled,milestoneId,onCompleted,onWorkPending}:Scope){
   const [desk,setDesk]=useState<Desk>(),[error,setError]=useState(''),[notice,setNotice]=useState('');
   const [workOnDraft,setWorkOnDraft]=useState(''),[referenceDraft,setReferenceDraft]=useState('');
   const [pending,setPending]=useState(false),[uncertain,setUncertain]=useState<Draft>();
   const [completionNote,setCompletionNote]=useState(''),[completionUncertain,setCompletionUncertain]=useState<CompletionDraft>();
   const [canRetryCompletion,setCanRetryCompletion]=useState(false),[confirmedCompletion,setConfirmedCompletion]=useState<Completion>();
+  useEffect(()=>{onWorkPending?.(pending||!!uncertain||!!completionUncertain);},[pending,uncertain,completionUncertain,onWorkPending]);
+  useEffect(()=>()=>onWorkPending?.(false),[onWorkPending]);
   const channel=useRef<AbortController|null>(null);
   const locked=useRef(false);
   useEffect(()=>{

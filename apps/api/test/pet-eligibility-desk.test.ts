@@ -97,3 +97,53 @@ test('signed manager queue reviews pinned booked eligibility without clearing, c
     if(moduleId)await cleanupModule(moduleId);
   }
 });
+
+test('signed Pet service-specific hold blocks exact services and preserves unrelated bookings and global clearance',async()=>{
+ await ensureSchemaReady();process.env.SESSION_SECRET||='isolated-pet-service-hold';const [{default:fastify},{default:cookie},{signToken},{registerIndustryOperationsRoutes}]=await Promise.all([import('fastify'),import('@fastify/cookie'),import('../src/lib/auth.js'),import('../src/routes/industry-operations-routes.js')]);const app=fastify();const people:Awaited<ReturnType<typeof createTestUser>>[]=[];let moduleId:string|undefined;
+ const create=async()=>{const u=await createTestUser();people.push(u);return u;};
+ try{
+  const [manager,member,foreign]=await Promise.all([create(),create(),create()]);const t=manager.currentTenantId,mod=await createTestModule('pet-service-manager');moduleId=mod.id;await db.insert(tenantModules).values([{tenantId:t,moduleId,status:'enabled',source:'admin',allowAllMembers:true},{tenantId:foreign.currentTenantId,moduleId,status:'enabled',source:'admin',allowAllMembers:true}]);await db.insert(tenantUsers).values({tenantId:t,userId:member.id,role:'member'});await app.register(cookie);await registerIndustryOperationsRoutes(app);
+  const path='/v1/modules/pet-service-manager/industry-operations',req=(method:'GET'|'POST'|'PATCH',url:string,actor=manager,payload?:Record<string,unknown>,workspace=t)=>app.inject({method,url,payload,headers:{'x-tenant-id':workspace,authorization:'Bearer '+signToken({userId:actor.id,email:actor.email,role:actor.role,tokenVersion:actor.tokenVersion,sessionType:'platform'})}}),check=(r:{statusCode:number;body:string;json():any},status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+  const post=(kind:string,data:Record<string,unknown>,actor=manager,workspace=t)=>req('POST',path,actor,{kind,data,title:kind},workspace);
+  const date='2027-04-09',through='2027-04-11',house=check(await post('household',{handoff:''}),201),pet=check(await post('pet_profile',{householdId:house.id,species:'Dog',handling:'PRIVATE'}),201);
+  const booking=(serviceType:string|undefined,startTime:string,day=date)=>({petId:pet.id,date:day,startTime,duration:30,staff:'Synthetic worker',location:'PRIVATE',instruction:'',followUp:'',...(serviceType?{serviceType}:{})});
+  const prior=check(await post('service_booking',booking('training','09:00')),201),other=check(await post('service_booking',booking('walking','10:00')),201),hold={petId:pet.id,serviceType:'training',from:date,through,reason:'documents_pending'};
+  const before=check(await req('GET',path+'/eligibility-desk?start='+date+'&days=1'),200).items.find((e:any)=>e.visitId===prior.id);assert.equal(before.code,'not_tracked');
+  check(await post('service_eligibility_hold',hold,member),403);check(await post('service_eligibility_hold',hold,foreign,foreign.currentTenantId),404);
+  const race=await Promise.all([post('service_eligibility_hold',hold),post('service_eligibility_hold',hold)]);assert.deepEqual(race.map(r=>r.statusCode).sort(),[201,409]);const saved=race.find(r=>r.statusCode===201)!.json();assert.equal(saved.status,'active');assert.equal(saved.version,1);
+  assert.equal(check(await req('GET',path,member),200).records.some((r:any)=>r.kind==='service_eligibility_hold'),false);
+  check(await post('eligibility_review',{petId:pet.id,decision:'cleared',effectiveFrom:date,validThrough:'2027-04-30',reviewNote:'General eligibility only'}),201);
+  const evidence=check(await req('GET',path+'/eligibility-desk?start='+date+'&days=1'),200).items.find((e:any)=>e.visitId===prior.id);assert.equal(evidence.code,'service_hold');assert.equal(evidence.renewalEligible,false);assert.notEqual(evidence.proof,before.proof);assert.doesNotMatch(JSON.stringify(evidence),/PRIVATE|documents_pending/);
+  check(await post('service_booking',booking('training','11:00')),409);check(await post('service_booking',booking(undefined,'11:00')),409);check(await post('service_booking',booking('walking','11:00')),201);check(await post('service_booking',booking('training','11:00','2027-04-12')),201);
+  const cls=check(await post('group_class',{classLabel:'Training',date,startTime:'13:00',duration:45,capacity:2,timeZone:'UTC'}),201);check(await post('class_enrollment',{classId:cls.id,petId:pet.id}),409);
+  check(await req('PATCH',path+'/'+prior.id,manager,{expectedVersion:prior.version,status:'arrived'}),409);
+  check(await req('PATCH',path+'/'+saved.id,member,{expectedVersion:saved.version,status:'released'}),404);check(await req('PATCH',path+'/'+saved.id,manager,{expectedVersion:saved.version,status:'released',data:{...hold,serviceType:'walking'}}),409);
+  const released=check(await req('PATCH',path+'/'+saved.id,manager,{expectedVersion:saved.version,status:'released'}),200);assert.deepEqual(released.data,hold);assert.equal(released.version,2);
+  check(await post('service_booking',booking('training','12:00')),201);check(await post('class_enrollment',{classId:cls.id,petId:pet.id}),201);
+  check(await post('eligibility_review',{petId:pet.id,decision:'hold',effectiveFrom:date,validThrough:null,reviewNote:'General hold still applies'}),201);check(await post('service_booking',booking('walking','14:00')),409);
+  const records=check(await req('GET',path),200).records;for(const row of [prior,other]){const actual=records.find((r:any)=>r.id===row.id);assert.equal(actual.version,row.version);assert.equal(actual.status,'booked');}
+  const newHouse=check(await post('household',{handoff:''}),201),p1=check(await post('pet_profile',{householdId:newHouse.id,species:'Dog',handling:''}),201),p2=check(await post('pet_profile',{householdId:newHouse.id,species:'Dog',handling:''}),201);
+  const blockedAlready=check(await post('service_eligibility_hold',{petId:p2.id,serviceType:'training',from:date,through,reason:'documents_pending'}),201);
+  const cohortPath=path+'/household-service-hold',cohort={householdId:newHouse.id,householdVersion:newHouse.version,commandId:'dc04b2cf-be2d-4561-87f7-77b7252b5396',serviceType:'training',from:date,through,reason:'documents_pending',selection:[{petId:p1.id,petVersion:p1.version},{petId:p2.id,petVersion:p2.version}],confirmed:true};
+  check(await req('POST',cohortPath,member,cohort),404);check(await req('POST',cohortPath,manager,cohort),409);
+  assert.equal(check(await req('GET',path),200).records.some((r:any)=>r.kind==='service_eligibility_hold'&&r.data.petId===p1.id),false);
+  check(await req('PATCH',path+'/'+blockedAlready.id,manager,{expectedVersion:blockedAlready.version,status:'released'}),200);
+  const batch=check(await req('POST',cohortPath,manager,cohort),200).receipt;assert.equal(batch.entries.length,2);assert.deepEqual(check(await req('POST',cohortPath,manager,cohort),200).receipt,batch);
+  check(await req('POST',cohortPath,manager,{...cohort,serviceType:'walking'}),409);
+  for(const e of batch.entries){check(await post('service_booking',{...booking('training','15:00'),petId:e.petId}),409);check(await post('service_booking',{...booking('walking','15:00'),petId:e.petId,staff:'Separate '+e.petId}),201);}
+  const firstHold=batch.entries[0];check(await req('PATCH',path+'/'+firstHold.holdId,manager,{expectedVersion:1,status:'released'}),200);
+  assert.deepEqual(check(await req('GET',cohortPath+'/receipt?commandId='+cohort.commandId),200).receipt,batch);
+  check(await post('service_booking',{...booking('training','16:00'),petId:firstHold.petId}),201);check(await post('service_booking',{...booking('training','16:00'),petId:batch.entries[1].petId}),409);
+  const releasePath=cohortPath+'/release',releaseInput={householdId:newHouse.id,householdVersion:newHouse.version,serviceType:'training',commandId:'6b9f943b-8f10-4899-a3ab-b93af06f1a7e',selection:[{petId:batch.entries[1].petId,petVersion:batch.entries[1].petVersion,holdId:batch.entries[1].holdId,holdVersion:1,disposition:'documents_reviewed'}],confirmed:true};
+  check(await req('POST',releasePath,member,releaseInput),404);
+  check(await req('POST',releasePath,manager,{...releaseInput,selection:[{...releaseInput.selection[0],disposition:'operational_review_complete'}]}),409);
+  check(await post('service_booking',{...booking('training','16:00'),petId:batch.entries[1].petId}),409);
+  const releaseReceipt=check(await req('POST',releasePath,manager,releaseInput),200).receipt;assert.equal(releaseReceipt.entries[0].releasedVersion,2);
+  assert.deepEqual(check(await req('POST',releasePath,manager,releaseInput),200).receipt,releaseReceipt);
+  check(await req('POST',releasePath,manager,{...releaseInput,commandId:'b04d8adb-60ce-4355-b794-607afc92b9fd'}),409);
+  check(await post('service_booking',{...booking('training','17:00'),petId:batch.entries[1].petId}),201);
+  assert.deepEqual(check(await req('GET',cohortPath+'/receipt?commandId='+cohort.commandId),200).receipt,batch);
+
+
+ }finally{await app.close();const ids=people.map(p=>p.currentTenantId);if(ids.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));if(moduleId)await db.delete(tenantModules).where(inArray(tenantModules.tenantId,ids));}for(const p of people.reverse())await cleanupUser(p.id);if(moduleId)await cleanupModule(moduleId);}
+});

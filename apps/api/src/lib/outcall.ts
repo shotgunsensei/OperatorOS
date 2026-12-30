@@ -129,6 +129,15 @@ export function parseScheduleIdentity(input: unknown) {
   return { profileId, idempotencyKey };
 }
 
+// Reviewed web callbacks carry the selected profile revision in their unique
+// request key. This is durable through the existing receipt/recovery contract
+// and never changes the owner/phone scope. Legacy clients keep their old keys.
+export function reviewedOutCallProfileRevision(key:string):number|null {
+ if(!key.startsWith('outcall-profile-v'))return null;
+ const m=/^outcall-profile-v([1-9]\d{0,9}):[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.exec(key);
+ if(!m||Number(m[1])>2147483647)throw new OutCallValidationError('Review the current callback profile before requesting a call.','OUTCALL_PROFILE_REVIEW_INVALID','idempotencyKey');
+ return Number(m[1]);
+}
 export function parseSchedule(input: unknown) {
   const value = body(input);
   const { profileId, idempotencyKey } = parseScheduleIdentity(input);

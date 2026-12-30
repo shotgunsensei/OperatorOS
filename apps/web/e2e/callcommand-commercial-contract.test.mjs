@@ -69,10 +69,12 @@ test('commercial activation is provider-honest and makes workflow/call detail re
     alertSaveStart,
     transferStart,
   );
-  assert.match(activation, /productUpdateChannel\(flow\.channelId, \{ activeFlowId: flowId \}\)/);
+  assert.match(activation,/ticket-routing\/published-workflows\/create/);
+  assert.match(activation,/saved\.assigned!==false/);
+  assert.doesNotMatch(activation,/productUpdateChannel|productPublishFlow/);
   assert.doesNotMatch(activation, /validateAlertSettings|commercialUpsertAlertRule|alertActions\(\)/);
   assert.match(alertSave, /validateAlertSettings\(\)/);
-  assert.match(alertSave, /commercialUpsertAlertRule\(flow\.channelId, \{ actions: alertActions\(\) \}\)/);
+  assert.match(alertSave,/commercialUpsertAlertRule\(alertBinding\.lineId,\{actions:alertActions\(\),expectedChannelVersion:alertBinding\.channelVersion,expectedRuleVersion:alertBinding\.ruleVersion,confirmed:true\}\)/);
   assert.equal((commercial.match(/commercialUpsertAlertRule\(/g) ?? []).length, 1);
   assert.match(commercial, /Channel alert settings saved without rebuilding the assigned workflow/);
   assert.match(commercial, /commercial_channel_alerts:/);
@@ -80,6 +82,8 @@ test('commercial activation is provider-honest and makes workflow/call detail re
   assert.match(commercial, /Live provider call/); assert.doesNotMatch(commercial, /productSimulate/);
   assert.match(commercial, /providerReady && numberVerified && routingVerified/);
   assert.match(commercial, /activationChannelId: activeChannel\.id/);
+  assert.match(commercial,/reviewedExistingLineActivation:true,confirmed:true/);
+  assert.match(commercial,/exactActivationReady=goLiveReady&&!!activationLineId&&activeChannel\?\.id===activationLineId/);
   assert.match(commercial, /selectedCommercialNumber\?\.providerNumberStatus === 'active'/);
   assert.match(commercial, /selectedCommercialNumber\?\.healthStatus === 'healthy'/);
   assert.match(commercial, /selectedCommercialNumber\?\.providerReady === true/);

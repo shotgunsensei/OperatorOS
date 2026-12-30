@@ -28,7 +28,7 @@ test.beforeAll(async () => {
           let revenueReads = location.hash === '#empty-workspace' ? 1 : 0;
           let editableJob = {id:'late-site',customerId:'customer-1',number:14,title:'Unit 4 inspection',description:'Inspection',status:'done',priority:'normal',version:4,scheduledStart:'2026-12-06T12:00:35.000Z',scheduledEnd:'2026-12-06T13:00:45.000Z'};
           let editableTask = {id:'task-calendar',jobId:'late-site',title:'Confirm site access',description:null,status:'todo',priority:'normal',dueAt:'2026-12-06T00:00:00.000Z',version:4};
-          export const moduleShellApi={tradeflowkit:{
+          export const getActiveTenantId=()=> 'fixture'; export const moduleShellApi={tradeflowkit:{
             updateJob: async (id,input) => {
               const requests = window.fixtureJobWrites ??= [];
               requests.push(JSON.parse(JSON.stringify({id,input})));

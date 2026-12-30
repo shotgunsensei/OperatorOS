@@ -10,10 +10,12 @@ const evidence=z.object({
   expectedVersion:z.number().int().min(1).max(2147483646),
   reason:z.string().trim().min(1).max(240).refine(s=>![...s].some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127)),
 }).strict();
+const approvalEvidence=evidence.extend({expectedActorId:z.string().uuid().optional()});
 export const registerDiscountInput=z.union([
-  evidence.extend({amountCents:z.number().int().min(1).max(MAX_REGISTER_DISCOUNT_CENTS)}),
-  evidence.extend({compLineIndex:z.number().int().min(0).max(49)}),
-  evidence.extend({amountCents:z.number().int().min(1).max(MAX_REGISTER_DISCOUNT_CENTS),requestId:z.string().uuid()}),
+  approvalEvidence.extend({amountCents:z.number().int().min(1).max(MAX_REGISTER_DISCOUNT_CENTS)}),
+  approvalEvidence.extend({compLineIndex:z.number().int().min(0).max(49)}),
+  approvalEvidence.extend({amountCents:z.number().int().min(1).max(MAX_REGISTER_DISCOUNT_CENTS),requestId:z.string().uuid()}),
+  approvalEvidence.extend({compLineIndex:z.number().int().min(0).max(49),requestId:z.string().uuid()}),
 ]);
 type Command=z.infer<typeof registerDiscountInput>;
 type ErrorCode='REGISTER_DISCOUNT_NOT_FOUND'|'REGISTER_DISCOUNT_CONFLICT'|'REGISTER_DISCOUNT_TENDER_PRESENT'|
@@ -53,6 +55,7 @@ async function authorize(tx:Tx,s:Scope,write:boolean){
 
 export async function approveRegisterDiscount(s:Scope,order:string,id:string,input:Command){
   return db.transaction(async tx=>{
+    if(input.expectedActorId!==undefined&&input.expectedActorId!==s.actor)throw unavailable();
     const drawer=await authorize(tx,s,true);
     const prior=(await tx.execute<Audit>(sql`SELECT ${auditColumns} FROM food_register_order_discounts
       WHERE ${forDrawer(s)} AND operation_id=${id}::uuid`)).rows[0];
@@ -81,7 +84,8 @@ export async function approveRegisterDiscount(s:Scope,order:string,id:string,inp
     const initial=readDiscountableRegisterQuote(current.quote);
     if(!initial||initial.totalCents!==current.totalCents)throw new RegisterDiscountError('REGISTER_DISCOUNT_QUOTE_INVALID');
     const request='requestId' in input ? await matchingRequest(tx,s,drawer.stationId,order,id,input) : null;
-    if(request&&(request.data.subtotalCents!==initial.subtotalCents||request.data.taxCents!==initial.taxCents||request.data.totalCents!==initial.totalCents))throw requestChanged();
+    if(request&&(request.data.subtotalCents!==initial.subtotalCents||request.data.taxCents!==initial.taxCents||request.data.totalCents!==initial.totalCents||
+      (request.data.compLineIndex!==undefined&&!matchingComp(request,frozenRegisterCompLines(initial)))))throw requestChanged();
     if(!request&&(await latestRequest(tx,s,order))?.status==='pending')throw new RegisterDiscountError('REGISTER_DISCOUNT_REQUEST_PENDING');
     const comp='compLineIndex' in input;
     const adjusted=comp?frozenRegisterComp(initial,input.compLineIndex):frozenRegisterDiscount(initial,input.amountCents);
@@ -145,7 +149,7 @@ export async function listDiscountCandidates(s:Scope,after?:string){
     const requests=new Map(requestRows.map(row=>{const item=parseRequest(row)!;return [item.data.orderId,item];}));
     const reviewed=tickets.map(ticket=>{
       const request=requests.get(ticket.orderId);
-      return request?.status==='pending'&&request.data.expectedVersion===ticket.version&&request.data.amountCents<=ticket.limitCents
+      return request?.status==='pending'&&request.data.expectedVersion===ticket.version&&(request.data.compLineIndex===undefined?request.data.amountCents<=ticket.limitCents:matchingComp(request,ticket.compLines??[]))
         &&request.data.subtotalCents===ticket.subtotalCents&&request.data.totalCents===ticket.totalCents&&request.data.taxCents===ticket.taxCents
         ?{...ticket,discountRequest:requestView(request,s.actor)}:ticket;
     });
@@ -159,9 +163,10 @@ const REQUEST_KIND='private_food_discount_request_v1';
 const uuid=z.string().uuid();
 const requestData=evidence.extend({stationId:uuid,drawerId:uuid,orderId:uuid,amountCents:z.number().int().min(1).max(MAX_REGISTER_DISCOUNT_CENTS),
   subtotalCents:z.number().int().positive(),taxCents:z.number().int().nonnegative(),totalCents:z.number().int().positive(),requesterName:z.string().max(200),
+  compLineIndex:z.number().int().min(0).max(49).optional(),compLineName:z.string().min(1).max(200).optional(),compVariantName:z.string().max(200).nullable().optional(),
   managerId:uuid.optional(),decidedAt:z.string().optional(),declineReason:z.string().max(240).optional()}).strict();
-export const registerDiscountRequestInput=evidence.extend({amountCents:z.number().int().min(1).max(MAX_REGISTER_DISCOUNT_CENTS)});
-export const registerDiscountDeclineInput=evidence;
+export const registerDiscountRequestInput=z.union([evidence.extend({amountCents:z.number().int().min(1).max(MAX_REGISTER_DISCOUNT_CENTS)}),evidence.extend({compLineIndex:z.number().int().min(0).max(49)})]);
+export const registerDiscountDeclineInput=evidence.extend({expectedActorId:uuid.optional()});
 type RequestInput=z.infer<typeof registerDiscountRequestInput>;
 type RequestRow={id:string;actorId:string;status:string;version:number;data:unknown;createdAt:Date|string};
 type RequestRecord=Omit<RequestRow,'data'>&{data:z.infer<typeof requestData>};
@@ -173,6 +178,7 @@ function parseRequest(row:RequestRow|undefined):RequestRecord|null{
   if(!row)return null;
   const data=requestData.safeParse(row.data);
   if(!data.success||!uuid.safeParse(row.id).success||!uuid.safeParse(row.actorId).success||!Number.isFinite(Date.parse(String(row.createdAt)))||
+    (data.data.compLineIndex===undefined?(data.data.compLineName!==undefined||data.data.compVariantName!==undefined):(data.data.compLineName===undefined||data.data.compVariantName===undefined))||
     !(row.status==='pending'&&row.version===1&&!data.data.managerId&&!data.data.decidedAt||
       ['approved','declined'].includes(row.status)&&row.version===2&&data.data.managerId&&data.data.decidedAt&&
       Number.isFinite(Date.parse(data.data.decidedAt))))throw requestChanged();
@@ -192,10 +198,18 @@ async function requestById(tx:Tx,s:Scope,order:string,id:string){
   const rows=await tx.execute<RequestRow>(sql`SELECT ${requestColumns} FROM module_workflow_items WHERE ${requestScope(s,order)} AND id=${id} FOR UPDATE`);
   return parseRequest(rows.rows[0]);
 }
-async function matchingRequest(tx:Tx,s:Scope,station:string,order:string,id:string,input:RequestInput&{requestId:string}){
+function matchingComp(request:RequestRecord,lines:ReturnType<typeof frozenRegisterCompLines>){
+  return lines.some(line=>line.index===request.data.compLineIndex&&line.amountCents===request.data.amountCents&&
+    line.name===request.data.compLineName&&line.variantName===request.data.compVariantName);
+}
+function matchesIntent(request:RequestRecord,input:RequestInput){
+  return request.data.expectedVersion===input.expectedVersion&&request.data.reason===input.reason&&
+    ('compLineIndex' in input?request.data.compLineIndex===input.compLineIndex:request.data.compLineIndex===undefined&&request.data.amountCents===input.amountCents);
+}
+async function matchingRequest(tx:Tx,s:Scope,station:string,order:string,id:string,input:Extract<Command,{requestId:string}>){
   const request=await requestById(tx,s,order,input.requestId);
   if(!request||request.id!==id||request.status!=='pending'||request.actorId===s.actor||request.data.stationId!==station||
-    request.data.expectedVersion!==input.expectedVersion||request.data.amountCents!==input.amountCents||request.data.reason!==input.reason)throw requestChanged();
+    !matchesIntent(request,input))throw requestChanged();
   return request;
 }
 async function requestCashier(tx:Tx,s:Scope,write:boolean){
@@ -211,7 +225,7 @@ export async function createRegisterDiscountRequest(s:Scope,order:string,id:stri
     const drawer=await requestCashier(tx,s,true);
     const prior=await requestById(tx,s,order,id);
     if(prior){
-      if(prior.actorId!==s.actor||prior.data.expectedVersion!==input.expectedVersion||prior.data.amountCents!==input.amountCents||prior.data.reason!==input.reason)throw requestChanged();
+      if(prior.actorId!==s.actor||!matchesIntent(prior,input))throw requestChanged();
       return {created:false,value:requestView(prior,s.actor)};
     }
     if(drawer.closed)throw new RegisterDiscountError('REGISTER_DISCOUNT_DRAWER_CLOSED');
@@ -224,10 +238,12 @@ export async function createRegisterDiscountRequest(s:Scope,order:string,id:stri
       throw new RegisterDiscountError('REGISTER_DISCOUNT_TENDER_PRESENT');
     const quote=readDiscountableRegisterQuote(held.quote);
     if(!quote||quote.totalCents!==held.totalCents)throw requestChanged();
-    if(input.amountCents>discountLimit(quote.subtotalCents))throw new RegisterDiscountError('REGISTER_DISCOUNT_LIMIT');
+    const comp='compLineIndex' in input?frozenRegisterCompLines(quote).find(l=>l.index===input.compLineIndex):undefined;
+    if('compLineIndex' in input&&!comp)throw new RegisterDiscountError('REGISTER_COMP_LINE_INVALID');
+    if('amountCents' in input&&input.amountCents>discountLimit(quote.subtotalCents))throw new RegisterDiscountError('REGISTER_DISCOUNT_LIMIT');
     const existing=await latestRequest(tx,s,order);
     if(existing?.status==='pending')throw new RegisterDiscountError('REGISTER_DISCOUNT_REQUEST_PENDING');
-    const data={...input,requesterName:drawer.requesterName.slice(0,200),stationId:drawer.stationId,drawerId:s.drawer,orderId:order,subtotalCents:quote.subtotalCents,taxCents:quote.taxCents,totalCents:quote.totalCents};
+    const data={...input,...(comp?{amountCents:comp.amountCents,compLineName:comp.name,compVariantName:comp.variantName}:{}),requesterName:drawer.requesterName.slice(0,200),stationId:drawer.stationId,drawerId:s.drawer,orderId:order,subtotalCents:quote.subtotalCents,taxCents:quote.taxCents,totalCents:quote.totalCents};
     const row=(await tx.execute<RequestRow>(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
       VALUES (${id},${s.tenant},${s.actor},'food-truck-ops',${REQUEST_KIND},'Private register discount request','pending',${JSON.stringify(data)}::jsonb,1)
       ON CONFLICT(id) DO NOTHING RETURNING ${requestColumns}`)).rows[0];
@@ -248,8 +264,51 @@ export async function readRegisterDiscountRequest(s:Scope,order:string){
       ?{...view,status:'stale' as const}:view};
   });
 }
+/** Manager discovery of exact still-pending decisions, including requests now
+ * stranded by a changed, paid, voided or closed ticket. No actual price write. */
+export async function listStationDiscountRequests(s:Omit<Scope,'drawer'>&{station:string}){
+  return db.transaction(async tx=>{
+    const member=(await tx.execute<{role:string}>(sql`SELECT m.role FROM food_register_stations st
+      JOIN tenant_users m ON m.tenant_id=st.tenant_id AND m.user_id=${s.actor}
+      JOIN users u ON u.id=m.user_id AND u.status='active' AND u.deleted_at IS NULL
+      WHERE st.tenant_id=${s.tenant} AND st.id=${s.station} AND m.role IN ('owner','admin','member') FOR SHARE OF st,m,u`)).rows[0];
+    if(!member)throw unavailable();
+    if(!['owner','admin'].includes(member.role)){
+      const grant=await tx.execute(sql`SELECT a.id FROM tenant_user_module_access a JOIN modules mod ON mod.id=a.module_id AND mod.slug='food-truck-ops' AND mod.archived_at IS NULL
+        WHERE a.tenant_id=${s.tenant} AND a.user_id=${s.actor} AND a.access_level IN ('manager','module_admin') FOR SHARE OF a`);
+      if(!grant.rows.length)throw unavailable();
+    }
+    const rows=(await tx.execute<RequestRow>(sql`SELECT ${requestColumns} FROM module_workflow_items
+      WHERE tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${REQUEST_KIND} AND deleted_at IS NULL
+        AND status='pending' AND data->>'stationId'=${s.station} ORDER BY created_at,id LIMIT 51`)).rows;
+    const requests=[];const offlineByDrawer=new Map<string,boolean>();
+    for(const raw of rows.slice(0,50)){
+      const request=parseRequest(raw);if(!request||request.data.stationId!==s.station)throw requestChanged();
+      const chosen=(await tx.execute<{closed:boolean;version:number|null;quote:unknown;totalCents:number|null;remainingCents:number|null;voided:boolean;tendered:boolean;discounted:boolean}>(sql`
+        SELECT d.closed_at IS NOT NULL AS closed,o.version,o.quote,o.total_cents AS "totalCents",o.remaining_cents AS "remainingCents",o.voided_at IS NOT NULL AS voided,
+        EXISTS(SELECT 1 FROM food_register_cash_postings p WHERE p.tenant_id=o.tenant_id AND p.drawer_id=o.drawer_id AND p.order_id=o.id) AS tendered,
+        EXISTS(SELECT 1 FROM food_register_order_discounts a WHERE a.tenant_id=o.tenant_id AND a.drawer_id=o.drawer_id AND a.order_id=o.id) AS discounted
+        FROM food_register_drawers d LEFT JOIN food_register_orders o ON o.tenant_id=d.tenant_id AND o.drawer_id=d.id AND o.station_id=d.station_id AND o.id=${request.data.orderId} AND o.menu_id IS NOT NULL
+        WHERE d.tenant_id=${s.tenant} AND d.station_id=${s.station} AND d.id=${request.data.drawerId}`)).rows[0];
+      // No drawer scope means the existing decline route would also fail. Withhold action.
+      let sourceState:'current'|'changed'|'drawer-closed'|'offline-held'|'unavailable'='unavailable';
+      if(chosen){
+        if(chosen.closed)sourceState='drawer-closed';
+        else if(chosen.version===null)sourceState='unavailable';
+        else {
+          const q=readDiscountableRegisterQuote(chosen.quote);
+          if(chosen.voided||chosen.tendered||chosen.discounted||chosen.totalCents!==chosen.remainingCents||chosen.version!==request.data.expectedVersion||!q||q.totalCents!==chosen.totalCents||q.subtotalCents!==request.data.subtotalCents||q.taxCents!==request.data.taxCents||q.totalCents!==request.data.totalCents||(request.data.compLineIndex===undefined?request.data.amountCents>discountLimit(q.subtotalCents):!matchingComp(request,frozenRegisterCompLines(q))))sourceState='changed';
+          else {if(!offlineByDrawer.has(request.data.drawerId))offlineByDrawer.set(request.data.drawerId,await drawerHasOfflineHold(tx,s.tenant,request.data.drawerId));sourceState=offlineByDrawer.get(request.data.drawerId)?'offline-held':'current';}
+        }
+      }
+      requests.push({...requestView(request,s.actor),sourceState,canReview:sourceState==='current'&&request.actorId!==s.actor,canDecline:!!chosen&&request.actorId!==s.actor});
+    }
+    return {stationId:s.station,actorId:s.actor,requests,truncated:rows.length>50};
+  },{isolationLevel:'repeatable read'});
+}
 export async function declineRegisterDiscountRequest(s:Scope,order:string,id:string,input:z.infer<typeof registerDiscountDeclineInput>){
   return db.transaction(async tx=>{
+    if(input.expectedActorId!==undefined&&input.expectedActorId!==s.actor)throw unavailable();
     const drawer=await authorize(tx,s,true);
     const request=await requestById(tx,s,order,id);
     if(!request||request.actorId===s.actor||request.data.stationId!==drawer.stationId||request.data.expectedVersion!==input.expectedVersion)throw requestChanged();

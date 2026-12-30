@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {randomUUID} from 'node:crypto';
 import { and, inArray } from 'drizzle-orm';
 import { db } from '../src/db.js';
 import { activityFeed, moduleWorkflowItems, tenantModules, tenantUserModuleAccess, tenantUsers } from '../src/schema.js';
@@ -87,11 +88,45 @@ test('Manager due queue uses archived service campus date and preserves exact ow
     assert.deepEqual(afterEdit.tasks[0].source,queue.tasks[0].source);
     const acknowledged=check(await api(assignee,'/'+overdue.id+'/action',{action:'acknowledge',expectedVersion:overdue.version}),200).task;
     assert.equal(check(await api(owner,'/manager/queue'),200).tasks[0].status,'acknowledged');
-    check(await api(assignee,'/'+overdue.id+'/action',{action:'complete',expectedVersion:acknowledged.version}),200);
+    const revision={expectedVersion:acknowledged.version,expectedOwnerId:assignee.id,archiveId:source.id,expectedDue:date(-5),
+      newDue:date(2),requestId:randomUUID(),reason:'agreed-work-window',confirmed:true};
+    const changePath='/manager/task/'+overdue.id+'/revise-due';
+    check(await api(assignee,changePath,revision),403);
+    check(await api(owner,changePath,{...revision,newDue:date(-3)}),409);
+    check(await api(owner,changePath,{...revision,archiveId:randomUUID()}),409);
+    const changed=check(await api(owner,changePath,revision),200).receipt;
+    assert.equal(changed.previousDue,date(-5));assert.equal(changed.newDue,date(2));
+    assert.deepEqual(check(await api(owner,changePath,revision),200).receipt,changed);
+    const latest=check(await api(assignee,''),200).tasks.find((row:any)=>row.id===overdue.id);
+    assert.equal(latest.due,date(2));assert.equal(latest.status,'acknowledged');
+    assert.equal(latest.acknowledgedAt,acknowledged.acknowledgedAt);
+    assert.equal(latest.dueRevision.receiptId,changed.id);
+    check(await api(assignee,'/'+overdue.id+'/action',{action:'complete',expectedVersion:acknowledged.version}),409);
+    check(await api(assignee,'/'+overdue.id+'/action',{action:'complete',expectedVersion:latest.version}),200);
     const outstanding=check(await api(owner,'/manager/queue'),200);
     assert.deepEqual(outstanding.tasks.map((row:{id:string})=>row.id),[next.id,unknown.id]);
     assert.equal(outstanding.nextDueId,next.id);
     assert.equal(check(await list(),200).records.find((row:{id:string})=>row.id===overdue.id).status,'completed');
+    // Acknowledged ordinary task transfer retains the original archive and due,
+    // revokes the former owner's view, and forces the new owner to acknowledge.
+    const priorOwnerAck=check(await api(other,'/'+next.id+'/action',{action:'acknowledge',expectedVersion:next.version}),200).task;
+    const transfer={expectedVersion:priorOwnerAck.version,expectedOwnerId:other.id,newOwnerId:assignee.id,archiveId:source.id,
+      requestId:randomUUID(),verifiedAdult:true,confirmed:true,reason:'coverage-handoff'};
+    const transferPath='/manager/task/'+next.id+'/reassign-operational';
+    check(await api(other,transferPath,transfer),403);
+    check(await api(owner,transferPath,{...transfer,newOwnerId:outsider.id}),404);
+    check(await api(owner,transferPath,{...transfer,archiveId:randomUUID()}),409);
+    const transferred=check(await api(owner,transferPath,transfer),200).receipt;
+    assert.equal(transferred.previousStage,'acknowledged');
+    assert.deepEqual(check(await api(owner,transferPath,transfer),200).receipt,transferred);
+    check(await api(other,'/'+next.id+'/archive'),404);
+    assert.ok(!check(await api(other,''),200).tasks.some((row:any)=>row.id===next.id));
+    const current=check(await api(assignee,''),200).tasks.find((row:any)=>row.id===next.id);
+    assert.equal(current.status,'assigned');assert.equal(current.acknowledgedAt,null);assert.equal(current.due,date(5));
+    assert.equal(current.ownerTransfer.receiptId,transferred.id);
+    check(await api(assignee,'/'+next.id+'/action',{action:'complete',expectedVersion:current.version}),409);
+    const newAck=check(await api(assignee,'/'+next.id+'/action',{action:'acknowledge',expectedVersion:current.version}),200).task;
+    assert.equal(newAck.status,'acknowledged');
   } finally {
     await app.close();
     const ids=actors.map(user=>user.currentTenantId);

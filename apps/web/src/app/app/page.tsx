@@ -29,19 +29,7 @@ import OperatorLoader from '@/components/brand/OperatorLoader';
 import { isSuperAdmin, isTenantAdmin } from '@/lib/rbac';
 import { CUSTOMER_WORKSPACE_PARAMS } from '@/lib/customer-workspace-route';
 
-const LINKABLE_CONSOLE_PAGES = new Set([
-  'my-apps',
-  'customer-workspace',
-  'apps',
-  'billing',
-  'settings',
-  'command-center',
-  'tenant-users',
-  'tenant-modules',
-  'tenant-billing',
-  'tenant-settings',
-  'tenant-shared-services',
-]);
+import { LINKABLE_CONSOLE_PAGES } from '@/lib/console-page-route';
 
 function initialConsolePage(): string {
   if (typeof window === 'undefined') return 'my-apps';
@@ -143,7 +131,7 @@ function AppContent() {
       case 'apps': return <AppsPage onNavigate={handleNavigate} />;
       case 'ai-tools': return <AiToolsPage />;
       case 'billing': return <BillingPage />;
-      case 'settings': return <SettingsPage />;
+      case 'settings': return <SettingsPage onNavigate={handleNavigate} />;
       case 'command-center':
         return userIsTenantAdmin
           ? <TenantCommandCenterPage onNavigate={handleNavigate} />

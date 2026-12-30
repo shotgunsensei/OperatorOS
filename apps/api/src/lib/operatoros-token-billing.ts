@@ -171,6 +171,16 @@ export async function getTorqueTokenPurchaseStatus(input: {
   };
 }
 
+// Authenticated read-only recovery even when pricing or payment mode has
+// changed. The browser's original request key is not a provider credential.
+export async function recoverTorqueTokenPurchaseStatus(input:{tenantId:string;userId:string;idempotencyKey:string}){
+  const matches=await db.execute(sql`SELECT id FROM operatoros_token_purchase_intents
+    WHERE tenant_id=${input.tenantId} AND user_id=${input.userId} AND idempotency_key=${input.idempotencyKey} LIMIT 2`);
+  if(matches.rows.length!==1)throw new OperatorOsTokenBillingError('Original purchase not found. Keep the original request reference.','TORQUE_PURCHASE_NOT_FOUND',404);
+  const status=await getTorqueTokenPurchaseStatus({...input,purchaseId:String(matches.rows[0].id)});
+  if(status.idempotencyKey!==input.idempotencyKey)throw new OperatorOsTokenBillingError('Original purchase reference could not be matched.','TORQUE_PURCHASE_NOT_FOUND',404);
+  return status;
+}
 export async function createTorqueTokenPurchase(input: {
   tenantId: string;
   userId: string;

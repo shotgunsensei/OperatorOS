@@ -1,3 +1,5 @@
+import {installedAssetCommand,readInstalledAsset,writeInstalledAsset,installedAssetGroupCommand,readInstalledAssetGroup,applyInstalledAssetGroup,installedAssetReviewGroupCommand,readInstalledAssetReviewGroup,applyInstalledAssetReviewGroup,InstalledAssetError} from '../lib/industry/construction-installed-asset.js';
+import {readEquipmentMaintenance,writeEquipmentMaintenance,equipmentMaintenanceCommand,maintenanceWorkdayCommand,readMaintenanceWorkday,applyMaintenanceWorkday,maintenanceReviewWorkdayCommand,readMaintenanceReviewWorkday,applyMaintenanceReviewWorkday,MaintenanceError} from '../lib/industry/construction-equipment-maintenance.js';
 import {createHash} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
 import {and,desc,eq,isNull,sql} from 'drizzle-orm';
@@ -6,6 +8,7 @@ import {db} from '../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../schema.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
 import {constructionEquipmentEditionDigest,constructionEquipmentWarrantyEditionType,verifiesConstructionEquipmentEdition} from '../lib/industry/construction-equipment-register-integrity.js';
+import {registerConstructionWarrantyClockRoutes} from './construction-warranty-clock-routes.js';
 import {registerConstructionWarrantyEvidenceReview} from './construction-warranty-evidence-review-routes.js';
 import {registerConstructionEquipmentExpiryFollowupRoutes} from './construction-equipment-expiry-followup-routes.js';
 import {ConstructionCloseoutError,isCurrentCloseoutInTransaction,readConstructionCloseout} from '../lib/industry/construction-closeout-store.js';
@@ -39,8 +42,40 @@ const missing=(reply:FastifyReply)=>reject(reply,404,'Job or signed turnover sou
 
 export function registerConstructionEquipmentWarrantyRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean){
   registerConstructionWarrantyEvidenceReview(app,manager);
+  registerConstructionWarrantyClockRoutes(app,manager);
   const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
   registerConstructionEquipmentExpiryFollowupRoutes(app,manager,read,write);
+  for(const method of ['GET','POST'] as const)app.route({method,url:'/v1/modules/'+slug+'/equipment-maintenance-workday',onRequest:noStore,preHandler:method==='GET'?read:write,...(method==='POST'?{bodyLimit:32768}:{}),handler:async(r,reply)=>{
+   const actor=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};if(!manager(r)||actor.tenantContext.viaPlatformRole)return missing(reply);
+   const c=method==='POST'?maintenanceWorkdayCommand.safeParse(r.body):undefined;if(!empty.safeParse(r.query).success||c?.success===false)return reject(reply,400,'Check actual assigned maintenance reports.');
+   const scope={tenantId:actor.tenantContext.tenantId,actorId:actor.user.id};try{return c?.success?await applyMaintenanceWorkday(scope,c.data):await readMaintenanceWorkday(scope);}catch(e){if(e instanceof MaintenanceError)return reject(reply,e.status,e.message);throw e;}
+  }});
+  for(const method of ['GET','POST'] as const)app.route({method,url:'/v1/modules/'+slug+'/equipment-maintenance-review-workday',onRequest:noStore,preHandler:method==='GET'?read:write,...(method==='POST'?{bodyLimit:32768}:{}),handler:async(r,reply)=>{
+   const actor=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};if(!manager(r)||actor.tenantContext.viaPlatformRole)return missing(reply);
+   const c=method==='POST'?maintenanceReviewWorkdayCommand.safeParse(r.body):undefined;if(!empty.safeParse(r.query).success||c?.success===false)return reject(reply,400,'Check actual independent maintenance reviews.');
+   const scope={tenantId:actor.tenantContext.tenantId,actorId:actor.user.id};try{return c?.success?await applyMaintenanceReviewWorkday(scope,c.data):await readMaintenanceReviewWorkday(scope);}catch(e){if(e instanceof MaintenanceError)return reject(reply,e.status,e.message);throw e;}
+  }});
+  for(const method of ['GET','POST'] as const)app.route({method,url:path+'/:editionId/maintenance-work',onRequest:noStore,preHandler:method==='GET'?read:write,...(method==='POST'?{bodyLimit:4096}:{}),handler:async(r,reply)=>{
+   const actor=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};if(!manager(r)||actor.tenantContext.viaPlatformRole)return missing(reply);
+   const p=params.extend({editionId:uuid}).safeParse(r.params),c=method==='POST'?equipmentMaintenanceCommand.safeParse(r.body):undefined;if(!p.success||!empty.safeParse(r.query).success||c?.success===false)return reject(reply,400,'Check actual maintenance work.');
+   const audience={...p.data,tenantId:actor.tenantContext.tenantId,actorId:actor.user.id};try{return c?.success?await writeEquipmentMaintenance(audience,c.data):await readEquipmentMaintenance(audience);}catch(e){if(e instanceof MaintenanceError)return reject(reply,e.status,e.message);throw e;}
+  }});
+
+  for(const method of ['GET','POST'] as const)app.route({method,url:path+'/installed-observation-group',onRequest:noStore,preHandler:method==='GET'?read:write,...(method==='POST'?{bodyLimit:32768}:{}),handler:async(r,reply)=>{
+   const actor=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};if(!manager(r)||actor.tenantContext.viaPlatformRole)return missing(reply);
+   const p=params.safeParse(r.params),c=method==='POST'?installedAssetGroupCommand.safeParse(r.body):undefined;if(!p.success||!empty.safeParse(r.query).success||c?.success===false)return reject(reply,400,'Check the actual installed asset observation group.');
+   const s={...p.data,editionId:'',tenantId:actor.tenantContext.tenantId,actorId:actor.user.id};try{return c?.success?await applyInstalledAssetGroup(s,c.data):await readInstalledAssetGroup(s);}catch(e){if(e instanceof InstalledAssetError)return reject(reply,e.status,e.message);throw e;}
+  }});
+  for(const method of ['GET','POST'] as const)app.route({method,url:path+'/installed-review-group',onRequest:noStore,preHandler:method==='GET'?read:write,...(method==='POST'?{bodyLimit:32768}:{}),handler:async(r,reply)=>{
+   const actor=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};if(!manager(r)||actor.tenantContext.viaPlatformRole)return missing(reply);
+   const p=params.safeParse(r.params),c=method==='POST'?installedAssetReviewGroupCommand.safeParse(r.body):undefined;if(!p.success||!empty.safeParse(r.query).success||c?.success===false)return reject(reply,400,'Check the actual installed asset review group.');
+   const s={...p.data,editionId:'',tenantId:actor.tenantContext.tenantId,actorId:actor.user.id};try{return c?.success?await applyInstalledAssetReviewGroup(s,c.data):await readInstalledAssetReviewGroup(s);}catch(e){if(e instanceof InstalledAssetError)return reject(reply,e.status,e.message);throw e;}
+  }});
+  for(const method of ['GET','POST'] as const)app.route({method,url:path+'/:editionId/installed-details',onRequest:noStore,preHandler:method==='GET'?read:write,...(method==='POST'?{bodyLimit:4096}:{}),handler:async(r,reply)=>{
+   const actor=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};if(!manager(r)||actor.tenantContext.viaPlatformRole)return missing(reply);
+   const p=params.extend({editionId:uuid}).safeParse(r.params),c=method==='POST'?installedAssetCommand.safeParse(r.body):undefined;if(!p.success||!empty.safeParse(r.query).success||c?.success===false)return reject(reply,400,'Check the actual installed asset observation.');
+   const s={...p.data,tenantId:actor.tenantContext.tenantId,actorId:actor.user.id};try{return c?.success?await writeInstalledAsset(s,c.data):await readInstalledAsset(s);}catch(e){if(e instanceof InstalledAssetError)return reject(reply,e.status,e.message);throw e;}
+  }});
   for(const method of ['GET','POST'] as const) app.route({method,url:path,onRequest:noStore,preHandler:method==='GET'?read:write,
     ...(method==='POST'?{bodyLimit:8192}:{}),handler:async(r,reply)=>{
       const parsed=params.safeParse(r.params),body=method==='POST'?cmd.safeParse(r.body):null;

@@ -800,14 +800,42 @@ export async function registerBrandForgeOsRoutes(app: FastifyInstance) {
     return row ? { ok: true } : notFound(reply, 'campaign');
   });
 
+  // Actual metric entries are append-only observations, not provider-verified spend.
+  const metricView = (row: typeof brandforgeCampaignMetrics.$inferSelect) => ({ id: row.id, campaignId: row.campaignId, metricDate: row.metricDate, channel: row.channel, impressions: row.impressions, clicks: row.clicks, conversions: row.conversions, spendCents: row.spendCents, revenueCents: row.revenueCents, createdAt: row.createdAt });
+  app.get(`${base}/campaigns/:id/metrics`, { preHandler: readGuards }, async (request, reply) => {
+    reply.header('Cache-Control','private, no-store');
+    const ctx=(request as any).tenantContext as Context,campaignId=(request.params as any).id;
+    if(!await scopedCampaign(ctx.tenantId,campaignId))return notFound(reply,'campaign');
+    const rows=await db.select().from(brandforgeCampaignMetrics).where(and(eq(brandforgeCampaignMetrics.tenantId,ctx.tenantId),eq(brandforgeCampaignMetrics.campaignId,campaignId))).orderBy(desc(brandforgeCampaignMetrics.metricDate),desc(brandforgeCampaignMetrics.createdAt)).limit(101);
+    return {campaignId,metrics:rows.slice(0,100).map(metricView),truncated:rows.length>100};
+  });
   app.post(`${base}/campaigns/:id/metrics`, { preHandler: writeGuards }, async (request, reply) => {
+    reply.header('Cache-Control','private, no-store');
+    const raw=request.body as Record<string,unknown> | undefined;
+    const {idempotencyKey,...body}=raw??{};
+    if(idempotencyKey!==undefined&&(typeof idempotencyKey!=='string'||!/^[-a-zA-Z0-9_.:]{8,160}$/.test(idempotencyKey)))return reply.code(400).send({error:'Invalid metric submission key.'});
     let input;
-    try { input = parseMetricInput({ ...(request.body as any), campaignId: (request.params as any).id }); } catch (error) { if (validation(reply, error)) return; throw error; }
+    try { input = parseMetricInput({ ...body, campaignId: (request.params as any).id }); } catch (error) { if (validation(reply, error)) return; throw error; }
     const ctx = (request as any).tenantContext as Context;
     const user = (request as any).user as User;
     if (!await scopedCampaign(ctx.tenantId, input.campaignId)) return notFound(reply, 'campaign');
-    const [row] = await db.insert(brandforgeCampaignMetrics).values({ ...input, tenantId: ctx.tenantId, recordedByUserId: user.id }).returning();
-    return reply.code(201).send({ id: row!.id, campaignId: row!.campaignId, metricDate: row!.metricDate, channel: row!.channel, impressions: row!.impressions, clicks: row!.clicks, conversions: row!.conversions, spendCents: row!.spendCents, revenueCents: row!.revenueCents, createdAt: row!.createdAt });
+    if(!idempotencyKey){const [row]=await db.insert(brandforgeCampaignMetrics).values({...input,tenantId:ctx.tenantId,recordedByUserId:user.id}).returning();return reply.code(201).send(metricView(row!));}
+    const [m]=await db.select({id:modules.id}).from(modules).where(eq(modules.slug,'brandforgeos')).limit(1);
+    if(!m)return reply.code(503).send({error:'BrandForgeOS is not available.'});
+    const operation=await beginIdempotentOperation({tenantId:ctx.tenantId,moduleId:m.id,scope:'brandforge-metric:'+user.id,idempotencyKey:String(idempotencyKey),request:{...input,metricDate:input.metricDate.toISOString()}});
+    if(operation.state==='replay')return reply.code(operation.responseStatus).send(operation.responseJson);
+    if(operation.state!=='acquired')return reply.code(409).send({error:'Original metric submission is already in progress or differs. Recover the original key.'});
+    try{
+      const response=await db.transaction(async tx=>{
+        const [campaign]=await tx.select({id:brandforgeCampaigns.id}).from(brandforgeCampaigns).where(and(eq(brandforgeCampaigns.tenantId,ctx.tenantId),eq(brandforgeCampaigns.id,input.campaignId),isNull(brandforgeCampaigns.deletedAt))).limit(1);
+        if(!campaign)throw Object.assign(new Error('Campaign unavailable'),{statusCode:404});
+        const [row]=await tx.insert(brandforgeCampaignMetrics).values({...input,tenantId:ctx.tenantId,recordedByUserId:user.id}).returning();
+        const payload=JSON.parse(JSON.stringify(metricView(row!)));
+        await completeIdempotentOperation({tenantId:ctx.tenantId,id:operation.id,leaseExpiresAt:operation.leaseExpiresAt,responseStatus:201,responseJson:payload},tx);
+        return payload;
+      });
+      return reply.code(201).send(response);
+    }catch(error:any){await failIdempotentOperation({tenantId:ctx.tenantId,id:operation.id,leaseExpiresAt:operation.leaseExpiresAt}).catch(()=>undefined);if(error?.statusCode===404)return notFound(reply,'campaign');throw error;}
   });
 
   app.get(`${base}/copy-assets`, { preHandler: readGuards }, async (request, reply) => {
@@ -883,6 +911,17 @@ export async function registerBrandForgeOsRoutes(app: FastifyInstance) {
     return { calendarItems: rows.map(calendarView) };
   });
 
+  app.get(`${base}/calendar-items/:id`, { preHandler: readGuards }, async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const ctx = (request as any).tenantContext as Context;
+    const id = String((request.params as any).id ?? '');
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return notFound(reply, 'calendar item');
+    const [row] = await db.select().from(brandforgeCalendarItems).where(and(
+      eq(brandforgeCalendarItems.tenantId, ctx.tenantId), eq(brandforgeCalendarItems.id, id), isNull(brandforgeCalendarItems.deletedAt),
+    )).limit(1);
+    return row ? calendarView(row) : notFound(reply, 'calendar item');
+  });
+
   app.post(`${base}/calendar-items`, { preHandler: writeGuards }, async (request, reply) => {
     let input;
     try { input = parseCalendarInput(request.body, 'create'); } catch (error) { if (validation(reply, error)) return; throw error; }
@@ -902,6 +941,7 @@ export async function registerBrandForgeOsRoutes(app: FastifyInstance) {
   });
 
   app.patch(`${base}/calendar-items/:id`, { preHandler: writeGuards }, async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
     let input;
     try { input = parseCalendarInput(request.body, 'patch'); } catch (error) { if (validation(reply, error)) return; throw error; }
     const ctx = (request as any).tenantContext as Context;
@@ -916,6 +956,7 @@ export async function registerBrandForgeOsRoutes(app: FastifyInstance) {
         code: 'BRANDFORGE_PUBLICATION_CONFIRMATION_REQUIRED',
       });
     }
+    if (current.status === 'published') return reply.code(409).send({ error: 'Recorded publication details cannot be overwritten by planning edits.', code: 'BRANDFORGE_PUBLICATION_IMMUTABLE' });
     if (!transitionAllowed(current.status, input.status, calendarTransitions)) return reply.code(409).send({ error: 'Calendar status transition is not allowed', code: 'BRANDFORGE_STATUS_TRANSITION_INVALID' });
     const invalid = await validateReferences(reply, ctx.tenantId, input);
     if (invalid) return invalid;

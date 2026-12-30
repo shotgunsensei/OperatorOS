@@ -102,3 +102,37 @@ test('signed Pet same-day class drop-in checks exact time, queue, qualification,
     if(moduleId)await cleanupModule(moduleId);
   }
 });
+test('signed Pet standalone zoned class derives exact UTC and permits only actual in-window drop-in',async()=>{
+ await ensureSchemaReady();process.env.SESSION_SECRET||='isolated-pet-standalone-zoned-test';
+ const [{default:fastify},{default:cookie},{signToken},{registerIndustryOperationsRoutes}]=await Promise.all([import('fastify'),import('@fastify/cookie'),import('../src/lib/auth.js'),import('../src/routes/industry-operations-routes.js')]);
+ const app=fastify();const people:Awaited<ReturnType<typeof createTestUser>>[]=[];let moduleId:string|undefined;
+ try{
+  const manager=await createTestUser();people.push(manager);const member=await createTestUser();people.push(member);const tenantId=manager.currentTenantId;
+  const module=await createTestModule('pet-service-manager');moduleId=module.id;
+  await db.insert(tenantModules).values({tenantId,moduleId,status:'enabled',source:'admin',allowAllMembers:true});await db.insert(tenantUsers).values({tenantId,userId:member.id,role:'member'});
+  await app.register(cookie);await registerIndustryOperationsRoutes(app);const path='/v1/modules/pet-service-manager/industry-operations';
+  const req=(method:'GET'|'POST'|'PATCH',url:string,actor=manager,payload?:Record<string,unknown>)=>app.inject({method,url,headers:{'x-tenant-id':tenantId,authorization:'Bearer '+signToken({userId:actor.id,email:actor.email,role:actor.role,tokenVersion:actor.tokenVersion,sessionType:'platform'})},payload});
+  const check=(r:{statusCode:number;body:string;json():any},status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+  const post=(kind:string,data:Record<string,unknown>,actor=manager)=>req('POST',path,actor,{kind,data,title:kind});
+  const house=check(await post('household',{handoff:''}),201).id;const pet=check(await post('pet_profile',{householdId:house,species:'Dog',handling:''}),201).id;
+  const sibling=check(await post('pet_profile',{householdId:house,species:'Dog',handling:''}),201).id;
+  const offset=12-new Date().getUTCHours(),zone=offset===0?'UTC':'Etc/GMT'+(offset<0?'+':'-')+Math.abs(offset);
+  const instant=new Date(Math.floor(Date.now()/60000)*60000-60000),civil=new Date(instant.getTime()+offset*3600000).toISOString(),date=civil.slice(0,10),startTime=civil.slice(11,16);
+  const qualificationId=check(await post('worker_qualification',{workerId:manager.id,effectiveFrom:date,validThrough:date}),201).id;
+  const input={classLabel:'Standalone zoned drop-in',date,startTime,duration:45,capacity:1,timeZone:zone};
+  const session=check(await post('group_class',input),201);assert.equal(session.data.startsAtUtc,instant.toISOString());assert.equal(session.data.timeZone,zone);assert.equal(session.data.seriesId,undefined);
+  check(await post('group_class',input),409);
+  assert.notEqual((await post('group_class',{...input,classLabel:'Forged instant',startsAtUtc:new Date(instant.getTime()+60000).toISOString()})).statusCode,201);
+  assert.notEqual((await post('group_class',{...input,classLabel:'DST gap',date:'2027-03-14',startTime:'02:30',timeZone:'America/New_York'})).statusCode,201);
+  const future=check(await post('group_class',{...input,classLabel:'Future standalone zoned',date:new Date(Date.parse(date+'T00:00:00Z')+86400000).toISOString().slice(0,10)}),201);
+  const drop=(classId:string,petId=pet,day=date,actor=manager)=>post('class_drop_in',{classId,petId,date:day,qualificationId},actor);
+  check(await drop(future.id,pet,future.data.date),409);check(await drop(session.id,pet,date,member),403);
+  const attempts=await Promise.all([drop(session.id),drop(session.id)]);assert.deepEqual(attempts.map(r=>r.statusCode).sort(),[200,201]);const receipt=attempts[0].json();assert.equal(attempts[1].json().id,receipt.id);assert.equal(receipt.data.startsAtUtc,instant.toISOString());
+  check(await drop(session.id,sibling),409);
+  const rows=check(await req('GET',path),200).records,used=rows.filter((r:any)=>r.kind==='class_enrollment'&&r.data.classId===session.id);assert.deepEqual(used.map((r:any)=>[r.id,r.status,r.data.petId]),[[receipt.data.enrollmentId,'attended',pet]]);
+  const early=await req('PATCH',path+'/'+session.id,manager,{expectedVersion:session.version,status:'completed'});check(early,409);
+ }finally{
+  await app.close();const tenantIds=people.map(u=>u.currentTenantId);if(tenantIds.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,tenantIds));await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,tenantIds));if(moduleId)await db.delete(tenantModules).where(and(inArray(tenantModules.tenantId,tenantIds),eq(tenantModules.moduleId,moduleId)));}
+  for(const p of people.reverse())await cleanupUser(p.id);if(moduleId)await cleanupModule(moduleId);
+ }
+});

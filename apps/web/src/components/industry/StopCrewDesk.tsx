@@ -3,6 +3,7 @@
 import { useState, type CSSProperties, type FormEvent } from 'react';
 import { buttonStyles, semantic } from '@/lib/design-tokens';
 import type { IndustryRecord, useIndustryRecords } from './useIndustryRecords';
+import FoodTruckCrewBriefFromPrep from './FoodTruckCrewBriefFromPrep';
 
 type Store = ReturnType<typeof useIndustryRecords>;
 type DeskProps = { stop: IndustryRecord; store: Store; canWrite: boolean };
@@ -24,10 +25,10 @@ export function StopCrewDesk({stop,store,canWrite}:DeskProps) {
   const receipts=store.records.filter(r=>r.kind==='crew_ack'), forBrief=(id:string)=>receipts.filter(r=>r.data.briefId===id);
   const mine=current && forBrief(current.id).some(r=>r.data.acknowledgedByMe===true);
   const active=!['closed','cancelled'].includes(stop.status), busy=store.loading||store.working||store.refreshRequired;
-  const [compose,setCompose]=useState(false), [notice,setNotice]=useState('');
+  const [compose,setCompose]=useState(false), [notice,setNotice]=useState(''),[prepBriefBlocked,setPrepBriefBlocked]=useState(false);
   const stamp=(r:IndustryRecord)=>new Date(r.updatedAt).toLocaleString();
   async function publish(e:FormEvent<HTMLFormElement>) {
-    e.preventDefault(); const instructions=String(new FormData(e.currentTarget).get('instructions')??'').trim();
+    e.preventDefault(); if(prepBriefBlocked)return;const instructions=String(new FormData(e.currentTarget).get('instructions')??'').trim();
     const revision=Number(current?.data.revision??0)+1;
     try {
       await store.create({kind:'crew_brief',title:'Crew brief '+revision,data:{eventId:stop.id,revision,instructions}});
@@ -47,10 +48,11 @@ export function StopCrewDesk({stop,store,canWrite}:DeskProps) {
       <div style={rail}><strong>{forBrief(current.id).length} {forBrief(current.id).length===1?'acknowledgement':'acknowledgements'}</strong>
         {mine?<span style={muted}>You acknowledged this edition.</span>:canWrite&&active&&<button type="button" style={btn} disabled={busy} onClick={()=>void acknowledge()}>Acknowledge as me</button>}</div>
       </>:<p style={muted}>No edition published. Put the load-in change, sold-out item or shift handoff here so the crew can acknowledge the same instructions.</p>}
-    {canWrite&&active&&<div><button type="button" style={btn} disabled={busy} aria-expanded={compose} onClick={()=>setCompose(!compose)}>{compose?'Close editor':current?'Write revised brief':'Write first crew brief'}</button></div>}
-    {compose&&canWrite&&active&&<form style={stack} onSubmit={publish}><label style={stack}>Instructions for this edition
+    {canWrite&&active&&<div><button type="button" style={btn} disabled={busy||prepBriefBlocked} aria-expanded={compose} onClick={()=>setCompose(!compose)}>{compose?'Close editor':current?'Write revised brief':'Write first crew brief'}</button></div>}
+    {compose&&canWrite&&active&&!prepBriefBlocked&&<form style={stack} onSubmit={publish}><label style={stack}>Instructions for this edition
       <textarea name="instructions" required maxLength={1200} rows={3} style={input} defaultValue={String(current?.data.instructions??stop.data.brief??'')} /></label>
       <small>A new edition needs fresh acknowledgements. Nothing is sent by email or text.</small><div><button style={buttonStyles.primary} disabled={busy}>Publish crew brief</button></div></form>}
+    {canWrite&&store.canManage&&<FoodTruckCrewBriefFromPrep key={stop.id+':prep-brief'} stop={stop} records={store.records} previousRevision={Number(current?.data.revision??0)} disabled={busy||compose} onSaved={store.reload} onBlocked={setPrepBriefBlocked}/>}
     {briefs.length>1&&<details><summary>Earlier editions ({briefs.length-1})</summary>{briefs.slice(1).map(b=><article key={b.id} style={{marginTop:10,borderTop:'1px solid #845443',paddingTop:8}}>
       <strong>Edition {String(b.data.revision)}</strong><span style={muted}> · {stamp(b)} · {forBrief(b.id).length} acknowledged</span><p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{String(b.data.instructions)}</p></article>)}</details>}
     {notice&&<p role="status" style={muted}>{notice}</p>}

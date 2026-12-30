@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" role="img" aria-label="Script source review, checksum and documented handoff illustration">
+ <defs>
+  <linearGradient id="ground" x2="1" y2="1"><stop stop-color="#030b1b"/><stop offset="1" stop-color="#17223b"/></linearGradient>
+  <linearGradient id="metal" x2="1" y2="1"><stop stop-color="#d8f4ff"/><stop offset=".42" stop-color="#58cfff"/><stop offset="1" stop-color="#8b76f9"/></linearGradient>
+  <linearGradient id="panel" x2="1" y2="1"><stop stop-color="#142f47"/><stop offset="1" stop-color="#071425"/></linearGradient>
+  <radialGradient id="glow"><stop stop-color="#1779bd" stop-opacity=".47"/><stop offset="1" stop-color="#1779bd" stop-opacity="0"/></radialGradient>
+  <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><path d="M24 0H0V24" fill="none" stroke="#325578" stroke-opacity=".21"/></pattern>
+ </defs>
+ <rect width="720" height="360" fill="url(#ground)"/><rect width="720" height="360" fill="url(#grid)"/><ellipse cx="366" cy="168" rx="330" ry="230" fill="url(#glow)"/>
+ <g fill="none" stroke="#3e779a" stroke-width="1.5" opacity=".65"><path d="M38 62H157V38H282M480 30H676V93M34 292H141V323H272M486 331H682V277"/><circle cx="157" cy="62" r="4"/><circle cx="676" cy="93" r="4"/><circle cx="141" cy="292" r="4"/><circle cx="682" cy="277" r="4"/></g>
+ <g transform="translate(46 72)">
+  <rect width="246" height="204" rx="13" fill="url(#panel)" stroke="#5b91b5" stroke-width="2"/>
+  <rect x="13" y="13" width="220" height="32" rx="6" fill="#091423" stroke="#436b8d"/>
+  <circle cx="28" cy="29" r="4" fill="#83d7ed"/><circle cx="43" cy="29" r="4" fill="#876fef"/><circle cx="58" cy="29" r="4" fill="#5c8397"/>
+  <text x="82" y="33" fill="#cfe5f4" font-family="monospace" font-size="12" letter-spacing="1">SOURCE EDITION</text>
+  <g stroke-linecap="round" stroke-width="5"><path d="M25 66h38m14 0h105M25 85h65m10 0h69M25 104h30m12 0h136M25 123h79m12 0h67M25 142h38m14 0h112" stroke="#587fa4"/><path d="M77 66h40M100 85h30M67 104h58M116 123h29M77 142h82" stroke="#75d3fc"/></g>
+  <rect x="19" y="166" width="207" height="24" rx="5" fill="#0a1c2c" stroke="#536b86"/>
+  <text x="30" y="182" fill="#9bc6db" font-family="monospace" font-size="11" letter-spacing="1">REVIEW THE EXACT SOURCE</text>
+ </g>
+ <path d="M298 174h47m85 0h47" stroke="#70cfff" stroke-width="3" stroke-dasharray="6 5"/><path d="m339 168 7 6-7 6m130-12 7 6-7 6" stroke="#70cfff" stroke-width="2" fill="none"/>
+ <g transform="translate(346 111)">
+  <path d="m42 0 45 23v80l-45 23-45-23V23z" fill="#142240" stroke="url(#metal)" stroke-width="3"/>
+  <path d="M42 23 68 35v31c0 25-26 38-26 38S16 91 16 66V35z" fill="#091e31" stroke="#81d9ef" stroke-width="3"/>
+  <path d="m28 58 10 10 19-22" fill="none" stroke="#8cf1ce" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="42" y="151" text-anchor="middle" fill="#d0e9ef" font-family="monospace" font-size="12" letter-spacing=".6">EXACT CHECKSUM</text>
+ </g>
+ <g transform="translate(484 72)">
+  <rect width="188" height="204" rx="13" fill="url(#panel)" stroke="#5b91b5" stroke-width="2"/>
+  <path d="M36 26h82l31 31v105H36z" fill="#0a1a2d" stroke="url(#metal)" stroke-width="2.5"/>
+  <path d="M118 26v31h31" fill="none" stroke="#86c4e0" stroke-width="2"/>
+  <g stroke="#7ba8c4" stroke-linecap="round" stroke-width="4"><path d="M51 73h81M51 88h70M51 103h81M51 118h62"/></g>
+  <rect x="19" y="166" width="150" height="24" rx="5" fill="#0a1c2c" stroke="#536b86"/>
+  <text x="94" y="182" fill="#d1ecf8" text-anchor="middle" font-family="monospace" font-size="11" letter-spacing=".7">TECHNICIAN HANDOFF</text>
+ </g>
+ <text x="48" y="42" font-family="monospace" fill="#8cd5f7" font-size="13" letter-spacing="3">SCRIPT OPS · CONTROLLED DELIVERY</text>
+ <text x="48" y="325" font-family="monospace" fill="#a3bfd0" font-size="11" letter-spacing="1.5">SOURCE / REVIEW / DOWNLOAD OR RUNBOOK DRAFT</text>
+</svg>

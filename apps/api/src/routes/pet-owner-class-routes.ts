@@ -33,6 +33,9 @@ const nativeOffer=z.object({classId:id,petId:id,queuePosition:z.number().int().p
 const offerGrant=z.object({grantId:id,requestId:id,recipientId:id,nativeId:id,nativeVersion:version,nativeExpiresAt:iso,offerDigest:digest,issuedAt:iso,expiresAt:iso}).strict();
 const offerResult=z.object({offerId:id,offerDigest:digest,decision:z.enum(['accept','decline']),nativeVersion:version,enrollmentId:id.nullable(),recordedAt:iso}).strict();
 const ownerOffer=z.object({grantId:id,offerId:id,offerDigest:digest,decision:z.enum(['accept','decline']),confirmed:z.literal(true)}).strict();
+const ownerQueueWithdrawal=z.object({grantId:id,requestId:id,requestDigest:digest,confirmed:z.literal(true)}).strict();
+const withdrawalKind='industry_v1:private_owner_class_queue_withdrawal';
+
 const previewSchema=z.object({petName:z.string().trim().min(1).max(160),className:z.string().trim().min(1).max(100),
  date:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),time:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),timeZone:z.string().min(1).max(100),
  duration:z.number().int().min(5).max(480),startsAtUtc:iso}).strict();
@@ -62,19 +65,29 @@ async function checkEligibility(tx:Tx,tenant:string,actorId:string,input:Source)
  await enforcePetGroupClass({tx,tenantId:tenant,kind:'class_waitlist',next:{status:'queued',data:{classId:input.classId,petId:input.petId}},
   actorId,badState,notFound:missing});
 }
+// Preserve the original series digest for existing releases. A canonical
+// standalone occurrence has its own distinct digest domain, never a guessed
+// time zone or a fallback for a missing/retired series.
+async function classSourceEvidence(tx:Tx,tenant:string,session:Item){
+ if(session.data.seriesId===undefined)return ['canonical-standalone',null] as const;
+ if(typeof session.data.seriesId!=='string')throw changed();
+ const [series]=await tx.select().from(items).where(and(scope(tenant,'industry_v1:class_series'),eq(items.id,session.data.seriesId),eq(items.status,'published'))).limit(1).for('share');
+ if(!series)throw changed();
+ return [series.id,series.version] as const;
+}
 async function readSource(tx:Tx,tenant:string,input:Source){
  const fetch=async(kind:string,rowId:string,v:number,status:string)=>
   (await tx.select().from(items).where(and(scope(tenant,'industry_v1:'+kind),eq(items.id,rowId),eq(items.version,v),eq(items.status,status))).limit(1).for('share'))[0];
  const household=await fetch('household',input.householdId,input.householdVersion,'active'),pet=await fetch('pet_profile',input.petId,input.petVersion,'active'),
   session=await fetch('group_class',input.classId,input.classVersion,'open');
- if(!household||!pet||!session||pet.data.householdId!==household.id||typeof session.data.seriesId!=='string')throw missing();
- const [series]=await tx.select().from(items).where(and(scope(tenant,'industry_v1:class_series'),eq(items.id,session.data.seriesId),eq(items.status,'published'))).limit(1).for('share');
+ if(!household||!pet||!session||pet.data.householdId!==household.id)throw missing();
+ const evidence=await classSourceEvidence(tx,tenant,session);
  const window=petClassAttendanceWindow(session.data);
- if(!series||!window||window==='legacy'||window.start<=await now(tx))throw changed();
+ if(!window||window==='legacy'||window.start<=await now(tx))throw changed();
  const preview=previewSchema.safeParse({petName:pet.title,className:session.data.classLabel,date:session.data.date,time:session.data.startTime,
   timeZone:session.data.timeZone,duration:session.data.duration,startsAtUtc:session.data.startsAtUtc});
  if(!preview.success)throw changed();
- return {preview:preview.data,sourceDigest:hash([input.householdId,input.householdVersion,input.petId,input.petVersion,input.classId,input.classVersion,series.id,series.version,preview.data]),startsAt:window.start};
+ return {preview:preview.data,sourceDigest:hash([input.householdId,input.householdVersion,input.petId,input.petVersion,input.classId,input.classVersion,...evidence,preview.data]),startsAt:window.start};
 }
 function exactGrant(row:Item):Grant{
  const d=grantSchema.safeParse(row.data);
@@ -107,17 +120,17 @@ async function attendanceSource(tx:Tx,tenant:string,p:AttendancePair){
  const house=await fetch('household',p.householdId,p.householdVersion,'active'),pet=await fetch('pet_profile',p.petId,p.petVersion,'active'),
   session=await fetch('group_class',p.classId,p.classVersion,'completed'),enrollment=await fetch('class_enrollment',p.enrollmentId,p.enrollmentVersion);
  if(!house||!pet||!session||!enrollment||pet.data.householdId!==house.id||enrollment.data.petId!==pet.id||enrollment.data.classId!==session.id||
-  typeof session.data.seriesId!=='string'||!['attended','no_show'].includes(enrollment.status))throw missing();
- const [series]=await tx.select().from(items).where(and(scope(tenant,'industry_v1:class_series'),eq(items.id,session.data.seriesId),eq(items.status,'published'))).limit(1).for('share');
+  !['attended','no_show'].includes(enrollment.status))throw missing();
+ const evidence=await classSourceEvidence(tx,tenant,session);
  const window=petClassAttendanceWindow(session.data);
- if(!series||!window||window==='legacy'||window.end>await now(tx))throw changed();
+ if(!window||window==='legacy'||window.end>await now(tx))throw changed();
  const exact=await tx.select({id:items.id}).from(items).where(and(scope(tenant,'industry_v1:class_enrollment'),
   sql`${items.data}->>'petId'=${pet.id} and ${items.data}->>'classId'=${session.id} and ${items.status}<>'cancelled'`)).limit(2);
  if(exact.length!==1||exact[0].id!==enrollment.id)throw changed();
  const preview=attendancePreview.safeParse({petName:pet.title,className:session.data.classLabel,date:session.data.date,time:session.data.startTime,
   timeZone:session.data.timeZone,duration:session.data.duration,startsAtUtc:session.data.startsAtUtc,outcome:enrollment.status});
  if(!preview.success)throw changed();
- return {preview:preview.data,sourceDigest:hash([...attendanceKeys.map(k=>p[k]),series.id,series.version,preview.data])};
+ return {preview:preview.data,sourceDigest:hash([...attendanceKeys.map(k=>p[k]),...evidence,preview.data])};
 }
 function exactAttendance(row:Item){
  const parsed=attendanceRelease.safeParse(row.data);
@@ -429,6 +442,25 @@ export function registerPetOwnerClass(app:FastifyInstance,path:string,managerGua
    return {grantId:row.id,offer:await offerRead(tx,a.tenantId,row,g,false)};
   });}catch(e){return failure(reply,request,e);}
  });
+
+ // An exact household may leave its own still-queued native waitlist before
+ // any offer exists. A concurrent offer, seat or another household's row is
+ // never withdrawn through this action. Keep the manager review and queue
+ // history, release no paid credit, and never promote another member here.
+ if(offerEnabled)app.post(path+'/withdraw-queue',viewer,async(request,reply)=>{try{
+  const a=await viewerActor(request),p=ownerQueueWithdrawal.parse(request.body);return await db.transaction(async tx=>{
+   await lock(tx,a.tenantId);const who=await exactRecipient(tx,a.tenantId,a.userId);
+   const [row]=await tx.select().from(items).where(and(scope(a.tenantId,grantKind),eq(items.id,p.grantId),eq(items.status,'active'),sql`${items.data}->>'recipientId'=${a.userId}`)).limit(1);
+   if(!row)throw missing();const {g}=await currentGrant(tx,a.tenantId,row,who),ctx=await offerContext(tx,a.tenantId,row,g);
+   if(!ctx||ctx.req.r.id!==p.requestId||ctx.req.d.requestDigest!==p.requestDigest||ctx.release)throw changed();
+   const prior=await tx.select().from(items).where(and(scope(a.tenantId,withdrawalKind),sql`${items.data}->>'grantId'=${row.id}`)).limit(2);
+   if(prior.length){const r=prior[0];if(prior.length!==1||r.createdByUserId!==a.userId||r.status!=='recorded'||r.version!==1||r.data.requestId!==p.requestId||r.data.requestDigest!==p.requestDigest||r.data.nativeId!==ctx.native.id||r.data.nativeVersion!==ctx.native.version||ctx.native.status!=='withdrawn')throw changed();return {grantId:row.id,request:await requestView(tx,a.tenantId,row,g)};}
+   const native=ctx.native;if(native.status!=='queued'||native.data.offerExpiresAt!==undefined||native.data.enrollmentId!==undefined)throw changed();
+   const next={status:'withdrawn',data:{...native.data}};await enforcePetGroupClass({tx,tenantId:a.tenantId,kind:'class_waitlist',next,current:native,actorId:a.userId,badState,notFound:missing});
+   const ms=await now(tx);if(ms>=Date.parse(g.expiresAt))throw missing();const [updated]=await tx.update(items).set({status:'withdrawn',data:next.data,version:native.version+1,updatedAt:new Date(ms)}).where(and(scope(a.tenantId,'industry_v1:class_waitlist'),eq(items.id,native.id),eq(items.version,native.version),eq(items.status,'queued'))).returning();if(!updated)throw changed();
+   const [saved]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:withdrawalKind,status:'recorded',title:'Private household queue withdrawal receipt',createdByUserId:a.userId,data:{grantId:row.id,requestId:p.requestId,requestDigest:p.requestDigest,nativeId:native.id,nativeVersion:updated.version,recordedAt:new Date(ms).toISOString()}}).returning();
+   await audit(tx,a.tenantId,a.userId,'pet_owner_class_queue_withdrawn',withdrawalKind,saved.id);return {grantId:row.id,request:await requestView(tx,a.tenantId,row,g)};
+  });}catch(e){return failure(reply,request,e);}});
  app.post(path,viewer,async(request,reply)=>{
   try{const a=await viewerActor(request),p=owner.parse(request.body);return await db.transaction(async tx=>{
    await lock(tx,a.tenantId);const who=await exactRecipient(tx,a.tenantId,a.userId);

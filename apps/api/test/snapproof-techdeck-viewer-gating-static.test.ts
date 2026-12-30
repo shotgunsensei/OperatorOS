@@ -38,7 +38,11 @@ test('SnapProofOS UI mirrors ordinary-write and organization-admin server guards
   assert.match(field, /<Customers[\s\S]{0,200}canWrite=\{canWrite\} canManage=\{canManage\}/);
   assert.match(field, /canManage && <div[\s\S]{0,300}archiveCustomer/);
   assert.match(field, /canManage \? <Form onSubmit=\{submit\}>[\s\S]{0,1400}Save branding/);
-  assert.match(field, /disabled=\{!canWrite \|\| saving \|\| !job\}/);
+  // The draft composer is now unmounted for viewers or a missing job; the
+  // submit handler independently checks the same authority before native work.
+  assert.match(field, /\{job&&canWrite&&<form aria-label="Compose a private field report" onSubmit=\{create\}/);
+  assert.match(field, /const create = \(event:FormEvent<HTMLFormElement>\) => \{[\s\S]{0,220}if \(!canWrite \|\| !job \|\| saving \|\| draftLock\.current/);
+  assert.match(field, /disabled=\{saving\|\|draftUnknown\|\|!!draftReceipt\|\|!draftTitle\.trim\(\)\}>Generate draft report/);
   assert.match(field, /if \(!canWrite\) return;[\s\S]{0,450}createReportExport/);
 });
 
@@ -64,8 +68,35 @@ test('TechDeck keeps viewers read-only while contributors work and organization 
   assert.match(shell, /<TechDeckLiteralConsole[\s\S]{0,350}canWrite=\{canWriteModule\}[\s\S]{0,150}canManage=\{canManageModule\}/);
 
   assert.match(tickets, /data-testid="techdeck-ticket-read-only"/);
-  assert.ok((tickets.match(/if \(!canWriteTickets \|\|/g) ?? []).length >= 4);
-  assert.match(tickets, /\{canWriteTickets && <details className="techdeck-ticket-compose">[^]*?<form className="techdeck-ticket-form"/);
+  // Creation is still guarded independently. All three quick edits and
+  // archive now call one exact tenant/revision mutation, instead of four
+  // separate direct API calls. Verify every delegation and the common guard.
+  assert.match(tickets, /\{canWriteTickets && <details ref=\{composeRef\} className="techdeck-ticket-compose">[^]*?<form className="techdeck-ticket-form" onSubmit=\{createTicket\}/);
+  assert.match(tickets, /async function createTicket[\s\S]{0,240}if \(!canWriteTickets \|\| submitting \|\| !form\.title\.trim\(\) \|\| activeMutation\.current \|\| getActiveTenantId\(\)!==tenantKey\) return;/);
+  function between(start: string, end: string) {
+    const from = tickets.indexOf(start);
+    const to = tickets.indexOf(end, from + start.length);
+    assert.ok(from >= 0 && to > from, 'missing scoped ticket action: ' + start);
+    return tickets.slice(from, to);
+  }
+  const exactMutation = between('async function exactMutation', 'async function updateStatus');
+  assert.match(exactMutation, /if\(!canWriteTickets\|\|archive&&!canManageTickets\|\|activeMutation\.current\|\|resolutionBlocked\|\|ticket\.tenantId!==tenantKey\|\|getActiveTenantId\(\)!==tenantKey\)return;/);
+  assert.match(exactMutation, /if\(!Number\.isInteger\(ticket\.version\)\|\|ticket\.version<1\)return;/);
+  assert.match(exactMutation, /expectedVersion:ticket\.version/);
+  assert.match(exactMutation, /headers:\{'X-Tenant-Id':tenantKey/);
+  assert.match(exactMutation, /renderedScope\.current!==scope\|\|getActiveTenantId\(\)!==tenantKey/);
+  const wrappers = [
+    [between('async function updateStatus', 'async function updatePriority'), /await exactMutation\(ticket,\{status\}\)/],
+    [between('async function updatePriority', 'async function updateAssignment'), /await exactMutation\(ticket,\{priority\}\)/],
+    [between('async function updateAssignment', 'async function archiveTicket'), /await exactMutation\(ticket,\{assignedToUserId:ticket\.assignedToUserId===currentUserId\?null:currentUserId\}\)/],
+    [between('async function archiveTicket', 'return (\n    <section id="techdeck-tickets"'), /await exactMutation\(ticket,\{\},true\)/],
+  ] as const;
+  for (const [wrapper, delegation] of wrappers) {
+    assert.match(wrapper, delegation);
+    assert.equal((wrapper.match(/await exactMutation\(/g) ?? []).length, 1);
+    assert.doesNotMatch(wrapper, /\bfetch\(|moduleShellApi\.techdeck/);
+  }
+  assert.match(wrappers[3][0], /if\(!canManageTickets\|\|!window\.confirm/);
   assert.ok((tickets.match(/disabled=\{!canWriteTickets \|\| Boolean\(updatingId\)/g) ?? []).length >= 3);
   assert.match(tickets, /\{canManageTickets && \([\s\S]{0,250}techdeck-ticket-archive/);
 

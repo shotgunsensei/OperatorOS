@@ -28,3 +28,27 @@ await expect(region).toContainText('Receipt safe-receipt-a');
 await expect(page.getByRole('status')).toContainText('Saved independent review found. Nothing was delivered.');expect(posts).toBe(1);expect(readsAfterPost).toBe(1);
 changed=true;await open.click();await expect(region).toContainText('The job evidence changed');await expect(region.getByText('Permits: 1')).toHaveCount(0);await expect(region.getByText('Receipt safe-receipt-a',{exact:false})).toHaveCount(0);
 });
+
+
+test('manager mobile closeout desk submits exact current packet reviews and retries the same original request',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const bundle=await build({stdin:{contents:`import {createRoot} from 'react-dom/client';import {ConstructionCloseoutReviewWork} from './src/components/industry/ConstructionCloseoutReviewWork';localStorage.setItem('activeTenantId','lab-org');createRoot(document.querySelector('main')).render(<ConstructionCloseoutReviewWork tenantId="lab-org" canWrite openJob={()=>{}}/>);`,loader:'tsx',resolveDir:web},bundle:true,write:false,outfile:'permit-closeout-work.js',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},format:'iife',platform:'browser',jsx:'automatic',alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+ const origin='http://127.0.0.1:42018',api='/api/modules/permit-warranty/closeout-review-work',digest='a'.repeat(64);
+ const row={projectId:'job-a',projectTitle:'Synthetic internal job',packetId:'packet-a',digest,version:2,attestedAt:'2027-01-05T10:00:00Z',summary:{requirements:[{kind:'permit',count:1}],internalRecordCount:1,originalFilesIncluded:0,externalSignaturesVerified:false,deliveryRecorded:false}};
+ let original:unknown,posts=0;
+ await page.route('**/*',async r=>{const u=new URL(r.request().url());if(u.origin!==origin)return r.abort();if(u.pathname==='/')return r.fulfill({contentType:'text/html',body:'<main></main>'});if(u.pathname!==api)return r.abort();
+  if(r.request().method()==='GET')return r.fulfill({headers:{'cache-control':'private, no-store'},json:{work:[row],withheld:0,truncated:false}});
+  const payload=r.request().postDataJSON();posts++;
+  expect(payload).toMatchObject({confirmedInternalReview:true,items:[{projectId:'job-a',packetId:'packet-a',digest,requestId:expect.any(String)}]});
+  if(posts===1){original=payload;return r.abort('connectionreset');}
+  expect(payload).toEqual(original);return r.fulfill({headers:{'cache-control':'private, no-store'},json:{results:[{...payload.items[0],receipt:{id:'safe-receipt',digest,version:2}}],replayed:true}});
+ });
+ await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
+ await page.getByRole('button',{name:'Load independent closeout review work'}).click();
+ await page.getByRole('checkbox',{name:'Synthetic internal job / packet v2'}).check();
+ await page.getByRole('button',{name:'Review exact current closeout packets'}).click();
+ await page.getByRole('checkbox',{name:'I independently reviewed each exact current internal handoff.'}).check();
+ const submit=page.getByRole('button',{name:'Record or recover exact independent closeout reviews'});
+ await submit.click();await expect(page.getByRole('alert')).toBeVisible();await submit.click();
+ await expect(page.getByRole('status')).toContainText('Confirmed 1 independent native handoff reviews');expect(posts).toBe(2);
+});

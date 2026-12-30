@@ -1,9 +1,19 @@
 'use client';
 
+import PropertyInternalMaintenanceBatch from './PropertyInternalMaintenanceBatch';
+import PropertyInternalMaintenanceAcceptanceBatch from './PropertyInternalMaintenanceAcceptanceBatch';
 import PropertyInternalMaintenance from './PropertyInternalMaintenance';
+import PropertyReleasedStaffWork from './PropertyReleasedStaffWork';
+import PropertyInternalMaintenanceStaffBatch from './PropertyInternalMaintenanceStaffBatch';
+import PropertyStaffRescheduleBatch from './PropertyStaffRescheduleBatch';
+import PropertyStaffCheckpointDesk from './PropertyStaffCheckpointDesk';
+import PropertyMaintenanceIntakeBatch from './PropertyMaintenanceIntakeBatch';
+import PropertyUnitIntake from './PropertyUnitIntake';
+import PropertyUnitTimeZoneBatch from './PropertyUnitTimeZoneBatch';
 import PropertyNativeVendorCloseout from './PropertyNativeVendorCloseout';
 import PropertyAssetRegister from './PropertyAssetRegister';
 import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent } from 'react';
+import { CalendarClock, CheckCircle2, ClipboardList, House, Package, ShieldCheck } from 'lucide-react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import PropertyPreventiveWorkOrigin from './PropertyPreventiveWorkOrigin';
 import PropertyOperationsBlockerDesk from './PropertyOperationsBlockerDesk';
@@ -18,7 +28,11 @@ import {currentMaintenanceOrder,confirmsMaintenanceChange,confirmsNewMaintenance
 const panel:CSSProperties = {...cardStyle,padding:space.md,display:'grid',gap:space.sm,alignContent:'start',minWidth:0};
 const split:CSSProperties = {display:'grid',gap:space.md,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,19rem),1fr))'};
 const cluster:CSSProperties = {display:'flex',gap:space.sm,alignItems:'center',flexWrap:'wrap'};
-const field:CSSProperties={display:'grid',gap:4};
+const field:CSSProperties={display:'grid',gap:4,minWidth:0,maxWidth:'100%'};
+const workHero:CSSProperties={...panel,padding:'clamp(14px,3vw,24px)',background:'linear-gradient(100deg,#0c2528f7 10%,#13343bf0 65%,#133c42c9),url(/app-brand/hoa-property-management-hero.webp) center/cover #102e32',color:'#f0fdfa',border:'1px solid #4d948a',overflowWrap:'anywhere'};
+const workMetrics:CSSProperties={display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,108px),1fr))',gap:8,minWidth:0};
+const metric:CSSProperties={display:'grid',gap:4,minWidth:0,borderRadius:9,padding:10,border:'1px solid #527d79',background:'#0f2d31d9',overflowWrap:'anywhere'};
+const workNavigation:CSSProperties={display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,133px),1fr))',gap:8,minWidth:0};
 const priorities={urgent:'Urgent',standard:'Standard',planned:'Planned'} as const;
 const categories={plumbing:'Plumbing',electrical:'Electrical',exterior:'Exterior',grounds:'Grounds',common_area:'Common area',other:'Other'} as const;
 const issueStarters=[['Water leak','plumbing'],['Power or lighting','electrical'],['Exterior damage','exterior'],['Grounds or landscaping','grounds'],['Common area repair','common_area'],['Other issue','other']] as const;
@@ -30,10 +44,10 @@ function localDay(d:Date) {
   return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
 }
 
-export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{tenantId:string;canWrite:boolean;preventiveOrder?:PreventiveNativeOrder|null}) {
+export default function PropertyOperations({tenantId,canWrite,preventiveOrder,initialFilter='all'}:{tenantId:string;canWrite:boolean;preventiveOrder?:PreventiveNativeOrder|null;initialFilter?:string}) {
   const ops=useIndustryRecords('hoa-property-management',tenantId,canWrite);
   const [mode,setMode]=useState<Mode>('Work orders');
-  const [filter,setFilter]=useState('all');
+  const [filter,setFilter]=useState(initialFilter);
   const [unitFilter,setUnitFilter]=useState('all');
   const [workSearch,setWorkSearch]=useState('');
   const workSearchInput=useRef<HTMLInputElement>(null);
@@ -160,34 +174,42 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
     (r.title==='Preventive inspection work order'||preventiveOrder?.workOrderId===r.id)&&
     <PropertyPreventiveWorkOrigin key={tenantId+':'+r.id+':'+r.version} tenantId={tenantId} workOrderId={r.id}
       unitId={r.data.unitId} version={r.version} state={r.status}/>;
-  const patch=(item:typeof requests[number], status:string, data:typeof item.data)=>{
+  const patch=(item:typeof requests[number], status:string, data:typeof item.data,propertyTriageReason?:string)=>{
     const current=ops.records.find(row=>row.id===item.id);
     if(!canEdit||getActiveTenantId()!==tenantId||!current||!currentMaintenanceOrder(item,current,tenantId)||
       !activeUnits.some(unit=>unit.id===current.data.unitId)||
       (item.status==='awaiting_acceptance'&&!ops.canManage))
       throw new Error('Reload the exact work order and check review permissions before saving.');
-    return ops.update(current,{status,data},saved=>confirmsMaintenanceChange(current,status,data,saved));
+    const reviewedPatch={status,data,...(propertyTriageReason?{propertyTriageReason}:{})};
+    return ops.update(current,reviewedPatch,saved=>confirmsMaintenanceChange(current,status,data,saved));
   };
   return <section aria-labelledby="property-operations" style={{display:'grid',gap:space.md}}>
-    <header style={{...panel,borderLeft:'4px solid #0f766e'}}><small>PROPERTY DESK / MAINTENANCE</small>
-      <h1 id="property-operations" style={{margin:0}}>Property work orders</h1>
-      <p style={{margin:0,color:semantic.textMuted}}>Give each issue an owner and a date. Review the work before marking it accepted.</p>
-      {!ops.loading && !ops.error && <div style={cluster}><strong>{units.length} units</strong><span>·</span><strong>{open.length} open</strong><span>·</span><strong>{dueCount} due or overdue</strong><span>·</span><strong>{urgentCount} urgent</strong></div>}
-      {!ops.loading&&!ops.error&&<button type="button" style={{...buttonStyles.secondary,justifySelf:'start'}}
-        disabled={ops.working||Boolean(reviewTarget)||Boolean(dueTarget)} onClick={()=>{
+    <header style={workHero}>
+      <div style={{...cluster,alignItems:'flex-start'}}><img src="/app-brand/hoa-property-management-mark.svg" alt="" width={44} height={44}/><div style={{minWidth:0}}><small style={{color:'#a7f3d0',letterSpacing:'.12em',fontWeight:800}}>PROPERTY DESK / MAINTENANCE</small><h1 id="property-operations" style={{margin:'4px 0 0',fontSize:'clamp(22px,4vw,34px)'}}>Property work orders</h1></div></div>
+      <p style={{margin:0,color:'#d1fae5',lineHeight:1.5}}>Give each issue an owner and a date. Review the work before marking it accepted.</p>
+      {!ops.loading&&!ops.error&&!ops.refreshRequired&&<div style={workMetrics} aria-label="Current native work order status">
+        {([['Units',units.length,'#ccfbf1'],['Open orders',open.length,'#ccfbf1'],['Due or overdue',dueCount,'#fde68a'],['Urgent',urgentCount,'#fecaca'],['Awaiting acceptance',reviews.length,'#a7f3d0']] as const).map(([name,total,color])=><div key={name} style={metric}><span style={{fontSize:12,color:'#d1fae5'}}>{name}</span><strong style={{fontSize:'1.65rem',color}}>{total}</strong></div>)}
+      </div>}
+      {!ops.loading&&!ops.error&&!ops.refreshRequired&&<div style={cluster}>
+        <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={ops.working||Boolean(reviewTarget)||Boolean(dueTarget)} onClick={()=>{
           if(getActiveTenantId()!==tenantId||ops.working||dueTarget||reviewTarget)return;
           setDueTarget(tenantId);ops.reload();
-        }}>Review due and overdue work</button>}
+        }}>Review due and overdue work</button>
+        {(['urgent','awaiting_acceptance'] as const).map(priority=><button type="button" key={priority} style={{...buttonStyles.secondary,minHeight:44}} disabled={ops.working||Boolean(reviewTarget)||Boolean(dueTarget)} aria-pressed={mode==='Work orders'&&filter===priority} onClick={()=>{
+          if(getActiveTenantId()!==tenantId||ops.working||ops.refreshRequired)return;
+          setSelected('');setFormError('');setUnitFilter('all');setWorkSearch('');setMode('Work orders');setFilter(priority);
+        }}>{priority==='urgent'?'Review urgent work':'Review work awaiting acceptance'}</button>)}
+      </div>}
     </header>
-    <nav aria-label="Property work areas" style={cluster}>{modes.filter(x=>!['Successor handoff','Assets'].includes(x)||ops.canManage).map(x=><button type="button" key={x} aria-pressed={mode===x} style={mode===x?buttonStyles.primary:buttonStyles.secondary} onClick={()=>{setDueTarget(null);setMode(x);setFormError('')}}>{x}</button>)}<button type="button" style={buttonStyles.secondary} disabled={ops.loading||ops.working} onClick={()=>void ops.reload()}>Refresh records</button></nav>
-    {!ops.loading&&!ops.error&&ops.canManage&&mode==='Successor handoff'&&<PropertyHandoff key={tenantId} ops={ops} canEdit={canEdit} today={today} onReview={openOrder}/>}
+    <nav aria-label="Property work areas" style={workNavigation}>{modes.filter(x=>!['Successor handoff','Assets'].includes(x)||ops.canManage).map(x=>{const Icon=({ 'Work orders':ClipboardList,'Visit agenda':CalendarClock,'Units':House,'Assets':Package,'Accepted history':CheckCircle2,'Successor handoff':ShieldCheck })[x];return <button type="button" key={x} aria-pressed={mode===x} style={{...(mode===x?buttonStyles.primary:buttonStyles.secondary),minHeight:60,minWidth:0,display:'flex',gap:7,alignItems:'center',justifyContent:'flex-start',textAlign:'left',whiteSpace:'normal'}} onClick={()=>{setDueTarget(null);setMode(x);setFormError('')}}><Icon size={19} aria-hidden="true"/>{x}</button>})}<button type="button" style={{...buttonStyles.secondary,minHeight:60,whiteSpace:'normal'}} disabled={ops.loading||ops.working} onClick={()=>void ops.reload()}>Refresh records</button></nav>
+    {!ops.loading&&!ops.error&&ops.canManage&&mode==='Successor handoff'&&<PropertyHandoff key={'property-handoff:'+tenantId} ops={ops} canEdit={canEdit} today={today} onReview={openOrder}/>}
     {ops.loading&&<p role="status">Loading property records.</p>}
     {handoffError&&<p role="alert">The exact linked work order is no longer available in this workspace.</p>}
     {ops.error&&<p role="alert">{ops.error}</p>}
     {formError&&<p role="alert">{formError}</p>}
     {ops.refreshRequired&&<p role="status">Refresh records before saving another change.</p>}
     {!ops.loading&&!ops.error&&mode==='Work orders'&&<div style={split}>
-      <section style={panel} id={dueQueueId} tabIndex={-1} aria-label="Maintenance due queue">
+      <section style={{...panel,overflowWrap:'anywhere'}} id={dueQueueId} tabIndex={-1} aria-label="Maintenance due queue">
         <h2 style={{margin:0}}>Maintenance due queue</h2>
         <div style={cluster}>
           <label style={field}>Queue view<select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All open</option><option value="due">Due or overdue</option><option value="urgent">Urgent only</option>{Object.entries(phases).filter(([k])=>k!=='accepted').map(([k,label])=><option key={k} value={k}>{label}</option>)}</select></label>
@@ -204,8 +226,8 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
         </div>}
         {!filtered.length&&<p role={workSearch?'status':undefined}>{open.length?'No open work orders match these filters.':'No open work orders in this workspace.'}</p>}
         <ul style={{display:'grid',gap:space.sm,margin:0,padding:0,listStyle:'none'}}>
-          {filtered.map(r=><li key={r.id} style={{...panel,borderInlineStart:'3px solid '+(isDue(r)?'#d97706':'#0f766e')}}>
-            <strong>{r.title}</strong><span>{unitLabel(r.data.unitId)} · {priorities[String(r.data.priority) as keyof typeof priorities]} · {phases[r.status]}</span>
+          {filtered.map(r=><li key={r.id} style={{...panel,overflowWrap:'anywhere',borderInlineStart:'4px solid '+(r.data.priority==='urgent'?'#dc2626':isDue(r)?'#d97706':'#0f766e')}}>
+            <strong>{r.title}</strong><span style={{fontSize:13,color:semantic.textMuted}}>{unitLabel(r.data.unitId)}</span><div style={cluster}><span style={{fontSize:12,fontWeight:750,border:'1px solid currentColor',padding:'3px 7px',borderRadius:6,color:r.data.priority==='urgent'?'#fca5a5':'#99f6e4'}}>{priorities[String(r.data.priority) as keyof typeof priorities]}</span><span style={{fontSize:12,fontWeight:750,border:'1px solid currentColor',padding:'3px 7px',borderRadius:6,color:'#d1d5db'}}>{phases[r.status]}</span></div>
             <span>{r.data.dueDate===today?'Due today':isDue(r)?'Overdue':'Due'}: {String(r.data.dueDate)}</span>
             {r.data.assignee&&<small>Assigned to {String(r.data.assignee)}</small>}
             <button type="button" aria-pressed={selected===r.id} onClick={()=>{setSelected(r.id);setFormError('')}} style={buttonStyles.secondary}>Open work order<span className="sr-only">: {r.title}</span></button>
@@ -227,6 +249,21 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
 
           {canWrite&&ops.canManage&&['scheduled','awaiting_acceptance'].includes(record.status)&&activeUnits.filter(unit=>unit.id===record.data.unitId).map(unit=><PropertyNativeVendorCloseout key={'vendor:'+record.id+':'+record.version+':'+unit.version} unit={unit} work={record} disabled={!canEdit} onChanged={()=>ops.reload()}/>)}
 
+          {canWrite&&ops.canManage&&['reported','assigned'].includes(record.status)&&!record.data.assetId&&!['Preventive inspection work order','Corrective follow-up after preventive inspection'].includes(record.title)&&<details key={record.id+':triage:'+record.version}><summary>Review and correct unstarted work triage</summary>
+            <form style={field} onSubmit={e=>void submit(e,async form=>{
+              if(form.get('triageConfirmed')!=='on')throw new Error('Confirm the exact revised internal triage.');
+              const data={category:value(form,'triageCategory'),priority:value(form,'triagePriority'),dueDate:value(form,'triageDue'),...(record.status==='assigned'?{assignee:value(form,'triageAssignee')}:{})};
+              if(Object.entries(data).every(([k,v])=>record.data[k]===v))throw new Error('Choose at least one actual triage change.');
+              await patch(record,record.status,data,value(form,'triageReason'));
+            },false)}>
+              <p>Correct the current internal category, urgency, deadline or mistaken staff text before work begins. Unit, stage, original report and scheduling stay unchanged. No notice or dispatch is sent.</p>
+              <label style={field}>Reviewed category<select name="triageCategory" defaultValue={String(record.data.category)} required disabled={!canEdit}>{Object.entries(categories).map(([k,label])=><option key={k} value={k}>{label}</option>)}</select></label>
+              <label style={field}>Reviewed priority<select name="triagePriority" defaultValue={String(record.data.priority)} required disabled={!canEdit}>{Object.entries(priorities).map(([k,label])=><option key={k} value={k}>{label}</option>)}</select></label>
+              <label style={field}>Reviewed internal due date<input type="date" name="triageDue" defaultValue={String(record.data.dueDate)} required disabled={!canEdit}/></label>
+              {record.status==='assigned'&&<label style={field}>Correct responsible staff or vendor text<input name="triageAssignee" required maxLength={120} defaultValue={String(record.data.assignee??'')} disabled={!canEdit}/></label>}
+              <label style={field}>Reason for correcting internal triage<textarea name="triageReason" required minLength={8} maxLength={500} rows={3} disabled={!canEdit}/></label>
+              <label><input type="checkbox" name="triageConfirmed" required disabled={!canEdit}/> Confirm reviewed operational changes only.</label><button style={buttonStyles.primary} disabled={!canEdit}>Save reviewed triage</button>
+            </form></details>}
           {canWrite&&record.status==='reported'&&<form style={field} key={record.id+'-assignment'} onSubmit={e=>void submit(e,form=>patch(record,'assigned',{assignee:value(form,'assignee')}))}>
             <label style={field}>Responsible staff member or vendor<input required name="assignee" maxLength={120}/></label>
             <button disabled={!canEdit} style={buttonStyles.primary}>Assign work order</button>
@@ -266,9 +303,10 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
             <div style={cluster}><button disabled={!canEdit} value="accept" style={buttonStyles.primary}>Accept completed work</button><button disabled={!canEdit} value="return" style={buttonStyles.secondary}>Send back for rework</button></div>
           </form>}
           {ops.canManage&&canWrite&&typeof record.data.unitId==='string'&&<PropertyOperationsBlockerDesk
-            key={tenantId+':'+record.id+':'+record.version} tenantId={tenantId} unitId={record.data.unitId} workId={record.id}/>}
+            key={tenantId+':'+record.id+':'+record.version} tenantId={tenantId} unitId={record.data.unitId} workId={record.id} workOptions={open.filter(r=>r.tenantId===tenantId&&['reported','assigned','scheduled','awaiting_acceptance'].includes(r.status)&&activeUnits.some(u=>u.id===r.data.unitId)).map(r=>({unitId:String(r.data.unitId),workId:r.id,workVersion:r.version,label:r.title+' | '+unitLabel(r.data.unitId)}))}/>}
           <button type="button" style={buttonStyles.secondary} onClick={()=>setSelected('')}>Close work order</button>
         </section>}
+        {canWrite&&ops.canManage&&<PropertyMaintenanceIntakeBatch tenantId={tenantId} units={activeUnits} disabled={!canEdit} onChanged={()=>ops.reload()}/>}
         {canWrite&&<form style={panel} aria-label="Report an issue" onReset={event=>{
           const category=event.currentTarget.elements.namedItem('category');
           if(category instanceof HTMLSelectElement)delete category.dataset.chosen;
@@ -311,32 +349,41 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
     {mode==='Visit agenda'&&reviewUnavailable&&<p role="alert">This exact work order changed, its unit is unavailable, or it is no longer awaiting manager acceptance. Review the refreshed agenda.</p>}
     {!ops.loading&&!ops.error&&mode==='Visit agenda'&&<section style={panel} aria-label="Maintenance visit agenda">
       <header><h2 style={{margin:0}}>Maintenance visit agenda</h2><p style={{marginBottom:0,color:semantic.textMuted}}>See scheduled visits by work date, then review completed work. A visit date is separate from the deadline.</p></header>
-      {ops.canManage&&<PropertyScheduledHandoff key={'scheduled-handoff:'+tenantId} tenantId={tenantId} today={today}
-        records={ops.records} disabled={ops.working||ops.refreshRequired||Boolean(reviewTarget)}/>}
       <div style={split}>
         {([
-          ['Past scheduled date',visits.filter(r=>String(r.data.scheduledDate)<today),'No earlier visits still open.'],
           ['Scheduled today',visits.filter(r=>r.data.scheduledDate===today),'No visits scheduled today.'],
-          ['Upcoming visits',visits.filter(r=>String(r.data.scheduledDate)>today),'No upcoming visits scheduled.'],
           ['Ready for acceptance',reviews,'No completed work waiting for review.'],
-        ] as const).map(([label,items,empty])=><section key={label} aria-label={label} style={panel}>
+          ['Past scheduled date',visits.filter(r=>String(r.data.scheduledDate)<today),'No earlier visits still open.'],
+          ['Upcoming visits',visits.filter(r=>String(r.data.scheduledDate)>today),'No upcoming visits scheduled.'],
+        ] as const).map(([label,items,empty])=><section key={label} aria-label={label} style={{...panel,borderBlockStart:'3px solid '+(label==='Past scheduled date'?'#d97706':label==='Scheduled today'?'#0f766e':label==='Ready for acceptance'?'#64748b':'#94a3b8')}}>
           <h3 style={{margin:0}}>{label} ({items.length})</h3>
           {!items.length?<p style={{margin:0,color:semantic.textMuted}}>{empty}</p>:<ul style={{display:'grid',gap:space.sm,margin:0,padding:0,listStyle:'none'}}>
             {items.map(r=><li key={r.id} style={{...panel,borderInlineStart:'3px solid '+(label==='Past scheduled date'?'#d97706':'#0f766e')}}>
-              <strong>{r.title}</strong>
-              <span>{unitLabel(r.data.unitId)}</span>
+              <strong style={{overflowWrap:'anywhere'}}>{r.title}</strong>
+              <span style={{overflowWrap:'anywhere'}}>{unitLabel(r.data.unitId)}</span>
               {r.status!=='awaiting_acceptance'&&<span>Owner: {String(r.data.assignee??'Unassigned')}</span>}
               <small>Scheduled: {String(r.data.scheduledDate)} · Due: {String(r.data.dueDate)}</small>
-              <button type="button" style={buttonStyles.secondary} disabled={r.status==='awaiting_acceptance'&&(!ops.canManage||ops.working||ops.refreshRequired||!!reviewTarget)} onClick={()=>r.status==='awaiting_acceptance'?reviewCurrent(r):openOrder(r.id)}>{r.status==='awaiting_acceptance'?'Review work':'Open visit'}<span className="sr-only">: {r.title}</span></button>
+              <button type="button" style={{...buttonStyles.secondary,minHeight:44,whiteSpace:'normal'}} disabled={r.status==='awaiting_acceptance'&&(!ops.canManage||ops.working||ops.refreshRequired||!!reviewTarget)} onClick={()=>r.status==='awaiting_acceptance'?reviewCurrent(r):openOrder(r.id)}>{r.status==='awaiting_acceptance'?'Review work':'Open visit'}<span className="sr-only">: {r.title}</span></button>
             </li>)}
           </ul>}
         </section>)}
       </div>
+      {ops.canManage&&<PropertyScheduledHandoff key={'scheduled-handoff:'+tenantId} tenantId={tenantId} today={today}
+        records={ops.records} disabled={ops.working||ops.refreshRequired||Boolean(reviewTarget)}/>}
     </section>}
+    {!ops.loading&&!ops.error&&mode==='Visit agenda'&&canWrite&&<header style={{...panel,paddingBlock:12}}><h2 style={{margin:0}}>Visit work tools</h2><p style={{margin:0,color:semantic.textMuted}}>Record staff acknowledgments and progress, then handle exceptions and group actions.</p></header>}
+    {!ops.loading&&!ops.error&&mode==='Visit agenda'&&canWrite&&<><PropertyInternalMaintenanceStaffBatch tenantId={tenantId} disabled={!canEdit} onChanged={()=>ops.reload()} acknowledge/><PropertyInternalMaintenanceStaffBatch tenantId={tenantId} disabled={!canEdit} onChanged={()=>ops.reload()}/><PropertyStaffCheckpointDesk tenantId={tenantId} disabled={!canEdit} onChanged={()=>ops.reload()} staff/></>}
+    {!ops.loading&&!ops.error&&mode==='Visit agenda'&&ops.canManage&&canWrite&&<PropertyReleasedStaffWork tenantId={tenantId} records={ops.records} disabled={!canEdit} onOpen={openOrder}/>}
+    {!ops.loading&&!ops.error&&mode==='Visit agenda'&&ops.canManage&&canWrite&&<PropertyStaffCheckpointDesk tenantId={tenantId} disabled={!canEdit} onChanged={()=>ops.reload()}/>}
+    {!ops.loading&&!ops.error&&mode==='Visit agenda'&&ops.canManage&&canWrite&&<PropertyStaffRescheduleBatch tenantId={tenantId} disabled={!canEdit} onChanged={()=>ops.reload()}/>}
+    {!ops.loading&&!ops.error&&mode==='Visit agenda'&&ops.canManage&&canWrite&&<PropertyInternalMaintenanceBatch tenantId={tenantId} visits={open.filter(row=>['reported','assigned','scheduled'].includes(row.status))} units={activeUnits} disabled={!canEdit} onChanged={()=>ops.reload()}/>}
+    {!ops.loading&&!ops.error&&mode==='Visit agenda'&&ops.canManage&&canWrite&&<PropertyInternalMaintenanceAcceptanceBatch tenantId={tenantId} reviews={reviews} units={activeUnits} disabled={!canEdit} onChanged={()=>ops.reload()}/>}
     {!ops.loading&&!ops.error&&mode==='Units'&&<div style={split}>
       <section style={panel} aria-label="Unit directory"><h2 style={{margin:0}}>Unit directory</h2>
         {!units.length&&<p>No units in this organization's workspace.</p>}{units.map(u=><article key={u.id} style={panel}><strong>{unitLabel(u.id)}</strong><span>{open.filter(r=>r.data.unitId===u.id).length} open orders</span><button type="button" style={buttonStyles.secondary} onClick={()=>{setUnitFilter(u.id);setFilter('all');setMode('Work orders')}}>View unit queue</button></article>)}
       </section>
+      {canWrite&&ops.canManage&&<PropertyUnitTimeZoneBatch tenantId={tenantId} disabled={!canEdit}/>}
+      {canWrite&&ops.canManage&&<PropertyUnitIntake tenantId={tenantId} disabled={!canEdit} onChanged={()=>ops.reload()}/>}
       {canWrite&&<form style={panel} onSubmit={e=>void submit(e,form=>ops.create({kind:'unit',status:'active',title:value(form,'property')+' / '+value(form,'code'),data:{propertyName:value(form,'property'),unitCode:value(form,'code')}}))}>
         <h2 style={{margin:0}}>Register a unit</h2>
         <label style={field}>Association or property name<input required name="property" maxLength={110}/></label>
@@ -345,7 +392,7 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
         <button disabled={!canEdit} style={buttonStyles.primary}>Save unit</button>
       </form>}
     </div>}
-    {!ops.loading&&!ops.error&&ops.canManage&&mode==='Assets'&&<PropertyAssetRegister key={tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit} onOpenOrder={openAssetOrder}/>}
+    {!ops.loading&&!ops.error&&ops.canManage&&mode==='Assets'&&<PropertyAssetRegister key={'property-asset-register:'+tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit} onOpenOrder={openAssetOrder}/>}
     {!ops.loading&&!ops.error&&mode==='Accepted history'&&<section style={panel} aria-label="Accepted maintenance history"><h2 style={{margin:0}}>Accepted work</h2>
       {!history.length&&<p>No work orders have been accepted.</p>}
       {history.map(r=><article key={r.id} id={'property-accepted-work-'+r.id} tabIndex={-1} style={panel}><strong>{r.title}</strong><span>{unitLabel(r.data.unitId)} · {String(r.data.assignee)} · scheduled {String(r.data.scheduledDate)}</span>{assetReference(r)}<span>Resolution: {String(r.data.resolution)}</span><span>Acceptance note: {String(r.data.reviewNote)}</span>{preventiveOrigin(r)}{canWrite&&activeUnits.filter(unit=>unit.id===r.data.unitId).map(unit=><PropertyInternalMaintenance key={r.id+':'+r.version+':'+unit.version} unit={unit} work={r} canManage={ops.canManage} disabled={!canEdit} onChanged={()=>ops.reload()}/>)}{canWrite&&ops.canManage&&activeUnits.filter(unit=>unit.id===r.data.unitId).map(unit=><PropertyNativeVendorCloseout key={'vendor:'+r.id+':'+r.version+':'+unit.version} unit={unit} work={r} disabled={!canEdit} onChanged={()=>ops.reload()}/>)}</article>)}

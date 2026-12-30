@@ -3,6 +3,7 @@
 import {useState,type CSSProperties,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import type {useIndustryRecords} from './useIndustryRecords';
+import {PetGoalSuccessor} from './PetGoalSuccessor';
 
 type Store=ReturnType<typeof useIndustryRecords>;
 type Row=Store['records'][number];
@@ -92,6 +93,7 @@ export function PetTrainingGoals({store,pet,canWrite,ready}:{store:Store;pet:Row
               if(window.confirm('Retire this goal without deleting measurements?'))void store.update(goal,{status:'retired'}).catch(()=>{});
             }}>Retire goal</button>
           </div>}
+          {store.canManage&&canWrite&&goal.status==='working'&&<PetGoalSuccessor key={goal.id+':'+goal.version} goal={goal} pet={pet} ready={ready&&!store.refreshRequired&&!store.error} reload={store.reload}/>}
         </article>;
       })}
     </div>

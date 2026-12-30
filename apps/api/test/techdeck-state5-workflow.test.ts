@@ -253,3 +253,17 @@ test('TechDeck state-5 managed infrastructure, documentation, evidence, reports,
   const execute = await inject('POST', `/v1/modules/techdeck/documents/${docOne.id}/execute`, ownerA, { expectedVersion: docOne.version });
   assert.equal(execute.statusCode, 404, execute.body);
 });
+
+
+test('TechDeck queue pins exact native status and priority rather than overwriting a changed ticket',async()=>{
+ const check=(response:any,status:number)=>{assert.equal(response.statusCode,status,response.body);return response.json();};
+ const path='/v1/modules/techdeck/tickets';
+ const ticket=check(await inject('POST',path,member,{title:'Synthetic older queue revision',priority:'medium'}),201);
+ const current=check(await inject('PATCH',path+'/'+ticket.id,member,{priority:'high',expectedVersion:ticket.version}),200);
+ assert.equal(current.version,ticket.version+1);assert.equal(current.priority,'high');
+ check(await inject('PATCH',path+'/'+ticket.id+'/status',member,{status:'resolved',expectedVersion:ticket.version}),409);
+ const live=check(await inject('GET',path+'/'+ticket.id,member),200);
+ assert.equal(live.status,'open');assert.equal(live.priority,'high');assert.equal(live.version,current.version);
+ const found=check(await inject('GET',path+'?search='+encodeURIComponent('#'+ticket.number),member),200);
+ assert.ok(found.tickets.some((row:any)=>row.id===ticket.id));
+});

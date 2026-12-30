@@ -100,6 +100,40 @@ test('manager preventive schedule preserves completed observations and fixed due
     assert.equal(history.statusCode,200,history.body);
     assert.deepEqual(history.json().checks,[one.json().check]);
     assert.equal((await call('GET','',manager)).json().plans[0].timing,'upcoming');
+    const cohort={unitId:unit.id,plans:[{id:randomUUID(),assetLabel:'Pump A',checkScope:'Record pump current observed condition.',intervalDays:7,firstDue:days(2)},
+      {id:randomUUID(),assetLabel:'Vent B',checkScope:'Record vent obstruction and operation.',intervalDays:30,firstDue:days(5)}],separateSchedulesConfirmed:true};
+    assert.equal((await call('PUT','/schedule-cohort',vendor,cohort)).statusCode,403);
+    assert.equal((await call('PUT','/schedule-cohort',outsider,cohort,outsider.currentTenantId)).statusCode,404);
+    const [programA,programB]=await Promise.all([call('PUT','/schedule-cohort',manager,cohort),call('PUT','/schedule-cohort',manager,cohort)]);
+    assert.deepEqual([programA.statusCode,programB.statusCode].sort(),[200,201],programA.body+programB.body);
+    assert.deepEqual(programA.json().plans,programB.json().plans);
+    assert.deepEqual(programA.json().plans.map((plan:any)=>[plan.id,plan.nextDue,plan.intervalDays]),cohort.plans.map(plan=>[plan.id,plan.firstDue,plan.intervalDays]));
+    const changed={...cohort,plans:[cohort.plans[0],{...cohort.plans[1],id:randomUUID()}]};
+    assert.equal((await call('PUT','/schedule-cohort',manager,changed)).statusCode,409);
+    assert.equal((await call('PUT','/schedule-cohort',manager,{...cohort,plans:[cohort.plans[0],{...cohort.plans[1],intervalDays:31}]})).statusCode,409);
+    assert.equal((await databasePool.query('SELECT 1 FROM hoa_preventive_plans WHERE tenant_id=$1 AND plan_id=$2',[tenant,changed.plans[1].id])).rows.length,0);
+    assert.equal((await call('GET','/'+cohort.plans[0].id+'/completions',manager)).json().checks.length,0);
+    const fieldPlans=[0,1,2,3].map(index=>({id:randomUUID(),unitId:unit.id,assetLabel:'Round asset '+index,checkScope:'Record separate observed physical condition.',intervalDays:10+index,firstDue:days(-2-index),dueOn:days(-2-index),observation:'Performed distinct field inspection '+index}));
+    for(const {id:planId,dueOn:_due,observation:_obs,...body} of fieldPlans)assert.equal((await call('PUT','/'+planId,manager,body)).statusCode,201);
+    const round={inspectionsPerformedConfirmed:true,items:fieldPlans.slice(0,2)};
+    assert.equal((await call('PUT','/field-inspection-cohort',vendor,round)).statusCode,403);
+    assert.equal((await call('PUT','/field-inspection-cohort',outsider,round,outsider.currentTenantId)).statusCode,404);
+    await databasePool.query(`INSERT INTO hoa_preventive_work_order_receipts(tenant_id,plan_id,due_on,unit_key,work_key,source_digest,recorded_by) VALUES($1,$2,$3,$4,$5,$6,$7)`,[tenant,fieldPlans[2].id,fieldPlans[2].dueOn,unit.id,randomUUID(),'a'.repeat(64),manager.id]);
+    assert.equal((await call('PUT','/field-inspection-cohort',manager,{...round,items:fieldPlans.slice(2)})).statusCode,409);
+    assert.equal((await call('GET','/'+fieldPlans[3].id+'/completions',manager)).json().checks.length,0);
+    await databasePool.query('DELETE FROM hoa_preventive_work_order_receipts WHERE tenant_id=$1 AND plan_id=$2',[tenant,fieldPlans[2].id]);
+    await databasePool.query(`INSERT INTO hoa_preventive_exceptions(tenant_id,plan_id,original_due,review_due,recorded_by,reason) VALUES($1,$2,$3,$4,$5,$6)`,[tenant,fieldPlans[2].id,fieldPlans[2].dueOn,days(2),manager.id,'Review already assigned separately.']);
+    assert.equal((await call('PUT','/field-inspection-cohort',manager,{...round,items:fieldPlans.slice(2)})).statusCode,409);
+    assert.equal((await call('GET','/'+fieldPlans[3].id+'/completions',manager)).json().checks.length,0);
+    const [fieldA,fieldB]=await Promise.all([call('PUT','/field-inspection-cohort',manager,round),call('PUT','/field-inspection-cohort',manager,round)]);
+    assert.deepEqual([fieldA.statusCode,fieldB.statusCode].sort(),[200,201],fieldA.body+fieldB.body);
+    assert.deepEqual(fieldA.json().records,fieldB.json().records);
+    assert.deepEqual(fieldA.json().records.map((entry:any)=>entry.plan.nextDue),[days(8),days(8)]);
+    assert.equal((await call('PUT','/field-inspection-cohort',manager,{...round,items:[round.items[0],{...round.items[1],observation:'Changed observation beyond original receipt.'}]})).statusCode,409);
+    assert.equal((await call('PUT','/field-inspection-cohort',manager,{...round,items:[round.items[0],fieldPlans[3]]})).statusCode,409);
+    assert.equal((await call('GET','/'+fieldPlans[3].id+'/completions',manager)).json().checks.length,0);
+
+
   } finally {
     await app?.close();
     if(tenants.length){
