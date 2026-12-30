@@ -227,6 +227,11 @@ export function propertyAdvisoryPollService(pool:Pick<Pool,'connect'>){
     await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[draftKind+':'+tenant+':'+id]);
   }
   return{
+    async governanceSource(db:PoolClient,actor:PropertyActor,id:string){
+      const r=await draft(db,actor.tenantId,id,true);
+      if(!r||!['draft','reviewed'].includes(r.status)||![r.created_by_user_id,r.data.reviewerId].includes(actor.userId)||r.created_by_user_id===r.data.reviewerId||!await selected(db,actor.tenantId,[...new Set([r.created_by_user_id,r.data.reviewerId,...r.data.officerIds])]))throw missing();
+      return {digest:draftDigest(r),revision:r.version,authorId:r.created_by_user_id,reviewerId:r.data.reviewerId,officerIds:r.data.officerIds};
+    },
     access(actor:PropertyActor){return managed(actor,async()=>({enabled:true as const}));},
     overview(actor:PropertyActor){
       return managed(actor,async db=>{
@@ -246,6 +251,7 @@ export function propertyAdvisoryPollService(pool:Pick<Pool,'connect'>){
       });
     },
     create(actor:PropertyActor,id:string,input:PollInput){
+      if(process.env.OPERATOROS_HOA_GOVERNANCE_POLL_REQUIRED==='1')throw conflict();
       return managed(actor,async db=>{
         await lockDraft(db,actor.tenantId,id);
         if(await draft(db,actor.tenantId,id))throw conflict();
@@ -385,6 +391,10 @@ export function propertyAdvisoryPollService(pool:Pick<Pool,'connect'>){
         }
         if(row.status!=='reviewed'||row.version!==version||!await selected(db,actor.tenantId,
           [...new Set([...row.data.officerIds,row.data.reviewerId,actor.userId])].sort()))throw conflict();
+        if(process.env.OPERATOROS_HOA_GOVERNANCE_POLL_REQUIRED==='1'){
+          const {propertyGovernanceReview}=await import('./property-governance-review.js');
+          await propertyGovernanceReview(pool).assertAdvisory(db,actor,id,digest,version);
+        }
         const result=await createOn(db,actor,id,row.data);
         if(!result.created)throw conflict();
         await db.query(`UPDATE module_workflow_items SET status='frozen',version=version+1,updated_at=now()

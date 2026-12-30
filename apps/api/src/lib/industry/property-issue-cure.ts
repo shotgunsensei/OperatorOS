@@ -413,6 +413,12 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
     return {receipts:entries.map(e=>saved.get(e.issueId)!),written:true};
   }
   return{
+    async governanceSource(db:PoolClient,actor:PropertyActor,id:string){
+      const r=await issue(db,actor.tenantId,id,'write'),records=await history(db,actor.tenantId,id);
+      if(!r||!r.author_id||!r.unit_id||!r.reviewer_id||!r.investigator_id||r.resolved_at||![r.author_id,r.reviewer_id,r.investigator_id].includes(actor.userId)||!await reviewerEligible(db,actor.tenantId,r,r.reviewer_id))throw missing();
+      await unit(db,actor.tenantId,r.unit_id);
+      return {digest:digest(r,records),revision:r.revision,authorId:r.investigator_id,reviewerId:r.reviewer_id,unitId:r.unit_id};
+    },
     options(actor:PropertyActor){
       return managed(actor,async db=>{
         const units=await db.query<{id:string;name:string}>(`

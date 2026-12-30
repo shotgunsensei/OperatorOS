@@ -140,6 +140,12 @@ export function propertyBoardMinutesService(pool:Pick<Pool,'connect'>){
     if(roles.rows.length!==owners.length)throw conflict();
   }
   return{
+    async governanceSource(db:PoolClient,actor:PropertyActor,id:string){
+      const m=await meeting(db,actor.tenantId,id,true),r=await latest(db,actor.tenantId,id);
+      if(!r||!r.signed_at||!r.author_id||!r.signed_by||r.author_id===r.signed_by)throw missing();
+      await eligible(db,actor.tenantId,r.items);
+      return {digest:digest(m,r),revision:r.revision,authorId:r.author_id,reviewerId:r.signed_by,items:r.items.filter(i=>i.action&&i.decision==='recorded').map(i=>({id:i.id,ownerId:i.action!.ownerId}))};
+    },
     options(actor:PropertyActor){
       return managed(actor,async db=>{
         const result=await db.query<{id:string;name:string}>(`
