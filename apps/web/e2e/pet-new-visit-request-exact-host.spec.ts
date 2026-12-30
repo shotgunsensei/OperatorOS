@@ -147,7 +147,7 @@ test('Pet household new request is manually booked with an exact recoverable dis
   await expect(page.getByRole('region',{name:'Reviewed household request draft'})).toContainText(reviewed.review.id);
   const formManager=page.getByRole('form',{name:'Book service',exact:true});
   await expect(formManager.getByLabel('Pet and household',{exact:true})).toHaveValue(pet.id);
-  await expect(formManager.getByLabel('Visit service category',{exact:true})).toHaveValue('training');
+  await expect(formManager.getByRole('combobox',{name:'Visit service category',exact:true})).toHaveValue('training');
   await expect(formManager.getByLabel('Visit date',{exact:true})).toHaveValue(date);
   await expect(formManager.getByLabel('Local start time',{exact:true})).toHaveValue('09:30');
   // Ordinary occupancy rules apply even with an exact reviewed request.

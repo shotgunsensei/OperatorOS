@@ -246,7 +246,9 @@ test('Pet household independently receives and acknowledges approved practice an
   await dailyReview.getByRole('checkbox').check();await dailyReview.getByRole('button',{name:'Save exact practice review'}).click();
   await expect(dailyReview.getByRole('status')).toContainText('Exact daily practice review recorded');
   const reviewed=(await sameOrigin(customer,tenant,feedbackPath+feedbackQuery)).body.entries[0];
-  expect(reviewed.review.disposition).toBe('follow_up_needed');expect(reviewed.choice).toBe('need_help');
+  expect(reviewed.review.disposition).toBe('follow_up_needed');
+  expect(reviewed.id).toBe(corrected.id);expect(reviewed.choice).toBe('practiced');
+  expect(reviewed.correction).toEqual(corrected.correction);expect(reviewed.correction.originalChoice).toBe('need_help');
   expect(await snapshot()).toEqual(original);
   await managerPractice.getByRole('checkbox',{name:/withdrawing this exact practice access/}).check();await managerPractice.getByRole('button',{name:'Revoke exact practice'}).click();
   await expect(managerPractice.getByRole('status')).toContainText('Exact purpose access revoked');
