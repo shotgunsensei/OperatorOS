@@ -3,6 +3,7 @@ import {sql} from 'drizzle-orm';
 import {z} from 'zod';
 import {db} from '../../db.js';
 import {drawerHasOfflineHold} from './food-register-offline-hold.js';
+import {exactRegisterDiscountBasisSQL} from './food-register-discount-basis.js';
 import {exactStopRefundCategories} from './food-stop-refund-evidence.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -65,9 +66,10 @@ async function source(tx:Tx,s:Scope,close:Awaited<ReturnType<typeof authorizatio
   if(await drawerHasOfflineHold(tx,s.tenant,s.drawer))throw fail('SHIFT_JOURNAL_UNVERIFIED');
   const scoped=sql`tenant_id=${s.tenant} AND drawer_id=${s.drawer}`;
   if((await tx.execute(sql`SELECT 1 FROM food_register_orders WHERE ${scoped} AND remaining_cents>0 AND voided_at IS NULL LIMIT 1`)).rows.length)throw fail('SHIFT_JOURNAL_UNVERIFIED');
-  const sales=(await tx.execute<{receiptId:string;orderId:string;issuedAt:Date|string;quote:unknown;matches:boolean;total:number}>(sql`
+  const sales=(await tx.execute<{receiptId:string;orderId:string;issuedAt:Date|string;quote:unknown;matches:boolean;total:number;discountSplitAllowed:boolean}>(sql`
     SELECT p.receipt_id AS "receiptId",o.id AS "orderId",p.posted_at AS "issuedAt",p.receipt_quote AS quote,o.total_cents AS total,
-      (p.receipt_quote=o.quote AND o.remaining_cents=0 AND o.voided_at IS NULL AND o.station_id=${s.station} AND o.menu_id IS NOT NULL)::boolean AS matches
+      (p.receipt_quote=o.quote AND o.remaining_cents=0 AND o.voided_at IS NULL AND o.station_id=${s.station} AND o.menu_id IS NOT NULL)::boolean AS matches,
+      ${sql.raw(exactRegisterDiscountBasisSQL)} AS "discountSplitAllowed"
     FROM food_register_cash_postings p JOIN food_register_orders o ON o.tenant_id=p.tenant_id AND o.drawer_id=p.drawer_id AND o.id=p.order_id
     WHERE p.tenant_id=${s.tenant} AND p.drawer_id=${s.drawer} AND p.receipt_id IS NOT NULL ORDER BY p.receipt_id LIMIT 501`)).rows;
   const postings=(await tx.execute<z.infer<typeof posting>>(sql`SELECT operation_id AS "operationId",order_id AS "orderId",receipt_id AS "receiptId",received_cents AS "receivedCents",
@@ -84,8 +86,12 @@ async function source(tx:Tx,s:Scope,close:Awaited<ReturnType<typeof authorizatio
     if(!q.success||r.matches!==true||!timely(issuedAt)||q.data.totalCents!==r.total||q.data.subtotalCents-q.data.discountCents!==q.data.taxableCents||
       q.data.taxableCents+q.data.taxCents+q.data.tipCents!==r.total)throw fail('SHIFT_JOURNAL_UNVERIFIED');
     const paid=postings.filter(p=>p.orderId===r.orderId);
-    let remainder=r.total;
-    for(const p of paid){remainder-=p.appliedCents;if(remainder!==p.remainingCents||p.receivedCents<p.appliedCents||p.appliedCents<=0)throw fail('SHIFT_JOURNAL_UNVERIFIED');}
+    // Preserve historic one-tender discounted seals, but require exact
+    // immutable discount lineage before accepting multiple adjusted postings.
+    if(q.data.discountCents>0&&paid.length>1&&!r.discountSplitAllowed)throw fail('SHIFT_JOURNAL_UNVERIFIED');
+    let remainder=r.total,version=q.data.discountCents>0?2:1;
+    for(const p of paid){remainder-=p.appliedCents;if(p.version!==version++||remainder!==p.remainingCents||p.receivedCents<p.appliedCents||p.appliedCents<=0||
+      remainder>0&&(p.receivedCents!==p.appliedCents||p.receiptId!==null))throw fail('SHIFT_JOURNAL_UNVERIFIED');}
     if(remainder!==0||paid.at(-1)?.receiptId!==r.receiptId||paid.at(-1)?.postedAt!==issuedAt||paid.filter(p=>p.receiptId!==null).length!==1)throw fail('SHIFT_JOURNAL_UNVERIFIED');
     const refunded=refunds.filter(f=>f.receiptId===r.receiptId);
     if(refunded.some(f=>f.recordedAt<issuedAt||f.amountCents<1)||refunded.reduce((n,f)=>n+f.amountCents,0)>r.total)throw fail('SHIFT_JOURNAL_UNVERIFIED');

@@ -98,7 +98,7 @@ export default function FoodTruckDiscountDesk({tenant,drawer,onApplied}:{
   return <details>
     <summary>Manager discounts</summary>
     <section aria-label="Manager discounts" style={panel}>
-      <p>Approve one discount or comp on an unpaid ticket. A normal discount is limited to half the pre-tax total and $50. A manager can instead comp one eligible item up to $50 if another item remains payable. Use one cash tender.</p>
+      <p>Approve one discount or comp on an unpaid ticket. A normal discount is limited to half the pre-tax total and $50. A manager can instead comp one eligible item up to $50 if another item remains payable. Refresh the approved ticket to verify its exact adjusted balance before taking cash.</p>
       <button type="button" style={button} disabled={disabled} onClick={()=>load()}>{page?'Refresh unpaid tickets':'Find eligible unpaid tickets'}</button>
       {error&&<p role="alert">{error}</p>}
       {approved&&<p role="status">{approved.discountedQuote.compLineIndex===undefined?'Discount':'Comp'} approved: {money(approved.amountCents)} · New total {money(approved.discountedQuote.totalCents)}</p>}

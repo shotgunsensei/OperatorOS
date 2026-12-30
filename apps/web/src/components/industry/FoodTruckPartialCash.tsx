@@ -10,7 +10,8 @@ function matches(value:FoodPartialCashOrder,station:string,drawer:string,ticket?
     !Number.isSafeInteger(value.totalCents)||value.totalCents<=0||!Number.isSafeInteger(value.remainingCents)||
     value.remainingCents<=0||value.remainingCents>=value.totalCents||!Array.isArray(value.installments)||!value.installments.length||
     ticket&&(value.orderId!==ticket.id||value.version!==ticket.version||value.remainingCents!==ticket.remainingCents||value.totalCents!==ticket.quote.totalCents))return false;
-  let remaining=value.totalCents,version=1;const seen=new Set<string>();
+  if(value.initialVersion!==undefined&&value.initialVersion!==2||ticket&&((ticket.quote.discountCents??0)>0)!==(value.initialVersion===2))return false;
+  let remaining=value.totalCents,version=value.initialVersion??1;const seen=new Set<string>();
   for(const p of value.installments){
     if(!p||p.version!==++version||!Number.isSafeInteger(p.appliedCents)||p.appliedCents<=0||
       p.receivedCents!==p.appliedCents||p.remainingCents!==remaining-p.appliedCents||p.remainingCents<=0||

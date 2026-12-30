@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {createHash} from 'node:crypto';
 import {recordNativePosAdmissions,NativePosCapError} from './food-native-pos-cap.js';
+import { exactRegisterDiscountBasisSQL } from './food-register-discount-basis.js';
 import { sql } from 'drizzle-orm';
 import { db } from '../../db.js';
 import {readCurrentRegisterStopInTransaction,PickupMenuError} from './food-pickup-menu.js';
@@ -31,7 +32,7 @@ type Quote = ReturnType<typeof quoteTicket>;
 type Order = {
   id: string; menuId: string; stationId: string; drawerId: string; version: number;
   remainingCents: number; quote: Quote; createdAt: string | Date; updatedAt: string | Date;
-  channel: Input['channel']; note: string; stopMenu?:Input['stopMenu']|null; voidedAt: string | Date | null;
+  channel: Input['channel']; note: string; stopMenu?:Input['stopMenu']|null; voidedAt: string | Date | null; discountSplitAllowed?:boolean|null;
 };
 type Refusal = 'REGISTER_DRAWER_OFFLINE_PENDING' | 'REGISTER_ORDER_NOT_FOUND' | 'REGISTER_ORDER_CONFLICT' | 'REGISTER_DRAWER_CLOSED' |
   'REGISTER_MENU_CHANGED' | 'REGISTER_STOP_MENU_CHANGED' | 'REGISTER_INVALID_ORDER' | 'REGISTER_ITEM_SOLD_OUT' | 'REGISTER_NATIVE_CAPACITY' | 'REGISTER_NATIVE_CAP_SCOPE' | 'REGISTER_CORRECTION_UNAVAILABLE' | 'REGISTER_CORRECTION_CONFLICT';
@@ -53,8 +54,8 @@ const columns = sql`o.id,o.menu_id AS "menuId",o.station_id AS "stationId",o.dra
   o.remaining_cents AS "remainingCents",o.quote,o.created_at AS "createdAt",o.updated_at AS "updatedAt",
   o.voided_at AS "voidedAt",o.create_request->>'channel' AS channel,o.create_request->>'note' AS note,o.create_request->'stopMenu' AS "stopMenu"`;
 const serialize = (order: Order) => {
-  const {stopMenu,...other}=order;
-  return {...other,...(stopMenu?{stopMenu}:{}),voidedAt:order.voidedAt?new Date(order.voidedAt).toISOString():null,
+  const {stopMenu,discountSplitAllowed,...other}=order;
+  return {...other,...(stopMenu?{stopMenu}:{}),...(discountSplitAllowed?{discountSplitAllowed:true as const}:{}),voidedAt:order.voidedAt?new Date(order.voidedAt).toISOString():null,
     createdAt:new Date(order.createdAt).toISOString(),updatedAt:new Date(order.updatedAt).toISOString()};
 };
 
@@ -126,7 +127,7 @@ export async function createOrderInTransaction(tx:Tx,scope: Scope, order: string
 const drawerScope = (s: Scope) => sql`d.tenant_id=${s.tenant} AND d.id=${s.drawer} AND d.cashier_id=${s.actor} AND d.station_id IS NOT NULL`;
 
 export async function readRegisterOrder(scope: Scope, order: string) {
-  const result = await db.execute<Order>(sql`SELECT ${columns}
+  const result = await db.execute<Order>(sql`SELECT ${columns},${sql.raw(exactRegisterDiscountBasisSQL)} AS "discountSplitAllowed"
     FROM food_register_drawers d JOIN food_register_orders o ON o.tenant_id=d.tenant_id AND o.drawer_id=d.id
     WHERE ${drawerScope(scope)} AND o.id=${order} AND o.menu_id IS NOT NULL`);
   if (!result.rows[0]) throw new RegisterOrderError('REGISTER_ORDER_NOT_FOUND');
@@ -134,7 +135,7 @@ export async function readRegisterOrder(scope: Scope, order: string) {
 }
 
 export async function listPendingRegisterOrders(scope: Scope, after?: string) {
-  const result = await db.execute<Order | { id: null }>(sql`SELECT ${columns}
+  const result = await db.execute<Order | { id: null }>(sql`SELECT ${columns},${sql.raw(exactRegisterDiscountBasisSQL)} AS "discountSplitAllowed"
     FROM food_register_drawers d LEFT JOIN food_register_orders o
       ON o.tenant_id=d.tenant_id AND o.drawer_id=d.id AND o.menu_id IS NOT NULL AND o.remaining_cents>0 AND o.voided_at IS NULL
       AND (${after ?? null}::varchar IS NULL OR o.id>${after ?? null}::varchar)

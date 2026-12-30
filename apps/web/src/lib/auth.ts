@@ -3440,7 +3440,7 @@ export interface FoodRegisterQuote {
     modifiers?: { name: string; cents: number }[] }[];
 }
 export interface FoodRegisterOrder {
-  id: string; version: number; remainingCents: number; quote: FoodRegisterQuote; channel: FoodRegisterOrderInput['channel']; voidedAt: string | null; stopMenu?:FoodRegisterStopBinding;
+  id: string; version: number; remainingCents: number; quote: FoodRegisterQuote; channel: FoodRegisterOrderInput['channel']; voidedAt: string | null; stopMenu?:FoodRegisterStopBinding; discountSplitAllowed?:true;
 }
 export interface FoodRegisterCashCommand { operationId: string; expectedVersion: number; receivedCents: number }
 export type FoodRegisterVoidRequest={id:string;requesterId:string;requestedAt:string;status:'pending'|'approved'|'declined'|'stale';canReview:boolean;canDecline:boolean;stationId:string;drawerId:string;orderId:string;
@@ -3459,10 +3459,10 @@ export type FoodRegisterDiscountAudit=FoodRegisterApprovalBase & {amountCents:nu
 export interface FoodRegisterCashResult { drawerId:string; orderId:string; operationId:string; receiptId:string|null;
   version:number; receivedCents:number; appliedCents:number; remainingCents:number; changeCents:number }
 export type FoodPartialCashOrder={stationId:string;drawerId:string;orderId:string;version:number;totalCents:number;remainingCents:number;
-  appliedCents:number;installments:{operationId:string;version:number;receivedCents:number;appliedCents:number;remainingCents:number;postedAt:string}[]};
+  appliedCents:number;initialVersion?:2;installments:{operationId:string;version:number;receivedCents:number;appliedCents:number;remainingCents:number;postedAt:string}[]};
 export type FoodPartialCashQueue={drawerId:string;orders:FoodPartialCashOrder[];more:boolean};
 export type FoodRegisterCashReadback={stationId:string;drawerId:string;orderId:string;operationId:string}&
-  ({state:'recorded';result:FoodRegisterCashResult}|{state:'absent';version:number;remainingCents:number;drawerOpen:boolean;voided:boolean;discounted:boolean});
+  ({state:'recorded';result:FoodRegisterCashResult}|{state:'absent';version:number;remainingCents:number;drawerOpen:boolean;voided:boolean;discounted:boolean;discountSplitAllowed?:true});
 export interface FoodRegisterReceiptSummary { id: string; orderId: string; totalCents: number }
 export type FoodRegisterDrawerReceiptSummary=FoodRegisterReceiptSummary&{drawerId:string;stationId:string;issuedAt:string};
 export interface FoodRegisterReceipt extends FoodRegisterReceiptSummary {

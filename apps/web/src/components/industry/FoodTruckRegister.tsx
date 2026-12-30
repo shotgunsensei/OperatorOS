@@ -816,7 +816,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const [repeatDraft,setRepeatDraft]=useState<{receiptId:string;menuId:string;entries:FoodDraftEntry[];totalCents:number}|null>(null);
   const [receipts,setReceipts]=useState<FoodRegisterReceiptSummary[]>([]);
   const [cashValue,setCashValue]=useState('');
-  const cashFullOnly=(ticket?.quote.discountCents??0)>0;
+  const cashFullOnly=(ticket?.quote.discountCents??0)>0&&ticket?.discountSplitAllowed!==true;
   const cashEstimate=ticket?cashTenderEstimate(ticket.remainingCents,cents(cashValue),cashFullOnly):null;
   const [cashPresets,setCashPresets]=useState<{ticketId:string;version:number;revision:number;amounts:number[]}|null>(null);
   const [cashPresetRefresh,setCashPresetRefresh]=useState(0);
@@ -1262,7 +1262,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     if(found.state!=='absent'||found.drawerOpen!==true||found.voided!==false||
        found.version!==pending.command.expectedVersion||!cashInteger(found.remainingCents)||found.remainingCents<1||
        pending.balanceCents===undefined||found.remainingCents!==pending.balanceCents||
-       typeof found.discounted!=='boolean'||found.discounted&&pending.command.receivedCents<found.remainingCents)
+       typeof found.discounted!=='boolean'||found.discounted&&found.discountSplitAllowed!==true&&pending.command.receivedCents<found.remainingCents)
       throw Error('Original cash is not confirmed and the ticket basis changed. Keep this reference and ask a manager to review; do not take cash again.');
     if(retry){
       await postOriginalCash(pending,false);
@@ -1276,8 +1276,8 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     if(!ticket||recovery.command||recovery.unreadable||voidBlocked||closing||closePending!==null)return;
     const amount=cents(cashValue);
     if(!amount){setFault('Enter the cash received, greater than zero.');return;}
-    if((ticket.quote.discountCents??0)>0&&amount<ticket.remainingCents){
-      setFault('A discounted ticket must be paid in one cash tender. No cash was posted.');return;
+    if(cashFullOnly&&amount<ticket.remainingCents){
+      setFault('Refresh this adjusted ticket to verify split cash, or use one full tender. No cash was posted.');return;
     }
     await run(async()=>{
       const pending={orderId:ticket.id,balanceCents:ticket.remainingCents,totalCents:ticket.quote.totalCents,
@@ -1656,7 +1656,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     {!closing&&closePending===null&&ticket&&!recovery.command&&!recovery.unreadable&&!voidBlocked&&<section id={deskId('pay')} tabIndex={-1} style={{...counterPanel,scrollMarginTop:16}} aria-label="Open ticket">
       <h3 ref={paymentHeading} tabIndex={-1} style={{margin:0}}>Balance due {usd(ticket.remainingCents)}</h3>
       {ticket.quote.tipCents>0&&<p>Original cash tip {usd(ticket.quote.tipCents)} · Original tax {usd(ticket.quote.taxCents)}</p>}
-      {(ticket.quote.discountCents??0)>0&&<p>{ticket.quote.compLineIndex===undefined?'Manager discount':'Manager item comp'} {usd(ticket.quote.discountCents??0)} · One cash tender required.</p>}
+      {(ticket.quote.discountCents??0)>0&&<p>{ticket.quote.compLineIndex===undefined?'Manager discount':'Manager item comp'} {usd(ticket.quote.discountCents??0)} · {cashFullOnly?'Refresh the ticket to verify split cash; one tender only until verified.':'Verified adjusted total may be paid in cash installments.'}</p>}
       {ticket.quote.lines.map((line,i)=><div key={i}>
         <p style={{margin:0}}>{line.quantity} × {line.name}{line.variantName?' · '+line.variantName:''} · {usd(line.lineCents)}</p>
         {!!line.modifiers?.length&&<p style={{margin:0}}>{line.modifiers.map(mod=>mod.name+' '+usd(mod.cents)).join(' · ')}</p>}

@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
+import { exactRegisterDiscountBasisSQL } from './food-register-discount-basis.js';
 import { postRegisterSaleUsage } from './food-register-sale-usage.js';
 import {
   postRegisterCash, RegisterSettlementError,
@@ -20,13 +21,14 @@ export class PgSettlementTransaction implements SettlementTransaction {
          AND m.role IN ('owner','admin','member')
        FOR UPDATE OF d FOR SHARE OF m`, [s.tenantId,s.drawerId,s.actorId]);
     if (!drawer.rows[0]) return null;
-    const order = await this.client.query<{ version: number; remaining_cents: number; voided: boolean; discounted: boolean }>(
+    const order = await this.client.query<{ version: number; remaining_cents: number; voided: boolean; discounted: boolean; discount_split_allowed:boolean }>(
       `SELECT version, remaining_cents, voided_at IS NOT NULL AS voided,
-       coalesce(quote->>'discountCents' ~ '^[1-9][0-9]{0,8}$',false) AS discounted FROM food_register_orders
+       coalesce(quote->>'discountCents' ~ '^[1-9][0-9]{0,8}$',false) AS discounted,
+       ${exactRegisterDiscountBasisSQL} AS discount_split_allowed FROM food_register_orders o
        WHERE tenant_id = $1 AND drawer_id = $2 AND id = $3 FOR UPDATE`,
       [s.tenantId,s.drawerId,orderId]);
     const row = order.rows[0];
-    return row ? { version: row.version, remainingCents: row.remaining_cents, drawerOpen: drawer.rows[0].open, voided: row.voided, discounted:row.discounted } : null;
+    return row ? { version: row.version, remainingCents: row.remaining_cents, drawerOpen: drawer.rows[0].open, voided: row.voided, discounted:row.discounted,discountSplitAllowed:row.discount_split_allowed } : null;
   }
 
   async findPosting(s: SettlementScope, orderId: string, key: string): Promise<CashPosting | null> {
@@ -130,11 +132,12 @@ export async function registerCashInDatabase(pool: Pool, scope: SettlementScope,
  * the current assigned drawer cashier. Absence is not proof cash was not taken. */
 export async function readRegisterCashPosting(pool: Pool, s: SettlementScope, orderId: string, operationId: string) {
   const {rows}=await pool.query<{
-    station_id:string;version:number;remaining_cents:number;drawer_open:boolean;voided:boolean;discounted:boolean;
+    station_id:string;version:number;remaining_cents:number;drawer_open:boolean;voided:boolean;discounted:boolean;discount_split_allowed:boolean;
     operation_id:string|null;actor_id:string|null;expected_version:number|null;received_cents:number|null;
     applied_cents:number|null;posting_remaining:number|null;receipt_id:string|null;
   }>(`SELECT o.station_id,o.version,o.remaining_cents,d.closed_at IS NULL AS drawer_open,
       o.voided_at IS NOT NULL AS voided,coalesce(o.quote->>'discountCents' ~ '^[1-9][0-9]{0,8}$',false) AS discounted,
+      ${exactRegisterDiscountBasisSQL} AS discount_split_allowed,
       p.operation_id,p.actor_id,p.expected_version,p.received_cents,p.applied_cents,p.remaining_cents AS posting_remaining,p.receipt_id
     FROM food_register_drawers d JOIN tenant_users m ON m.tenant_id=d.tenant_id AND m.user_id=d.cashier_id
     JOIN users u ON u.id=m.user_id AND u.status='active'
@@ -147,7 +150,7 @@ export async function readRegisterCashPosting(pool: Pool, s: SettlementScope, or
     throw new RegisterSettlementError('REGISTER_ORDER_NOT_FOUND');
   const common={stationId:row.station_id,drawerId:s.drawerId,orderId,operationId};
   if(row.operation_id===null)return {...common,state:'absent' as const,version:row.version,
-    remainingCents:row.remaining_cents,drawerOpen:row.drawer_open,voided:row.voided,discounted:row.discounted};
+    remainingCents:row.remaining_cents,drawerOpen:row.drawer_open,voided:row.voided,discounted:row.discounted,...(row.discount_split_allowed?{discountSplitAllowed:true as const}:{})};
   const expected=row.expected_version!,received=row.received_cents!,applied=row.applied_cents!,remaining=row.posting_remaining!;
   if(![expected,received,applied,remaining].every(Number.isSafeInteger)||expected<1||received<1||applied<1||
      applied>received||remaining<0||expected+1>row.version||remaining>0&&(received!==applied||row.receipt_id!==null)||
@@ -158,10 +161,12 @@ export async function readRegisterCashPosting(pool: Pool, s: SettlementScope, or
 /** A private, current partial-cash queue. The original postings are append-only;
  * this is not a paid receipt or authorization to collect an already posted amount. */
 export async function readPartialRegisterCash(pool:Pool,s:SettlementScope,manager:boolean,orderId?:string) {
-  const {rows}=await pool.query<{stationId:string;drawerId:string;orderId:string;version:number;totalCents:number;remainingCents:number;
+  const {rows}=await pool.query<{stationId:string;drawerId:string;orderId:string;version:number;totalCents:number;remainingCents:number;discounted:boolean;discountSplitAllowed:boolean;
     postings:{operationId:string;version:number;receivedCents:number;appliedCents:number;remainingCents:number;postedAt:string;receiptId:string|null;actorMatches:boolean}[]}>(`
     SELECT o.station_id AS "stationId",o.drawer_id AS "drawerId",o.id AS "orderId",o.version,
       o.total_cents AS "totalCents",o.remaining_cents AS "remainingCents",
+      coalesce(o.quote->>'discountCents' ~ '^[1-9][0-9]{0,8}$',false) AS discounted,
+      ${exactRegisterDiscountBasisSQL} AS "discountSplitAllowed",
       (SELECT json_agg(row_to_json(c) ORDER BY c.version) FROM (
         SELECT p.operation_id AS "operationId",p.expected_version+1 AS version,p.received_cents AS "receivedCents",
           p.applied_cents AS "appliedCents",p.remaining_cents AS "remainingCents",p.posted_at AS "postedAt",
@@ -178,11 +183,11 @@ export async function readPartialRegisterCash(pool:Pool,s:SettlementScope,manage
     ORDER BY o.id LIMIT 26`,[s.tenantId,s.drawerId,s.actorId,manager,orderId??null]);
   if(!rows.length||orderId&&!rows[0]?.orderId)throw new RegisterSettlementError('REGISTER_ORDER_NOT_FOUND');
   const verified=rows.filter(r=>r.orderId).slice(0,25).map(r=>{
-    const {postings,...order}=r;
+    const {postings,discounted,discountSplitAllowed,...order}=r;
     if(!Number.isSafeInteger(r.totalCents)||r.totalCents<=0||!Number.isSafeInteger(r.remainingCents)||
-      r.remainingCents<=0||r.remainingCents>=r.totalCents||!Array.isArray(postings)||!postings.length||postings.length>1000)
+      r.remainingCents<=0||r.remainingCents>=r.totalCents||!Array.isArray(postings)||!postings.length||postings.length>1000||discounted&&!discountSplitAllowed)
       throw Error('Partial cash ledger could not be verified');
-    let remaining=r.totalCents;let version=1;const seen=new Set<string>();
+    let remaining=r.totalCents;let version=discountSplitAllowed?2:1;const seen=new Set<string>();
     const installments=postings.map(p=>{
       if(p.version!==++version||p.actorMatches!==true||p.receiptId!==null||!Number.isSafeInteger(p.appliedCents)||
         p.appliedCents<1||p.receivedCents!==p.appliedCents||p.remainingCents!==remaining-p.appliedCents||
@@ -193,7 +198,7 @@ export async function readPartialRegisterCash(pool:Pool,s:SettlementScope,manage
         remainingCents:p.remainingCents,postedAt:new Date(p.postedAt).toISOString()};
     });
     if(remaining!==r.remainingCents||version!==r.version)throw Error('Partial cash ledger could not be verified');
-    return {...order,appliedCents:r.totalCents-remaining,installments};
+    return {...order,...(discountSplitAllowed?{initialVersion:2 as const}:{}),appliedCents:r.totalCents-remaining,installments};
   });
   return {drawerId:s.drawerId,orders:verified,more:rows.length>25};
 }
