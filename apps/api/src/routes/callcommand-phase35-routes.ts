@@ -649,6 +649,16 @@ async function processCall(input: { tenantId: string; userId: string; callId: st
     `);
     return result.rows[0] as Row;
   });
+  // A manually reviewed native handoff already resolved the original
+  // routing work. Preserve any later actual analysis and its normal usage
+  // evidence, but do not automatically create or send duplicate follow-up.
+  const priorReviewed=await db.execute(sql`SELECT id FROM callcommand_action_runs WHERE tenant_id=${input.tenantId} AND call_id=${input.callId}
+    AND provider='operatoros' AND status='completed' AND reservation_status='completed' AND idempotency_key=call_id::text||':operator-reviewed-native-intake:v1'
+    AND safe_result->>'operatorReviewedNativeIntake'='true' LIMIT 1`);
+  if(priorReviewed.rows.length){
+    const modId=await moduleId();await recordUsageEvent({tenantId:input.tenantId,moduleId:modId,userId:input.userId,operation:'call_analysis',units:1,unitKind:'call',idempotencyKey:`call-analysis:${input.callId}`,externalReference:input.callId,metadata:{provider:resolved.provider,provenance:resolved.provenance}});
+    return {call:camel(updated),actions:[],flow:null,fabric:[],provenance:{provider:resolved.provider,model:resolved.model,mode:resolved.provenance}};
+  }
   const rules = await db.execute(sql`SELECT * FROM callcommand_automation_rules WHERE tenant_id=${input.tenantId} AND enabled=TRUE AND deleted_at IS NULL ORDER BY priority,id`);
   const actionResults: Row[] = [];
   const postCallActions = (actions: Row[]) => original.openai_realtime_call_id

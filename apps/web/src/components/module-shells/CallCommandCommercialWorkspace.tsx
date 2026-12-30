@@ -3,6 +3,7 @@
 import {TicketRoutingSettings,TicketRouteChoice,type TicketDestination} from './CallCommandTicketRouting';
 import {RoutingAssignments,ArchiveRouteButton,assignedLines,lineLabel} from './CallCommandRoutingControls';
 import {CallCommandSecurityConfirmation} from './CallCommandSecurityConfirmation';
+import {CallCommandManualNativeIntake} from './CallCommandManualNativeIntake';
 import {isLiveProviderCall,aiHistoryOutcome,carrierHistoryOutcome,hasRecordedCarrierTerminal,aiHistoryConnected,safeRealtimeFailureReference,safeHistoryLineMask} from './callcommand-live-history';
 import {callCommandRealtimeHealth} from './callcommand-realtime-health';
 import CallCommandRealtimeHealth from './CallCommandRealtimeHealth';
@@ -915,15 +916,16 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
   const callId = String(call?.id ?? '');
   const completed = String(call?.status ?? '').toLowerCase() === 'completed';
   const analyzed = Boolean(call?.analyzedAt);
-  const handoffReady = Boolean(callId && completed && analyzed && canWrite && realCall);
-  const handoffDisabledReason = !realCall
+  const manualHandoffSaved=rows(detail?.actions).some(action=>action.safeResult?.operatorReviewedNativeIntake===true);
+  const handoffReady = Boolean(callId && completed && analyzed && canWrite && realCall && !manualHandoffSaved);
+  const handoffDisabledReason = manualHandoffSaved ? 'Open the original reviewed native work above.' : !realCall
     ? 'Complete and analyze a verified live call to use these connected workflows.'
     : !canWrite
       ? 'You need edit access to create follow-up records from this call.'
       : !completed
         ? 'This call must be completed before it can become follow-up work.'
         : !analyzed
-          ? 'Analyze this call first so the new record has a verified summary, intent, and priority.'
+          ? 'AI analysis is missing. Use the operator-reviewed call handoff above when available.'
           : undefined;
   const sourceVersion = call?.version ?? call?.updatedAt ?? call?.analyzedAt;
   const sourceDeepLink = `/modules/callcommand-ai/calls/${callId}`;
@@ -992,6 +994,7 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
 
           <div style={{ borderTop: '1px solid rgba(94,234,212,.14)', marginTop: 18, paddingTop: 18 }}>
             <Heading icon={<ArrowRight/>} title="Put this call to work" subtitle="Choose the ticket destination. Every native or external action requires explicit review before anything is created or sent."/>
+            {canWrite&&call.direction==='inbound'&&hasRecordedCarrierTerminal(call)&&call.providerOutcome==='completed'&&(!analyzed||rows(detail.actions).some(action=>action.safeResult?.operatorReviewedNativeIntake===true))&&<CallCommandManualNativeIntake key={'operator-intake:'+callId} callId={callId} disabled={!!busy||!historyVerified} onRecorded={onRefresh}/>}
             <TicketRouteChoice key={callId} callId={callId} canWrite={handoffReady} summary={String(call.summary??'')} onChoice={choose}/>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,310px),1fr))', gap: 12 }}>
               {(choice==='all'||choice==='lead')&&<OutcomeWorkflowAction
