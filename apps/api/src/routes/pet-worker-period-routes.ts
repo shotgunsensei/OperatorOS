@@ -299,6 +299,20 @@ export function registerPetWorkerPeriod(app:FastifyInstance,path:string,guards:p
    const receipt=await savedPeriod(tx,a,commandId,{...pin,reviewDigest});if(!receipt)throw changed();return {receipt,replayed:false};
   });return reply.code(r.replayed?200:201).send({tenantId:a.tenantId,...r});
  }catch(e){return fail(reply,e);}});
+
+ // Consolidate independently sealed worker periods into a single current
+ // operational payroll handoff. Previously sealed history stays immutable;
+ // a later challenge, stale record or excluded interval blocks the whole
+ // current cohort. No rates, wages, payment or reimbursement are calculated.
+ app.post(path+'/cohort-handoff',options,async(req,reply)=>{try{const a=actor(req),p=z.object({commandIds:z.array(id).min(2).max(12)}).strict().parse(req.body);if(!a.manager||new Set(p.commandIds).size!==p.commandIds.length)throw changed();
+  return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);const periods=[];
+   for(const commandId of p.commandIds){const r=await savedPeriod(tx,a,commandId);if(!r)throw missing();const current=await period(tx,a,{workerId:r.workerId,from:r.from,through:r.through});if(!current.canSeal||current.reviewDigest!==r.reviewDigest)throw changed('At least one selected sealed period now has changed or excluded evidence. Review it independently before exporting the cohort.');periods.push(r);}
+   if(new Set(periods.map(r=>r.workerId)).size!==periods.length||periods.some(r=>r.from!==periods[0].from||r.through!==periods[0].through))throw changed('Choose different workers with the same exact dates.');
+   const rows=periods.flatMap(r=>r.rows.map(x=>({workerId:r.workerId,receiptId:r.receiptId,...x})));
+   if(rows.length>1200||new Set(rows.map(r=>r.visitId)).size!==rows.length)throw changed('A visit appears in multiple worker periods. Resolve evidence before exporting.');
+   return {tenantId:a.tenantId,from:periods[0].from,through:periods[0].through,commandIds:p.commandIds,workers:periods.length,rows,totalMilliseconds:rows.reduce((n,r)=>n+r.observedMilliseconds,0),totalMileageTenths:rows.reduce((n,r)=>n+r.mileageTenths,0)};
+  });
+ }catch(e){return fail(reply,e);}});
  app.get(path+'/receipt',options,async(req,reply)=>{try{const a=actor(req),p=z.object({commandId:id}).strict().parse(req.query);if(!a.manager)throw missing();
   return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);const r=await savedPeriod(tx,a,p.commandId);if(!r)throw missing();return {tenantId:a.tenantId,receipt:r};});
  }catch(e){return fail(reply,e);}});
