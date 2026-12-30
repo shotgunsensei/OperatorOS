@@ -3387,6 +3387,11 @@ export type FoodRegisterStationLabelReceipt={stationId:string;actorId:string;com
 export type FoodRegisterCashierReview={id:string;label:string;cashierId:string|null;revision:number;activeDrawer:boolean};
 export type FoodRegisterCashierAssignmentInput={expectedCashierId:string|null;expectedRevision:number;cashierId:string;reason:string;reviewed:true};
 export type FoodRegisterCashierAssignmentReceipt={stationId:string;actorId:string;commandId:string;revision:number;input:FoodRegisterCashierAssignmentInput;recordedAt:string};
+export type FoodOfflineIncidentState='locate-original-device'|'device-unavailable'|'awaiting-signed-reconciliation'|'review-native-result';
+export type FoodOfflineIncidentInput={expectedActorId:string;grantId:string;basis:string;previousId:string|null;state:FoodOfflineIncidentState;note:string;reviewed:true};
+export type FoodOfflineIncidentEntry=Omit<FoodOfflineIncidentInput,'reviewed'|'expectedActorId'>&{id:string;stationId:string;drawerId:string;actorId:string;recordedAt:string;sourceState:'pending'|'native-batch-recorded'};
+export type FoodOfflineIncidentDesk={stationId:string;drawerId:string;actorId:string;grant:{grantId:string;createdAt:string;expiresAt:string;reconciledAt:string|null;sourceState:'pending'|'native-batch-recorded'}|null;
+ basis:string|null;canReview:boolean;entries:FoodOfflineIncidentEntry[]};
 export interface FoodRegisterStation {
   id:string; label:string; assignedToYou:boolean; activeDrawer:FoodRegisterDrawer|null; cashierId?:string;
   /** Present only for eligible staff at a selected pickup pilot station. */
@@ -4159,6 +4164,10 @@ export const foodRegisterApi = {
     foodRegisterFetch<import('./food-shift-journal').FoodCashCustodyManifestDesk>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/custody-manifest'),
   prepareCashCustodyManifest:(tenant:string,station:string,drawer:string,command:string,input:import('./food-shift-journal').FoodCashCustodyManifestInput)=>
     foodRegisterFetch<import('./food-shift-journal').FoodCashCustodyManifestReceipt>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/custody-manifest/'+encodeURIComponent(command),'PUT',input),
+  offlineIncident:(tenant:string,station:string,drawer:string)=>
+    foodRegisterFetch<FoodOfflineIncidentDesk>(tenant,'/stations/'+encodeURIComponent(station)+'/drawers/'+encodeURIComponent(drawer)+'/offline-incident'),
+  recordOfflineIncident:(tenant:string,station:string,drawer:string,command:string,input:FoodOfflineIncidentInput)=>
+    foodRegisterFetch<FoodOfflineIncidentEntry>(tenant,'/stations/'+encodeURIComponent(station)+'/drawers/'+encodeURIComponent(drawer)+'/offline-incident/'+encodeURIComponent(command),'PUT',input),
   cashDepositEvidence:(tenant:string,station:string,drawer:string)=>
     foodRegisterFetch<import('./food-shift-journal').FoodCashDepositEvidenceDesk>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/custody-manifest/external-deposit-evidence'),
   recordCashDepositEvidence:(tenant:string,station:string,drawer:string,command:string,input:import('./food-shift-journal').FoodCashDepositEvidenceInput)=>

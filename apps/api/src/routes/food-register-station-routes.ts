@@ -11,6 +11,7 @@ import {changeKitchenDelay,kitchenDelayInput,kitchenDelayReviewInput,reviewKitch
 import {changeKitchenExpedite,KitchenExpediteError,kitchenExpediteInput,readKitchenExpedite} from '../lib/industry/food-kitchen-expedite.js';
 import {assembleFoodExpo,assembleFoodExpoBatch,recordExpoWalkUpHandoff,readExpoWalkUpHandoff,expoWalkUpInput,readCashierWalkUpHandoff,readCashierWalkUpReceipt,recordCashierWalkUpHandoff,expoBatchInput,expoAssemblyInput,FoodExpoError,readFoodExpo} from '../lib/industry/food-kitchen-expo.js';
 import { changeKitchenTicket, readKitchenActionReceipt,changeKitchenReadyBatch,kitchenReadyBatchInput } from '../lib/industry/food-register-kitchen-actions.js';
+import {OfflineIncidentError,readOfflineIncident,recordOfflineIncident,offlineIncidentInput} from '../lib/industry/food-offline-incident.js';
 import { registerFoodRegisterStockRoutes } from './food-register-stock-routes.js';
 import { registerFoodRegisterPickupRoutes } from './food-register-pickup-routes.js';
 import { foodPickupPilotTenant,pickupPilotAuthority,validPickupPilotTenant } from '../lib/industry/food-register-pickup-pilot.js';
@@ -135,6 +136,29 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
     const {tenantContext,user}=context(request);
     return {tenantId:tenantContext.tenantId,actorId:user.id,manager:manager(request)};
   };
+  const incidentPath=root+'/:stationId/drawers/:drawerId/offline-incident';
+  const incidentScope=(request:FastifyRequest,station:string,drawer:string)=>{
+    const {tenantContext,user}=context(request);
+    return manager(request)&&!tenantContext.viaPlatformRole?{tenant:tenantContext.tenantId,actor:user.id,station,drawer}:null;
+  };
+  const incidentFailure=(reply:FastifyReply,error:unknown)=>{
+    const unavailable=error instanceof OfflineIncidentError&&error.code==='OFFLINE_INCIDENT_NOT_FOUND';
+    return reply.code(unavailable?404:error instanceof OfflineIncidentError?409:503).send({code:unavailable?'OFFLINE_INCIDENT_NOT_FOUND':'OFFLINE_INCIDENT_UNCONFIRMED',
+      error:unavailable?'The selected offline recovery review is unavailable.':'The exact recovery review was not confirmed. Recheck the original reference.'});
+  };
+  app.get(incidentPath,read,async(request,reply)=>{
+    const p=drawerPath.safeParse(request.params);if(!p.success||!emptyQuery.safeParse(request.query).success)return reply.code(400).send({code:'OFFLINE_INCIDENT_INVALID'});
+    const s=incidentScope(request,p.data.stationId,p.data.drawerId);
+    if(!s)return incidentFailure(reply,new OfflineIncidentError('OFFLINE_INCIDENT_NOT_FOUND'));
+    try{return await readOfflineIncident(s);}catch(e){return incidentFailure(reply,e);}
+  });
+  app.put(incidentPath+'/:commandId',write,async(request,reply)=>{
+    const p=drawerPath.extend({commandId:identifier}).safeParse(request.params),b=offlineIncidentInput.safeParse(request.body);
+    if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return reply.code(400).send({code:'OFFLINE_INCIDENT_INVALID'});
+    const s=incidentScope(request,p.data.stationId,p.data.drawerId);
+    if(!s)return incidentFailure(reply,new OfflineIncidentError('OFFLINE_INCIDENT_NOT_FOUND'));
+    try{const out=await recordOfflineIncident(s,p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return incidentFailure(reply,e);}
+  });
   const managerRequired=(reply:FastifyReply)=>reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required to assign prep staff.'});
   app.get(root+'/kitchen',write,async (request,reply)=>{
     const query=pageQuery.extend({station:identifier.optional()}).refine(q=>!q.station||!q.after).safeParse(request.query);
