@@ -100,7 +100,8 @@ test('connected lead and TechDeck links fetch exact tenant-scoped records beyond
 
   assert.match(tradeShell, /TradeFlowKitLeadCenter[^>]*recordId=\{recordId\}/);
   assert.match(leads, /moduleShellApi\.tradeflowkit\.get\(deepLeadId\)/);
-  assert.match(leads, /\[requested\.lead, \.\.\.listed\]/);
+  assert.match(leads, /requested\.lead\?\.tenantId===tenantKey&&requested\.lead\.id===deepLeadId/);
+  assert.match(leads, /\[exactLead, \.\.\.listed\.filter\(lead=>lead\.id!==exactLead\.id\)\]/);
   assert.match(techShell, /TechDeckTicketQueue[^>]*recordId=\{route\.recordId\}/);
   assert.match(techShell, /TechDeckOperations[\s\S]{0,400}recordId=\{route\.recordId\}/);
   assert.match(tickets, /moduleShellApi\.techdeck\.get\(requestedTicketId\)/);
