@@ -11,7 +11,7 @@ export const V2_LIVE_SUB_MARKER='v2-live:';
 export const planSlug=v2PlanContractSlug;
 export type Quote=NonNullable<ReturnType<typeof getV2PlanQuote>>;
 export type Sku={quote:Quote;priceId:string;productId:string};
-export type V2LiveConfig={account:string;key:string;signingSecret:string;origin:string;skus:Sku[];portalConfiguration:string|null;newSalesPaused:boolean};
+export type V2LiveConfig={account:string;key:string;signingSecret:string;origin:string;skus:Sku[];webhookEndpointId:string;portalConfiguration:string|null;newSalesPaused:boolean};
 
 export function liveCheckoutConfig(env:Record<string,string|undefined>):V2LiveConfig|null {
  if(env.NODE_ENV!=='production'||env.APP_ENV!=='production'||env.OPERATOROS_V2_LIVE_CHECKOUT!=='1'||
@@ -22,6 +22,8 @@ export function liveCheckoutConfig(env:Record<string,string|undefined>):V2LiveCo
  if(!key||!/^(rk|sk)_live_[A-Za-z0-9]+$/.test(key)||!isResource(account,'acct')||!signingSecret||
     !/^whsec_[A-Za-z0-9]{16,200}$/.test(signingSecret)||signingSecret===env.OPERATOROS_BILLING_WEBHOOK_SIGNING_SECRET||
     signingSecret===env.STRIPE_WEBHOOK_SECRET)return null;
+ const webhookEndpointId=env.OPERATOROS_V2_LIVE_WEBHOOK_ENDPOINT;
+ if(!isResource(webhookEndpointId,'we'))return null;
  const origin='https://app.operatoros.net';
  const skus:Sku[]=[];const usedPrice=new Set<string>(),usedProduct=new Map<string,string>();
  for(const plan of V2_PLAN_KEYS)for(const interval of ['month','year'] as const){
@@ -34,7 +36,7 @@ export function liveCheckoutConfig(env:Record<string,string|undefined>):V2LiveCo
   usedPrice.add(priceId);usedProduct.set(productId,plan);skus.push({quote,priceId,productId});
  }
  const portal=env.OPERATOROS_V2_LIVE_PORTAL_CONFIGURATION;
- return skus.length?{account,key,signingSecret,origin,skus,portalConfiguration:isResource(portal,'bpc')?portal:null,
+ return skus.length?{account,key,signingSecret,origin,skus,webhookEndpointId,portalConfiguration:isResource(portal,'bpc')?portal:null,
    newSalesPaused:env.OPERATOROS_V2_LIVE_NEW_SALES_PAUSED==='1'}:null;
 }
 
@@ -55,4 +57,22 @@ export function exactInvoicePayment(invoice:ProviderObject,sub:NonNullable<Retur
 }
 export function exactPaidIntent(payment:ProviderObject,invoiceId:string,intent:ProviderObject,charge:ProviderObject,customerId:string,amount:number){
  return payment.status==='paid'&&payment.livemode===true&&resourceId(payment.invoice)===invoiceId&&payment.amount_paid===amount&&payment.currency==='usd'&&payment.payment?.type==='payment_intent'&&resourceId(payment.payment.payment_intent)===intent.id&&isResource(intent.id,'pi')&&intent.livemode===true&&intent.status==='succeeded'&&intent.amount_received===amount&&intent.currency==='usd'&&resourceId(intent.customer)===customerId&&resourceId(intent.latest_charge)===charge.id&&isResource(charge.id,'ch')&&charge.livemode===true&&charge.status==='succeeded'&&charge.paid===true&&charge.refunded===false&&charge.amount_refunded===0&&charge.disputed===false&&charge.amount===amount&&charge.currency==='usd'&&resourceId(charge.customer)===customerId&&resourceId(charge.payment_intent)===intent.id;
+}
+
+export const V2_LIVE_WEBHOOK_URL='https://api.operatoros.net/v1/billing/v2/live/webhook';
+export const V2_LIVE_WEBHOOK_EVENTS=Object.freeze([
+ 'checkout.session.completed','checkout.session.async_payment_succeeded','checkout.session.async_payment_failed','checkout.session.expired',
+ 'invoice.paid','invoice.payment_failed',
+ 'customer.subscription.created','customer.subscription.updated','customer.subscription.deleted','customer.subscription.paused','customer.subscription.resumed',
+ 'charge.refunded','charge.dispute.created','radar.early_fraud_warning.created',
+]);
+export function exactLiveWebhookEndpoint(endpoint:ProviderObject,c:V2LiveConfig){
+ return endpoint.id===c.webhookEndpointId&&endpoint.livemode===true&&endpoint.status==='enabled'&&endpoint.url===V2_LIVE_WEBHOOK_URL&&
+   Array.isArray(endpoint.enabled_events)&&endpoint.enabled_events.length===V2_LIVE_WEBHOOK_EVENTS.length&&
+   new Set(endpoint.enabled_events).size===V2_LIVE_WEBHOOK_EVENTS.length&&V2_LIVE_WEBHOOK_EVENTS.every(event=>endpoint.enabled_events.includes(event));
+}
+export function exactLivePortalConfig(config:ProviderObject,expectedId:string){
+ return config.id===expectedId&&config.active===true&&config.livemode===true&&config.features?.subscription_update?.enabled===false&&
+   config.features?.subscription_cancel?.enabled===true&&config.features?.subscription_cancel?.mode==='at_period_end'&&
+   config.features?.invoice_history?.enabled===true&&config.features?.payment_method_update?.enabled===true;
 }

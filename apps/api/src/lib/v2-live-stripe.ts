@@ -15,6 +15,7 @@ export interface V2LiveProvider {
  paymentsForIntent(id:string):Promise<ProviderList>;
  intent(id:string):Promise<ProviderObject>;
  charge(id:string):Promise<ProviderObject>;
+ webhookEndpoint(id:string):Promise<ProviderObject>;
  portalConfig(id:string):Promise<ProviderObject>;
  createPortal(customer:string,configuration:string,returnUrl:string):Promise<ProviderObject>;
 }
@@ -28,6 +29,7 @@ export function stripeLiveProvider(config:V2LiveConfig):V2LiveProvider{
   invoice:id=>client.invoices.retrieve(id),invoicePayments:id=>client.invoicePayments.list({invoice:id,limit:2}),
   paymentsForIntent:id=>client.invoicePayments.list({payment:{type:'payment_intent',payment_intent:id},limit:2}),
   intent:id=>client.paymentIntents.retrieve(id),charge:id=>client.charges.retrieve(id),
+  webhookEndpoint:id=>client.webhookEndpoints.retrieve(id),
   portalConfig:id=>client.billingPortal.configurations.retrieve(id),
   createPortal:(customer,configuration,return_url)=>client.billingPortal.sessions.create({customer,configuration,return_url}),
  };

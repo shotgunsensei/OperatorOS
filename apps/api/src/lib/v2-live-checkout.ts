@@ -3,7 +3,7 @@ import {and,eq,isNull,ne,sql,desc} from 'drizzle-orm';
 import {getV2PlanQuote,getV2ContractQuote,V2_PLAN_KEYS} from '@operatoros/sdk';
 import {db} from '../db.js';
 import {moduleWorkflowItems as items,subscriptionPlans,subscriptions} from '../schema.js';
-import {V2_LIVE_SCOPE as lane,V2_LIVE_ATTEMPT as attemptType,V2_LIVE_EVENT as receiptType,V2_LIVE_INTEGRATION as integration,V2_LIVE_SUB_MARKER as markerPrefix,exactCatalogPrice,exactCatalogProduct,exactCheckoutBinding,exactCheckoutUrl,exactSubscription,exactInvoicePayment,exactPaidIntent,invoiceSubscription,isResource,isUuid,resourceId,liveCheckoutConfig,planSlug,type ProviderObject,type Sku,type V2LiveConfig} from './v2-live-checkout-policy.js';
+import {V2_LIVE_SCOPE as lane,V2_LIVE_ATTEMPT as attemptType,V2_LIVE_EVENT as receiptType,V2_LIVE_INTEGRATION as integration,V2_LIVE_SUB_MARKER as markerPrefix,exactCatalogPrice,exactCatalogProduct,exactLiveWebhookEndpoint,exactLivePortalConfig,exactCheckoutBinding,exactCheckoutUrl,exactSubscription,exactInvoicePayment,exactPaidIntent,invoiceSubscription,isResource,isUuid,resourceId,liveCheckoutConfig,planSlug,type ProviderObject,type Sku,type V2LiveConfig} from './v2-live-checkout-policy.js';
 import type { V2LiveProvider } from './v2-live-stripe.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -55,7 +55,7 @@ export async function liveCheckoutStatus(c:V2LiveConfig|null,tenant:string,owner
  const a=await current(tx,tenant)??(await tx.select().from(items).where(and(...attempts(tenant),eq(items.status,'expired'))).orderBy(desc(items.createdAt)).limit(1))[0];
  if(a&&a.createdByUserId!==owner)throw fail('V2_LIVE_OWNER_CHANGED');
  const occupiedSeats=await countSeats(tx,tenant),blocked=await blockingContract(tx,tenant);
- return {mode:'v2_live_stripe',tenantId:tenant,paymentConfirmed:false,checkoutConfigured:!!c,
+ return {mode:'v2_live_stripe',tenantId:tenant,paymentConfirmed:false,checkoutConfigured:!!c?.portalConfiguration,
   newSalesPaused:c?.newSalesPaused??true,occupiedSeats,existingContract:blocked&&!a,
   offers:V2_PLAN_KEYS.flatMap(plan=>(['month','year'] as const).flatMap(interval=>{
     const quote=getV2PlanQuote(plan,interval);
@@ -68,6 +68,10 @@ async function verifyCatalog(provider:V2LiveProvider,c:V2LiveConfig,sku:Sku){
 }
 export async function startLiveCheckout(c:V2LiveConfig,provider:V2LiveProvider,tenant:string,owner:string,sku:Sku,requestId:string){
  await verifyCatalog(provider,c,sku);
+ if(!exactLiveWebhookEndpoint(await provider.webhookEndpoint(c.webhookEndpointId),c))
+   throw fail('V2_LIVE_WEBHOOK_NOT_READY',503);
+ if(!c.portalConfiguration||!exactLivePortalConfig(await provider.portalConfig(c.portalConfiguration),c.portalConfiguration))
+   throw fail('V2_LIVE_PORTAL_NOT_CONFIGURED',503);
  const a=await onAccount(c,async tx=>{
   await seatLock(tx,tenant);if(!await owned(tx,tenant,owner,true))throw fail('V2_LIVE_OWNER_REQUIRED',403);
   const same=await tx.select().from(items).where(and(...attempts(tenant),sql`${items.data}->>'requestId'=${requestId}`)).limit(2);
@@ -230,9 +234,7 @@ export async function createLivePortal(c:V2LiveConfig,provider:V2LiveProvider,te
   if(!sub||sub.customerId!==a.data.customerId||sub.subscriptionId!==a.data.subscriptionId)throw fail('V2_LIVE_SUBSCRIPTION_BINDING_CONFLICT');
   if(!await localRow(tx,c,a,sub.subscriptionId,sku))throw fail('V2_LIVE_EXISTING_CONTRACT');
   const config=await provider.portalConfig(c.portalConfiguration!);
-  if(config.id!==c.portalConfiguration||config.active!==true||config.livemode!==true||config.features?.subscription_update?.enabled!==false
-    ||config.features?.subscription_cancel?.enabled!==true||config.features?.subscription_cancel?.mode!=='at_period_end'
-    ||config.features?.invoice_history?.enabled!==true||config.features?.payment_method_update?.enabled!==true)
+  if(!exactLivePortalConfig(config,c.portalConfiguration!))
     throw fail('V2_LIVE_PORTAL_CONFIGURATION_MISMATCH',503);
   return sub.customerId;
  });

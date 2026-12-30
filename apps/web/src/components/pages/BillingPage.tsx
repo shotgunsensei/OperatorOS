@@ -6,7 +6,7 @@ import { billingApi } from '@/lib/auth';
 import V2SubscriptionPanel from './V2SubscriptionPanel';
 import { colors } from '../SaasLayout';
 import { useTenant } from '../TenantProvider';
-import { CORE_PRODUCTS_BY_KEY, FREE_WITH_ANY_ACCOUNT } from '@operatoros/sdk';
+import { CORE_PRODUCTS_BY_KEY, FREE_WITH_ANY_ACCOUNT, getV2PlanQuote } from '@operatoros/sdk';
 import { brand } from '@/lib/brand';
 import { EmptyState, ErrorState, PageHeader } from '../ExperiencePrimitives';
 
@@ -49,6 +49,10 @@ function readableBillingStatus(status: string): string {
 export default function BillingPage() {
   const { activeRole, loading: tenantLoading } = useTenant();
   const isOwner = activeRole === 'owner';
+  const v2DeepLink = typeof window !== 'undefined' && (() => {
+    const url=new URL(window.location.href);
+    return url.hash==='#v2-subscriptions' || !!getV2PlanQuote(url.searchParams.get('plan'),url.searchParams.get('interval'));
+  })();
   const canViewBilling = isOwner || activeRole === 'admin';
   const [usageData, setUsageData] = useState<any>(null);
   const [history, setHistory] = useState<any[]>([]);
@@ -113,17 +117,18 @@ export default function BillingPage() {
   if (tenantLoading || loading) return <div className="ops-page" style={{ color: colors.textMuted }}>Loading organization billing…</div>;
   if (!canViewBilling) return (
     <div className="ops-page">
+      {v2DeepLink && <V2SubscriptionPanel />}
       <ErrorState
         title="Billing is limited to organization administrators"
         description="Ask an organization owner or administrator to review the subscription, invoices, paid applications, or seat capacity. Your application access has not changed."
       />
     </div>
   );
-  if (stackData && (stackData.v2OfferMode || stackData.v2Subscription) &&
-      !stackData.applicationSubscription && !stackData.legacyContract?.grandfathered && !stackData.legacyAddonContracts?.length) return (
+  if ((v2DeepLink && !stackData) || (stackData && (stackData.v2OfferMode || stackData.v2Subscription || v2DeepLink) &&
+      !stackData.applicationSubscription && !stackData.legacyContract?.grandfathered && !stackData.legacyAddonContracts?.length)) return (
     <div className="ops-page" style={{maxWidth:1200}} data-testid="billing-page">
       <PageHeader eyebrow="Account" title="Subscriptions and billing" description="Choose a monthly or discounted annual plan for this organization. Only the verified owner can manage billing." />
-      {stackData.v2Subscription && !isOwner && <p>Current plan: {stackData.v2Subscription.label} · {stackData.v2Subscription.seatLimit} seats. Billing changes require the owner.</p>}
+      {stackData?.v2Subscription && !isOwner && <p>Current plan: {stackData.v2Subscription.label} · {stackData.v2Subscription.seatLimit} seats. Billing changes require the owner.</p>}
       <V2SubscriptionPanel />
     </div>
   );
@@ -184,7 +189,7 @@ export default function BillingPage() {
         description="Review current paid access, invoices, seats, and Application Stack. Only the organization owner can change billing; organization administrators have read-only visibility."
       />
 
-      {stackData?.v2OfferMode && <V2SubscriptionPanel />}
+      {(stackData?.v2OfferMode || v2DeepLink) && <V2SubscriptionPanel />}
       {actionError && <div role="alert" style={{ marginBottom: 20, padding: '12px 14px', borderRadius: 10, border: `1px solid ${colors.accentRed}66`, background: 'rgba(255,107,99,.08)', color: colors.text, lineHeight: 1.5 }}>{actionError}</div>}
 
       <section className="billing-stack-hero" data-testid="billing-ecosystem-stack" style={{ marginBottom: 28, borderRadius: 18, border: `1px solid ${brand.borderStrong}`, background: 'linear-gradient(135deg, rgba(0,229,255,.09), rgba(124,58,237,.08) 54%, rgba(13,17,23,.98))', overflow: 'hidden', boxShadow: '0 24px 70px rgba(0,0,0,.24)' }}>
