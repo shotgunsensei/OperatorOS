@@ -305,7 +305,7 @@ export function registerPetWorkerPeriod(app:FastifyInstance,path:string,guards:p
  // a later challenge, stale record or excluded interval blocks the whole
  // current cohort. No rates, wages, payment or reimbursement are calculated.
  app.post(path+'/cohort-handoff',options,async(req,reply)=>{try{const a=actor(req),p=z.object({commandIds:z.array(id).min(2).max(12)}).strict().parse(req.body);if(!a.manager||new Set(p.commandIds).size!==p.commandIds.length)throw changed();
-  return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);const periods=[];
+  return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);const periods:NonNullable<Awaited<ReturnType<typeof savedPeriod>>>[]=[];
    for(const commandId of p.commandIds){const r=await savedPeriod(tx,a,commandId);if(!r)throw missing();const current=await period(tx,a,{workerId:r.workerId,from:r.from,through:r.through});if(!current.canSeal||current.reviewDigest!==r.reviewDigest)throw changed('At least one selected sealed period now has changed or excluded evidence. Review it independently before exporting the cohort.');periods.push(r);}
    if(new Set(periods.map(r=>r.workerId)).size!==periods.length||periods.some(r=>r.from!==periods[0].from||r.through!==periods[0].through))throw changed('Choose different workers with the same exact dates.');
    const rows=periods.flatMap(r=>r.rows.map(x=>({workerId:r.workerId,receiptId:r.receiptId,...x})));
