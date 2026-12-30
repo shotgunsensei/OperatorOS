@@ -1369,11 +1369,11 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(page.getByRole('heading',{name:'Balance due $2.00'})).toBeVisible();
   await page.getByLabel('Cash received').fill('1.00');
   await page.getByRole('button',{name:'Record cash'}).click();
-  await expect(page.getByRole('alert').filter({hasText:'A discounted ticket must be paid in one cash tender. No cash was posted.'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Balance due $1.00'})).toBeVisible();
+  await expect(page.getByRole('article',{name:'Receipt',exact:true})).toHaveCount(0);
   await page.getByText('Count mixed cash tender',{exact:true}).click();const countPad=page.getByRole('region',{name:'Count physically received mixed cash'});
-  await countPad.getByRole('button',{name:'Add one $1 bill',exact:true}).click();await expect(countPad.getByRole('button',{name:'Use counted tender amount'})).toBeDisabled();
   await countPad.getByRole('button',{name:'Add one $2 bill',exact:true}).click();await countPad.getByRole('button',{name:'Add one 25-cent coin',exact:true}).click();await countPad.getByRole('button',{name:'Undo last counted denomination'}).click();
-  await expect(countPad.getByText('Counted received: $3.00')).toBeVisible();await countPad.getByRole('button',{name:'Use counted tender amount'}).click();await expect(page.getByLabel('Cash received')).toHaveValue('3.00');
+  await expect(countPad.getByText('Counted received: $2.00')).toBeVisible();await countPad.getByRole('button',{name:'Use counted tender amount'}).click();await expect(page.getByLabel('Cash received')).toHaveValue('2.00');
   await expect(countPad.getByText('Amount transferred to Cash received. No cash recorded yet.')).toBeVisible();
   await page.getByRole('button', { name: 'Record cash' }).click();
   const receipt = page.getByRole('article', { name: 'Receipt', exact: true });
@@ -1745,7 +1745,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
       const selected=await lookup;
       expect(selected.status()).toBe(200);
       const exact=await selected.json();
-      expect(exact.receipt).toMatchObject({id:receiptId,drawerId:sealedDrawer,totalCents:200});
+      expect(exact.receipt).toMatchObject({id:receiptId,drawerId:sealedDrawer,totalCents:200,tenders:[{receivedCents:100,appliedCents:100,changeCents:0},{receivedCents:200,appliedCents:100,changeCents:100}]});
       const pane=history.getByRole('article',{name:'Original receipt details'});
       await expect(pane.getByRole('heading',{name:'Original receipt '+receiptId})).toBeFocused();
       await expect(pane.getByText('Read-only original from this closed shift. No cash or receipt records are changed.')).toBeVisible();

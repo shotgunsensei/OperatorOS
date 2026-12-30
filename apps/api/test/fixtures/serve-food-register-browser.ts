@@ -36,6 +36,7 @@ const modifierRecipe=process.argv.includes('--modifier-recipe');
 const readbackOnly=process.argv.includes('--cash-readback')||pickupReadback||offlineRecovery||modifierRecipe;
 const cashier=readbackOnly||process.argv.includes('--counter-only')?await createTestUser():user;
 const foreign=readbackOnly?await createTestUser():null;
+const depositManager=process.argv.includes('--deposit-evidence')?await createTestUser():null;
 const tenant=user.currentTenantId, slug='food-truck-ops';
 const station=randomUUID(), menu=randomUUID();
 const app=Fastify();
@@ -47,6 +48,7 @@ function stop() {
     await db.transaction(tx=>deleteFoodRegisterTenantData(tx,tenant));
     if(cashier!==user)await cleanupUser(cashier.id);
     if(foreign)await cleanupUser(foreign.id);
+    if(depositManager)await cleanupUser(depositManager.id);
     await cleanupUser(user.id);
     if(moduleId)await cleanupModule(moduleId);
     await databasePool.end();
@@ -63,6 +65,10 @@ try {
   if(cashier!==user){
     await db.insert(tenantUsers).values({tenantId:tenant,userId:cashier.id,role:'member'});
     await db.insert(tenantUserModuleAccess).values({tenantId:tenant,userId:cashier.id,moduleId,accessLevel:'user'});
+  }
+  if(depositManager){
+    await db.insert(tenantUsers).values({tenantId:tenant,userId:depositManager.id,role:'member'});
+    await db.insert(tenantUserModuleAccess).values({tenantId:tenant,userId:depositManager.id,moduleId,accessLevel:'manager'});
   }
   await app.register(cookie);
   process.env.OPERATOROS_FOOD_QUICK_PICK_WRITES_TENANT_ID=tenant;
@@ -91,8 +97,11 @@ try {
   });
   const foreignSession=foreign?signToken({userId:foreign.id,email:foreign.email,role:foreign.role,tokenVersion:foreign.tokenVersion,
     sessionType:'module',tenantId:foreign.currentTenantId,moduleId:slug}):null;
+  const depositManagerSession=depositManager?signToken({userId:depositManager.id,email:depositManager.email,role:depositManager.role,tokenVersion:depositManager.tokenVersion,
+    sessionType:'module',tenantId:tenant,moduleId:slug}):null;
   process.stdout.write('register-fixture-ready '+JSON.stringify({url,tenant,session:counterSession,cookieName:SESSION_COOKIE_NAME,station,
     ...(readbackOnly?{managerSession:session,foreignSession,foreignTenant:foreign!.currentTenantId}:{}) ,
+    ...(depositManagerSession?{depositManagerSession}:{}),
     ...(pickupReadback||offlineRecovery||modifierRecipe?{menu,cashierId:cashier.id,completedReleaseSteps}:{})})+'\n');
 } catch (error) {
   await stop();

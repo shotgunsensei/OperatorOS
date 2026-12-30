@@ -95,7 +95,7 @@ test('cashier requests, separate manager declines then approves exact discount, 
     await expect(request).toContainText('approved');
     await request.getByRole('button',{name:'Refresh approved ticket price'}).click();
     await expect(cashier.getByRole('heading',{name:'Balance due $1.35'})).toBeVisible();
-    await expect(cashier.getByText(/Manager discount.*One cash tender required/)).toBeVisible();
+    await expect(cashier.getByText(/Manager discount.*Verified adjusted total may be paid in cash installments/)).toBeVisible();
     await cashier.getByLabel('Cash received').fill('2.00');
     const payment=cashier.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/cash'));
     await cashier.getByRole('button',{name:'Record cash',exact:true}).click();
