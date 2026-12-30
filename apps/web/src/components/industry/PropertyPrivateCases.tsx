@@ -27,6 +27,7 @@ import PropertyBoardMinutes from './PropertyBoardMinutes';
 import PropertyAdvisoryPollEntry from './PropertyAdvisoryPollEntry';
 import PropertyGovernanceBudgetEntry from './PropertyGovernanceBudgetEntry';
 import PropertyFinanceLedgerEntry from './PropertyFinanceLedgerEntry';
+import PropertyPrivateEvidence from './PropertyPrivateEvidence';
 import PropertyVendorHistoricalReferenceEntry from './PropertyVendorHistoricalReferenceEntry';
 import PropertyArcConditionEntry from './PropertyArcConditionEntry';
 import PropertyMaintenanceHandoffEntry from './PropertyMaintenanceHandoffEntry';
@@ -555,6 +556,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
           {visibleReports.map(row=><li key={row.id} style={wrap}><strong>{statuses[row.status]}</strong>
             {!matchesReceipt(row)&&<p>Open follow-up kept visible</p>}
             <div>Reference: {row.id}</div>{row.update&&<p>{row.update}</p>}
+            <PropertyPrivateEvidence tenantId={tenantId} kind="repair_photo" sourceId={row.id}/>
             {followups&&<PropertyCaseClarification key={'clarify:'+row.id+':'+row.version} tenantId={tenantId} item={row} mode="resident" disabled={busy||retryFollowup||retryReady} onChanged={refresh}/>}
             {row.update&&<PropertyCaseAcknowledgment key={row.id+':'+row.version} tenantId={tenantId} item={row} mode="resident" disabled={busy||retryFollowup||retryReady}/>}
             {followups&&<button type="button" style={buttonStyles.secondary} disabled={busy||retryFollowup}
@@ -678,6 +680,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
       {selected&&<section style={card} aria-label="Private evidence">
         <h2 style={{margin:0}}>Resident’s report</h2>
         <p style={wrap}>{selected.description}</p>
+        <PropertyPrivateEvidence tenantId={tenantId} kind="repair_photo" sourceId={selected.id}/>
         {selected.update&&<PropertyCaseAcknowledgment key={selected.id+':'+selected.version} tenantId={tenantId} item={selected} mode="reviewer" disabled={busy}/>}
         {followups&&thread?.caseId===selected.id&&<section aria-label="Resident follow-ups"><h3>Resident follow-ups</h3>{noteList(thread.notes)}</section>}
         {followups&&selected.status==='closed'&&selected.update==='Duplicate report reviewed and closed. The related concern remains under review.'&&<PropertyCaseClosedDuplicate key={selected.id+':closed:'+selected.version} tenantId={tenantId} caseId={selected.id} caseVersion={selected.version} disabled={busy} onOpen={openReview}/>}

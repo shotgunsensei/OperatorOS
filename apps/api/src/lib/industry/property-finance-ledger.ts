@@ -66,7 +66,7 @@ export function propertyFinanceLedger(pool:Pick<Pool,'connect'>){
  async function verifyOpening(db:PoolClient,scope:Scope,grant:Link,cmd:Open){
   if(!approvedChart(grant,cmd.chart)||scope.period>today().slice(0,7))throw conflict();
   const periods=(await db.query<{period:string}>(`SELECT DISTINCT period FROM hoa_finance_ledger.events
-   WHERE tenant_id=$1 AND fund=$2 ORDER BY period DESC`,[scope.tenantId,scope.fund])).rows;
+   WHERE tenant_id=$1 AND fund=$2 AND period<>$3 ORDER BY period DESC`,[scope.tenantId,scope.fund,scope.period])).rows;
   if(periods.length){
    const prior=periods[0].period;if(prior!==previousMonth(scope.period))throw conflict();
    const last=await load(db,{...scope,period:prior}),carry=financeCarryForward({...scope,period:prior},last.state);
@@ -141,7 +141,8 @@ export function propertyFinanceLedger(pool:Pick<Pool,'connect'>){
       (command.type==='prepare-close'||command.type==='review-close')&&scope.period>=today().slice(0,7))throw conflict();
     if(command.type==='open')await verifyOpening(db,scope,grant,command);
     if(command.type==='review-open'){
-     const original=current.events[0];if(!original||original.command.type!=='open'||!approvedChart(grant,original.command.chart))throw conflict();
+     const original=current.events[0];if(!original||original.command.type!=='open')throw conflict();
+     await verifyOpening(db,scope,grant,original.command);
     }
     const source=await resolve(db,actor,scope,command);if(source&&'effectiveOn'in source&&source.effectiveOn>today())throw conflict();
     if(command.type==='review-entry'){

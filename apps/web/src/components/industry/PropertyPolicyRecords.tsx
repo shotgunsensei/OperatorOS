@@ -1,4 +1,5 @@
 'use client';
+import PropertyPrivateEvidence from './PropertyPrivateEvidence';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import PropertyPolicyIndexIntake from './PropertyPolicyIndexIntake';
 import PropertyPolicyEditionBatch from './PropertyPolicyEditionBatch';
@@ -552,6 +553,7 @@ function Desk({tenantId}:{tenantId:string}){
     {detail&&<section aria-label="Internal request timeline" tabIndex={-1} ref={detailAnchor} style={card}>
       <h3 style={wrap}>{detail.document.title} · Requested version {detail.request.requestedRevision}</h3>
       <p>Status: {statuses[detail.request.state]}</p>
+      <PropertyPrivateEvidence key={detail.request.id+':'+detail.request.version} tenantId={tenantId} kind="records_document" sourceId={detail.request.id}/>
       {detail.preparationTarget&&<p>Internal preparation target: {detail.preparationTarget.dueOn} (not a release or legal deadline)</p>}
       {detail.canWithdraw&&<PropertyPolicyPreparationTarget key={detail.request.id+':'+detail.request.version+':'+(detail.preparationTarget?.sequence??0)} tenantId={tenantId} source={detail.request} target={detail.preparationTarget} disabled={locked} onChanged={()=>void run(async signal=>{const current=await request<Detail>(tenantId,'/requests/'+detail.request.id,signal);if(!signal.aborted)setDetail(current);await load(signal);})}/>}
 
