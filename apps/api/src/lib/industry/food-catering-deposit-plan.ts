@@ -87,6 +87,10 @@ export async function recordCateringDepositPlan(s:Scope,key:string,input:Input){
         prior.revision!==input.expectedRevision+1||iso(prior.dueAt)!==input.dueAt||prior.reference!==input.reference)throw fail('DEPOSIT_PLAN_CONFLICT');
       return {created:false,value:wire(prior)};
     }
+    // Freeze the exact target once independently observed external receipt evidence exists.
+    if((await tx.execute(sql`SELECT 1 FROM module_workflow_items WHERE tenant_id=${s.tenant} AND module_slug='food-truck-ops'
+      AND item_type='private_food_catering_deposit_receipt_v1' AND data->>'quoteId'=${s.quote} AND deleted_at IS NULL LIMIT 1`)).rows.length)
+      throw fail('DEPOSIT_PLAN_CHANGED');
     const current=(await tx.execute<{revision:number}>(sql`SELECT revision FROM food_catering_deposit_plan WHERE ${scope(s)}
       ORDER BY revision DESC LIMIT 1`)).rows[0];
     if((current?.revision??0)!==input.expectedRevision||q.subtotal!==input.expectedSubtotalCents||

@@ -3700,6 +3700,13 @@ export type FoodCateringClosure=Omit<FoodCateringClosureInput,'reason'>&{reason:
 export type FoodCateringRevisionInput={original:Pick<FoodCateringInquiry,'reference'|'serviceAt'|'headcount'>;replacement:Pick<FoodCateringInquiry,'reference'|'serviceAt'|'headcount'>;replacementId:string;confirmed:true};
 export type FoodCateringWithdrawalInput={expectedSubtotalCents:number;expectedApprovedAt:string;reason:'customer_withdrew'|'service_changed'|'capacity_unavailable'|'quote_not_proceeding';confirmedNoCommitment:true};
 export type FoodCateringWithdrawal=FoodCateringWithdrawalInput&{inquiryId:string;quoteId:string;actorId:string;commandId:string;recordedAt:string};
+export type FoodCateringDepositReceiptInput={expectedActorId:string;basis:string;reference:string;observedCents:number;observedAt:string;
+  method:'external_bank'|'external_processor'|'external_cash_receipt';witnessedExternalReceipt:true};
+export type FoodCateringDepositReceipt=Omit<FoodCateringDepositReceiptInput,'expectedActorId'|'witnessedExternalReceipt'>&{
+  id:string;inquiryId:string;quoteId:string;actorId:string;acceptanceId:string;planRevision:number;planTargetCents:number;quoteSubtotalCents:number;recordedAt:string};
+export type FoodCateringDepositReceipts={inquiryId:string;quoteId:string;actorId:string;acceptanceId:string;basis:string;quoteSubtotalCents:number;planRevision:number;
+  planTargetCents:number;acceptedAt:string;asOf:string;observedCents:number;unobservedTargetCents:number;subtotalLessObservedCents:number;
+  actualOutstandingCents:null;canRecord:boolean;entries:FoodCateringDepositReceipt[]};
 export type FoodCateringCase={currentManagerId?:string;closure?:FoodCateringClosure;withdrawal?:FoodCateringWithdrawal;costPlanAvailable?:true;depositPlanAvailable?:true;witnessedAcceptanceAvailable?:true;inquiry:FoodCateringInquiry;quote:(FoodCateringApproval & {approvedAt:string;subtotalCents:number;approvedBy?:string|null})|null;
   prepBrief:{reference:string;headcount:number;serviceAt:string;dueAt:string;lines:Omit<FoodCateringLine,'unitCents'>[]}|null};
 export type FoodCateringPrepState='ready'|'needs_review'|'shortage';
@@ -3886,6 +3893,9 @@ export const foodRegisterApi = {
     cateringReadinessPath(id,quote).replace(/prep-readiness$/,'witnessed-acceptance')),
   recordCateringWitnessedAcceptance:(tenant:string,id:string,quote:string,command:string,input:FoodCateringWitnessInput)=>
     foodRegisterFetch<FoodCateringWitnessReceipt>(tenant,cateringReadinessPath(id,quote).replace(/prep-readiness$/,'witnessed-acceptance')+'/'+encodeURIComponent(command),'PUT',input),
+  cateringDepositReceipts:(tenant:string,id:string,quote:string)=>foodRegisterFetch<FoodCateringDepositReceipts>(tenant,cateringReadinessPath(id,quote).replace(/prep-readiness$/,'deposit-receipts')),
+  recordCateringDepositReceipt:(tenant:string,id:string,quote:string,command:string,input:FoodCateringDepositReceiptInput)=>
+    foodRegisterFetch<FoodCateringDepositReceipt>(tenant,cateringReadinessPath(id,quote).replace(/prep-readiness$/,'deposit-receipts')+'/'+encodeURIComponent(command),'PUT',input),
   cateringDepositPlan:(tenant:string,id:string,quote:string)=>foodRegisterFetch<FoodCateringDepositPlan>(tenant,
     cateringReadinessPath(id,quote).replace(/prep-readiness$/,'deposit-plan')),
   reviewCateringDepositPlan:(tenant:string,id:string,quote:string,command:string,input:FoodCateringDepositInput)=>
