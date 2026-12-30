@@ -259,6 +259,17 @@ export default function BrandForgeWorkspace({ routePath, tenantKey, embedded = f
     }
   }
 
+  // A recorded metric has its own exact ledger readback; a full workspace
+  // reload would unmount the form and discard its verified receipt and selection.
+  async function refreshAnalyticsAfterMetric(current:()=>boolean){
+    if(!tenantKey||getActiveTenantId()!==tenantKey||!current())return false;
+    try{
+      const dash=await moduleShellApi.brandforgeos.dashboard();
+      if(!current()||getActiveTenantId()!==tenantKey)return false;
+      setDashboard(dash);return true;
+    }catch{return false;}
+  }
+
   return (
     <div
       id="brandforgeos-workspace"
@@ -363,7 +374,7 @@ export default function BrandForgeWorkspace({ routePath, tenantKey, embedded = f
           {tab === 'copy-studio' && tenantKey && <BrandForgeCreativeHandoff key={tenantKey} tenantId={tenantKey} assets={copyAssets} campaigns={campaigns} canWrite={canWrite} disabled={saving} onSaved={asset=>setCopyAssets(current=>current.map(item=>item.id===asset.id?asset:item))}/>}
           {tab === 'copy-studio' && <CopyPanel assets={copyAssets} brands={brands} campaigns={campaigns} generations={generations} saving={saving} mutate={mutate} canWrite={canWrite} />}
           {tab === 'calendar' && <CalendarPanel key={tenantKey} tenantId={tenantKey} onChanged={row=>setCalendar(current=>current.map(item=>item.id===row.id?row:item))} items={calendar} brands={brands} campaigns={campaigns} assets={copyAssets} month={calendarMonth} setMonth={setCalendarMonth} saving={saving} mutate={mutate} canWrite={canWrite} />}
-          {tab === 'analytics' && <AnalyticsPanel tenantId={tenantKey} dashboard={dashboard} campaigns={campaigns} saving={saving} mutate={mutate} canWrite={canWrite} />}
+          {tab === 'analytics' && <AnalyticsPanel key={tenantKey} tenantId={tenantKey} dashboard={dashboard} campaigns={campaigns} saving={saving} onMetricRecorded={refreshAnalyticsAfterMetric} canWrite={canWrite} />}
           {tab === 'ai-workflows' && <GenerationPanel generations={generations} brands={brands} campaigns={campaigns} provider={provider} contract={completeData.contract} saving={saving} mutate={mutate} canWrite={canWrite} />}
           {tab === 'settings' && <SettingsPanel workspace={workspace} saving={saving} mutate={mutate} canWrite={canWrite} />}
           {(['offers', 'strategy', 'templates', 'integrations', 'reports', 'activity', 'admin'] as BrandForgeCompleteTab[]).includes(tab as BrandForgeCompleteTab) && <BrandForgeCompletePanel tab={tab as BrandForgeCompleteTab} data={completeData} campaigns={campaigns} saving={saving} mutate={mutate} canWrite={canWrite} canAdmin={canAdmin} tenantId={tenantKey} onOfferChanged={row=>setCompleteData(current=>({...current,offers:(current.offers??[]).map((item:any)=>item.id===row.id?row:item)}))} onTemplateChanged={row=>setCompleteData(current=>({...current,templates:(current.templates??[]).map((item:any)=>item.id===row.id?row:item)}))} />}
@@ -1401,7 +1412,7 @@ function CalendarPanel({ tenantId, onChanged, items, brands, campaigns, assets, 
   );
 }
 
-function AnalyticsPanel({ tenantId,dashboard, campaigns, saving, mutate, canWrite }: { tenantId?:string;dashboard: any; campaigns: BrandForgeCampaign[]; saving: boolean; mutate: (task: () => Promise<unknown>) => Promise<void>; canWrite: boolean }) {
+function AnalyticsPanel({ tenantId,dashboard, campaigns, saving, onMetricRecorded, canWrite }: { tenantId?:string;dashboard: any; campaigns: BrandForgeCampaign[]; saving: boolean; onMetricRecorded:(current:()=>boolean)=>Promise<boolean>; canWrite: boolean }) {
   const {user,captureIdentity}=useAuth();
   const [campaignId, setCampaignId] = useState('');
   const [impressions, setImpressions] = useState('0');
@@ -1411,7 +1422,7 @@ function AnalyticsPanel({ tenantId,dashboard, campaigns, saving, mutate, canWrit
   const [confirmed,setConfirmed]=useState(false),[notice,setNotice]=useState(''),[metrics,setMetrics]=useState<any[]>([]),[busy,setBusy]=useState(false),[held,setHeld]=useState(false);
   const pending=useRef<{campaignId:string;body:Record<string,unknown>}|null>(null),active=useRef<AbortController|null>(null);
   const performance = dashboard?.performance ?? {};
-  useEffect(()=>{active.current?.abort();active.current=null;pending.current=null;setHeld(false);setMetrics([]);setNotice('');setBusy(false);},[tenantId,user?.id]);
+  useEffect(()=>{active.current?.abort();active.current=null;pending.current=null;setHeld(false);setMetrics([]);setNotice('');setBusy(false);return()=>{active.current?.abort();active.current=null;};},[tenantId,user?.id]);
   const money=(raw:string)=>/^\d+(?:\.\d{1,2})?$/.test(raw)&&Number(raw)<=21474836.47?Math.round(Number(raw)*100):null;
   async function ledger(write=false){
    if(!user||!tenantId||getActiveTenantId()!==tenantId||!campaignId||active.current)return;
@@ -1419,6 +1430,7 @@ function AnalyticsPanel({ tenantId,dashboard, campaigns, saving, mutate, canWrit
    const current=()=>identity()&&getActiveTenantId()===tenantId&&!ctrl.signal.aborted;
    const endpoint='/api/modules/brandforgeos/campaigns/'+encodeURIComponent(selected)+'/metrics';
    const headers={'X-Tenant-Id':tenantId,'Content-Type':'application/json'};
+   let recordedId:string|null=null;
    try{
     if(write){
      if(!canWrite||(!confirmed&&!pending.current))return;
@@ -1432,12 +1444,13 @@ function AnalyticsPanel({ tenantId,dashboard, campaigns, saving, mutate, canWrit
      if(!current()||!post.ok)throw Error('Exact original receipt unconfirmed. Retry only the same observation.');
      const saved=await post.json(),intent=pending.current.body;
      if(!current()||saved.campaignId!==selected||typeof saved.id!=='string'||saved.channel!==intent.channel||saved.impressions!==intent.impressions||saved.clicks!==intent.clicks||saved.conversions!==intent.conversions||saved.spendCents!==intent.spendCents||saved.revenueCents!==intent.revenueCents||new Date(saved.metricDate).toISOString()!==intent.metricDate)throw Error('Exact original metric receipt unconfirmed.');
-     pending.current=null;setHeld(false);setConfirmed(false);setNotice('Saved observed campaign metric '+saved.id+'. No provider charge or publication was made.');void mutate(async()=>{});
+     pending.current=null;setHeld(false);setConfirmed(false);recordedId=saved.id;setNotice('Saved observed campaign metric '+saved.id+'. No provider charge or publication was made.');
     }
     const response=await fetch(endpoint,{credentials:'same-origin',cache:'no-store',redirect:'error',headers,signal:ctrl.signal});if(!response.ok||!current()||!response.headers.get('cache-control')?.includes('no-store'))throw Error('Campaign ledger unavailable.');
     const data=await response.json();if(!current()||data.campaignId!==selected||!Array.isArray(data.metrics)||data.metrics.length>100||data.metrics.some((r:any)=>r.campaignId!==selected))throw Error('Campaign ledger unavailable.');
     setMetrics(data.metrics);
-   }catch(e){if(current())setNotice(e instanceof Error?e.message:'Metric submission unconfirmed.');}finally{if(active.current===ctrl){active.current=null;setBusy(false);}}
+    if(recordedId){const updated=await onMetricRecorded(current);if(current()&&!updated)setNotice('Saved observed campaign metric '+recordedId+'. No provider charge or publication was made. Overall totals could not be refreshed; the exact campaign ledger is still available.');}
+   }catch(e){if(current())setNotice(recordedId?'Saved observed campaign metric '+recordedId+'. No provider charge or publication was made. Campaign ledger refresh unavailable; view the selected observation ledger again.':e instanceof Error?e.message:'Metric submission unconfirmed.');}finally{if(active.current===ctrl){active.current=null;setBusy(false);}}
   }
   const submit=(event:FormEvent)=>{event.preventDefault();void ledger(true);};
   return (

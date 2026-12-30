@@ -16,7 +16,7 @@ test('390px author freezes independently reviewed draft and opens native ballot'
   `},bundle:true,write:false,outfile:'reviewed-poll.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
     alias:{'@':resolve(web,'src')}});
-  let frozen=false,writes=0;
+  let frozen=false,writes=0,governanceReads=0;
   const after={...source,status:'frozen',version:3,canEdit:false,canFreeze:false};
   const poll={id:source.id,question:source.question,choices,status:'open',result:null};
   await page.route('**/*',async route=>{
@@ -24,6 +24,8 @@ test('390px author freezes independently reviewed draft and opens native ballot'
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
     expect(req.headers()['x-tenant-id']).toBe(tenant);
+    // The optional private review route is default-off for these native ballot/return fixtures.
+    if(url.pathname==='/api/modules/hoa-property-management/governance-review/advisory/'+source.id){expect(req.method()).toBe('GET');expect(url.search).toBe('');governanceReads++;return route.fulfill({status:404,headers:{'cache-control':'no-store'},json:{error:'Not found'}});}
     if(url.pathname===root)return route.fulfill({json:{polls:frozen?[poll]:[],officers}});
     if(url.pathname===root+'/drafts')return route.fulfill({json:{drafts:[frozen?after:source]}});
     if(url.pathname===root+'/drafts/'+source.id+'/freeze'&&req.method()==='PUT'){
@@ -43,7 +45,7 @@ test('390px author freezes independently reviewed draft and opens native ballot'
   await page.getByLabel('Open eligible poll').selectOption(source.id);
   await expect(page.getByText('Open. No participation totals or results are available before closure.')).toBeVisible();
   await expect(page.getByRole('button',{name:'Submit advisory response'})).toBeVisible();
-  expect(writes).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await expect.poll(()=>governanceReads).toBeGreaterThan(0);await expect(page.getByRole('button',{name:'Nonbinding eligibility and policy review'})).toHaveCount(0);expect(writes).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
 
@@ -62,12 +64,14 @@ test('390px independent advisory reviewer returns exact draft for correction wit
     createRoot(document.getElementById('root')!).render(<Desk tenantId={${JSON.stringify(tenant)}}/>);
   `},bundle:true,write:false,outfile:'reviewed-poll.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src')}});
-  let writes=0;
+  let writes=0,governanceReads=0;
   await page.route('**/*',async route=>{
     const req=route.request(),url=new URL(req.url());
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
     expect(req.headers()['x-tenant-id']).toBe(tenant);
+    // The optional private review route is default-off for these native ballot/return fixtures.
+    if(url.pathname==='/api/modules/hoa-property-management/governance-review/advisory/'+source.id){expect(req.method()).toBe('GET');expect(url.search).toBe('');governanceReads++;return route.fulfill({status:404,headers:{'cache-control':'no-store'},json:{error:'Not found'}});}
     if(url.pathname===root)return route.fulfill({json:{polls:[],officers}});
     if(url.pathname===root+'/drafts')return route.fulfill({json:{drafts:[writes?after:source]}});
     if(url.pathname===root+'/drafts/'+source.id+'/return'&&req.method()==='PUT'){
@@ -87,5 +91,5 @@ test('390px independent advisory reviewer returns exact draft for correction wit
   await expect(page.getByText('Exact draft returned for correction. No poll is open.')).toBeVisible();
   await expect(page.getByText('Correction requested: '+reason)).toBeVisible();
   await expect(page.getByRole('button',{name:'Open reviewed poll'})).toHaveCount(0);
-  expect(writes).toBe(2);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await expect.poll(()=>governanceReads).toBeGreaterThan(0);await expect(page.getByRole('button',{name:'Nonbinding eligibility and policy review'})).toHaveCount(0);expect(writes).toBe(2);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

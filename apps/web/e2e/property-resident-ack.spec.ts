@@ -14,12 +14,21 @@ test('390px resident acknowledges exact current update and assigned reviewer rea
   `},bundle:true,write:false,outfile:'resident-ack.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
     alias:{'@':resolve(web,'src')}});
-  let saved=false,writes=0,reviewer=false;
+  let saved=false,writes=0,reviewer=false,residentEvidenceChecks=0,reviewerEvidenceChecks=0;
+  const privateEvidence='/api/modules/hoa-property-management/private-evidence';
   await page.route('**/*',async route=>{
     const req=route.request(),url=new URL(req.url());
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
     expect(req.headers()['x-tenant-id']).toBe(tenant);
+    // Capability read is isolated from resident acknowledgment. Neither an
+    // inactive tenant policy nor a denied role permits private file access.
+    if(url.pathname===privateEvidence+'/access'){
+      expect(req.method()).toBe('GET');expect(url.search).toBe('');expect(req.postData()).toBeNull();
+      if(reviewer){reviewerEvidenceChecks++;return route.fulfill({status:403,headers:{'Cache-Control':'private, no-store'},json:{error:'Evidence unavailable'}});}
+      residentEvidenceChecks++;return route.fulfill({headers:{'Cache-Control':'private, no-store'},json:{enabled:false}});
+    }
+    if(url.pathname.startsWith(privateEvidence+'/'))throw Error('Private evidence unavailable; unexpected '+req.method()+' '+url.pathname);
     if(url.pathname===root+'/mine')return route.fulfill({json:{units:[],reports:[item]}});
     if(url.pathname===root+'/assigned')return route.fulfill({json:{assigned:[item]}});
     if(url.pathname===root+'/'+item.id+'/review')return route.fulfill({json:{...item,description:'Synthetic resident concern',internalNote:'PRIVATE STAFF NOTE'}});
@@ -30,6 +39,9 @@ test('390px resident acknowledges exact current update and assigned reviewer rea
     throw Error('Unexpected '+req.method()+' '+url.pathname);
   });
   await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:code.outputFiles[0].text});
+  await expect.poll(()=>residentEvidenceChecks).toBeGreaterThan(0);
+  await expect(page.getByRole('heading',{name:'Repair photos',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Scan and store private file'})).toHaveCount(0);
   await page.getByRole('button',{name:'Check current update to acknowledge'}).click();
   await page.getByRole('button',{name:'I read this update'}).click();
   await expect(page.getByText(/Current update acknowledged/)).toBeVisible();
@@ -38,6 +50,9 @@ test('390px resident acknowledges exact current update and assigned reviewer rea
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   reviewer=true;await page.goto(origin+'/?reviewer');await page.addScriptTag({content:code.outputFiles[0].text});
   await page.getByRole('button',{name:'Under review · '+item.id}).click();
+  await expect.poll(()=>reviewerEvidenceChecks).toBeGreaterThan(0);
+  await expect(page.getByRole('heading',{name:'Repair photos',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Scan and store private file'})).toHaveCount(0);
   await page.getByRole('button',{name:'Check resident acknowledgment'}).click();
   await expect(page.getByText(/Current update acknowledged/)).toBeVisible();
   await expect(page.getByRole('button',{name:'I read this update'})).toHaveCount(0);

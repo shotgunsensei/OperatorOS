@@ -303,7 +303,7 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
     await blind.getByLabel('Count note').fill('Synthetic exact blind cash count.');
     await blind.getByRole('button',{name:'Seal blind cash count'}).click();
     expect(closePosts).toEqual([]);
-    await blind.getByRole('checkbox',{name:/counted the drawer independently/}).check();
+    await blind.getByRole('checkbox',{name:'I counted the remaining drawer independently. Only separately confirmed sealed custody drops reduce expected cash; refunds and other movements are not represented as linked sales.',exact:true}).check();
     await page.route(drawerClosePath,async route=>{
       if(new URL(route.request().url()).origin!==appOrigin||route.request().method()!=='POST')return route.fallback();
       return route.fulfill({status:400,json:{error:'Record the independently counted drawer and add a count note.'}});
