@@ -2061,6 +2061,9 @@ export async function registerTradeFlowKitRoutes(app: FastifyInstance): Promise<
   app.post('/v1/modules/tradeflowkit/leads/:id/convert', { preHandler: [...writeGuards] }, async (request, reply) => {
     const { id } = request.params as { id: string };
     const tenant = tenantId(request);
+    reply.header('Cache-Control','private, no-store');
+    const raw=(request.body as {expectedVersion?:unknown}|undefined)?.expectedVersion;
+    if(raw!==undefined&&(typeof raw!=='number'||!Number.isInteger(raw)||raw<1||raw>2147483646))return reply.code(400).send({error:'Invalid lead revision',code:'LEAD_VERSION_INVALID'});
     const key = idempotencyKey(request);
     if (!key) return reply.code(400).send({ error: 'A valid Idempotency-Key header is required', code: 'IDEMPOTENCY_KEY_REQUIRED' });
     const converted = await db.transaction(async tx => {
@@ -2069,8 +2072,12 @@ export async function registerTradeFlowKitRoutes(app: FastifyInstance): Promise<
       )).for('update').limit(1);
       if (!lead) return { outcome: 'not_found' as const };
       if (lead.convertedAt && lead.customerId && lead.jobId) {
+        const [customer]=await tx.select({id:tradeflowkitCustomers.id}).from(tradeflowkitCustomers).where(and(eq(tradeflowkitCustomers.id,lead.customerId),eq(tradeflowkitCustomers.tenantId,tenant),isNull(tradeflowkitCustomers.deletedAt))).limit(1);
+        const [job]=await tx.select({id:tradeflowkitJobs.id}).from(tradeflowkitJobs).where(and(eq(tradeflowkitJobs.id,lead.jobId),eq(tradeflowkitJobs.tenantId,tenant),eq(tradeflowkitJobs.customerId,lead.customerId),isNull(tradeflowkitJobs.deletedAt))).limit(1);
+        if(!customer||!job)return {outcome:'lineage' as const};
         return { outcome: 'replay' as const, body: { lead, customerId: lead.customerId, jobId: lead.jobId, replay: true } };
       }
+      if(raw!==undefined&&raw!==lead.version)return {outcome:'changed' as const};
       if (lead.status === 'lost') return { outcome: 'not_convertible' as const };
       const normalized = normalizeName(lead.name);
       let [organization] = await tx.select().from(directoryOrganizations).where(and(eq(directoryOrganizations.tenantId, tenant), eq(directoryOrganizations.normalizedName, normalized), isNull(directoryOrganizations.archivedAt))).limit(1);
@@ -2138,6 +2145,8 @@ export async function registerTradeFlowKitRoutes(app: FastifyInstance): Promise<
       return { outcome: 'created' as const, body: { lead: rows[0], customer, job, portalToken: portal.token, replay: false } };
     });
     if (converted.outcome === 'not_found') return reply.code(404).send({ error: 'Lead not found', code: 'LEAD_NOT_FOUND' });
+    if(converted.outcome==='changed')return reply.code(409).send({error:'Lead changed. Reload and verify before conversion.',code:'LEAD_VERSION_CONFLICT'});
+    if(converted.outcome==='lineage')return reply.code(409).send({error:'Existing converted lead records need reconciliation. No duplicate job or customer was created.',code:'LEAD_LINEAGE_CONFLICT'});
     if (converted.outcome === 'not_convertible') return reply.code(409).send({ error: 'Lost lead must be reopened before conversion', code: 'LEAD_NOT_CONVERTIBLE' });
     if (converted.outcome === 'replay') return reply.code(200).send(converted.body);
     return reply.code(201).send(converted.body);

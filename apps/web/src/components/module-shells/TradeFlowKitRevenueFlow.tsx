@@ -180,11 +180,17 @@ function RevenueWorkspace({
   const [sharedCustomerId, setSharedCustomerId] = useState('');
   const [customerEmail, setCustomerEmail] = useState('');
   // Seed the route once. A later user choice survives page and mutation reloads.
-  const [customerId, setCustomerId] = useState(detailKind === 'customers' ? detailId ?? '' : '');
+  const routeSeed=useMemo(()=>{
+    if(typeof window==='undefined'||view!=='quotes'||!/\/quotes\/new\/?$/.test(window.location.pathname))return null;
+    const params=new URLSearchParams(window.location.search),customerId=params.get('customerId'),jobId=params.get('jobId');
+    const uuid=(v:string|null)=>!!v&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v);
+    return uuid(customerId)&&uuid(jobId)?{customerId:customerId!,jobId:jobId!}:null;
+  },[view]);
+  const [customerId, setCustomerId] = useState(routeSeed?.customerId??(detailKind === 'customers' ? detailId ?? '' : ''));
   const [jobTitle, setJobTitle] = useState('');
-  const [jobId, setJobId] = useState('');
+  const [jobId, setJobId] = useState(routeSeed?.jobId??'');
   const [customerReady, setCustomerReady] = useState(false);
-  const [jobReady, setJobReady] = useState(true);
+  const [jobReady, setJobReady] = useState(!routeSeed);
   const [lineDescription, setLineDescription] = useState('');
   const [quantity, setQuantity] = useState('1');
   const [unitPrice, setUnitPrice] = useState('0.00');
@@ -218,6 +224,7 @@ function RevenueWorkspace({
   const [loaded, setLoaded] = useState(false);
   const request = useRef<AbortController | null>(null);
   const mounted = useRef(true);
+  const writing=useRef(false);
   const isCurrent = useCallback(() => mounted.current && current(), [current]);
 
   const load = useCallback(async () => {
@@ -283,12 +290,13 @@ function RevenueWorkspace({
   }, [intent, view]);
 
   async function run(operation: () => Promise<unknown>) {
-    if (!canWrite || !isCurrent() || pending) return;
+    if (!canWrite || !isCurrent() || pending || writing.current) return;
+    writing.current=true;
     const activeRead = request.current;
     setPending(true); setError(null);
     try { await operation(); if (isCurrent() && request.current === activeRead) await load(); }
     catch (err: any) { if (isCurrent()) setError(err?.error || err?.message || 'Revenue workflow action failed'); }
-    finally { if (isCurrent()) setPending(false); }
+    finally { writing.current=false;if (isCurrent()) setPending(false); }
   }
 
   async function createPublicLink(documentType: 'quotes' | 'invoices' | 'customers', id: string) {
@@ -516,13 +524,14 @@ function RevenueWorkspace({
             </form>
             <form onSubmit={createDocument} data-testid="tradeflowkit-document-create-form" style={{ ...panel, flex: '2 1 340px', display: 'grid', gap: 8 }}>
               <strong style={{ color: c.ink }}>{documentKind === 'quote' ? 'Prepare a quote' : 'Prepare an invoice'}</strong>
+              {routeSeed&&<p role="status">{customerReady&&jobReady?'Linked customer and job are checked. Review pricing to prepare the draft.':'Checking the exact customer and job from the lead handoff.'}</p>}
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'start' }}>
                 <label style={{ display: 'grid', gap: 5, flex: '0 1 144px', minWidth: 120 }}>
                   Document type
                   <select aria-label="Document type" value={documentKind} disabled={view === 'quotes' || view === 'invoices'} onChange={(e) => setDocumentKind(e.target.value as 'quote' | 'invoice')} style={input}><option value="quote">Quote</option><option value="invoice">Direct invoice</option></select>
                 </label>
-                <TradeFlowKitRecordPicker kind="customers" label="Document customer" value={customerId} onChange={id => { setCustomerId(id); setJobId(''); }} current={isCurrent} disabled={pending} onValidityChange={setCustomerReady} />
-                <TradeFlowKitRecordPicker kind="jobs" label="Linked job" value={jobId} customerId={customerId} onChange={setJobId} current={isCurrent} disabled={pending} onValidityChange={setJobReady} />
+                <TradeFlowKitRecordPicker kind="customers" label="Document customer" value={customerId} onChange={id => { setCustomerId(id); setJobId(''); }} current={isCurrent} tenantKey={tenantKey} disabled={pending} onValidityChange={setCustomerReady} />
+                <TradeFlowKitRecordPicker kind="jobs" label="Linked job" value={jobId} customerId={customerId} onChange={setJobId} current={isCurrent} tenantKey={tenantKey} disabled={pending} onValidityChange={setJobReady} />
               </div>
               <input aria-label="Line-item description" required maxLength={500} placeholder="Line-item description" value={lineDescription} onChange={(e) => setLineDescription(e.target.value)} style={input} />
               <div style={{ display: 'grid', gap: 8, gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 132px), 1fr))', alignItems: 'start' }}>
@@ -697,15 +706,27 @@ function QuoteRow({ tenantKey, quote, customer, job, current, hasInvoice, select
         <a href={`${routePrefix}/quotes/${quote.id}`} style={{ color: c.blue, fontSize: 12 }}>Open quote</a>
         {canManage && <Action disabled={pending} label="Create secure quote link" Icon={Link2} tone={c.blue} onClick={onPublicLink} />}
         {canManage && quote.status === 'draft' && <><Action disabled={pending} label="Edit" Icon={Pencil} tone={c.gold} onClick={() => setEditing(quote)} /><Action disabled={pending} label="Mark as sent" onClick={() => {
-          if (window.confirm('Mark this quote as sent? This only updates the shared status. It does not email or deliver the quote.')) void run(() => moduleShellApi.tradeflowkit.transitionQuote(quote.id, quote.version, 'sent'));
+          if (window.confirm('Mark this quote as sent? This only updates the shared status. It does not email or deliver the quote.')) void run(async()=>{const saved=await moduleShellApi.tradeflowkit.transitionQuote(quote.id,quote.version,'sent');if(!current()||saved.id!==quote.id||saved.version!==quote.version+1||saved.status!=='sent')throw Error('Exact quote status not confirmed. Reload.');});
         }} /></>}
         {canManage && quote.status === 'sent' && <><Action disabled={pending} label="Record customer acceptance" onClick={() => {
-          if (window.confirm('Record that the customer accepted this quote? This does not contact the customer or independently prove acceptance. Record it only after your team confirms the decision.')) void run(() => moduleShellApi.tradeflowkit.transitionQuote(quote.id, quote.version, 'accepted'));
+          if (window.confirm('Record that the customer accepted this quote? This does not contact the customer or independently prove acceptance. Record it only after your team confirms the decision.')) void run(async()=>{const saved=await moduleShellApi.tradeflowkit.transitionQuote(quote.id,quote.version,'accepted');if(!current()||saved.id!==quote.id||saved.version!==quote.version+1||saved.status!=='accepted')throw Error('Exact quote acceptance not confirmed. Reload.');});
         }} /><Action disabled={pending} label="Record customer decline" tone={c.red} onClick={() => {
           if (window.confirm('Record that the customer declined this quote? This does not contact the customer or independently prove a decline. Record it only after your team confirms the decision.')) void run(() => moduleShellApi.tradeflowkit.transitionQuote(quote.id, quote.version, 'declined'));
         }} /></>}
-        {canManage && quote.status === 'accepted' && !quote.jobId && <Action disabled={pending} label="Create job" Icon={BriefcaseBusiness} tone={c.primary} onClick={() => void run(() => moduleShellApi.tradeflowkit.quoteToJob(quote.id, quote.version))} />}
-        {canManage && quote.status === 'accepted' && !hasInvoice && <Action disabled={pending} label="Create invoice" tone={c.gold} onClick={() => void run(() => moduleShellApi.tradeflowkit.invoiceQuote(quote.id, quote.version))} />}
+        {quote.jobId&&job&&<a href={`${routePrefix}/jobs/${encodeURIComponent(job.id)}`} style={{color:c.blue}}>Open linked job</a>}
+        {canManage && quote.status === 'accepted' && !quote.jobId && !hasInvoice && <Action disabled={pending} label="Create linked job" Icon={BriefcaseBusiness} tone={c.primary} onClick={() => void run(async()=>{
+          const saved=await moduleShellApi.tradeflowkit.quoteToJob(quote.id,quote.version);
+          if(!current())return;
+          const exact=await moduleShellApi.tradeflowkit.revenueRecord('quotes',quote.id,undefined,tenantKey);
+          if(!current()||saved.customerId!==quote.customerId||exact.item.id!==quote.id||exact.item.customerId!==quote.customerId||exact.item.jobId!==saved.id||exact.item.status!=='accepted')throw Error('Exact linked job was not verified. Refresh this quote before retrying.');
+        })} />}
+        {canManage && quote.status === 'accepted' && !hasInvoice && <Action disabled={pending} label="Prepare draft invoice" tone={c.gold} onClick={()=>{
+          if(!window.confirm(quote.jobId?'Prepare a draft invoice from this exact accepted quote? This does not send or charge the customer.':'Prepare a draft invoice without a linked job? If work is required, create the linked job first. This does not send or charge the customer.'))return;
+          void run(async()=>{const saved=await moduleShellApi.tradeflowkit.invoiceQuote(quote.id,quote.version);if(!current())return;
+           const exact=await moduleShellApi.tradeflowkit.revenueRecord('invoices',saved.id,undefined,tenantKey);
+           if(!current()||saved.sourceQuoteId!==quote.id||saved.customerId!==quote.customerId||saved.jobId!==quote.jobId||exact.item.id!==saved.id||exact.item.sourceQuoteId!==quote.id||exact.item.customerId!==quote.customerId||exact.item.jobId!==quote.jobId)throw Error('Exact quote-derived invoice was not verified. Refresh before retrying.');
+          });
+        }} />}
         {canManage && archivable && <Action disabled={pending} label="Archive" Icon={Archive} tone={c.red} onClick={() => {
           if (window.confirm('Archive this quote? It will leave the active revenue workspace.')) void run(() => moduleShellApi.tradeflowkit.archiveQuote(quote.id, quote.version));
         }} />}

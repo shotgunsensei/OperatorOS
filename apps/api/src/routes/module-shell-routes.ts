@@ -36,7 +36,7 @@ import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { db } from '../db.js';
 import { findSharedCustomer } from '../lib/shared-customers.js';
-import { and, desc, eq, ilike, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import {
   modules,
   moduleStudySessions,
@@ -1720,16 +1720,20 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
         eq(tradeflowkitQuotes.id, id), eq(tradeflowkitQuotes.tenantId, ctx.tenantId), isNull(tradeflowkitQuotes.deletedAt),
       )).limit(1);
       if (!quote) return { kind: 'not_found' as const };
+      if (quote.status !== 'accepted') return { kind: 'not_accepted' as const };
       if (quote.jobId) {
         const [existingJob] = await tx.select().from(tradeflowkitJobs).where(and(
-          eq(tradeflowkitJobs.id, quote.jobId), eq(tradeflowkitJobs.tenantId, ctx.tenantId), isNull(tradeflowkitJobs.deletedAt),
+          eq(tradeflowkitJobs.id, quote.jobId), eq(tradeflowkitJobs.tenantId, ctx.tenantId), eq(tradeflowkitJobs.customerId,quote.customerId), isNull(tradeflowkitJobs.deletedAt),
         )).limit(1);
         return existingJob
           ? { kind: 'existing' as const, job: existingJob }
           : { kind: 'missing_job' as const };
       }
-      if (quote.status !== 'accepted') return { kind: 'not_accepted' as const };
       if (quote.version !== input.expectedVersion) return { kind: 'version_conflict' as const };
+      const [invoice]=await tx.select({id:tradeflowkitInvoices.id}).from(tradeflowkitInvoices).where(and(eq(tradeflowkitInvoices.tenantId,ctx.tenantId),eq(tradeflowkitInvoices.sourceQuoteId,id),isNull(tradeflowkitInvoices.deletedAt))).limit(1);
+      if(invoice)return {kind:'already_invoiced' as const};
+      const [customer]=await tx.select({id:tradeflowkitCustomers.id}).from(tradeflowkitCustomers).where(and(eq(tradeflowkitCustomers.id,quote.customerId),eq(tradeflowkitCustomers.tenantId,ctx.tenantId),isNull(tradeflowkitCustomers.deletedAt))).limit(1).for('share');
+      if(!customer)return {kind:'missing_customer' as const};
       const number = await allocateTradeFlowKitNumber(tx, ctx.tenantId, 'job');
       const [job] = await tx.insert(tradeflowkitJobs).values({
         tenantId: ctx.tenantId, customerId: quote.customerId, createdByUserId: user.id, number,
@@ -1753,6 +1757,8 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
     if (outcome.kind === 'not_found') return reply.code(404).send({ error: 'Quote not found', code: 'QUOTE_NOT_FOUND' });
     if (outcome.kind === 'not_accepted') return reply.code(409).send({ error: 'Only accepted quotes can become jobs', code: 'QUOTE_NOT_ACCEPTED' });
     if (outcome.kind === 'version_conflict') return reply.code(409).send({ error: 'Quote changed; reload and retry', code: 'QUOTE_VERSION_CONFLICT' });
+    if(outcome.kind==='already_invoiced')return reply.code(409).send({error:'This quote already has an invoice. Keep the existing financial lineage; do not create an unlinked replacement job.',code:'QUOTE_ALREADY_INVOICED'});
+    if(outcome.kind==='missing_customer')return reply.code(409).send({error:'Quote customer is unavailable.',code:'QUOTE_CUSTOMER_UNAVAILABLE'});
     if (outcome.kind === 'missing_job') return reply.code(409).send({ error: 'Linked job is unavailable', code: 'QUOTE_JOB_UNAVAILABLE' });
     return reply.code(outcome.kind === 'created' ? 201 : 200).send(outcome.job);
   });
@@ -1783,7 +1789,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
       if (!rows[0]) return [];
       if (input.status === 'accepted' && current.jobId) {
         await tx.update(tradeflowkitJobs).set({ status: 'quoted', updatedAt: new Date(), version: sql`${tradeflowkitJobs.version} + 1` }).where(and(
-          eq(tradeflowkitJobs.id, current.jobId), eq(tradeflowkitJobs.tenantId, ctx.tenantId), isNull(tradeflowkitJobs.deletedAt),
+          eq(tradeflowkitJobs.id, current.jobId), eq(tradeflowkitJobs.tenantId, ctx.tenantId), eq(tradeflowkitJobs.customerId,current.customerId), eq(tradeflowkitJobs.status,'lead'), isNull(tradeflowkitJobs.deletedAt),
         ));
       }
       await tx.insert(activityFeed).values({ tenantId: ctx.tenantId, userId: user.id, action: 'status_changed', entityType: 'tradeflowkit_quote', entityId: id, metadata: { fromStatus: current.status, toStatus: input.status } });
@@ -1799,17 +1805,24 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
     const { id } = request.params as { id: string };
     const ctx = (request as any).tenantContext;
     const user = (request as any).user;
-    const [quote] = await db.select().from(tradeflowkitQuotes).where(and(
-      eq(tradeflowkitQuotes.id, id), eq(tradeflowkitQuotes.tenantId, ctx.tenantId), isNull(tradeflowkitQuotes.deletedAt),
-    )).limit(1);
-    if (!quote) return reply.code(404).send({ error: 'Quote not found', code: 'QUOTE_NOT_FOUND' });
-    if (quote.status !== 'accepted') return reply.code(409).send({ error: 'Only accepted quotes can become invoices', code: 'QUOTE_NOT_ACCEPTED' });
-    if (quote.version !== input.expectedVersion) return reply.code(409).send({ error: 'Quote changed; reload and retry', code: 'QUOTE_VERSION_CONFLICT' });
-    const [existing] = await db.select().from(tradeflowkitInvoices).where(and(
-      eq(tradeflowkitInvoices.tenantId, ctx.tenantId), eq(tradeflowkitInvoices.sourceQuoteId, id), isNull(tradeflowkitInvoices.deletedAt),
-    )).limit(1);
-    if (existing) return reply.code(200).send(existing);
-    const invoice = await db.transaction(async (tx) => {
+    const outcome = await db.transaction(async (tx) => {
+      // Serialize job and invoice creation on the exact source quote. Never
+      // copy a snapshot that changed while waiting for the transaction.
+      const [quote] = await tx.select().from(tradeflowkitQuotes).where(and(
+        eq(tradeflowkitQuotes.id,id),eq(tradeflowkitQuotes.tenantId,ctx.tenantId),isNull(tradeflowkitQuotes.deletedAt)
+      )).limit(1).for('update');
+      if(!quote)return {kind:'missing' as const};
+      if(quote.status!=='accepted')return {kind:'not_accepted' as const};
+      if(quote.version!==input.expectedVersion)return {kind:'changed' as const};
+      const existing=await tx.select().from(tradeflowkitInvoices).where(and(eq(tradeflowkitInvoices.tenantId,ctx.tenantId),eq(tradeflowkitInvoices.sourceQuoteId,id),isNull(tradeflowkitInvoices.deletedAt))).limit(2);
+      if(existing.length>1||existing[0]&&(existing[0].customerId!==quote.customerId||existing[0].jobId!==quote.jobId))return {kind:'lineage' as const};
+      if(existing[0])return {kind:'existing' as const,invoice:existing[0]};
+      const [customer]=await tx.select({id:tradeflowkitCustomers.id}).from(tradeflowkitCustomers).where(and(eq(tradeflowkitCustomers.id,quote.customerId),eq(tradeflowkitCustomers.tenantId,ctx.tenantId),isNull(tradeflowkitCustomers.deletedAt))).limit(1).for('share');
+      if(!customer)return {kind:'lineage' as const};
+      if(quote.jobId){
+        const [job]=await tx.select().from(tradeflowkitJobs).where(and(eq(tradeflowkitJobs.id,quote.jobId),eq(tradeflowkitJobs.tenantId,ctx.tenantId),eq(tradeflowkitJobs.customerId,quote.customerId),isNull(tradeflowkitJobs.deletedAt))).limit(1).for('update');
+        if(!job||job.status==='canceled'||job.status==='paid')return {kind:'lineage' as const};
+      }
       const number = await allocateTradeFlowKitNumber(tx, ctx.tenantId, 'invoice');
       const [created] = await tx.insert(tradeflowkitInvoices).values({
         tenantId: ctx.tenantId, number, customerId: quote.customerId, jobId: quote.jobId,
@@ -1827,11 +1840,15 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
         description: item.description, quantityMilli: item.quantityMilli,
         unitPriceCents: item.unitPriceCents, lineTotalCents: item.lineTotalCents,
       })));
-      if (quote.jobId) await tx.update(tradeflowkitJobs).set({ status: 'invoiced', updatedAt: new Date(), version: sql`${tradeflowkitJobs.version} + 1` }).where(and(eq(tradeflowkitJobs.id, quote.jobId), eq(tradeflowkitJobs.tenantId, ctx.tenantId)));
+      if (quote.jobId) await tx.update(tradeflowkitJobs).set({ status: 'invoiced', updatedAt: new Date(), version: sql`${tradeflowkitJobs.version} + 1` }).where(and(eq(tradeflowkitJobs.id, quote.jobId), eq(tradeflowkitJobs.tenantId, ctx.tenantId),eq(tradeflowkitJobs.customerId,quote.customerId),inArray(tradeflowkitJobs.status,['lead','quoted','done']),isNull(tradeflowkitJobs.deletedAt)));
       await tx.insert(activityFeed).values({ tenantId: ctx.tenantId, userId: user.id, action: 'created_from_quote', entityType: 'tradeflowkit_invoice', entityId: created.id, metadata: { quoteId: quote.id, totalCents: created.totalCents, number } });
-      return created;
+      return {kind:'created' as const,invoice:created};
     });
-    return reply.code(201).send(invoice);
+    if(outcome.kind==='missing')return reply.code(404).send({error:'Quote not found',code:'QUOTE_NOT_FOUND'});
+    if(outcome.kind==='not_accepted')return reply.code(409).send({error:'Only accepted quotes can become invoices',code:'QUOTE_NOT_ACCEPTED'});
+    if(outcome.kind==='changed')return reply.code(409).send({error:'Quote changed; reload and retry',code:'QUOTE_VERSION_CONFLICT'});
+    if(outcome.kind==='lineage')return reply.code(409).send({error:'Quote, customer or linked job needs reconciliation before creating an invoice.',code:'QUOTE_INVOICE_LINEAGE_CONFLICT'});
+    return reply.code(outcome.kind==='created'?201:200).send(outcome.invoice);
   });
 
   app.post('/v1/modules/tradeflowkit/invoices', { preHandler: [...tradeflowkitWriteGuards] }, async (request, reply) => {
@@ -2085,6 +2102,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
     )).limit(1);
     if (!current) return reply.code(404).send({ error: 'Invoice not found', code: 'INVOICE_NOT_FOUND' });
     if (isFieldOfficeDraft(current.sourceId)) return reply.code(409).send({error:'Field-reviewed drafts preserve the original accepted quote. Use reviewed withdrawal before preparing a new draft.',code:'FIELD_DRAFT_REVIEW_REQUIRED'});
+    if(current.sourceQuoteId&&(input.customerId!==current.customerId||(input.jobId??null)!==(current.jobId??null)))return reply.code(409).send({error:'A quote-derived invoice must retain the original customer and job. Use the existing approved source instead.',code:'INVOICE_SOURCE_LINEAGE_CONFLICT'});
     if (current.status !== 'draft' || current.paidCents !== 0) {
       return reply.code(409).send({ error: 'Only unpaid draft invoices can be edited', code: 'INVOICE_NOT_EDITABLE' });
     }
