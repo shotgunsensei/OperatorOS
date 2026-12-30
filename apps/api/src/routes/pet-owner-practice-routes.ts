@@ -34,6 +34,12 @@ const feedbackCorrect=feedbackPin.extend({feedbackId:id,feedbackDay:z.string().r
 const reviewRecord=feedbackPin.extend({feedbackId:id,feedbackDay:z.string().refine(date),correctionId:id.optional(),disposition:z.enum(['reviewed','follow_up_needed']),recordedAt:z.string().refine(instant)}).strict();
 const feedbackWrite=feedbackPin.extend({day:z.string().refine(date),choice:dailyChoice,confirmed:z.literal(true)}).strict();
 const feedbackReview=feedbackPin.extend({feedbackId:id,feedbackDay:z.string().refine(date),correctionId:id.optional(),disposition:z.enum(['reviewed','follow_up_needed']),confirmed:z.literal(true)}).strict();
+const calendarKind='industry_v1:private_owner_homework_calendar',calendarAckKind='industry_v1:private_owner_homework_calendar_ack';
+const calendarDates=z.array(z.string().refine(date)).min(1).max(5);
+const calendarSchema=feedbackPin.extend({datesJson:z.string().max(100),recordedAt:z.string().refine(instant)}).strict();
+const calendarCommand=feedbackPin.extend({dates:calendarDates,confirmed:z.literal(true)}).strict();
+const calendarAction=feedbackPin.extend({calendarId:id,confirmed:z.literal(true)}).strict();
+
 
 type Original={row:{id:string};d:{recipientId:string;membershipId:string;accessId:string;reportDigest:string;visitId:string;visitVersion:number;petId:string;householdId:string;releasedAt:string}};
 type Snapshot={content:{label:string;date:string;edition:number;instructions:string;publicVideo:string}|{label:string;date:string;successes:number;attempts:number};sourceDigest:string};
@@ -207,6 +213,26 @@ export function registerPetOwnerPractice(app:FastifyInstance,path:string,o:Optio
   });
  }catch(e){return o.failure(reply,req,e);}});
 
+
+ // A manager's finite practice cadence is distinct from the approved homework
+ // edition and independent of each household-reported daily outcome. It never
+ // creates training measurements or substitutes a missed entry.
+ async function calendarState(tx:Tx,actor:Actor,p:FeedbackPin,manager:boolean){
+  const f=await feedbackState(tx,actor,p,manager),rows=await tx.select().from(items).where(and(eq(items.tenantId,actor.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,calendarKind),sql`${items.data}->>'grantId'=${p.grantId}`)).limit(2);
+  if(rows.length>1)throw o.conflict();if(!rows.length)return {f,calendar:null};
+  const row=rows[0],d=calendarSchema.safeParse(row.data);if(!d.success||row.deletedAt||!['recorded','withdrawn'].includes(row.status)||row.version!==(row.status==='recorded'?1:2)||row.createdByUserId===f.original.d.recipientId||Object.entries(p).some(([k,v])=>d.data[k as keyof FeedbackPin]!==v))throw o.conflict();
+  const dates=calendarDates.parse(JSON.parse(d.data.datesJson));if(new Set(dates).size!==dates.length||dates.some(day=>day<d.data.recordedAt.slice(0,10)||day>=f.g.data.expiresAt.slice(0,10)))throw o.conflict();
+  const ack=await tx.select().from(items).where(and(scope(actor.tenantId,calendarAckKind),sql`${items.data}->>'calendarId'=${row.id}`)).limit(2);
+  if(ack.length>1||ack[0]&&(ack[0].status!=='recorded'||ack[0].version!==1||ack[0].createdByUserId!==f.original.d.recipientId||ack[0].data.grantId!==p.grantId||ack[0].data.sourceDigest!==p.sourceDigest))throw o.conflict();
+  const sessions=dates.map(day=>{const e=f.result.entries.find(e=>e.day===day);return {day,reported:e?.choice??null,review:e?.review?.disposition??null};});
+  return {f,calendar:{id:row.id,status:row.status,acknowledged:!!ack.length,sessions,attempted:sessions.filter(x=>x.reported==='practiced').length}};
+ }
+ for(const manager of [false,true]){
+  app.get(path+(manager?'/admin/practice-calendar':'/practice-calendar'),manager?o.manager:o.viewer,async(req,reply)=>{try{const actor=manager?o.managerActor(req):await o.viewerActor(req),p=feedbackPin.parse(req.query);return await db.transaction(async tx=>{await o.lock(tx,actor.tenantId);if(manager)await o.verifyCurrentManager(tx,actor.tenantId,actor.userId);const state=await calendarState(tx,actor,p,manager);return {...p,today:state.f.result.today,expiresAt:state.f.g.data.expiresAt,calendar:state.calendar};});}catch(e){return o.failure(reply,req,e);}});
+ }
+ app.post(path+'/admin/practice-calendar',o.manager,async(req,reply)=>{try{const actor=o.managerActor(req),{dates,confirmed:_,...p}=calendarCommand.parse(req.body);return await db.transaction(async tx=>{await o.lock(tx,actor.tenantId);await o.verifyCurrentManager(tx,actor.tenantId,actor.userId);const s=await calendarState(tx,actor,p,true);if(s.calendar||new Set(dates).size!==dates.length||dates.some(day=>day<s.f.result.today||day>=s.f.g.data.expiresAt.slice(0,10)||s.f.result.entries.some(e=>e.day===day)))throw o.conflict();await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,itemType:calendarKind,title:'Approved finite home practice cadence',status:'recorded',createdByUserId:actor.userId,data:calendarSchema.parse({...p,datesJson:JSON.stringify(dates.slice().sort()),recordedAt:new Date(s.f.now).toISOString()})});return (await calendarState(tx,actor,p,true)).calendar;});}catch(e){return o.failure(reply,req,e);}});
+ app.post(path+'/practice-calendar/acknowledge',o.viewer,async(req,reply)=>{try{const actor=await o.viewerActor(req),{calendarId,confirmed:_,...p}=calendarAction.parse(req.body);return await db.transaction(async tx=>{await o.lock(tx,actor.tenantId);const s=await calendarState(tx,actor,p,false);if(!s.calendar||s.calendar.id!==calendarId||s.calendar.status!=='recorded')throw o.missing();if(!s.calendar.acknowledged)await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,itemType:calendarAckKind,title:'Household practice cadence acknowledgment',status:'recorded',createdByUserId:actor.userId,data:{calendarId,grantId:p.grantId,sourceDigest:p.sourceDigest,recordedAt:new Date(s.f.now).toISOString()}});return (await calendarState(tx,actor,p,false)).calendar;});}catch(e){return o.failure(reply,req,e);}});
+ app.post(path+'/admin/practice-calendar/withdraw',o.manager,async(req,reply)=>{try{const actor=o.managerActor(req),{calendarId,confirmed:_,...p}=calendarAction.parse(req.body);return await db.transaction(async tx=>{await o.lock(tx,actor.tenantId);await o.verifyCurrentManager(tx,actor.tenantId,actor.userId);const s=await calendarState(tx,actor,p,true);if(!s.calendar||s.calendar.id!==calendarId||s.calendar.status!=='recorded')throw o.missing();await tx.update(items).set({status:'withdrawn',version:2,updatedAt:new Date()}).where(and(scope(actor.tenantId,calendarKind),eq(items.id,calendarId),eq(items.version,1)));return (await calendarState(tx,actor,p,true)).calendar;});}catch(e){return o.failure(reply,req,e);}});
  app.get(path+'/admin/practice',o.manager,async(req,reply)=>{
   try{const actor=o.managerActor(req),i=exact.parse(req.query);return await db.transaction(async tx=>{
    await o.lock(tx,actor.tenantId);await o.verifyCurrentManager(tx,actor.tenantId,actor.userId);
