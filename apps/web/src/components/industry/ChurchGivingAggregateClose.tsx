@@ -10,7 +10,7 @@ function validReceipt(r:Receipt){
  return !!r&&uuid(r.id)&&uuid(r.requestId)&&Number.isInteger(r.version)&&r.version>0&&uuid(r.sourceEventId)&&uuid(r.reviewEventId)&&
   uuid(r.reconciliationEventId)&&typeof r.recordedAt==='string'&&Number.isFinite(Date.parse(r.recordedAt))&&['current-closed','superseded'].includes(r.standing);
 }
-const exact=(r:Receipt,b:Basis)=>r.version===b.version&&r.sourceEventId===b.sourceEventId&&r.reviewEventId===b.reviewEventId&&r.reconciliationEventId===b.reconciliationEventId;
+const exact=(r:Basis,b:Basis)=>r.version===b.version&&r.sourceEventId===b.sourceEventId&&r.reviewEventId===b.reviewEventId&&r.reconciliationEventId===b.reconciliationEventId;
 export default function ChurchGivingAggregateClose({tenantId,batchId,version,basis,canClose,disabled}:{
  tenantId:string;batchId:string;version:number;basis:Basis|null;canClose:boolean;disabled:boolean
 }){
@@ -38,7 +38,7 @@ export default function ChurchGivingAggregateClose({tenantId,batchId,version,bas
   const timeout=window.setTimeout(()=>ctl.abort(),12000);
   try{
    if(close&&basis){
-    if(original.current&&!exact({...original.current.basis} as Receipt,basis))throw Error();
+    if(original.current&&!exact(original.current.basis,basis))throw Error();
     const p=original.current??{requestId:crypto.randomUUID(),basis};original.current=p;
     // Only the exact original command may be retried; always re-read the
     // current server history before reporting a recorded close.

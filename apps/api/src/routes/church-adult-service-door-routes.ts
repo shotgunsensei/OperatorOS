@@ -6,7 +6,7 @@ import { db } from '../db.js';
 import { moduleWorkflowItems as items,tenantUsers,users } from '../schema.js';
 import { churchCivilClock } from '@operatoros/sdk/church-campus-civil';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
-import {tenantHasModuleEntitlement} from '../lib/tenant-entitlements.js';
+import {tenantHasModuleEntitlement,resolveTenantModuleAccess} from '../lib/tenant-entitlements.js';
 
 const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations/adult-service-door';
 const deskKind='church_adult_service_door',presenceKind='church_adult_service_presence',receiptKind='church_adult_service_door_receipt';
@@ -266,6 +266,12 @@ export async function registerChurchAdultServiceDoorRoutes(app:FastifyInstance,h
   if(!g||g.data.operatorAccountId!==a.userId||g.data.membershipId!==a.membershipId||g.data.serviceId!==s.id||
     g.data.serviceVersion!==s.version||typeof g.data.expiresAt!=='string'||!Number.isFinite(Date.parse(g.data.expiresAt))||
     Date.parse(g.data.expiresAt)<=Date.now()||typeof g.data.operatorRosterId!=='string')throw missing();
+  if(!g.createdByUserId||typeof g.data.managerMembershipId!=='string')throw missing();
+  const sponsors=await tx.select({id:tenantUsers.id,role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(
+   eq(tenantUsers.tenantId,a.tenantId),eq(tenantUsers.id,g.data.managerMembershipId),eq(tenantUsers.userId,g.createdByUserId),inArray(tenantUsers.role,['owner','admin','member']),
+   eq(users.status,'active'),eq(users.platformRole,'user'),isNull(users.deletedAt))).limit(2).for('share');
+  const sponsorAccess=await resolveTenantModuleAccess(g.createdByUserId,a.tenantId,slug);
+  if(sponsors.length!==1||!sponsorAccess.hasAccess||sponsorAccess.viaPlatformRole||!(sponsorAccess.accessLevel==='manager'||sponsorAccess.accessLevel==='user'&&['owner','admin'].includes(sponsors[0].role)))throw missing();
   const pin=await pinAdult(tx,a,a.userId,g.data.operatorRosterId);
   if(pin.linkId!==g.data.linkId||pin.linkVersion!==g.data.linkVersion||pin.membershipId!==a.membershipId)throw missing();
   if(typeof g.data.deskId!=='string')throw missing();
@@ -285,7 +291,7 @@ export async function registerChurchAdultServiceDoorRoutes(app:FastifyInstance,h
  }
  app.get(base+'/:serviceId/staff-grants',opts,async(req,reply)=>{try{
   manager(req);const {serviceId}=params.parse(req.params);
-  return await db.transaction(async tx=>{const a=await scopedMember(req,tx);await lock(tx,a.tenantId);const s=await source(tx,a,serviceId);
+  return await db.transaction(async tx=>{const actor=auth(req);await lock(tx,actor.tenantId);const a=await scopedMember(req,tx);const s=await source(tx,a,serviceId);
    const rows=await tx.select().from(items).where(and(...scope(a,scopedKind),eq(field('serviceId'),s.id))).orderBy(desc(items.createdAt),desc(items.id)).limit(101);
    if(rows.length>100)throw conflict('Grant history reached its review limit.');
    return {serviceId:s.id,serviceVersion:s.version,grants:rows.map(grantProjection)};
@@ -293,7 +299,7 @@ export async function registerChurchAdultServiceDoorRoutes(app:FastifyInstance,h
  }catch(e){return fail(reply,e);}});
  app.post(base+'/:serviceId/staff-grants',opts,async(req,reply)=>{try{
   manager(req);const {serviceId}=params.parse(req.params),p=grantCommand.parse(req.body);
-  return await db.transaction(async tx=>{const a=await scopedMember(req,tx);await lock(tx,a.tenantId);const s=await source(tx,a,serviceId);
+  return await db.transaction(async tx=>{const actor=auth(req);await lock(tx,actor.tenantId);const a=await scopedMember(req,tx);const s=await source(tx,a,serviceId);
    const commandDigest=hashBatch(p),prior=await tx.select().from(items).where(and(...scope(a,scopedKind),orRequest(p.requestId))).limit(2);
    if(prior.length>1)throw conflict('The grant command reference is ambiguous.');
    if(prior[0]){const r=prior[0];if(r.data.serviceId!==s.id||
@@ -320,7 +326,7 @@ export async function registerChurchAdultServiceDoorRoutes(app:FastifyInstance,h
  }catch(e){return fail(reply,e);}});
  function orRequest(requestId:string){return sql`(${items.data}->>'requestId'=${requestId} OR ${items.data}->>'revokeRequestId'=${requestId})`;}
  app.get(base+'/staffed/my-grants',scopeOptions,async(req,reply)=>{try{
-  return await db.transaction(async tx=>{const a=await scopedMember(req,tx);await lock(tx,a.tenantId);
+  return await db.transaction(async tx=>{const actor=auth(req);await lock(tx,actor.tenantId);const a=await scopedMember(req,tx);
    const rows=await tx.select().from(items).where(and(...scope(a,scopedKind),eq(items.status,'active'),
     eq(sql<string>`${items.data}->>'operatorAccountId'`,a.userId),eq(sql<string>`${items.data}->>'membershipId'`,a.membershipId))).limit(31);
    if(rows.length>30)throw missing();const grants=[];
@@ -332,7 +338,7 @@ export async function registerChurchAdultServiceDoorRoutes(app:FastifyInstance,h
  const scopeRead=z.object({grantId:id,grantVersion:z.coerce.number().int().positive().max(2147483646)}).strict();
  app.get(base+'/staffed/:serviceId',scopeOptions,async(req,reply)=>{try{
   const {serviceId}=params.parse(req.params),q=scopeRead.parse(req.query);
-  return await db.transaction(async tx=>{const a=await scopedMember(req,tx);await lock(tx,a.tenantId);const s=await source(tx,a,serviceId);
+  return await db.transaction(async tx=>{const actor=auth(req);await lock(tx,actor.tenantId);const a=await scopedMember(req,tx);const s=await source(tx,a,serviceId);
    const {g,desk}=await requireGrant(tx,a,s,q.grantId,q.grantVersion),linked=await confirmedAdults(tx,a,s.id),room=await occupancy(tx,a,desk.id);
    if(room.length>300)throw conflict('The coordinator must reconcile this occupancy.');
    const allowed=new Set(linked.map(row=>row.rosterId));
@@ -343,7 +349,7 @@ export async function registerChurchAdultServiceDoorRoutes(app:FastifyInstance,h
  }catch(e){return fail(reply,e);}});
  app.get(base+'/staffed/:serviceId/receipt/:requestId',scopeOptions,async(req,reply)=>{try{
   const {serviceId,requestId}=z.object({serviceId:id,requestId:id}).strict().parse(req.params),q=scopeRead.parse(req.query);
-  return await db.transaction(async tx=>{const a=await scopedMember(req,tx);await lock(tx,a.tenantId);const s=await source(tx,a,serviceId);
+  return await db.transaction(async tx=>{const actor=auth(req);await lock(tx,actor.tenantId);const a=await scopedMember(req,tx);const s=await source(tx,a,serviceId);
    const {g}=await requireGrant(tx,a,s,q.grantId,q.grantVersion);
    const rows=await tx.select().from(items).where(and(...scope(a,receiptKind),eq(field('requestId'),requestId),eq(items.createdByUserId,a.userId))).limit(2);
    const r=rows[0];if(rows.length!==1||r.data.serviceId!==s.id||r.data.grantId!==g.id||r.data.grantVersion!==g.version||r.data.membershipId!==a.membershipId)throw missing();
@@ -352,7 +358,7 @@ export async function registerChurchAdultServiceDoorRoutes(app:FastifyInstance,h
  }catch(e){return fail(reply,e);}});
  app.post(base+'/staffed/:serviceId',scopeOptions,async(req,reply)=>{try{
   const {serviceId}=params.parse(req.params),p=dutyCommand.parse(req.body);
-  const result=await db.transaction(async tx=>{const a=await scopedMember(req,tx);await lock(tx,a.tenantId);const s=await source(tx,a,serviceId);
+  const result=await db.transaction(async tx=>{const actor=auth(req);await lock(tx,actor.tenantId);const a=await scopedMember(req,tx);const s=await source(tx,a,serviceId);
    const {g,desk}=await requireGrant(tx,a,s,p.grantId,p.grantVersion);
    const digest=hashBatch(p),prior=await tx.select().from(items).where(and(...scope(a,receiptKind),eq(field('requestId'),p.requestId))).limit(2);
    if(prior.length>1)throw conflict('Original command reference is ambiguous.');

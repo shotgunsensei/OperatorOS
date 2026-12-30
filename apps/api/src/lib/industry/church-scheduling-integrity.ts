@@ -79,6 +79,9 @@ async function checkTime({tx,tenantId,badState}:Input,serviceId:string,data:Chur
        AND c.data->>'expiresAt'>=${new Date(end).toISOString()} AND c.data->>'expiresAt'>${new Date().toISOString()}
        AND l.status='active' AND l.deleted_at IS NULL AND l.version::text=c.data->>'linkVersion' AND l.data->>'userId'=c.created_by_user_id::text
        AND l.data->>'membershipId'=m.id::text AND l.data->>'volunteerId'=v.id::text
+       AND NOT EXISTS(SELECT 1 FROM module_workflow_items other_link WHERE other_link.tenant_id=c.tenant_id AND other_link.module_slug='church-ops'
+        AND other_link.item_type='industry_v1:volunteer_identity_link' AND other_link.status='active' AND other_link.deleted_at IS NULL AND other_link.id<>l.id
+        AND (other_link.data->>'volunteerId'=v.id::text OR other_link.data->>'userId'=u.id::text))
        AND v.status='active' AND v.deleted_at IS NULL AND v.version::text=c.data->>'rosterVersion'
        AND q.status='verified' AND q.deleted_at IS NULL AND q.version::text=c.data->>'qualificationVersion' AND q.data->>'volunteerId'=v.id::text AND q.data->>'code'=${requirement.code}
        AND q.data->>'from'<=${window.from} AND q.data->>'through'>=${window.through}
