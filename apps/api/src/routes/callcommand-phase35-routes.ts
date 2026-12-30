@@ -57,12 +57,15 @@ import {
 } from '../lib/callcommand-capacity.js';
 import { createAttachment } from '../lib/shared-attachments.js';
 import { getOutboundProviderAdapter, getSharedProviderStatuses } from '../lib/shared-provider-adapters.js';
+import {isManagedLineEmailAction,reviewedLineEmailForCall,sameLineEmailRecipient} from '../lib/callcommand-line-email-policy.js';
+import {queueCallCommandTerminalLineEmailSafely,projectCallCommandEmailActions} from '../lib/callcommand-line-email.js';
 import { enqueueOutboxMessage } from '../lib/shared-notification-outbox.js';
 import { enqueueOutboundWebhook, listOutboundWebhookEndpoints } from '../lib/shared-outbound-webhooks.js';
 import { validateCallCommandAutomationActions } from '../lib/callcommand-automation-policy.js';
 import { appendActivityEvent, recordUsageEvent, summarizeUsage } from '../lib/shared-usage-activity.js';
 import { publishConfiguredCallWorkflows } from '../lib/cross-module-data-fabric.js';
 import {firstContactChannelEnabled} from '../lib/callcommand-first-contact.js';
+import { evaluateSharedServiceWorkerReadiness } from '../lib/shared-service-worker.js';
 import { safeFailureCode } from '../lib/shared-service-safety.js';
 
 import {buildSecurityConfirmationTwiml} from '../lib/callcommand-security-confirmation.js';
@@ -665,15 +668,18 @@ async function processCall(input: { tenantId: string; userId: string; callId: st
   }
   const rules = await db.execute(sql`SELECT * FROM callcommand_automation_rules WHERE tenant_id=${input.tenantId} AND enabled=TRUE AND deleted_at IS NULL ORDER BY priority,id`);
   const actionResults: Row[] = [];
-  const postCallActions = (actions: Row[]) => original.openai_realtime_call_id
-    ? actions.filter(action => !['email','slack','webhook'].includes(String(action.actionType ?? action.type))) : actions;
-  for (const rule of rules.rows as Row[]) if (callCommandAutomationRuleMatches(rule.conditions_json as Row, updated)) actionResults.push(...await dispatchCallCommandActions({ tenantId: input.tenantId, userId: input.userId, call: updated, actions: postCallActions(rule.actions_json as Row[]), ruleId: String(rule.id), correlationId: input.correlationId }));
+  const channel=await db.execute(sql`SELECT active_flow_id,product_mode,routing_mode FROM callcommand_channels WHERE tenant_id=${input.tenantId} AND id=${original.channel_id} LIMIT 1`);
+  const channelFacts=channel.rows[0] as Row|undefined,generalLine=channelFacts?.product_mode==='general'&&channelFacts.routing_mode!=='msp';
+  const lineRecipient=generalLine?reviewedLineEmailForCall(rules.rows as Row[],String(original.channel_id),original.created_at):null;
+  const postCallActions = (actions: Row[]) => actions.filter(action=>!sameLineEmailRecipient(action,lineRecipient)
+    &&(!original.openai_realtime_call_id||!['email','slack','webhook'].includes(String(action.actionType??action.type))));
+  for (const rule of rules.rows as Row[]) if (callCommandAutomationRuleMatches(rule.conditions_json as Row, updated)) actionResults.push(...await dispatchCallCommandActions({ tenantId: input.tenantId, userId: input.userId, call: updated, actions: postCallActions((rule.actions_json as Row[]).filter(action=>!generalLine||!isManagedLineEmailAction(rule,action))), ruleId: String(rule.id), correlationId: input.correlationId }));
   if (!rules.rows.length) {
     const fallbackAction = analysis.callType === 'sales' ? 'lead' : analysis.actionItems.length ? 'task' : 'ticket';
     actionResults.push(...await dispatchCallCommandActions({ tenantId: input.tenantId, userId: input.userId, call: updated, actions: [{ actionType: fallbackAction }], correlationId: input.correlationId }));
   }
   let flowResult: ReturnType<typeof executeFlowGraph> | null = null;
-  const channel = await db.execute(sql`SELECT active_flow_id FROM callcommand_channels WHERE tenant_id=${input.tenantId} AND id=${original.channel_id} LIMIT 1`);
+
   if ((channel.rows[0] as Row | undefined)?.active_flow_id) {
     const flow = await db.execute(sql`SELECT f.*,v.graph_json FROM callcommand_flows f JOIN callcommand_flow_versions v ON v.tenant_id=f.tenant_id AND v.flow_id=f.id AND v.version=f.active_version WHERE f.tenant_id=${input.tenantId} AND f.id=${String((channel.rows[0] as Row).active_flow_id)} LIMIT 1`);
     if (flow.rows[0]) {
@@ -864,8 +870,8 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
       channels: channels.rows.map(row => camel(row as Row)), profiles: profiles.rows.map(row => camel(row as Row)), targets: targets.rows.map(row => workspaceTransferTarget(row as Row, Date.now())),
       flows: flows.rows.map(row => camel(row as Row)), rules: rules.rows.map(row => camel(row as Row)), calls: calls.rows.map(row => camel(row as Row)),
       tickets: tickets.rows.map(row => camel(row as Row)), leads: leads.rows.map(row => camel(row as Row)), tasks: tasks.rows.map(row => camel(row as Row)),
-      sessions: sessions.rows.map(row => camel(row as Row)), actionRuns: actionRuns.rows.map(row => camel(row as Row)), activity: activityRows.rows.map(row => camel(row as Row)),
-      analytics: camel(analytics.rows[0] as Row), usage, providers: { telephony, shared: providers, webhookEndpoints: endpoints.map(row => camel(row as Row)) },
+      sessions: sessions.rows.map(row => camel(row as Row)), actionRuns: (await projectCallCommandEmailActions({tenantId,moduleId:modId,rows:actionRuns.rows as Row[]})).map(row=>camel(row)), activity: activityRows.rows.map(row => camel(row as Row)),
+      analytics: camel(analytics.rows[0] as Row), usage, providers: { telephony, shared: providers, notificationWorker:evaluateSharedServiceWorkerReadiness(), webhookEndpoints: endpoints.map(row => camel(row as Row)) },
       routeContract: ['/dashboard','/calls','/calls/new','/integrations','/automation-rules','/switchboard','/setup/telephony','/channels','/flows','/simulate','/simulate/live-call','/receptionist-profiles','/transfer-targets','/tickets','/leads','/tasks','/billing','/settings'],
     };
   });
@@ -1157,7 +1163,9 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
         db.execute(sql`SELECT * FROM callcommand_action_runs WHERE tenant_id=${tenant(request)} AND call_id=${call.id} ORDER BY created_at`),
         db.execute(sql`SELECT id,format,content_sha256,size_bytes,created_at FROM callcommand_reports WHERE tenant_id=${tenant(request)} AND call_id=${call.id} ORDER BY created_at DESC`),
       ]);
-      return { call: camel(call), events: events.rows.map(row=>camel(row as Row)), traces: traces.rows.map(row=>camel(row as Row)), actions: actions.rows.map(row=>camel(row as Row)), reports: reports.rows.map(row=>camel(row as Row)) };
+      const actionRows=actions.rows as Row[];
+      const projected=actionRows.some(row=>row.action_type==='email')?await projectCallCommandEmailActions({tenantId:tenant(request),moduleId:await moduleId(),rows:actionRows}):actionRows;
+      return { call: camel(call), events: events.rows.map(row=>camel(row as Row)), traces: traces.rows.map(row=>camel(row as Row)), actions: projected.map(row=>camel(row)), reports: reports.rows.map(row=>camel(row as Row)) };
     } catch (error) { return fail(reply,error); }
   });
 
@@ -2235,6 +2243,7 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
       const eventId=`${sid}:status:${value.SequenceNumber || providerPayloadHash(value).slice(0,16)}`;
       const replay=await recordIngestion({tenantId:String(call.tenant_id),source:'twilio',eventId,payloadHash:providerPayloadHash(value),callId:String(call.id)});
       if(replay.duplicate){
+        if(terminal)await queueCallCommandTerminalLineEmailSafely({tenantId:String(call.tenant_id),callId:String(call.id)});
         if(terminal && call.openai_realtime_call_id){
           const {finalizeCallCommandRealtimeNotifications}=await import('./callcommand-realtime-routes.js');
           await finalizeCallCommandRealtimeNotifications(String(call.id));
@@ -2272,6 +2281,7 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
           const {finalizeCallCommandRealtimeNotifications} = await import('./callcommand-realtime-routes.js');
           await finalizeCallCommandRealtimeNotifications(String(call.id));
         }
+        await queueCallCommandTerminalLineEmailSafely({tenantId:String(call.tenant_id),callId:String(call.id)});
         return {ok:true,duplicate:reconciled.duplicate,reconciled:true};
       }
       const updated=await db.execute(sql`

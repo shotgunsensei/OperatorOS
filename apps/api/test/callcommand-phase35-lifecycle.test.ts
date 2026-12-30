@@ -619,13 +619,14 @@ test('commercial alerts are channel-scoped, destination-validated, and repeat-sa
   assert.equal(disabled.json().rule.enabled, false);
   const reviewedVersion=Number(disabled.json().rule.version);
   const lineVersion=Number((await db.execute(sql`SELECT version FROM callcommand_channels WHERE tenant_id=${owner.currentTenantId} AND id=${channelId}`)).rows[0].version);
-  const reviewed={actions:payload.actions,expectedChannelVersion:lineVersion,expectedRuleVersion:reviewedVersion,confirmed:true};
+  const reviewed={actions:payload.actions.map(action=>({...action,enabled:true})),expectedChannelVersion:lineVersion,expectedRuleVersion:reviewedVersion,confirmed:true};
   const writeReviewed=(body:object)=>app.inject({method:'PUT',url:`/v1/modules/callcommand-ai/product/commercial/channels/${channelId}/alert-rule`,headers:authHeaders(),payload:body});
   assert.equal((await writeReviewed({...reviewed,expectedChannelVersion:lineVersion+1})).statusCode,409);
   assert.equal((await writeReviewed({...reviewed,expectedRuleVersion:reviewedVersion-1})).statusCode,409);
   assert.equal((await writeReviewed({...reviewed,confirmed:false})).statusCode,400);
   const savedReviewed=await writeReviewed(reviewed);assert.equal(savedReviewed.statusCode,200,savedReviewed.body);
   assert.equal(savedReviewed.json().rule.version,reviewedVersion+1);assert.equal(savedReviewed.json().rule.conditionsJson.channelId,channelId);
+  assert.equal(savedReviewed.json().rule.actionsJson[0].deliveryMode,'redacted-terminal-v1');
   assert.equal((await writeReviewed(reviewed)).statusCode,409);
 });
 

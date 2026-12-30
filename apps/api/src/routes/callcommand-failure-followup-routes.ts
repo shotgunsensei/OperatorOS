@@ -22,7 +22,7 @@ const progress=z.discriminatedUnion('action',[
  z.object({action:z.literal('complete'),taskId:id,expectedUpdatedAt:sourceVersion,outcome,confirmed:z.literal(true)}).strict(),
 ]);
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
-type Actor={tenantId:string;userId:string;tenantManager?:boolean;nativeAccessCache?:Map<string,boolean>};
+type Actor={tenantId:string;userId:string;tenantManager?:boolean;manualReview?:boolean;nativeAccessCache?:Map<string,boolean>};
 class Refusal extends Error{constructor(readonly status:number,message:string){super(message);}}
 const missing=()=>new Refusal(404,'No eligible recorded business call is available.');
 const stale=()=>new Refusal(409,'The source call changed. Load the current failure evidence again.');
@@ -69,16 +69,25 @@ async function priorTask(tx:Tx,a:Actor,callId:string){
 }
 export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
  const opts={preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:512};
- const actor=(raw:unknown):Actor=>{
-  const r=raw as {tenantContext:{tenantId:string;viaPlatformRole?:boolean};user:{id:string};authTokenFingerprint?:string};
-  if(r.tenantContext.viaPlatformRole||!r.authTokenFingerprint)throw missing();return {tenantId:r.tenantContext.tenantId,userId:r.user.id};
+ const actor=(raw:unknown,manualReview=false):Actor=>{
+  const r=raw as {tenantContext:{tenantId:string;viaPlatformRole?:boolean;membershipRole?:string|null};user:{id:string};authTokenFingerprint?:string};
+  if(!r.authTokenFingerprint||r.tenantContext.viaPlatformRole&&(!manualReview||!['owner','admin','member'].includes(r.tenantContext.membershipRole??'')))throw missing();return {tenantId:r.tenantContext.tenantId,userId:r.user.id,manualReview};
  };
  async function transaction<T>(a:Actor,callId:string,fn:(tx:Tx)=>Promise<T>){
   return db.transaction(async tx=>{
    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-native-failure-followup:'+a.tenantId+':'+callId},0))`);
    const members=await tx.select({id:tenantUsers.id,role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(
     eq(tenantUsers.tenantId,a.tenantId),eq(tenantUsers.userId,a.userId),inArray(tenantUsers.role,['owner','admin','member']),eq(users.status,'active'),isNull(users.deletedAt))).limit(2).for('share');
-   if(members.length!==1)throw missing();a.tenantManager=['owner','admin'].includes(members[0].role);return fn(tx);
+   if(members.length!==1)throw missing();
+   if(a.manualReview){
+    // A platform administrator can also be a genuine tenant member. Review
+    // strictly as that active member, never through synthetic platform rights.
+    await tx.execute(sql`SELECT tm.id FROM tenant_modules tm JOIN modules m ON m.id=tm.module_id WHERE tm.tenant_id=${a.tenantId} AND m.slug=${slug} FOR SHARE OF tm`);
+    await tx.execute(sql`SELECT g.id FROM tenant_user_module_access g JOIN modules m ON m.id=g.module_id WHERE g.tenant_id=${a.tenantId} AND g.user_id=${a.userId} AND m.slug=${slug} FOR SHARE OF g`);
+    const access=await resolveTenantModuleAccess(a.userId,a.tenantId,slug,{requireTenantGrants:true});
+    if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw missing();
+   }
+   a.tenantManager=['owner','admin'].includes(members[0].role);return fn(tx);
   });
  }
  function fail(reply:FastifyReply,e:unknown){
@@ -216,7 +225,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
  const manualKey=(callId:string)=>callId+':operator-reviewed-native-intake:v1';
  const manualNoActionKind='operator_reviewed_no_native_intake_v1';
  const noActionReason=z.enum(['information-only','no-business-followup-needed','unrelated-to-business']);
- const manualNoActionCommand=z.object({sourceVersion,destination:nativeDestination,routeDigest:z.string().regex(/^[a-f0-9]{64}$/),reason:noActionReason,confirmed:z.literal(true)}).strict();
+ const manualNoActionCommand=z.object({sourceVersion,destination:nativeDestination,manualDestination:z.literal(true).optional(),routeDigest:z.string().regex(/^[a-f0-9]{64}$/),reason:noActionReason,confirmed:z.literal(true)}).strict();
  async function manualNoAction(tx:Tx,a:Actor,callId:string,source:string,routeDigest:string){
    const rows=await tx.execute(sql`SELECT id,status,created_at,data FROM module_workflow_items WHERE tenant_id=${a.tenantId} AND module_slug='callcommand-ticket-routing-private'
      AND item_type=${manualNoActionKind} AND deleted_at IS NULL AND data->>'callId'=${callId}
@@ -227,7 +236,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
    return {receiptId:String(row.id),reason:reason.data,reviewedAt:iso(row.created_at),noNativeWork:true as const};
  }
 
- const manualCommand=z.object({sourceVersion,destination:nativeDestination,routeDigest:z.string().regex(/^[a-f0-9]{64}$/),
+ const manualCommand=z.object({sourceVersion,destination:nativeDestination,manualDestination:z.literal(true).optional(),routeDigest:z.string().regex(/^[a-f0-9]{64}$/),
    note:z.string().trim().min(3).max(500).refine(v=>!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(v)),priority:callerPriority,
    confirmed:z.literal(true),operationsOnlyApproved:z.boolean(),matchedIdentityDigest:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
  async function manualReceipt(tx:Tx,a:Actor,callId:string){
@@ -236,14 +245,44 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
     AND safe_result->>'operatorReviewedNativeIntake'='true' LIMIT 2`);
    if(rows.rows.length>1)throw stale();const row=rows.rows[0];if(!row)return null;
    const facts=row.safe_result as Record<string,unknown>,dest=nativeDestination.safeParse(facts.manualNativeDestination),record=id.safeParse(facts.manualNativeRecordId);
-   if(!dest.success||!record.success||row.provider_reference!==record.data||!await nativeAccess(a,dest.data))throw missing();
+   if(!dest.success||!record.success||row.provider_reference!==record.data)throw stale();
+   if(!await nativeAccess(a,dest.data))throw new Refusal(403,'An original native handoff already exists. Current destination access is required to open it.');
    const kind=nativeKind[dest.data],found=await tx.execute(sql`SELECT id,status FROM ${sql.identifier(kind.table)} WHERE tenant_id=${a.tenantId} AND id=${record.data} AND ${sql.identifier(kind.removed)} IS NULL
      ${dest.data==='pulsedesk'?sql`AND is_patient_impacting=FALSE`:sql``} LIMIT 1`);
-   return {destination:dest.data,recordId:found.rows.length===1?record.data:null,path:found.rows.length===1?'/modules/'+dest.data+'/'+kind.path+'/'+record.data:null,currentStatus:found.rows.length===1?String(found.rows[0].status):null,runId:String(row.id),externalDelivery:false,operatorReviewedOnly:true,matchedIdentityIncluded:facts.matchedIdentityIncluded===true};
+   return {destination:dest.data,recordId:found.rows.length===1?record.data:null,path:found.rows.length===1?'/modules/'+dest.data+'/'+kind.path+'/'+record.data:null,currentStatus:found.rows.length===1?String(found.rows[0].status):null,runId:String(row.id),externalDelivery:false,operatorReviewedOnly:true,matchedIdentityIncluded:facts.matchedIdentityIncluded===true,internalTaskIds:Array.isArray(facts.internalTaskIds)?facts.internalTaskIds.filter(v=>id.safeParse(v).success):[]};
  }
- async function manualIntakeView(tx:Tx,a:Actor,callId:string,write=false,includeIdentity=false){
+ // Manual choice is a one-call operator decision, not a saved routing change.
+ // Hold the exact active flow/line and routing configuration stable at write.
+ async function manualRouteChoices(tx:Tx,a:Actor,callId:string,selected:NativeDestination|undefined,write:boolean){
+   const rows=(await tx.execute(sql`SELECT ch.id AS line_id,ch.version AS line_version,f.id AS flow_id,f.active_version AS flow_version
+     FROM callcommand_calls c JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
+     JOIN callcommand_flows f ON f.tenant_id=ch.tenant_id AND f.id=ch.active_flow_id AND f.product_mode='general' AND f.status='active' AND f.deleted_at IS NULL
+     JOIN callcommand_flow_versions fv ON fv.tenant_id=f.tenant_id AND fv.flow_id=f.id AND fv.version=f.active_version
+     WHERE c.tenant_id=${a.tenantId} AND c.id=${callId} AND ch.deleted_at IS NULL AND ch.status='active'
+       AND ch.lifecycle_state NOT IN ('RELEASED','RELEASE_PENDING') AND ch.product_mode='general' AND ch.routing_mode<>'msp'
+     LIMIT 2 ${write?sql`FOR SHARE OF ch,f`:sql``}`)).rows;
+   if(rows.length!==1)return null;
+   const row=rows[0],routes=(await tx.execute(sql`SELECT id,version,data->>'destination' AS destination FROM module_workflow_items
+     WHERE tenant_id=${a.tenantId} AND module_slug='callcommand-ticket-routing-private' AND item_type='ticket_route_v1' AND deleted_at IS NULL AND status='recorded'
+       AND data->>'flowId'=${String(row.flow_id)} AND data->>'flowVersion'=${String(row.flow_version)}
+     LIMIT 2 ${write?sql`FOR SHARE`:sql``}`)).rows;
+   if(routes.length>1)return null;
+   const saved=routes[0],preferred=nativeDestination.safeParse(saved?.destination);
+   // Respect actual external or native preferences: only explicit none or no
+   // preference offers a separate manual destination. Never reroute delivery.
+   const manual=!saved||saved.destination==='none';
+   const choices:NativeDestination[]=[];
+   if(manual){for(const dest of nativeDestination.options)if(await nativeAccess(a,dest))choices.push(dest);}
+   const dest=manual?(selected&&choices.includes(selected)?selected:null):preferred.success&&await nativeAccess(a,preferred.data)?preferred.data:null;
+   if(!manual&&selected)return null;
+   const facts=[a.tenantId,callId,row.line_id,row.line_version,row.flow_id,row.flow_version,saved?.id??null,saved?.version??0];
+   const scopeDigest=createHash('sha256').update(JSON.stringify([...facts,'manual-choice-no-work'])).digest('hex');
+   return {choices,manual,destination:dest,digest:dest?createHash('sha256').update(JSON.stringify([...facts,dest])).digest('hex'):null,
+     noActionDigest:manual?scopeDigest:dest?createHash('sha256').update(JSON.stringify([...facts,dest])).digest('hex'):null};
+ }
+ async function manualIntakeView(tx:Tx,a:Actor,callId:string,write=false,includeIdentity=false,selected?:NativeDestination){
    const original=await recorded(tx,a,callId,write),receipt=await manualReceipt(tx,a,callId);
-   if(receipt)return {callId,sourceVersion:original.sourceVersion,eligible:false,destination:receipt.destination,routeDigest:null,receipt,noAction:null,matchedIdentity:null,reason:'Original reviewed native work already exists.'};
+   if(receipt)return {callId,sourceVersion:original.sourceVersion,eligible:false,destination:receipt.destination,routeDigest:null,receipt,noAction:null,matchedIdentity:null,manualDestination:false,choices:[],internalTasks:[],noActionDigest:null,reason:'Original reviewed native work already exists.'};
    const evidence=(await tx.execute(sql`SELECT c.status,c.analyzed_at,c.provider_outcome,c.terminal_reconciled_at,c.channel_id,
     EXISTS(SELECT 1 FROM callcommand_ingestion_events e WHERE e.tenant_id=c.tenant_id AND e.call_id=c.id AND e.source='twilio' AND e.provider_event_id=c.provider_call_sid||':incoming' AND e.status='processed') AS signed_incoming,
     EXISTS(SELECT 1 FROM callcommand_lane_leases l WHERE l.tenant_id=c.tenant_id AND l.call_id=c.id AND l.status='active') AS open_admission,
@@ -257,23 +296,45 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
      EXISTS(SELECT 1 FROM callcommand_leads d WHERE d.tenant_id=c.tenant_id AND d.call_id=c.id)) AS existing_work
     FROM callcommand_calls c WHERE c.tenant_id=${a.tenantId} AND c.id=${callId}`)).rows[0];
    if(write){
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-ticket-routing:'+a.tenantId},0))`);
     // Retain current tenant grants during the exact reviewed write.
     await tx.execute(sql`SELECT tm.id FROM tenant_modules tm JOIN modules m ON m.id=tm.module_id WHERE tm.tenant_id=${a.tenantId} AND m.slug IN ('techdeck','tradeflowkit','pulsedesk') FOR SHARE OF tm`);
     await tx.execute(sql`SELECT g.id FROM tenant_user_module_access g JOIN modules m ON m.id=g.module_id WHERE g.tenant_id=${a.tenantId} AND g.user_id=${a.userId} AND m.slug IN ('techdeck','tradeflowkit','pulsedesk') FOR SHARE OF g`);
    }
    const eligibleEvidence=!!evidence&&evidence.signed_incoming===true&&evidence.open_admission===false&&evidence.current_line===true&&!!evidence.terminal_reconciled_at&&evidence.provider_outcome==='completed'
     &&['completed','failed','blocked','canceled'].includes(String(evidence.status))&&!evidence.analyzed_at&&evidence.existing_work===false;
-   const route=eligibleEvidence?await nativeRoute(tx,a,callId,false,write):null;
-   const noAction=route?await manualNoAction(tx,a,callId,original.sourceVersion,route.digest):null;
-   const matchedIdentity=includeIdentity&&route&&!noAction&&route.destination!=='pulsedesk'?await matchedRoutingIdentity(tx,a,callId,route.digest,write,true):null;
-   return {callId,sourceVersion:original.sourceVersion,eligible:eligibleEvidence&&!!route&&!noAction,destination:route?.destination??null,routeDigest:route?.digest??null,receipt:null,noAction,matchedIdentity,
-     reason:noAction?'Operator reviewed this exact call and recorded no native work needed.':!eligibleEvidence?'A signed terminal completed-carrier call without prior analysis or follow-up is required. Open existing work if present.':!route?'Choose an accessible current native ticket destination for this number first.':null};
+   const route=eligibleEvidence?await manualRouteChoices(tx,a,callId,selected,write):null;
+   // Generic internally recorded workflow tasks can supply the context for
+   // a single native handoff. Explicit caller requests and existing native
+   // work remain excluded by the protected-work evidence above.
+   const taskRows=eligibleEvidence?(await tx.execute(sql`SELECT task.id,task.status,task.updated_at FROM callcommand_tasks task
+     JOIN callcommand_action_runs run ON run.tenant_id=task.tenant_id AND run.call_id=task.call_id AND run.id=task.action_run_id
+     WHERE task.tenant_id=${a.tenantId} AND task.call_id=${callId} AND run.action_type='task' AND run.provider='operatoros'
+       AND run.status='completed' AND run.reservation_status='completed'
+     ORDER BY task.id LIMIT 11 ${write?sql`FOR SHARE OF task,run`:sql``}`)).rows:[];
+   const internalTasks=taskRows.slice(0,10).map(task=>({id:String(task.id),status:String(task.status),updatedAt:iso(task.updated_at)}));
+   const taskDigest=(base:string|null)=>base&&internalTasks.length?createHash('sha256').update(JSON.stringify([base,internalTasks])).digest('hex'):base;
+   const routeDigest=taskDigest(route?.digest??null),noActionDigest=taskDigest(route?.noActionDigest??null);
+   const noAction=noActionDigest?await manualNoAction(tx,a,callId,original.sourceVersion,noActionDigest):null;
+   const eligible=eligibleEvidence&&!!route?.destination&&!!routeDigest&&!noAction&&taskRows.length<=10;
+   const matchedIdentity=includeIdentity&&eligible&&routeDigest&&route?.destination!=='pulsedesk'?await matchedRoutingIdentity(tx,a,callId,routeDigest,write,true):null;
+   const reason=noAction?'Operator reviewed this exact call and recorded no native work needed.':!evidence?'Current recorded call evidence is unavailable.':
+     evidence.existing_work===true?'Existing caller-requested, native or external work is already recorded. Open the existing work or caller-requested human follow-up instead.':
+     evidence.analyzed_at?'AI analysis already exists. Use the recorded analysis ticket review instead.':
+     evidence.signed_incoming!==true?'Signed incoming provider evidence is not recorded; this call cannot create reviewed native work.':
+     evidence.open_admission!==false?'The call still has an open or unreconciled admission.':
+     evidence.current_line!==true?'The original phone line is not current.':
+     !eligibleEvidence?'The provider and local call must both have completed terminal reconciliation.':
+     taskRows.length>10?'Multiple existing internal tasks require an administrator to review the call before handoff.':
+     !route?.destination?(route?.manual&&route.choices.length?'Choose a native destination for this call only. The saved phone line preference will not change.':'No accessible current native destination is available for this number.'):null;
+   return {callId,sourceVersion:original.sourceVersion,eligible,destination:route?.destination??null,routeDigest,receipt:null,noAction,matchedIdentity,
+     manualDestination:route?.manual===true,choices:route?.choices??[],internalTasks,noActionDigest,reason};
  }
  // The existing ticket review desk must find actual signed completed-carrier
  // calls with absent analysis instead of forcing staff to search every call.
  // Only a redacted current eligible native destination is returned.
  app.get(base+'/manual-intake-workday',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
-   const a=actor(req);
+   const a=actor(req,true);
    return await transaction(a,'manual-intake-workday',async tx=>{
      const limit=25;
      const candidates=await tx.execute(sql`SELECT c.id,c.created_at,ch.name AS line_name FROM callcommand_calls c JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
@@ -305,16 +366,17 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
    });
  }catch(e){return fail(reply,e);}});
  app.get(base+'/:id/manual-native-intake',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
-  const a=actor(req),{id:callId}=z.object({id}).strict().parse(req.params);
-  return await transaction(a,callId,tx=>manualIntakeView(tx,a,callId,false,true));
+  const a=actor(req,true),{id:callId}=z.object({id}).strict().parse(req.params);
+  const query=z.object({destination:nativeDestination.optional()}).strict().parse(req.query);
+  return await transaction(a,callId,tx=>manualIntakeView(tx,a,callId,false,true,query.destination));
  }catch(e){return fail(reply,e);}});
  // Decline creating new work after an explicit operator review. This only
  // resolves the exact absent-analysis queue revision, not future real analysis.
  app.post(base+'/:id/manual-native-intake/no-action',{...opts,bodyLimit:1024},async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
-   const a=actor(req),{id:callId}=z.object({id}).strict().parse(req.params),input=manualNoActionCommand.parse(req.body);
+   const a=actor(req,true),{id:callId}=z.object({id}).strict().parse(req.params),input=manualNoActionCommand.parse(req.body);
    return await transaction(a,callId,async tx=>{
      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-native-reviewed-request:'+a.tenantId+':'+callId},0))`);
-     const current=await manualIntakeView(tx,a,callId,true),commandDigest=createHash('sha256').update(JSON.stringify([a.tenantId,a.userId,callId,input])).digest('hex');
+     const current=await manualIntakeView(tx,a,callId,true,false,input.manualDestination?input.destination:undefined),commandDigest=createHash('sha256').update(JSON.stringify([a.tenantId,a.userId,callId,input])).digest('hex');
      if(current.noAction){
        const saved=(await tx.execute(sql`SELECT data->>'commandDigest' AS digest FROM module_workflow_items WHERE tenant_id=${a.tenantId} AND id=${current.noAction.receiptId}`)).rows[0];
        if(saved?.digest!==commandDigest)throw stale();return current;
@@ -325,25 +387,25 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
      // every bounded discovery slot, and a changed route/source is a new review.
      const source=(await tx.execute(sql`SELECT c.updated_at::text AS source_stamp,ch.version AS line_version,f.id AS flow_id,f.active_version AS flow_version,i.id AS route_id,i.version AS route_version
        FROM callcommand_calls c JOIN callcommand_channels ch ON ch.tenant_id=c.tenant_id AND ch.id=c.channel_id
-       JOIN callcommand_flows f ON f.tenant_id=ch.tenant_id AND f.id=ch.active_flow_id JOIN module_workflow_items i ON i.tenant_id=ch.tenant_id
+       JOIN callcommand_flows f ON f.tenant_id=ch.tenant_id AND f.id=ch.active_flow_id LEFT JOIN module_workflow_items i ON i.tenant_id=ch.tenant_id
        AND i.module_slug='callcommand-ticket-routing-private' AND i.item_type='ticket_route_v1' AND i.deleted_at IS NULL AND i.status='recorded'
        AND i.data->>'flowId'=f.id AND i.data->>'flowVersion'=f.active_version::text
        WHERE c.tenant_id=${a.tenantId} AND c.id=${callId} LIMIT 2`)).rows;
      if(source.length!==1)throw stale();const stamp=source[0];
      const [saved]=await tx.insert(moduleWorkflowItems).values({tenantId:a.tenantId,createdByUserId:a.userId,moduleSlug:'callcommand-ticket-routing-private',itemType:manualNoActionKind,
-       status:'recorded',title:'Reviewed call without new native work',data:{callId,sourceVersion:input.sourceVersion,routeDigest:input.routeDigest,destination:input.destination,reason:input.reason,commandDigest,
-        sourceStamp:String(stamp.source_stamp),lineVersion:Number(stamp.line_version),flowId:String(stamp.flow_id),flowVersion:Number(stamp.flow_version),routeId:String(stamp.route_id),routeVersion:Number(stamp.route_version)}}).returning();
+       status:'recorded',title:'Reviewed call without new native work',data:{callId,sourceVersion:input.sourceVersion,routeDigest:current.noActionDigest??input.routeDigest,destination:input.destination,reason:input.reason,commandDigest,
+        sourceStamp:String(stamp.source_stamp),lineVersion:Number(stamp.line_version),flowId:String(stamp.flow_id),flowVersion:Number(stamp.flow_version),routeId:stamp.route_id==null?null:String(stamp.route_id),routeVersion:Number(stamp.route_version??0)}}).returning();
      if(!saved)throw stale();
      await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'callcommand.operator_review.no_native_work',entityType:'callcommand_call',entityId:callId,metadata:{receiptId:saved.id,reason:input.reason}});
-     const readback=await manualIntakeView(tx,a,callId);if(readback.noAction?.receiptId!==saved.id)throw stale();
+     const readback=await manualIntakeView(tx,a,callId,false,false,input.manualDestination?input.destination:undefined);if(readback.noAction?.receiptId!==saved.id)throw stale();
      return readback;
    });
  }catch(e){return fail(reply,e);}});
  app.post(base+'/:id/manual-native-intake',{...opts,bodyLimit:3000},async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
-  const a=actor(req),{id:callId}=z.object({id}).strict().parse(req.params),input=manualCommand.parse(req.body);
+  const a=actor(req,true),{id:callId}=z.object({id}).strict().parse(req.params),input=manualCommand.parse(req.body);
   return await transaction(a,callId,async tx=>{
    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-native-reviewed-request:'+a.tenantId+':'+callId},0))`);
-   const current=await manualIntakeView(tx,a,callId,true),commandDigest=createHash('sha256').update(JSON.stringify([a.tenantId,a.userId,callId,input])).digest('hex');
+   const current=await manualIntakeView(tx,a,callId,true,false,input.manualDestination?input.destination:undefined),commandDigest=createHash('sha256').update(JSON.stringify([a.tenantId,a.userId,callId,input])).digest('hex');
    if(current.receipt){
     const saved=(await tx.execute(sql`SELECT safe_result->>'commandDigest' AS digest FROM callcommand_action_runs WHERE tenant_id=${a.tenantId} AND id=${current.receipt.runId}`)).rows[0];
     if(saved?.digest!==commandDigest)throw stale();return current;
@@ -374,7 +436,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
    if(!id.safeParse(recordId).success)throw stale();
    const [run]=(await tx.execute(sql`INSERT INTO callcommand_action_runs(tenant_id,call_id,action_type,status,idempotency_key,provider,provider_reference,safe_result,reservation_status,completed_at)
      VALUES(${a.tenantId},${callId},${input.destination==='tradeflowkit'?'lead':'ticket'},'completed',${manualKey(callId)},'operatoros',${recordId},
-      ${JSON.stringify({operatorReviewedNativeIntake:true,manualNativeDestination:input.destination,manualNativeRecordId:recordId,manualNativeRouteDigest:input.routeDigest,commandDigest,externalDelivery:false,operationsOnlyApproved:input.destination==='pulsedesk',matchedIdentityIncluded:!!matched})}::jsonb,'completed',NOW()) RETURNING id`)).rows;
+      ${JSON.stringify({operatorReviewedNativeIntake:true,manualNativeDestination:input.destination,manualNativeRecordId:recordId,manualNativeRouteDigest:input.routeDigest,commandDigest,externalDelivery:false,operationsOnlyApproved:input.destination==='pulsedesk',matchedIdentityIncluded:!!matched,internalTaskIds:current.internalTasks?.map(t=>t.id)??[]})}::jsonb,'completed',NOW()) RETURNING id`)).rows;
    if(!run)throw stale();
    await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'callcommand.operator_review.native_handoff',entityType:'callcommand_call',entityId:callId,metadata:{destination:input.destination,recordId,operatorReviewedOnly:true}});
    const saved=await manualIntakeView(tx,a,callId);if(saved.receipt?.recordId!==recordId)throw stale();return saved;
