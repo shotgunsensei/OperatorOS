@@ -327,9 +327,14 @@ export async function purgeExpiredAttachmentBlobs(limit = 25): Promise<number> {
   const boundedLimit = Math.max(1, Math.min(100, Math.floor(limit)));
   return db.transaction(async tx => {
     await tx.execute(sql`
+      WITH expired_pet_media AS (
+        SELECT id FROM shared_attachments
+        WHERE object_type=${petPrivateHouseholdMediaObjectType} AND deleted_at IS NULL
+          AND retention_until IS NOT NULL AND retention_until<=NOW()
+        ORDER BY retention_until, id FOR UPDATE SKIP LOCKED LIMIT ${boundedLimit}
+      )
       UPDATE shared_attachments SET deleted_at=NOW(), updated_at=NOW(), version=version+1
-      WHERE object_type=${petPrivateHouseholdMediaObjectType} AND deleted_at IS NULL
-        AND retention_until IS NOT NULL AND retention_until<=NOW()
+      WHERE id IN (SELECT id FROM expired_pet_media) AND deleted_at IS NULL
     `);
     const claimed = await tx.execute(sql`
       SELECT id, tenant_id
