@@ -15,7 +15,7 @@ test('390px independent reviewer records disposition of an exact retained appeal
   `},bundle:true,write:false,outfile:'appeal.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
     alias:{'@':resolve(web,'src')}});
-  let saved=false,writes=0;
+  let saved=false,writes=0,governanceReads=0;
   const reason='No reliable post-repair measurement was provided.';
   const receipt={issueId:issue.id,unitId:unit.id,revision:issue.revision,appealEvidenceId:'appeal-1',appealEvidenceDigest:'b'.repeat(64),
     reviewDigest:issue.digest,resolutionHash:'c'.repeat(64),outcome:'insufficient_evidence'};
@@ -25,6 +25,8 @@ test('390px independent reviewer records disposition of an exact retained appeal
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
     expect(req.headers()['x-tenant-id']).toBe(tenant);
+    // Optional governance review must stay hidden when the exact source capability is unavailable.
+    if(url.pathname==='/api/modules/hoa-property-management/governance-review/hearing/'+issue.id){expect(req.method()).toBe('GET');expect(url.search).toBe('');governanceReads++;return route.fulfill({status:404,headers:{'cache-control':'no-store'},json:{error:'Not found'}});}
     if(url.pathname===root+'/routing-options')return route.fulfill({json:{units:[unit],officers:[]}});
     if(url.pathname===root)return route.fulfill({json:{issues:[saved?result():issue]}});
     if(url.pathname===root+'/'+issue.id)return route.fulfill({json:{current:saved?result():issue,canRoute:false,canAdd:false,canResolve:!saved,...(saved?{appealDisposition:receipt}:{})}});
@@ -45,5 +47,5 @@ test('390px independent reviewer records disposition of an exact retained appeal
   await desk.getByRole('button',{name:'Record internal appeal disposition'}).click();
   await expect(page.getByText('Independent internal appeal disposition recorded.')).toBeVisible();
   await expect(page.getByText(/Recorded appeal disposition: APPEAL-001/)).toBeVisible();
-  await expect(desk).toHaveCount(0);expect(writes).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await expect(desk).toHaveCount(0);await expect.poll(()=>governanceReads).toBeGreaterThan(0);await expect(page.getByRole('button',{name:'Private hearing and cure record'})).toHaveCount(0);expect(writes).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
