@@ -10,10 +10,11 @@ const root = resolve(web, '../..');
 const require = createRequire(resolve(web, 'package.json'));
 const origin = 'http://localhost:55499';
 const bundles = new Map<string, string>();
+type Trial = { status: 'active' | 'expired'; startedAt: string; endsAt: string; durationDays: number };
 type State = { user: string | null; currentTenant: string | null; authLoading: boolean;
-  authError: { code: string } | null; tenants: Array<{ id: string; role: string }>;
+  authError: { code: string } | null; tenants: Array<{ id: string; role: string; trial?: Trial | null }>;
   allTenants: Array<{ id: string }>; activeTenant: string | null; activeRole: string | null;
-  tenantLoading: boolean; cachedTenant: string | null };
+  tenantLoading: boolean; trialLoading: boolean; cachedTenant: string | null };
 declare global {
   interface Window {
     lifetime: { snapshot: () => State; invoke: (action: string) => Promise<unknown>;
@@ -35,7 +36,7 @@ test.beforeAll(async () => {
       function Probe(){const a=useAuth(),t=useTenant();
         const snapshot=()=>({user:a.user?.id??null,currentTenant:a.user?.currentTenantId??null,authLoading:a.loading,
           authError:a.authError,tenants:t.tenants,allTenants:t.allTenants,activeTenant:t.activeTenant?.id??null,
-          activeRole:t.activeRole,tenantLoading:t.loading,cachedTenant:localStorage.getItem('activeTenantId')});
+          activeRole:t.activeRole,tenantLoading:t.loading,trialLoading:t.trialLoading,cachedTenant:localStorage.getItem('activeTenantId')});
         useEffect(()=>{window.lifetime={snapshot,invoke:async action=>{
           if(action==='auth-refresh')return a.refresh();if(action==='tenant-refresh')return t.refresh();
           if(action==='login')return a.login('B@synthetic.invalid','synthetic-only');
@@ -71,7 +72,7 @@ const user = (id: string, superAdmin = false) => ({ id, email: `${id}@synthetic.
   createdAt: '2026-10-19T00:00:00.000Z', currentTenantId: `tenant-${id}` });
 const tenant = (id: string, role = 'owner') => ({ id: `tenant-${id}`, slug: `synthetic-${id}`, name: `Synthetic organization ${id}`, role });
 
-async function fixture(page: Page, options: { anonymous?: boolean; view?: 'probe' | 'invite'; strict?: boolean; superAdmin?: boolean; selected?: string } = {}) {
+async function fixture(page: Page, options: { anonymous?: boolean; view?: 'probe' | 'invite'; strict?: boolean; superAdmin?: boolean; selected?: string; trial?: boolean } = {}) {
   const errors: string[] = []; const external: string[] = [];
   const requests: Array<{ path: string; method: string; tenant: string | null; account: string | null }> = [];
   const holds = new Map<string, string>(); const pending = new Map<string, { route: Route; response: Response }>();
@@ -92,7 +93,7 @@ async function fixture(page: Page, options: { anonymous?: boolean; view?: 'probe
     let response: Response;
     if (path === '/api/auth/me') response = account ? { body: { user: { ...user(account, options.superAdmin), currentTenantId: selected ?? `tenant-${account}` } } }
       : { status: 401, body: { code: 'UNAUTHENTICATED' } };
-    else if (path === '/api/me/tenants') response = { body: { tenants: account ? [tenant(account), ...(account === 'A' ? [tenant('B', 'viewer')] : [])] : [], current: selected ?? (account ? `tenant-${account}` : null) } };
+    else if (path === '/api/me/tenants') response = { body: { tenants: account ? [{...tenant(account), ...(account === 'A' && options.trial ? { trial: { status:'active', startedAt: '2026-12-01T00:00:00.000Z', endsAt: '2026-12-31T00:00:00.000Z', durationDays: 30 } } : {})}, ...(account === 'A' ? [tenant('B', 'viewer')] : [])] : [], current: selected ?? (account ? `tenant-${account}` : null) } };
     else if (path === '/api/tenants' && options.superAdmin) response = { body: { tenants: [tenant('A', 'viewer'), tenant('foreign', 'owner')] } };
     else if (path === '/api/auth/login' || path === '/api/auth/login/mfa' || path === '/api/auth/register-with-invite') {
       if (!responses.has(path)) { account = 'B'; selected = null; }
@@ -159,6 +160,21 @@ for (const strict of [false, true]) {
 test('anonymous initial 401 clears identity and context', async ({ page }) => {
   const h = await fixture(page, { anonymous: true }); expect((await h.snapshot()).user).toBeNull();
   expect((await h.snapshot()).tenants).toEqual([]); expect((await h.snapshot()).cachedTenant).toBeNull(); h.clean();
+});
+
+test('returning trial owner rechecks conversion without unmounting workspace, paid response clears it', async ({ page }) => {
+  const h = await fixture(page, { trial: true });
+  expect((await h.snapshot()).tenants.find(t => t.id === 'tenant-A')?.trial?.status).toBe('active');
+  h.hold('/me/tenants', 'focus-trial');
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await h.wait('focus-trial');
+  await expect.poll(async () => (await h.snapshot()).trialLoading).toBe(true);
+  expect((await h.snapshot()).tenantLoading).toBe(false);
+  await h.release('focus-trial', { body: { tenants: [{...tenant('A'),trial:null},tenant('B','viewer')], current:'tenant-A' } });
+  await expect.poll(async () => (await h.snapshot()).tenants.find(t => t.id === 'tenant-A')?.trial).toBeNull();
+  expect((await h.snapshot()).trialLoading).toBe(false);
+  expect((await h.snapshot()).activeTenant).toBe('tenant-A');
+  h.clean();
 });
 
 for (const endpoint of ['auth', 'tenant']) {

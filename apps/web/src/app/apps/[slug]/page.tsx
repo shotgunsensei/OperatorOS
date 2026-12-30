@@ -31,6 +31,7 @@ import { nativeIndustryShell } from '@/components/module-shells/NativeIndustryBo
 import IndustryExperience, { isIndustryOperationsSlug } from '@/components/industry/IndustryExperience';
 import FieldNodeShell from '@/components/module-shells/FieldNodeShell';
 import OperatorOSEcosystemHeader from '@/components/module-shells/OperatorOSEcosystemHeader';
+import TrialConversionNotice from '@/components/TrialConversionNotice';
 import TenantMessenger from '@/components/TenantMessenger';
 import ModuleLaunchLink from '@/components/ModuleLaunchLink';
 import { useModuleDeepLinkTarget } from './ModuleDeepLinkTarget';
@@ -229,6 +230,7 @@ function InternalAppContent() {
     return (
       <div style={{ padding: space.xxl, maxWidth: 720, margin: '0 auto' }}>
         <BackLink />
+        {!err && !tenantHeaderMismatch && availability === null && <TrialConversionNotice inset testId="module-access-trial-notice" />}
         <div
           data-testid="app-shell-not-accessible"
           style={{
@@ -293,6 +295,7 @@ function InternalAppContent() {
   return (
     <div style={{ padding: space.xxl, maxWidth: 720, margin: '0 auto' }} data-testid={`app-shell-${mod.slug}`}>
       <BackLink />
+      <TrialConversionNotice compact inset testId="module-trial-notice" />
       <div style={{ ...cardStyle }}>
         <h1 style={{ fontSize: 22, fontWeight: 700, margin: 0, color: '#fff' }}>{mod.name}</h1>
         {mod.description && (
