@@ -105,7 +105,11 @@ test('connected lead and TechDeck links fetch exact tenant-scoped records beyond
   assert.match(techShell, /TechDeckTicketQueue[^>]*recordId=\{route\.recordId\}/);
   assert.match(techShell, /TechDeckOperations[\s\S]{0,400}recordId=\{route\.recordId\}/);
   assert.match(tickets, /moduleShellApi\.techdeck\.get\(requestedTicketId\)/);
-  assert.match(tickets, /\[requested\.ticket, \.\.\.listed\.filter\(ticket\s*=>\s*ticket\.id\s*!==\s*requested\.ticket\?\.id\)\]/);
+  // The exact endpoint returns the ticket itself, not a {ticket} envelope.
+  assert.match(tickets, /requested\?\.id\s*===\s*requestedTicketId\s*&&\s*requested\.tenantId\s*===\s*tenantKey/);
+  assert.match(tickets, /const other = requestedTicketId \? listed\.filter\(ticket\s*=>\s*ticket\.id\s*!==\s*requestedTicketId\) : listed/);
+  assert.match(tickets, /setTickets\(exact \? \[exact, \.\.\.other\] : other\)/);
+  assert.match(tickets, /if \(requestedTicketId\) setTickets\(previous\s*=>\s*previous\.filter\(ticket\s*=>\s*ticket\.id\s*!==\s*requestedTicketId\)\)/);
   for (const exactMethod of ['getConfigurationItem', 'getDocument', 'getEvidence', 'getReport']) {
     assert.match(operations, new RegExp(`techdeck\\.${exactMethod}\\(record\\.id\\)`));
     assert.match(client, new RegExp(`${exactMethod}: \\(id: string\\)`));
