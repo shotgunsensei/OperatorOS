@@ -6,6 +6,7 @@ import { useAuth } from '../AuthProvider';
 import { brand } from '@/lib/brand';
 import { colors } from '../SaasLayout';
 import AccountFlowFrame from './AccountFlowFrame';
+import VerificationRecoveryForm from './VerificationRecoveryForm';
 
 interface RegisterPageProps {
   onSwitch: (page: 'login') => void;
@@ -29,6 +30,7 @@ export default function RegisterPage({ onSwitch }: RegisterPageProps) {
       await register(email, password, name);
     } catch (err: any) {
       if (err.code === 'REGISTRATION_SUBMITTED') {
+        setPassword('');
         setSubmitted(true);
         return;
       }
@@ -56,9 +58,10 @@ export default function RegisterPage({ onSwitch }: RegisterPageProps) {
             <h2 style={{fontSize:19,margin:'0 0 8px',color:colors.text}}>Check your email</h2>
             <p style={{ color: colors.text, fontSize: 14, marginBottom: 10 }}>
               If this email is new, your account has been created. Check your inbox for the verification link, then sign in to continue.
-            </p><p style={{color:colors.textMuted,fontSize:13,lineHeight:1.6}}>No message yet? Check junk mail or try again later. If you already have an account, sign in or use password recovery.
+            </p><p style={{color:colors.textMuted,fontSize:13,lineHeight:1.6}}>No message yet? Check junk mail or request a new link below. If you already have an account, sign in or use password recovery.
             </p>
             <p style={{color:colors.textMuted,fontSize:12,lineHeight:1.5,margin:'0 0 18px'}}>Verification starts eligible trials automatically. Signing in lets you check your access; it never starts a paid subscription.</p>
+            <VerificationRecoveryForm initialEmail={email} />
             <button data-testid="button-go-login" onClick={() => onSwitch('login')}
               style={{ width: '100%', padding: '12px', borderRadius: 8, border: 'none', background: `linear-gradient(135deg, ${brand.accentCyan}, ${brand.accentViolet})`, color: brand.accentInk, fontSize: 14, fontWeight: 600, cursor: 'pointer' }}>
               Sign in

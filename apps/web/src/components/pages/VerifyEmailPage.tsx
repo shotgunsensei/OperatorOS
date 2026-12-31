@@ -5,6 +5,7 @@ import { CheckCircle2, Loader2, ShieldAlert } from 'lucide-react';
 import { authApi } from '@/lib/auth';
 import { colors } from '../SaasLayout';
 import AccountFlowFrame from './AccountFlowFrame';
+import VerificationRecoveryForm from './VerificationRecoveryForm';
 
 export default function VerifyEmailPage({ onSwitch }: { onSwitch: (page: 'login') => void }) {
   const [emailChanged, setEmailChanged] = useState(false);
@@ -43,7 +44,7 @@ export default function VerifyEmailPage({ onSwitch }: { onSwitch: (page: 'login'
     ? 'Checking the single-use link with OperatorOS…'
     : state === 'verified'
       ? emailChanged ? 'Your sign-in email has been updated. Sign in with your new email to continue. Your other sessions have been signed out.' : trialDays ? 'Your 30-day free trial has started. Sign in to open your workspace and see the included apps. No payment is required.' : 'Your email is verified. You can now continue to your account.'
-      : 'The link may have expired or already been used. Sign in to request a new one.';
+      : 'The link may have expired or already been used. If needed, request a new account verification link below. To restart an email-address change, sign in and use account settings.';
 
   return (
     <AccountFlowFrame title={title} description={detail} step={state === 'working' ? 'Checking verification' : state === 'verified' ? 'Verification complete' : 'Verification needs attention'}>
@@ -55,6 +56,7 @@ export default function VerifyEmailPage({ onSwitch }: { onSwitch: (page: 'login'
           color={state === 'invalid' ? colors.accentRed : colors.accentGreen}
           style={{ margin: '0 auto 18px', display: 'block' }}
         />
+        {state === 'invalid' && <VerificationRecoveryForm />}
         {state !== 'working' && (
           <button type="button" data-testid="button-verification-login" onClick={() => onSwitch('login')} style={{ width: '100%', padding: 12, border: 0, borderRadius: 8, background: colors.accent, color: '#fff', fontWeight: 700, cursor: 'pointer' }}>
             {trialDays ? "Sign in and open My Apps" : "Continue to sign in"}

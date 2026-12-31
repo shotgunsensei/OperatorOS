@@ -29,7 +29,7 @@ test.beforeAll(async () => {
         auth: `export const useAuth=()=>({register:async(...args)=>{window.fixture.calls.push({method:'register',args});throw {code:'REGISTRATION_SUBMITTED'};}});`,
         'next/link': `import React from'react';export default function Link({children,...props}){return React.createElement('a',props,children)}`,
         'next/image': `import React from'react';export default function Image({src,fill,priority,unoptimized,...props}){return React.createElement('img',{...props,src:typeof src==='string'?src:src.src})}`,
-        '@/lib/auth': `export const authApi={forgotPassword:async(...args)=>{window.fixture.calls.push({method:'forgot',args});return{}},resetPassword:async(...args)=>{window.fixture.calls.push({method:'reset',args});return{}},confirmEmailVerification:async(...args)=>{window.fixture.calls.push({method:'verify',args});return{emailChanged:false,...(window.fixture.verificationTrial?{platformTrial:{durationDays:30}}:{})}}};`,
+        '@/lib/auth': `export const authApi={forgotPassword:async(...args)=>{window.fixture.calls.push({method:'forgot',args});return{}},resetPassword:async(...args)=>{window.fixture.calls.push({method:'reset',args});return{}},requestEmailVerification:async(...args)=>{window.fixture.calls.push({method:'request-verification',args});if(window.fixture.rateLimited)throw {status:429};return{}},confirmEmailVerification:async(...args)=>{window.fixture.calls.push({method:'verify',args});return{emailChanged:false,...(window.fixture.verificationTrial?{platformTrial:{durationDays:30}}:{})}}};`,
       }[args.path]!, loader: 'js' }));
     } }],
   });
@@ -80,6 +80,34 @@ test('registration preserves neutral verification result and keyboard labels', a
   expect(await page.evaluate(() => (window as any).fixture.calls.length)).toBe(1);
   await page.getByTestId('button-go-login').click();
   expect(await page.evaluate(() => (window as any).fixture.navigation)).toEqual(['login']);
+});
+
+test('a new signup can recover a missing verification email without registering again', async ({ page }) => {
+  await mount(page, 'register');
+  await page.getByLabel('Full name', { exact: true }).fill('Synthetic Local User');
+  await page.getByLabel('Email', { exact: true }).fill('local-fixture@example.invalid');
+  await page.getByLabel('Password', { exact: true }).fill('SyntheticOnlyPassword123!');
+  await page.getByTestId('button-register').click();
+  await expect(page.getByLabel('Account email for verification')).toHaveValue('local-fixture@example.invalid');
+  await page.getByTestId('button-request-verification').click();
+  await expect(page.getByTestId('verification-requested')).toContainText('If an eligible unverified account exists');
+  expect(await page.evaluate(() => (window as any).fixture.calls.map((c: any) => c.method))).toEqual(['register','request-verification']);
+  expect(await page.evaluate(() => (window as any).fixture.calls[1].args)).toEqual(['local-fixture@example.invalid']);
+});
+
+test('missing verification token offers a neutral rate-limited recovery path', async ({ page }) => {
+  await mount(page, 'verify', '?mode=verify-email');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('This verification link cannot be used');
+  await page.getByLabel('Account email for verification').fill('local-fixture@example.invalid');
+  await page.evaluate(() => { (window as any).fixture.rateLimited = true; });
+  await page.getByTestId('button-request-verification').click();
+  await expect(page.getByRole('alert')).toContainText('Please wait 15 minutes');
+  await expect(page.getByTestId('button-request-verification')).toBeEnabled();
+  await expect(page.getByTestId('verification-requested')).toHaveCount(0);
+  await page.evaluate(() => { (window as any).fixture.rateLimited = false; });
+  await page.getByTestId('button-request-verification').click();
+  await expect(page.getByTestId('verification-requested')).toContainText('If an eligible unverified account exists');
+  expect(await page.evaluate(() => (window as any).fixture.calls.map((c: any) => c.method))).toEqual(['request-verification','request-verification']);
 });
 
 test('password recovery validates matching passwords and keeps token out of URL', async ({ page }) => {
