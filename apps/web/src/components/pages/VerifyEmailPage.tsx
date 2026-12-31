@@ -8,6 +8,7 @@ import AccountFlowFrame from './AccountFlowFrame';
 
 export default function VerifyEmailPage({ onSwitch }: { onSwitch: (page: 'login') => void }) {
   const [emailChanged, setEmailChanged] = useState(false);
+  const [trialDays, setTrialDays] = useState<number | null>(null);
   const [state, setState] = useState<'working' | 'verified' | 'invalid'>('working');
   const started = useRef(false);
 
@@ -26,6 +27,8 @@ export default function VerifyEmailPage({ onSwitch }: { onSwitch: (page: 'login'
     window.history.replaceState(null, '', `${url.pathname}?mode=verify-email`);
     void authApi.confirmEmailVerification(token).then(result => {
       setEmailChanged(Boolean(result.emailChanged));
+      // Only show the award returned after successful one-use verification.
+      setTrialDays(!result.emailChanged && result.platformTrial?.durationDays === 30 ? 30 : null);
       setState('verified');
     }).catch(() => setState('invalid'));
   }, []);
@@ -39,7 +42,7 @@ export default function VerifyEmailPage({ onSwitch }: { onSwitch: (page: 'login'
   const detail = state === 'working'
     ? 'Checking the single-use link with OperatorOS…'
     : state === 'verified'
-      ? emailChanged ? 'Your sign-in email has been updated. Sign in with your new email to continue. Your other sessions have been signed out.' : 'Your email is verified. You can now continue to your account.'
+      ? emailChanged ? 'Your sign-in email has been updated. Sign in with your new email to continue. Your other sessions have been signed out.' : trialDays ? 'Your 30-day free trial has started. Sign in to open your workspace and see the included apps. No payment is required.' : 'Your email is verified. You can now continue to your account.'
       : 'The link may have expired or already been used. Sign in to request a new one.';
 
   return (
@@ -54,7 +57,7 @@ export default function VerifyEmailPage({ onSwitch }: { onSwitch: (page: 'login'
         />
         {state !== 'working' && (
           <button type="button" data-testid="button-verification-login" onClick={() => onSwitch('login')} style={{ width: '100%', padding: 12, border: 0, borderRadius: 8, background: colors.accent, color: '#fff', fontWeight: 700, cursor: 'pointer' }}>
-            Continue to sign in
+            {trialDays ? "Sign in and open My Apps" : "Continue to sign in"}
           </button>
         )}
       </div>

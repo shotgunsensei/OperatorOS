@@ -39,7 +39,7 @@ export default function RegisterPage({ onSwitch }: RegisterPageProps) {
   };
 
   return (
-    <AccountFlowFrame title="Create your OperatorOS account" description={submitted ? "Your request has been processed. Follow the next steps if a verification message arrives." : "Create your account first. Review eligible applications and evaluation access after signing in. No subscription is purchased by registering."} step={submitted ? "2 · Check email" : "1 · Account details"}>
+    <AccountFlowFrame title="Create your OperatorOS account" description={submitted ? "Your request has been processed. Follow the next steps if a verification message arrives." : "Create your account, verify your email, and open My Apps. If eligible, your free evaluation starts automatically after email verification. No subscription is purchased by registering."} step={submitted ? "2 · Check email" : "1 · Account details"}>
 
         <div aria-label="Account setup steps" style={{display:'grid',gridTemplateColumns:'repeat(3,minmax(0,1fr))',gap:6,margin:'0 0 18px'}}>
           {[{title:'Create account',Icon:UserRound},{title:'Verify email',Icon:MailCheck},{title:'Open My Apps',Icon:LayoutGrid}].map(({title,Icon},index)=><div key={title} style={{display:'grid',justifyItems:'center',alignContent:'start',gap:5,border:'1px solid '+(index===(submitted?1:0)?'#5793be':colors.border),borderRadius:8,background:index===(submitted?1:0)?'#19354a':colors.bg,padding:'9px 4px',color:colors.text,textAlign:'center',fontSize:11,lineHeight:1.25}} aria-current={index===(submitted?1:0)?'step':undefined}><Icon size={18} aria-hidden="true"/><span>{index+1}. {title}</span></div>)}
@@ -58,7 +58,7 @@ export default function RegisterPage({ onSwitch }: RegisterPageProps) {
               If this email is new, your account has been created. Check your inbox for the verification link, then sign in to continue.
             </p><p style={{color:colors.textMuted,fontSize:13,lineHeight:1.6}}>No message yet? Check junk mail or try again later. If you already have an account, sign in or use password recovery.
             </p>
-            <p style={{color:colors.textMuted,fontSize:12,lineHeight:1.5,margin:'0 0 18px'}}>Signing in lets you check the current account status without starting a purchase or trial.</p>
+            <p style={{color:colors.textMuted,fontSize:12,lineHeight:1.5,margin:'0 0 18px'}}>Verification starts eligible trials automatically. Signing in lets you check your access; it never starts a paid subscription.</p>
             <button data-testid="button-go-login" onClick={() => onSwitch('login')}
               style={{ width: '100%', padding: '12px', borderRadius: 8, border: 'none', background: `linear-gradient(135deg, ${brand.accentCyan}, ${brand.accentViolet})`, color: brand.accentInk, fontSize: 14, fontWeight: 600, cursor: 'pointer' }}>
               Sign in

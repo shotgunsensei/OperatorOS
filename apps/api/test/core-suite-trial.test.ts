@@ -94,6 +94,7 @@ test('new public signup auto-reserves, verification activates full 720-hour mana
   const verified=await issueEmailVerificationToken(user.id,'127.0.0.1');
   const confirmation=await app.inject({method:'POST',url:'/v1/auth/email-verification/confirm',payload:{token:verified.token}});
   assert.equal(confirmation.statusCode,200,confirmation.body);
+  assert.deepEqual(confirmation.json().platformTrial,{durationDays:30});
   assert.equal(await confirmEmailVerificationToken(verified.token),null);
   const started=await getCoreSuiteTrialStatus(user.id);
   assert.equal(started.state,'active'); assert.equal(started.showConversion,true);

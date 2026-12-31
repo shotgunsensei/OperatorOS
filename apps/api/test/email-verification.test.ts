@@ -62,6 +62,7 @@ test('email verification routes are non-enumerating, hashed, single-use, and res
     payload: { token: issued.token },
   });
   assert.equal(confirmed.statusCode, 200, confirmed.body);
+  assert.equal(confirmed.json().platformTrial, undefined);
   const replay = await app.inject({
     method: 'POST',
     url: '/v1/auth/email-verification/confirm',

@@ -29,7 +29,7 @@ test.beforeAll(async () => {
         auth: `export const useAuth=()=>({register:async(...args)=>{window.fixture.calls.push({method:'register',args});throw {code:'REGISTRATION_SUBMITTED'};}});`,
         'next/link': `import React from'react';export default function Link({children,...props}){return React.createElement('a',props,children)}`,
         'next/image': `import React from'react';export default function Image({src,fill,priority,unoptimized,...props}){return React.createElement('img',{...props,src:typeof src==='string'?src:src.src})}`,
-        '@/lib/auth': `export const authApi={forgotPassword:async(...args)=>{window.fixture.calls.push({method:'forgot',args});return{}},resetPassword:async(...args)=>{window.fixture.calls.push({method:'reset',args});return{}},confirmEmailVerification:async(...args)=>{window.fixture.calls.push({method:'verify',args});return{emailChanged:false}}};`,
+        '@/lib/auth': `export const authApi={forgotPassword:async(...args)=>{window.fixture.calls.push({method:'forgot',args});return{}},resetPassword:async(...args)=>{window.fixture.calls.push({method:'reset',args});return{}},confirmEmailVerification:async(...args)=>{window.fixture.calls.push({method:'verify',args});return{emailChanged:false,...(window.fixture.verificationTrial?{platformTrial:{durationDays:30}}:{})}}};`,
       }[args.path]!, loader: 'js' }));
     } }],
   });
@@ -37,7 +37,7 @@ test.beforeAll(async () => {
   css = readFileSync(resolve(root, 'src/app/globals.css'), 'utf8') + '\n' + (result.outputFiles.find(file => file.path.endsWith('.css'))?.text ?? '');
 });
 
-async function mount(page: Page, mode: string, query = '', origin = 'http://localhost:55498') {
+async function mount(page: Page, mode: string, query = '', origin = 'http://localhost:55498', verificationTrial = false) {
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
     if (url.hostname !== new URL(origin).hostname) return route.abort();
@@ -46,7 +46,7 @@ async function mount(page: Page, mode: string, query = '', origin = 'http://loca
     return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;font-family:Inter Variable,Inter,sans-serif"><div id="root"></div></body></html>' });
   });
   await page.goto(`${origin}/login${query}`);
-  await page.evaluate(mode => { (window as any).fixture = { mode, calls: [], navigation: [] }; }, mode);
+  await page.evaluate(({ mode, verificationTrial }) => { (window as any).fixture = { mode, verificationTrial, calls: [], navigation: [] }; }, { mode, verificationTrial });
   await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: bundle });
   await page.getByRole('heading', { level: 1 }).waitFor();
@@ -111,6 +111,16 @@ test('forgot request remains non-committal about delivery and one-use verificati
   expect(await page.evaluate(() => (window as any).fixture.calls.length)).toBe(1);
 });
 
+
+test('email verification reveals a trial only after a server-confirmed award', async ({ page }) => {
+  await mount(page, 'verify', '?mode=verify-email&token=local-disposable-fixture', 'http://localhost:55498', true);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Email verified');
+  await expect(page.getByText('Your 30-day free trial has started.', { exact: false })).toBeVisible();
+  await expect(page.getByTestId('button-verification-login')).toHaveText('Sign in and open My Apps');
+  expect(page.url()).not.toContain('token=');
+  await page.getByTestId('button-verification-login').click();
+  expect(await page.evaluate(() => (window as any).fixture.navigation)).toEqual(['login']);
+});
 test('canonical reset email fragment is consumed and erased before submitting only the token and password', async ({ page }) => {
   const token='a'.repeat(64);
   const password='SyntheticOnlyPassword123!';
