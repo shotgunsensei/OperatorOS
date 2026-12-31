@@ -282,7 +282,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
  }
  async function manualIntakeView(tx:Tx,a:Actor,callId:string,write=false,includeIdentity=false,selected?:NativeDestination){
    const original=await recorded(tx,a,callId,write),receipt=await manualReceipt(tx,a,callId);
-   if(receipt)return {callId,sourceVersion:original.sourceVersion,eligible:false,destination:receipt.destination,routeDigest:null,receipt,noAction:null,matchedIdentity:null,manualDestination:false,choices:[],internalTasks:[],noActionDigest:null,reason:'Original reviewed native work already exists.'};
+   if(receipt)return {callId,sourceVersion:original.sourceVersion,eligible:false,destination:receipt.destination,routeDigest:null,receipt,noAction:null,matchedIdentity:null,manualDestination:false,manualSelectionAvailable:false,choices:[],internalTasks:[],noActionDigest:null,reason:'Original reviewed native work already exists.'};
    const evidence=(await tx.execute(sql`SELECT c.status,c.analyzed_at,c.provider_outcome,c.terminal_reconciled_at,c.channel_id,
     EXISTS(SELECT 1 FROM callcommand_ingestion_events e WHERE e.tenant_id=c.tenant_id AND e.call_id=c.id AND e.source='twilio' AND e.provider_event_id=c.provider_call_sid||':incoming' AND e.status='processed') AS signed_incoming,
     EXISTS(SELECT 1 FROM callcommand_lane_leases l WHERE l.tenant_id=c.tenant_id AND l.call_id=c.id AND l.status='active') AS open_admission,
@@ -317,6 +317,9 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
    const routeDigest=taskDigest(route?.digest??null),noActionDigest=taskDigest(route?.noActionDigest??null);
    const noAction=noActionDigest?await manualNoAction(tx,a,callId,original.sourceVersion,noActionDigest):null;
    const eligible=eligibleEvidence&&!!route?.destination&&!!routeDigest&&!noAction&&taskRows.length<=10;
+   // No saved preference is not a failed intake. It means a reviewer must
+   // choose an accessible native destination before any command is eligible.
+   const manualSelectionAvailable=eligibleEvidence&&route?.manual===true&&route.choices.length>0&&!!noActionDigest&&!noAction&&taskRows.length<=10;
    const matchedIdentity=includeIdentity&&eligible&&routeDigest&&route?.destination!=='pulsedesk'?await matchedRoutingIdentity(tx,a,callId,routeDigest,write,true):null;
    const reason=noAction?'Operator reviewed this exact call and recorded no native work needed.':!evidence?'Current recorded call evidence is unavailable.':
      evidence.existing_work===true?'Existing caller-requested, native or external work is already recorded. Open the existing work or caller-requested human follow-up instead.':
@@ -328,11 +331,12 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
      taskRows.length>10?'Multiple existing internal tasks require an administrator to review the call before handoff.':
      !route?.destination?(route?.manual&&route.choices.length?'Choose a native destination for this call only. The saved phone line preference will not change.':'No accessible current native destination is available for this number.'):null;
    return {callId,sourceVersion:original.sourceVersion,eligible,destination:route?.destination??null,routeDigest,receipt:null,noAction,matchedIdentity,
-     manualDestination:route?.manual===true,choices:route?.choices??[],internalTasks,noActionDigest,reason};
+     manualDestination:route?.manual===true,manualSelectionAvailable,choices:route?.choices??[],internalTasks,noActionDigest,reason};
  }
  // The existing ticket review desk must find actual signed completed-carrier
  // calls with absent analysis instead of forcing staff to search every call.
- // Only a redacted current eligible native destination is returned.
+ // Only a redacted current eligible destination or an explicit per-call
+ // manual-selection requirement is returned; neither authorizes a write.
  app.get(base+'/manual-intake-workday',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
    const a=actor(req,true);
    return await transaction(a,'manual-intake-workday',async tx=>{
@@ -354,12 +358,12 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
            AND decision.data->>'lineVersion'=ch.version::text AND decision.data->>'flowId'=f.id AND decision.data->>'flowVersion'=f.active_version::text
            AND decision.data->>'routeId'=route.id::text AND decision.data->>'routeVersion'=route.version::text)
        ORDER BY c.created_at DESC,c.id DESC LIMIT ${limit+1}`);
-     const work:{callId:string;lineName:string;createdAt:string;destination:NativeDestination}[]=[];
+     const work:{callId:string;lineName:string;createdAt:string;destination:NativeDestination|null}[]=[];
      for(const row of candidates.rows.slice(0,limit)){
        const callId=id.safeParse(row.id);if(!callId.success)continue;
        // Reuse exact eligibility and all existing-work checks. This read has
        // no call or route row write lock; the reviewed action rechecks them.
-       try{const v=await manualIntakeView(tx,a,callId.data);if(v.eligible&&v.destination)work.push({callId:callId.data,lineName:String(row.line_name??'Business number'),createdAt:iso(row.created_at),destination:v.destination});}
+       try{const v=await manualIntakeView(tx,a,callId.data);if((v.eligible&&v.destination)||v.manualSelectionAvailable)work.push({callId:callId.data,lineName:String(row.line_name??'Business number'),createdAt:iso(row.created_at),destination:v.destination});}
        catch(e){if(!(e instanceof Refusal))throw e;}
      }
      return {items:work,truncated:candidates.rows.length>limit};

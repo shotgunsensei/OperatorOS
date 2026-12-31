@@ -886,6 +886,10 @@ test('signed preferred published workflow route and reviewed external ticket que
   const taskId=String((await db.execute(sql`INSERT INTO callcommand_tasks(tenant_id,call_id,action_run_id,title,status) VALUES(${tenant},${choiceCall},${runId},'Synthetic existing follow-up','open') RETURNING id`)).rows[0].id);
   const choicePath='/failure-followup/'+choiceCall+'/manual-native-intake';
   const beforeChoice=await call('GET',choicePath,200);assert.equal(beforeChoice.eligible,false);assert.equal(beforeChoice.manualDestination,true);assert.ok(beforeChoice.choices.includes('techdeck'));assert.equal(beforeChoice.internalTasks[0].id,taskId);
+  const queuedChoice=(await call('GET','/failure-followup/manual-intake-workday',200)).items.find((x:any)=>x.callId===choiceCall);
+  assert.equal(beforeChoice.manualSelectionAvailable,true);assert.ok(queuedChoice,'a completed call with a manual destination must be discoverable');
+  assert.equal(queuedChoice.destination,null);assert.deepEqual(Object.keys(queuedChoice).sort(),['callId','createdAt','destination','lineName']);
+  assert.ok(!(await call('GET','/failure-followup/manual-intake-workday',200,undefined,foreign,foreign.currentTenantId)).items.some((x:any)=>x.callId===choiceCall));
   // A true platform administrator may only use the manual review with
   // actual active membership and current explicit tenant module authority.
   await db.update(users).set({platformRole:'super_admin'}).where(eq(users.id,owner.id));
@@ -897,6 +901,7 @@ test('signed preferred published workflow route and reviewed external ticket que
   const choiceInput={sourceVersion:reviewedChoice.sourceVersion,destination:'techdeck',routeDigest:reviewedChoice.routeDigest,manualDestination:true,note:'Reviewed existing internal follow-up.',priority:'medium',confirmed:true,operationsOnlyApproved:false};
   await call('POST',choicePath,409,{...choiceInput,manualDestination:undefined});
   const choiceReceipt=await call('POST',choicePath,200,choiceInput);assert.deepEqual(choiceReceipt.receipt.internalTaskIds,[taskId]);
+  assert.ok(!(await call('GET','/failure-followup/manual-intake-workday',200)).items.some((x:any)=>x.callId===choiceCall));
   assert.deepEqual(await call('POST',choicePath,200,choiceInput),choiceReceipt);
   assert.equal((await db.execute(sql`SELECT status FROM callcommand_tasks WHERE tenant_id=${tenant} AND id=${taskId}`)).rows[0].status,'open');
   assert.equal((await call('GET',route+'/flows/'+nativeWorkflowCreated.flowId+'/1',200)).configuration.destination,'none');
