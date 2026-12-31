@@ -100,6 +100,18 @@ test.describe('Phase 50 SnapProofOS route application', () => {
     const jobId = jobPath.split('/').at(-1)!;
     await expect(page.getByRole('heading', { name: jobTitle })).toBeVisible();
 
+    // The exact saved case can be older than the bounded recent list. Keep its
+    // detail and title, rather than opening the newest unrelated case.
+    const caseList = '**/api/modules/snapproofos/cases?*';
+    await page.route(caseList, async route => {
+      const response=await route.fetch();
+      const rows=await response.json();
+      await route.fulfill({response,json:{...rows,items:rows.items.filter((row:{id:string})=>row.id!==jobId)}});
+    });
+    await page.goto(`${WEB}/cases/${jobId}`);
+    await expect(page.getByRole('heading', { name: jobTitle })).toBeVisible({timeout:30_000});
+    await page.unroute(caseList);
+
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${WEB}/templates`);
     await page.getByRole('button', { name: /Warranty repair/u }).click();
