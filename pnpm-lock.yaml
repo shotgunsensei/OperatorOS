@@ -51,7 +51,7 @@ overrides:
   uuid@<11.1.1: 11.1.1
   vite: 7.3.8
   vite>esbuild: '>=0.28.1'
-  ws: 8.23.2
+  ws: 8.23.4
 
 patchedDependencies:
   '@expo/plist@0.8.2':
@@ -256,7 +256,7 @@ importers:
         version: 0.4.6(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       openai:
         specifier: ^6.25.0
-        version: 6.49.0(ws@8.23.2(bufferutil@4.1.0))(zod@4.6.7)
+        version: 6.49.0(ws@8.23.4(bufferutil@4.1.0))(zod@4.6.7)
       passport:
         specifier: ^0.7.0
         version: 0.7.0
@@ -315,8 +315,8 @@ importers:
         specifier: ^3.3.5
         version: 3.10.0(react@18.3.1)
       ws:
-        specifier: 8.23.2
-        version: 8.23.2(bufferutil@4.1.0)
+        specifier: 8.23.4
+        version: 8.23.4(bufferutil@4.1.0)
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -420,7 +420,7 @@ importers:
         version: 3.14.2
       openai:
         specifier: 6.49.0
-        version: 6.49.0(ws@8.23.2(bufferutil@4.1.0))(zod@4.6.7)
+        version: 6.49.0(ws@8.23.4(bufferutil@4.1.0))(zod@4.6.7)
       pg:
         specifier: ^8.16.3
         version: 8.23.0
@@ -437,8 +437,8 @@ importers:
         specifier: ^5.10.4
         version: 5.13.1
       ws:
-        specifier: 8.23.2
-        version: 8.23.2(bufferutil@4.1.0)
+        specifier: 8.23.4
+        version: 8.23.4(bufferutil@4.1.0)
     devDependencies:
       '@types/pg':
         specifier: ^8.15.5
@@ -1673,7 +1673,7 @@ packages:
   '@expo/ws-tunnel@2.0.0':
     resolution: {integrity: sha512-j+JfTRdCk820J9dU0sA2SqshQIKFOMo7ED84w9MJFcebfbNQgsLztEY/SABDkGnjatrW4xGqnUhVRxSBVyCkXw==}
     peerDependencies:
-      ws: 8.23.2
+      ws: 8.23.4
 
   '@expo/xcpretty@4.4.4':
     resolution: {integrity: sha512-4aQzz9vgxcNXFfo/iyNgDDYfsU5XGKKxWxZopw0cVotHiW+U8IJbIxMaxsINs6bHhtkG3StKNPcOrn3eBuxKPw==}
@@ -5625,7 +5625,7 @@ packages:
       '@aws-sdk/credential-provider-node': '>=3.972.0 <4'
       '@smithy/hash-node': '>=4.3.0 <5'
       '@smithy/signature-v4': '>=5.4.0 <6'
-      ws: 8.23.2
+      ws: 8.23.4
       zod: ^3.25 || ^4.0
     peerDependenciesMeta:
       '@aws-sdk/credential-provider-node':
@@ -6893,8 +6893,8 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
-  ws@8.23.2:
-    resolution: {integrity: sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g==}
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -7875,7 +7875,7 @@ snapshots:
       '@expo/router-server': 57.0.15(@expo/metro-runtime@57.0.18)(expo-constants@57.0.23)(expo-font@57.0.4)(expo-router@57.0.12)(expo-server@57.0.3)(expo@57.0.32)(react-dom@18.3.1(react@19.2.3))(react@19.2.3)
       '@expo/schema-utils': 57.0.3
       '@expo/spawn-async': 1.8.0
-      '@expo/ws-tunnel': 2.0.0(ws@8.23.2(bufferutil@4.1.0))
+      '@expo/ws-tunnel': 2.0.0(ws@8.23.4(bufferutil@4.1.0))
       '@expo/xcpretty': 4.4.4
       '@react-native/dev-middleware': 0.86.3(bufferutil@4.1.0)
       accepts: 1.3.8
@@ -7913,7 +7913,7 @@ snapshots:
       terminal-link: 2.1.1
       toqr: 0.1.1
       wrap-ansi: 7.0.0
-      ws: 8.23.2(bufferutil@4.1.0)
+      ws: 8.23.4(bufferutil@4.1.0)
     optionalDependencies:
       expo-router: 57.0.12(7c3ae932388dab7f76e5de024d480a51)
       react-native: 0.86.2(@babel/core@7.29.13)(@react-native/metro-config@0.87.0(@babel/core@7.29.13)(bufferutil@4.1.0))(@types/react@19.2.18)(bufferutil@4.1.0)(react@19.2.3)
@@ -8255,9 +8255,9 @@ snapshots:
       react: 19.2.3
       react-native: 0.86.2(@babel/core@7.29.13)(@react-native/metro-config@0.87.0(@babel/core@7.29.13)(bufferutil@4.1.0))(@types/react@19.2.18)(bufferutil@4.1.0)(react@19.2.3)
 
-  '@expo/ws-tunnel@2.0.0(ws@8.23.2(bufferutil@4.1.0))':
+  '@expo/ws-tunnel@2.0.0(ws@8.23.4(bufferutil@4.1.0))':
     dependencies:
-      ws: 8.23.2(bufferutil@4.1.0)
+      ws: 8.23.4(bufferutil@4.1.0)
 
   '@expo/xcpretty@4.4.4':
     dependencies:
@@ -8307,7 +8307,7 @@ snapshots:
     dependencies:
       duplexify: 4.1.3
       fastify-plugin: 6.0.0
-      ws: 8.23.2(bufferutil@4.1.0)
+      ws: 8.23.4(bufferutil@4.1.0)
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -9632,7 +9632,7 @@ snapshots:
       nullthrows: 1.1.1
       open: 7.4.2
       serve-static: 1.16.3
-      ws: 8.23.2(bufferutil@4.1.0)
+      ws: 8.23.4(bufferutil@4.1.0)
     transitivePeerDependencies:
       - bufferutil
       - supports-color
@@ -9651,7 +9651,7 @@ snapshots:
       nullthrows: 1.1.1
       open: 7.4.2
       serve-static: 1.16.3
-      ws: 8.23.2(bufferutil@4.1.0)
+      ws: 8.23.4(bufferutil@4.1.0)
     transitivePeerDependencies:
       - bufferutil
       - supports-color
@@ -12461,7 +12461,7 @@ snapshots:
       serialize-error: 2.1.0
       source-map: 0.5.7
       throat: 5.0.0
-      ws: 8.23.2(bufferutil@4.1.0)
+      ws: 8.23.4(bufferutil@4.1.0)
       yargs: 17.7.3
     transitivePeerDependencies:
       - bufferutil
@@ -12504,7 +12504,7 @@ snapshots:
       serialize-error: 2.1.0
       source-map: 0.5.7
       throat: 5.0.0
-      ws: 8.23.2(bufferutil@4.1.0)
+      ws: 8.23.4(bufferutil@4.1.0)
       yargs: 17.7.3
     transitivePeerDependencies:
       - bufferutil
@@ -12709,9 +12709,9 @@ snapshots:
       is-docker: 2.2.1
       is-wsl: 2.2.0
 
-  openai@6.49.0(ws@8.23.2(bufferutil@4.1.0))(zod@4.6.7):
+  openai@6.49.0(ws@8.23.4(bufferutil@4.1.0))(zod@4.6.7):
     optionalDependencies:
-      ws: 8.23.2(bufferutil@4.1.0)
+      ws: 8.23.4(bufferutil@4.1.0)
       zod: 4.6.7
 
   optionator@0.9.4:
@@ -13057,7 +13057,7 @@ snapshots:
   react-devtools-core@6.1.5(bufferutil@4.1.0):
     dependencies:
       shell-quote: 1.11.0
-      ws: 8.23.2(bufferutil@4.1.0)
+      ws: 8.23.4(bufferutil@4.1.0)
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -13193,7 +13193,7 @@ snapshots:
       stacktrace-parser: 0.1.11
       tinyglobby: 0.2.17
       whatwg-fetch: 3.6.20
-      ws: 8.23.2(bufferutil@4.1.0)
+      ws: 8.23.4(bufferutil@4.1.0)
       yargs: 17.7.3
     optionalDependencies:
       '@types/react': 19.2.18
@@ -13708,7 +13708,7 @@ snapshots:
       pg: 8.23.0
       pg-node-migrations: 0.0.8
       stripe: 20.4.1(@types/node@20.19.27)
-      ws: 8.23.2(bufferutil@4.1.0)
+      ws: 8.23.4(bufferutil@4.1.0)
       yesql: 7.0.0
     transitivePeerDependencies:
       - bufferutil
@@ -14085,7 +14085,7 @@ snapshots:
 
   wrappy@1.0.2: {}
 
-  ws@8.23.2(bufferutil@4.1.0):
+  ws@8.23.4(bufferutil@4.1.0):
     optionalDependencies:
       bufferutil: 4.1.0
 

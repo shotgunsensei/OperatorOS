@@ -1,10 +1,10 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
-  "serialNumber": "urn:uuid:72be32c2-712f-4f84-a9af-8227860c1f55",
+  "serialNumber": "urn:uuid:a08f3c84-f50c-4218-ae07-d80d9ee36e28",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-31T00:17:37.131Z",
+    "timestamp": "2026-12-31T03:02:29.336Z",
     "component": {
       "type": "application",
       "name": "OperatorOS",
@@ -13,7 +13,7 @@
     "properties": [
       {
         "name": "operatoros:pnpm-lock-sha256",
-        "value": "72be32c2712f1f8479af8227860c1f552fb5bf9e4ca949f85da39e04aa0acbc8"
+        "value": "a08f3c84f50cc2185e07d80d9ee36e28dfa4d356fc1daded2290287987cee6b3"
       }
     ]
   },
@@ -9043,10 +9043,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/ws@8.23.2",
+      "bom-ref": "pkg:npm/ws@8.23.4",
       "name": "ws",
-      "version": "8.23.2",
-      "purl": "pkg:npm/ws@8.23.2"
+      "version": "8.23.4",
+      "purl": "pkg:npm/ws@8.23.4"
     },
     {
       "type": "library",

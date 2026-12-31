@@ -85,7 +85,7 @@ overrides:
   "uuid@<11.1.1": "11.1.1"
   vite: "7.3.8"
   "vite>esbuild": ">=0.28.1"
-  ws: "8.23.2"
+  ws: "8.23.4"
 patchedDependencies:
   '@expo/plist@0.8.2': patches/@expo__plist@0.8.2.patch
   braces@3.0.3: patches/braces@3.0.3.patch
