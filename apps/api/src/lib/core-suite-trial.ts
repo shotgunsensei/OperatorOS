@@ -257,6 +257,32 @@ export async function getTrialConversionSummary(userId: string, tenantId: string
     durationDays: row.offer_code === PLATFORM_TRIAL_OFFER_CODE ? PLATFORM_TRIAL_DURATION_DAYS : CORE_SUITE_TRIAL_DURATION_DAYS,
   };
 }
+/** A pending reservation is not a trial grant. Show recovery only to its
+ * actual, unverified personal-workspace owner when enrollment is enabled. */
+export async function getTrialMembershipUi(userId: string, tenantId: string): Promise<{
+  trial: TrialConversionSummary | null;
+  trialVerificationRequired?: true;
+}> {
+  if (coreSuiteTrialsEnabled() && trialIdentitySecret()) {
+    const pending = await db.execute(sql`SELECT tr.id FROM account_trials tr
+      JOIN tenants t ON t.id = tr.trial_tenant_id
+      JOIN users u ON u.id = tr.subject_user_id
+      JOIN tenant_users m ON m.tenant_id = t.id AND m.user_id = u.id
+      WHERE tr.subject_user_id = ${userId} AND tr.trial_tenant_id = ${tenantId}
+        AND tr.offer_code = ${PLATFORM_TRIAL_OFFER_CODE}
+        AND tr.policy_version = ${PLATFORM_TRIAL_POLICY_VERSION}
+        AND tr.status = 'active' AND tr.converted_at IS NULL
+        AND tr.metadata->>'enrollment' = 'pending_verification'
+        AND u.status = 'active' AND u.email_verified_at IS NULL
+        AND t.type = 'personal' AND t.owner_user_id = u.id AND t.status = 'active' AND m.role = 'owner'
+      LIMIT 2`);
+    if (pending.rows.length === 1 && !await hasCommercialAccess(db, userId, tenantId)) {
+      return { trial: null, trialVerificationRequired: true };
+    }
+  }
+  return { trial: await getTrialConversionSummary(userId, tenantId) };
+}
+
 export async function getCoreSuiteTrialStatus(userId: string, selectedTenantId?: string | null): Promise<CoreSuiteTrialStatus> {
   assertCoreSuiteTrialCatalog();
   const enabled = coreSuiteTrialsEnabled();

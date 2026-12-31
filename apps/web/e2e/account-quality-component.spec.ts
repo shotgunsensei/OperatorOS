@@ -97,7 +97,7 @@ test('a new signup can recover a missing verification email without registering 
 
 test('missing verification token offers a neutral rate-limited recovery path', async ({ page }) => {
   await mount(page, 'verify', '?mode=verify-email');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('This verification link cannot be used');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Verify your account email');
   await page.getByLabel('Account email for verification').fill('local-fixture@example.invalid');
   await page.evaluate(() => { (window as any).fixture.rateLimited = true; });
   await page.getByTestId('button-request-verification').click();

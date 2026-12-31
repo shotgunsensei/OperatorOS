@@ -60,11 +60,14 @@ async function session(userId:string) {
   const { signToken } = await import('../src/lib/auth.js');
   return `operatoros_session=${signToken({ userId:u.id, email:u.email, role:u.role, tokenVersion:u.tokenVersion, sessionType:'platform' })}`;
 }
-async function ownerSummary(userId:string, tenantId:string) {
+async function ownerMembership(userId:string, tenantId:string) {
   const res = await app.inject({ method:'GET', url:'/v1/me/tenants', headers:{cookie:await session(userId)} });
   assert.equal(res.statusCode, 200, res.body);
   assert.match(String(res.headers['cache-control']), /no-store/);
-  return res.json().tenants.find((t:any)=>t.id===tenantId)?.trial;
+  return res.json().tenants.find((t:any)=>t.id===tenantId);
+}
+async function ownerSummary(userId:string, tenantId:string) {
+  return (await ownerMembership(userId,tenantId))?.trial;
 }
 
 test('new public signup auto-reserves, verification activates full 720-hour managed platform trial once, expiry and commercial suppression preserve paid and historical authority', async () => {
@@ -85,6 +88,9 @@ test('new public signup auto-reserves, verification activates full 720-hour mana
   assert.notEqual(reserved.identityFingerprint,identities[0]);
   assert.equal((await getCoreSuiteTrialStatus(user.id)).state,'verification_required');
   assert.equal(await getTrialConversionSummary(user.id,tenantId),null);
+  const pendingMembership=await ownerMembership(user.id,tenantId);
+  assert.equal(pendingMembership?.trial,null);
+  assert.equal(pendingMembership?.trialVerificationRequired,true);
   assert.deepEqual(await resolveCoreSuiteTrialAccess(user.id,tenantId,'techdeck'),{granted:false,expiresAt:null});
   await assert.rejects(()=>startCoreSuiteTrial(user.id), (e:any)=>e.code==='EMAIL_VERIFICATION_REQUIRED');
 
@@ -108,6 +114,7 @@ test('new public signup auto-reserves, verification activates full 720-hour mana
   assert.equal(confirmedAgain?.trialActivated,false);
   assert.equal((await getCoreSuiteTrialStatus(user.id)).endsAt,started.endsAt);
   assert.deepEqual(await ownerSummary(user.id,tenantId),{status:'active',startedAt:started.startedAt,endsAt:started.endsAt,durationDays:30});
+  assert.equal((await ownerMembership(user.id,tenantId))?.trialVerificationRequired,undefined);
 
   for(const slug of slugs.filter(s=>s!=='officeexit')){
     const access=await resolveTenantModuleAccess(user.id,tenantId,slug);
@@ -158,6 +165,7 @@ test('new public signup auto-reserves, verification activates full 720-hour mana
     currentPeriodEnd:new Date(Date.now()+30*24*60*60*1000)});
   await db.execute(sql`UPDATE subscriptions SET legacy_access_grandfathered_at=clock_timestamp() WHERE user_id=${user.id} AND tenant_id=${tenantId}`);
   assert.equal(await ownerSummary(user.id,tenantId),null);
+  assert.equal((await ownerMembership(user.id,tenantId))?.trialVerificationRequired,undefined);
   assert.equal((await getCoreSuiteTrialStatus(user.id)).showConversion,false);
   assert.equal((await resolveTenantModuleAccess(user.id,tenantId,'techdeck')).source,'plan');
   // A durable manual V2 historical conversion cannot revive trial nudges,

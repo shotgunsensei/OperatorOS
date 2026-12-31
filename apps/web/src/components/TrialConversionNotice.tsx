@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { ArrowRight, Clock3 } from 'lucide-react';
+import { ArrowRight, Clock3, MailCheck } from 'lucide-react';
 import { useAuth } from './AuthProvider';
 import { useTenant } from './TenantProvider';
 import { DEFAULT_OPERATOROS_NAVIGATION_URLS } from '../../../../packages/modules/navigation.js';
@@ -32,6 +32,11 @@ export default function TrialConversionNotice({ compact = false, inset = false, 
   testId?: string;
 }) {
   const trial = useActiveTrial();
+  const { user, loading: authLoading } = useAuth();
+  const { activeTenant, activeRole, tenants, loading: tenantLoading, trialLoading } = useTenant();
+  const verificationRequired = Boolean(user && !authLoading && !tenantLoading && !trialLoading &&
+    activeTenant && activeRole === 'owner' && tenants?.some(t =>
+      t.id === activeTenant.id && t.role === 'owner' && t.trialVerificationRequired === true && !t.trial));
   const status = trial?.status;
   const expiresAt = trial?.endsAt;
   const [now, setNow] = useState(() => Date.now());
@@ -42,6 +47,15 @@ export default function TrialConversionNotice({ compact = false, inset = false, 
     return () => window.clearInterval(timer);
   }, [status, expiresAt]);
 
+  if (!trial && verificationRequired) return <aside className={`${styles.notice} ${compact ? styles.compact : ''} ${inset ? styles.inset : ''}`}
+    data-testid={testId + '-verification'} aria-label="Trial email verification">
+    <MailCheck className={styles.icon} size={18} aria-hidden="true" />
+    <div className={styles.detail}>
+      <div className={styles.summary}><strong>Finish email verification</strong></div>
+      <p>Your 30-day trial starts only after eligible email verification. No payment is needed.</p>
+    </div>
+    <a className={styles.action} href="https://auth.operatoros.net/login?mode=verify-email">Request verification link <ArrowRight size={15} aria-hidden="true" /></a>
+  </aside>;
   if (!trial) return null;
 
   const ends = new Date(trial.endsAt);
