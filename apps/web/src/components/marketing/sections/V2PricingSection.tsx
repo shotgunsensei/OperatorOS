@@ -26,7 +26,12 @@ export default function V2PricingSection({ product }: { product?: string | strin
         <span className={styles.eyebrow}>OPERATOROS / V2 PLAN GUIDE</span>
         <h1 id="operatoros-v2-price-heading">Included OperatorOS apps. Pick the seats you need.</h1>
         <p>{V2_PUBLIC_PLAN_SCOPE}</p>
-        <div className={styles.heroActions}><a href="#v2-plan-comparison">Compare plan prices <ChevronRight size={17} aria-hidden="true"/></a><MarketingLink href={subscriptionPath()}>Go to workspace billing</MarketingLink></div>
+        {trialAvailable && <p className={styles.trialPromise}><Clock3 size={17} aria-hidden="true"/><span><strong>30 days to try the included platform.</strong> No card required. No automatic paid subscription.</span></p>}
+        <div className={styles.heroActions}>
+          {trialAvailable && <MarketingLink data-testid="public-trial-hero-cta" href="/login?mode=register&amp;next=%2Fapp">Start your free 30-day trial <ChevronRight size={17} aria-hidden="true"/></MarketingLink>}
+          <a href="#v2-plan-comparison">Compare plan prices <ChevronRight size={17} aria-hidden="true"/></a>
+          <MarketingLink href={subscriptionPath()}>Go to workspace billing</MarketingLink>
+        </div>
       </div>
       <span className={styles.art} aria-hidden="true" style={{'--pricing-art':'url(/app-brand/operatoros-hero.webp)'} as CSSProperties}/>
     </header>
