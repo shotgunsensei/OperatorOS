@@ -60,7 +60,7 @@ import {
 import { issuePasswordResetForAddress, consumePasswordReset } from '../lib/password-reset.js';
 import { isOperatorOSDeterministicProviderTestEnvironment } from '../lib/shared-service-safety.js';
 import { resolveTenantModuleAccess } from '../lib/tenant-entitlements.js';
-import { reservePlatformTrialForNewSignup, PLATFORM_TRIAL_OFFER_CODE } from '../lib/core-suite-trial.js';
+import { reservePlatformTrialForNewSignup, PLATFORM_TRIAL_OFFER_CODE, PLATFORM_TRIAL_DURATION_DAYS } from '../lib/core-suite-trial.js';
 
 const AUTH_IP_RATE_LIMIT = 10;
 const AUTH_RATE_WINDOW_MS = 15 * 60 * 1000;
@@ -241,7 +241,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
         offerCode: PLATFORM_TRIAL_OFFER_CODE, verifiedAt: confirmed.verifiedAt.toISOString(),
       }, request.ip);
     }
-    return { ok: true, verifiedAt: confirmed.verifiedAt.toISOString() };
+    return { ok: true, verifiedAt: confirmed.verifiedAt.toISOString(), ...(confirmed.trialActivated ? { platformTrial: { durationDays: PLATFORM_TRIAL_DURATION_DAYS } } : {}) };
   });
 
   // Invitation-specific registration creates a normal OperatorOS account and

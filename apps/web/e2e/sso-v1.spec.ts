@@ -642,26 +642,39 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
       expect(context.pages()).toHaveLength(initialPageCount);
     }
 
+    // The final FieldNode probe opened and closed a sibling tab. Re-establish
+    // the original foreground launcher after its back-navigation and access
+    // reads settle before testing a *native browser* modifier gesture. The
+    // previous hosted trace showed a separate TradeFlowKit document target
+    // reaching HTTP 200 while Playwright never delivered its page event.
+    await page.bringToFront();
+    await page.waitForLoadState('networkidle', { timeout: 10_000 });
+    await expect.poll(() => page.evaluate(() => document.hasFocus() && document.visibilityState === 'visible')).toBe(true);
     const intentionalLaunch = page.getByTestId(`button-launch-${ENABLED_MODULES[0]!.slug}`);
-    const modifierPagePromise = context.waitForEvent('page');
-    await intentionalLaunch.click({ modifiers: ['Control'] });
-    const modifierPage = await modifierPagePromise;
+    await expect(intentionalLaunch).toHaveAttribute('href', new RegExp(`^https://${ENABLED_MODULES[0]!.host.replaceAll('.', '\\.')}/`));
+    const [modifierPage] = await Promise.all([
+      context.waitForEvent('page', { timeout: 30_000 }),
+      intentionalLaunch.click({ modifiers: ['Control'] }),
+    ]);
     await modifierPage.waitForURL(url => (
       url.hostname === ENABLED_MODULES[0]!.host && url.pathname !== '/sso'
     ), { timeout: 30_000 });
     assertNoCredentialQuery(modifierPage.url());
     expect(context.pages()).toHaveLength(initialPageCount + 1);
     await modifierPage.close();
+    await page.bringToFront();
 
-    const middlePagePromise = context.waitForEvent('page');
-    await intentionalLaunch.click({ button: 'middle' });
-    const middlePage = await middlePagePromise;
+    const [middlePage] = await Promise.all([
+      context.waitForEvent('page', { timeout: 30_000 }),
+      intentionalLaunch.click({ button: 'middle' }),
+    ]);
     await middlePage.waitForURL(url => (
       url.hostname === ENABLED_MODULES[0]!.host && url.pathname !== '/sso'
     ), { timeout: 30_000 });
     assertNoCredentialQuery(middlePage.url());
     expect(context.pages()).toHaveLength(initialPageCount + 1);
     await middlePage.close();
+    await page.bringToFront();
 
     const classic = page.getByRole('button', { name: 'Classic view', exact: true });
     if (await classic.isVisible()) await classic.click();

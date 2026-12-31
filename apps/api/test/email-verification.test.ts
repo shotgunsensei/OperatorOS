@@ -62,6 +62,7 @@ test('email verification routes are non-enumerating, hashed, single-use, and res
     payload: { token: issued.token },
   });
   assert.equal(confirmed.statusCode, 200, confirmed.body);
+  assert.equal(confirmed.json().platformTrial, undefined);
   const replay = await app.inject({
     method: 'POST',
     url: '/v1/auth/email-verification/confirm',
@@ -103,4 +104,19 @@ test('email verification routes are non-enumerating, hashed, single-use, and res
     null,
     'a token issued to a previous mailbox cannot verify the current address even if invalidation is bypassed',
   );
+});
+
+test('resending and confirming the prior link serialize without deadlock or replay', async () => {
+  const { issueEmailVerificationToken, confirmEmailVerificationToken } = await import('../src/lib/email-verification.js');
+  const previous = await issueEmailVerificationToken(user.id, '127.0.0.1');
+  const [replacement, previousResult] = await Promise.all([
+    issueEmailVerificationToken(user.id, '127.0.0.1'),
+    confirmEmailVerificationToken(previous.token),
+  ]);
+  // Either operation may win, but the replacement remains usable and both
+  // capabilities are single-use. No false trial award is implied.
+  if (previousResult) assert.equal(previousResult.userId, user.id);
+  assert.equal(await confirmEmailVerificationToken(previous.token), null);
+  assert.equal((await confirmEmailVerificationToken(replacement.token))?.userId, user.id);
+  assert.equal(await confirmEmailVerificationToken(replacement.token), null);
 });

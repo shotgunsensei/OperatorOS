@@ -29,7 +29,7 @@ test.beforeAll(async () => {
         auth: `export const useAuth=()=>({register:async(...args)=>{window.fixture.calls.push({method:'register',args});throw {code:'REGISTRATION_SUBMITTED'};}});`,
         'next/link': `import React from'react';export default function Link({children,...props}){return React.createElement('a',props,children)}`,
         'next/image': `import React from'react';export default function Image({src,fill,priority,unoptimized,...props}){return React.createElement('img',{...props,src:typeof src==='string'?src:src.src})}`,
-        '@/lib/auth': `export const authApi={forgotPassword:async(...args)=>{window.fixture.calls.push({method:'forgot',args});return{}},resetPassword:async(...args)=>{window.fixture.calls.push({method:'reset',args});return{}},confirmEmailVerification:async(...args)=>{window.fixture.calls.push({method:'verify',args});return{emailChanged:false}}};`,
+        '@/lib/auth': `export const authApi={forgotPassword:async(...args)=>{window.fixture.calls.push({method:'forgot',args});return{}},resetPassword:async(...args)=>{window.fixture.calls.push({method:'reset',args});return{}},requestEmailVerification:async(...args)=>{window.fixture.calls.push({method:'request-verification',args});if(window.fixture.rateLimited)throw {status:429};return{}},confirmEmailVerification:async(...args)=>{window.fixture.calls.push({method:'verify',args});return{emailChanged:false,...(window.fixture.verificationTrial?{platformTrial:{durationDays:30}}:{})}}};`,
       }[args.path]!, loader: 'js' }));
     } }],
   });
@@ -37,7 +37,7 @@ test.beforeAll(async () => {
   css = readFileSync(resolve(root, 'src/app/globals.css'), 'utf8') + '\n' + (result.outputFiles.find(file => file.path.endsWith('.css'))?.text ?? '');
 });
 
-async function mount(page: Page, mode: string, query = '', origin = 'http://localhost:55498') {
+async function mount(page: Page, mode: string, query = '', origin = 'http://localhost:55498', verificationTrial = false) {
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
     if (url.hostname !== new URL(origin).hostname) return route.abort();
@@ -46,7 +46,7 @@ async function mount(page: Page, mode: string, query = '', origin = 'http://loca
     return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;font-family:Inter Variable,Inter,sans-serif"><div id="root"></div></body></html>' });
   });
   await page.goto(`${origin}/login${query}`);
-  await page.evaluate(mode => { (window as any).fixture = { mode, calls: [], navigation: [] }; }, mode);
+  await page.evaluate(({ mode, verificationTrial }) => { (window as any).fixture = { mode, verificationTrial, calls: [], navigation: [] }; }, { mode, verificationTrial });
   await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: bundle });
   await page.getByRole('heading', { level: 1 }).waitFor();
@@ -82,6 +82,34 @@ test('registration preserves neutral verification result and keyboard labels', a
   expect(await page.evaluate(() => (window as any).fixture.navigation)).toEqual(['login']);
 });
 
+test('a new signup can recover a missing verification email without registering again', async ({ page }) => {
+  await mount(page, 'register');
+  await page.getByLabel('Full name', { exact: true }).fill('Synthetic Local User');
+  await page.getByLabel('Email', { exact: true }).fill('local-fixture@example.invalid');
+  await page.getByLabel('Password', { exact: true }).fill('SyntheticOnlyPassword123!');
+  await page.getByTestId('button-register').click();
+  await expect(page.getByLabel('Account email for verification')).toHaveValue('local-fixture@example.invalid');
+  await page.getByTestId('button-request-verification').click();
+  await expect(page.getByTestId('verification-requested')).toContainText('If an eligible unverified account exists');
+  expect(await page.evaluate(() => (window as any).fixture.calls.map((c: any) => c.method))).toEqual(['register','request-verification']);
+  expect(await page.evaluate(() => (window as any).fixture.calls[1].args)).toEqual(['local-fixture@example.invalid']);
+});
+
+test('missing verification token offers a neutral rate-limited recovery path', async ({ page }) => {
+  await mount(page, 'verify', '?mode=verify-email');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Verify your account email');
+  await page.getByLabel('Account email for verification').fill('local-fixture@example.invalid');
+  await page.evaluate(() => { (window as any).fixture.rateLimited = true; });
+  await page.getByTestId('button-request-verification').click();
+  await expect(page.getByRole('alert')).toContainText('Please wait 15 minutes');
+  await expect(page.getByTestId('button-request-verification')).toBeEnabled();
+  await expect(page.getByTestId('verification-requested')).toHaveCount(0);
+  await page.evaluate(() => { (window as any).fixture.rateLimited = false; });
+  await page.getByTestId('button-request-verification').click();
+  await expect(page.getByTestId('verification-requested')).toContainText('If an eligible unverified account exists');
+  expect(await page.evaluate(() => (window as any).fixture.calls.map((c: any) => c.method))).toEqual(['request-verification','request-verification']);
+});
+
 test('password recovery validates matching passwords and keeps token out of URL', async ({ page }) => {
   await mount(page, 'reset');
   await page.getByLabel('Reset token', { exact: true }).fill('local-disposable-fixture');
@@ -111,6 +139,16 @@ test('forgot request remains non-committal about delivery and one-use verificati
   expect(await page.evaluate(() => (window as any).fixture.calls.length)).toBe(1);
 });
 
+
+test('email verification reveals a trial only after a server-confirmed award', async ({ page }) => {
+  await mount(page, 'verify', '?mode=verify-email&token=local-disposable-fixture', 'http://localhost:55498', true);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Email verified');
+  await expect(page.getByText('Your 30-day free trial has started.', { exact: false })).toBeVisible();
+  await expect(page.getByTestId('button-verification-login')).toHaveText('Sign in and open My Apps');
+  expect(page.url()).not.toContain('token=');
+  await page.getByTestId('button-verification-login').click();
+  expect(await page.evaluate(() => (window as any).fixture.navigation)).toEqual(['login']);
+});
 test('canonical reset email fragment is consumed and erased before submitting only the token and password', async ({ page }) => {
   const token='a'.repeat(64);
   const password='SyntheticOnlyPassword123!';

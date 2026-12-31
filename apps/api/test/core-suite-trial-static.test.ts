@@ -38,7 +38,10 @@ test('Core Suite trial remains server-owned and does not impersonate billing or 
   assert.match(schema, /uq_account_trials_identity_offer/);
   assert.match(schema, /ends_at > started_at/);
   assert.match(tenantRoutes, /membership\?\.role === 'owner'/);
-  assert.match(tenantRoutes, /getTrialConversionSummary\(user.id, tenant.id\)/);
+  assert.match(tenantRoutes, /getTrialMembershipUi\(user.id, tenant.id\)/);
+  assert.match(policy, /return \{ trial: await getTrialConversionSummary\(userId, tenantId\) \}/);
+  assert.match(policy, /u\.email_verified_at IS NULL/);
+  assert.match(policy, /trialVerificationRequired: true/);
   assert.match(tenantRoutes, /Cache-Control', 'private, no-store'/);
   assert.match(policy, /hasCommercialAccess\(db, userId, tenantId\)/);
   assert.equal((authRoutes.match(/await reservePlatformTrialForNewSignup\(/g) || []).length, 1);

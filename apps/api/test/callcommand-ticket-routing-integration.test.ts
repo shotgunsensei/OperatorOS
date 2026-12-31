@@ -886,6 +886,10 @@ test('signed preferred published workflow route and reviewed external ticket que
   const taskId=String((await db.execute(sql`INSERT INTO callcommand_tasks(tenant_id,call_id,action_run_id,title,status) VALUES(${tenant},${choiceCall},${runId},'Synthetic existing follow-up','open') RETURNING id`)).rows[0].id);
   const choicePath='/failure-followup/'+choiceCall+'/manual-native-intake';
   const beforeChoice=await call('GET',choicePath,200);assert.equal(beforeChoice.eligible,false);assert.equal(beforeChoice.manualDestination,true);assert.ok(beforeChoice.choices.includes('techdeck'));assert.equal(beforeChoice.internalTasks[0].id,taskId);
+  const queuedChoice=(await call('GET','/failure-followup/manual-intake-workday',200)).items.find((x:any)=>x.callId===choiceCall);
+  assert.equal(beforeChoice.manualSelectionAvailable,true);assert.ok(queuedChoice,'a completed call with a manual destination must be discoverable');
+  assert.equal(queuedChoice.destination,null);assert.deepEqual(Object.keys(queuedChoice).sort(),['callId','createdAt','destination','lineName']);
+  assert.ok(!(await call('GET','/failure-followup/manual-intake-workday',200,undefined,foreign,foreign.currentTenantId)).items.some((x:any)=>x.callId===choiceCall));
   // A true platform administrator may only use the manual review with
   // actual active membership and current explicit tenant module authority.
   await db.update(users).set({platformRole:'super_admin'}).where(eq(users.id,owner.id));
@@ -897,10 +901,25 @@ test('signed preferred published workflow route and reviewed external ticket que
   const choiceInput={sourceVersion:reviewedChoice.sourceVersion,destination:'techdeck',routeDigest:reviewedChoice.routeDigest,manualDestination:true,note:'Reviewed existing internal follow-up.',priority:'medium',confirmed:true,operationsOnlyApproved:false};
   await call('POST',choicePath,409,{...choiceInput,manualDestination:undefined});
   const choiceReceipt=await call('POST',choicePath,200,choiceInput);assert.deepEqual(choiceReceipt.receipt.internalTaskIds,[taskId]);
+  assert.ok(!(await call('GET','/failure-followup/manual-intake-workday',200)).items.some((x:any)=>x.callId===choiceCall));
   assert.deepEqual(await call('POST',choicePath,200,choiceInput),choiceReceipt);
   assert.equal((await db.execute(sql`SELECT status FROM callcommand_tasks WHERE tenant_id=${tenant} AND id=${taskId}`)).rows[0].status,'open');
   assert.equal((await call('GET',route+'/flows/'+nativeWorkflowCreated.flowId+'/1',200)).configuration.destination,'none');
   assert.equal(await count(),externalBeforeManual);
+
+  // A reviewed no-work decision on an unassigned destination must not force
+  // staff to pretend they picked a native business app or grant extra access.
+  const manualNoneSid='CA'+'7'.repeat(32),manualNoneCall=String((await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key,terminal_reconciled_at,provider_outcome)
+    SELECT tenant_id,id,profile_id,${'7'.repeat(64)},'***0085','+15550000085','inbound','support','twilio',${manualNoneSid},'completed',${'manual-none:'+manualNoneSid},NOW(),'completed' FROM callcommand_channels WHERE tenant_id=${tenant} AND id=${labelChannel.id} RETURNING id`)).rows[0].id);
+  await db.execute(sql`INSERT INTO callcommand_ingestion_events(tenant_id,source,provider_event_id,payload_sha256,call_id,status,processed_at) VALUES(${tenant},'twilio',${manualNoneSid+':incoming'},${'7'.repeat(64)},${manualNoneCall},'processed',NOW())`);
+  const manualNonePath='/failure-followup/'+manualNoneCall+'/manual-native-intake';
+  const manualNoneView=await call('GET',manualNonePath,200);assert.equal(manualNoneView.eligible,false);assert.equal(manualNoneView.manualSelectionAvailable,true);assert.equal(manualNoneView.destination,null);
+  const manualNoneInput={sourceVersion:manualNoneView.sourceVersion,destination:null,manualDestination:true,routeDigest:manualNoneView.noActionDigest,reason:'information-only',confirmed:true};
+  await call('POST',manualNonePath+'/no-action',409,{...manualNoneInput,routeDigest:'0'.repeat(64)});
+  const noWork=await call('POST',manualNonePath+'/no-action',200,manualNoneInput);assert.equal(noWork.noAction.noNativeWork,true);assert.equal(noWork.destination,null);assert.equal(noWork.manualSelectionAvailable,false);
+  assert.deepEqual(await call('POST',manualNonePath+'/no-action',200,manualNoneInput),noWork);
+  assert.ok(!(await call('GET','/failure-followup/manual-intake-workday',200)).items.some((x:any)=>x.callId===manualNoneCall));
+  assert.equal((await call('GET',route+'/flows/'+nativeWorkflowCreated.flowId+'/1',200)).configuration.destination,'none');assert.equal(await count(),externalBeforeManual);
 
  }finally{await app.close();for(const u of people){const t=u.currentTenantId;await db.delete(activityFeed).where(eq(activityFeed.tenantId,t));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,t));for(const table of ['shared_delivery_attempts','shared_webhook_deliveries','shared_outbox_messages','shared_webhook_endpoints','shared_secret_references','callcommand_tasks','callcommand_action_runs','callcommand_ingestion_events','callcommand_calls','callcommand_tenant_runtime_settings','callcommand_transfer_targets','callcommand_channels','callcommand_agent_knowledge','callcommand_flow_versions','callcommand_flows','callcommand_profiles','shared_activity_events','shared_usage_events'])await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id=${t}`);await db.delete(tenantUserModuleAccess).where(eq(tenantUserModuleAccess.tenantId,t));await db.delete(tenantModules).where(eq(tenantModules.tenantId,t));}await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),inArray(tenantUsers.userId,[staff.id])));for(const u of people)await cleanupUser(u.id);for(const id of created)await cleanupModule(id);await databasePool.end();}
 });

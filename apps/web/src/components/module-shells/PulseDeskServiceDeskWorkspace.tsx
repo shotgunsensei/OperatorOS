@@ -491,8 +491,20 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
   async function bulkAction(action: 'archive' | 'status', toStatus?: string) {
     const rows = tickets.filter(ticket => selected.has(ticket.id)).map(ticket => ({ id: ticket.id, expectedVersion: ticket.version }));
     if (!rows.length) { setError('Select at least one ticket.'); return; }
+    // The queue and the selected ticket are independent reads. A successful
+    // bulk change must not leave an obsolete selected ticket/version open.
+    const detailId = rows.some(row => row.id === lifetime.current.selectedId) ? lifetime.current.selectedId : undefined;
     setSelected(new Set());
-    await mutate(`Bulk ${action}`, () => moduleShellApi.pulsedesk.bulkServiceTickets({ action, tickets: rows, ...(toStatus ? { toStatus } : {}) }));
+    await mutate(`Bulk ${action}`, () => moduleShellApi.pulsedesk.bulkServiceTickets({ action, tickets: rows, ...(toStatus ? { toStatus } : {}) }), { detailId });
+  }
+
+  function refreshWorkspace() {
+    if (!ownIdentity() || getActiveTenantId() !== tenantKey || lifetime.current.writing) return;
+    const id = view === 'tickets' ? lifetime.current.selectedId : '';
+    // A queue refresh is not a current read of the selected request, which
+    // can have changed during a call handoff, assignment, or other shift.
+    void loadAll();
+    if (id) void loadTicket(id);
   }
 
   if (loading) return <div className="pds-loading pulsedesk-route-state" role="status" aria-busy="true" data-testid="pulsedesk-service-desk-loading"><RefreshCw className="pds-spin" size={18} /> Loading this PulseDesk route…<style>{css}</style></div>;
@@ -503,9 +515,10 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
       <div className="pds-warning" data-testid="pulsedesk-service-desk-phi-warning"><ShieldAlert size={18} /><div><strong>No patient data / no unnecessary PHI.</strong><span>{PHI_WARNING}</span></div></div>
       <div className="pds-toolbar">
         <h2 className="pds-route-label">{view === 'dashboard' ? (showWorkday ? 'Today’s work' : 'Operational performance') : view === 'tickets' ? 'Request workspace' : view.replaceAll('_', ' ')}</h2>
-        <button type="button" className="pds-secondary" onClick={() => void loadAll()} disabled={loading || Boolean(busy)}><RefreshCw size={14} /> Refresh</button>
+        <button type="button" className="pds-secondary" onClick={refreshWorkspace} disabled={loading || detailLoading || Boolean(busy)}><RefreshCw size={14} /> Refresh</button>
       </div>
       {[error, readError, detailError].filter(Boolean).map((message, index) => <div key={index} className="pds-error" role="alert" data-testid="pulsedesk-service-error"><AlertTriangle size={16} />{message}</div>)}
+      {view === 'tickets' && detailError && lifetime.current.selectedId && <button type="button" className="pds-secondary" onClick={() => { if (ownIdentity() && getActiveTenantId() === tenantKey) void openFromDesk(lifetime.current.selectedId); }} disabled={detailLoading || Boolean(busy)}>Retry selected request</button>}
       {notice && <div className="pds-success" role="status"><CheckCircle2 size={16} />{notice}</div>}
       {!canWriteModule && <div className="pds-warning" role="status" data-testid="pulsedesk-service-read-only"><ShieldAlert size={16} /><div><strong>Read-only access</strong><span>You can review operational work, but this access level cannot create or change records.</span></div></div>}
 

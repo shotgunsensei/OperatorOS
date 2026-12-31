@@ -16,6 +16,7 @@ export interface TenantSummary {
   role?: 'owner' | 'admin' | 'member' | 'viewer' | null;
   // Only the server may attach an unpaid trial to an enrolled membership.
   // An absent field, null or failed membership read must never imply a trial.
+  trialVerificationRequired?: boolean;
   trial?: {
     status: 'active' | 'expired';
     startedAt: string;
@@ -162,7 +163,7 @@ export default function TenantProvider({ children }: { children: React.ReactNode
   // conversion metadata when returning to a trial workspace, so paid users
   // aren't nagged and in-flight business work isn't unmounted by a full
   // tenant refresh. Failed reads leave this exact offer hidden until retry.
-  const hasTrialMembership = !!activeTenant && memberTenants.some(t => t.id === activeTenant.id && t.role === 'owner' && t.trial);
+  const hasTrialMembership = !!activeTenant && memberTenants.some(t => t.id === activeTenant.id && t.role === 'owner' && (t.trial || t.trialVerificationRequired === true));
   const trialTenantId = activeTenant?.id;
   useEffect(() => {
     if (!hasTrialMembership || !trialTenantId) return;
@@ -183,9 +184,9 @@ export default function TenantProvider({ children }: { children: React.ReactNode
       void meApi.tenants().then(response => {
         if (!current()) return;
         const members: TenantSummary[] = response?.tenants ?? [];
-        const freshTrial = members.find(t => t.id === trialTenantId && t.role === 'owner')?.trial ?? null;
+        const freshMember = members.find(t => t.id === trialTenantId && t.role === 'owner');
         setTenants(previous => current() ? previous.map(t => t.id === trialTenantId
-          ? { ...t, trial: freshTrial } : t) : previous);
+          ? { ...t, trial: freshMember?.trial ?? null, trialVerificationRequired: freshMember?.trialVerificationRequired === true } : t) : previous);
         setTrialCheck({ current, checking: false });
       }).catch(() => { /* Fail closed; current trial details need a fresh successful read. */ });
     };

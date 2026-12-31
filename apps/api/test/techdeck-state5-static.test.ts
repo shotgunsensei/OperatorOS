@@ -57,7 +57,10 @@ test('TechDeck active record deep links select exact tenant-scoped records', () 
   assert.match(workspace, /getDocument\(record\.id\)/);
   assert.match(workspace, /getEvidence\(record\.id\)/);
   assert.match(workspace, /getReport\(record\.id\)/);
-  assert.match(workspace, /prependUnique/);
+  assert.match(workspace, /replaceExactRecord/);
+  assert.match(workspace, /openedAsset\(/);
+  assert.match(workspace, /openedEvidence\(/);
+  assert.match(workspace, /openedReport\(/);
   assert.match(workspace, /techdeck-route-record-context/);
   assert.match(workspace, /data-active=\{requestedRecord\?\.kind === 'configuration'/);
   assert.match(workspace, /requestedDocumentId === row\.id/);

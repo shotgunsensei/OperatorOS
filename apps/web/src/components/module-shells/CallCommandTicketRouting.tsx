@@ -191,34 +191,42 @@ function NoTicketReview({tenant,callId}:{tenant:string;callId:string}){
   {notice&&<p role="status">{notice}</p>}
  </section>;
 }
-type ManualIntakeQueueItem={callId:string;lineName:string;createdAt:string;destination:'techdeck'|'tradeflowkit'|'pulsedesk'};
+type ManualIntakeQueueItem={callId:string;lineName:string;createdAt:string;destination:'techdeck'|'tradeflowkit'|'pulsedesk'|null};
 export function CallTicketReviewWorkday({disabled,hrefFor}:{disabled:boolean;hrefFor:(path:string)=>string}){
  const tenant=getActiveTenantId()??'',active=useRef<AbortController|null>(null),[views,setViews]=useState<NoTicketReviewView[]|null>(null),[busy,setBusy]=useState(false),[truncated,setTruncated]=useState(false),[note,setNote]=useState(''),[manual,setManual]=useState<ManualIntakeQueueItem[]|null>(null),[manualTruncated,setManualTruncated]=useState(false);
  useEffect(()=>{const clear=()=>{active.current?.abort();active.current=null;setViews(null);setManual(null);setManualTruncated(false);setBusy(false);setNote('');setTruncated(false);};const hide=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('storage',clear);document.addEventListener('visibilitychange',hide);
   return()=>{active.current?.abort();window.removeEventListener('storage',clear);document.removeEventListener('visibilitychange',hide);};},[tenant]);
  async function load(){if(active.current||disabled||!tenant||getActiveTenantId()!==tenant||!navigator.onLine||document.visibilityState!=='visible')return;
-  const c=new AbortController();active.current=c;setBusy(true);setNote('');setViews(null);setManual(null);setManualTruncated(false);
-  try{const r=await fetch(root+'/review-workday',{credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant}}),data=await r.json();
+  const c=new AbortController();active.current=c;setBusy(true);setNote('');setViews(null);setManual(null);setTruncated(false);setManualTruncated(false);
+  const issues:string[]=[];
+  try{
+   // Preserve serial reads because the server protects tenant routing with
+   // a nonblocking lock, but let each queue succeed independently.
+   try{const r=await fetch(root+'/review-workday',{credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant}}),data=await r.json();
+    if(c.signal.aborted||getActiveTenantId()!==tenant)return;
+    if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||!Array.isArray(data.items)||data.items.length>100||typeof data.truncated!=='boolean'||data.items.some((v:NoTicketReviewView)=>!validReviewView(v)||v.recorded!==null)||new Set(data.items.map((v:NoTicketReviewView)=>v.callId)).size!==data.items.length)throw Error('Current analyzed ticket review queue unavailable.');
+    setViews(data.items);setTruncated(data.truncated);
+   }catch{issues.push('Analyzed ticket review queue unavailable.');}
    if(c.signal.aborted||getActiveTenantId()!==tenant)return;
-   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||!Array.isArray(data.items)||data.items.length>100||typeof data.truncated!=='boolean'||data.items.some((v:NoTicketReviewView)=>!validReviewView(v)||v.recorded!==null)||new Set(data.items.map((v:NoTicketReviewView)=>v.callId)).size!==data.items.length)throw Error('Current exact ticket review queue unavailable.');
-   setViews(data.items);setTruncated(data.truncated);
-   const exact=await fetch('/api/modules/callcommand-ai/product/failure-followup/manual-intake-workday',{credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant}}),missing=await exact.json();
+   try{const exact=await fetch('/api/modules/callcommand-ai/product/failure-followup/manual-intake-workday',{credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant}}),missing=await exact.json();
    if(c.signal.aborted||getActiveTenantId()!==tenant)return;
    if(!exact.ok||!exact.headers.get('cache-control')?.includes('no-store')||!Array.isArray(missing.items)||missing.items.length>25||typeof missing.truncated!=='boolean'||
-      missing.items.some((v:ManualIntakeQueueItem)=>!v||!/^[a-f0-9-]{36}$/i.test(v.callId)||typeof v.lineName!=='string'||!Number.isFinite(Date.parse(v.createdAt))||!['techdeck','tradeflowkit','pulsedesk'].includes(v.destination))||
+      missing.items.some((v:ManualIntakeQueueItem)=>!v||!/^[a-f0-9-]{36}$/i.test(v.callId)||typeof v.lineName!=='string'||!Number.isFinite(Date.parse(v.createdAt))||v.destination!==null&&!['techdeck','tradeflowkit','pulsedesk'].includes(v.destination))||
       new Set(missing.items.map((v:ManualIntakeQueueItem)=>v.callId)).size!==missing.items.length)throw Error('Current operator-reviewed intake candidates unavailable. Analyzed calls remain visible.');
-   setManual(missing.items);setManualTruncated(missing.truncated);
-  }catch(e){if(!c.signal.aborted)setNote(e instanceof Error?e.message:'Ticket review workday unavailable.');}
+    setManual(missing.items);setManualTruncated(missing.truncated);
+   }catch{issues.push('Operator-reviewed intake queue unavailable.');}
+   if(!c.signal.aborted&&getActiveTenantId()===tenant&&issues.length)setNote(issues.join(' ')+' Refresh to retry unavailable queues.');
+  }
   finally{if(active.current===c){active.current=null;setBusy(false);}}
  }
  return <section aria-label="Analyzed calls waiting for ticket review" style={{...panel,padding:12}}>
-  <h3 style={{margin:0}}>Calls waiting for ticket review</h3><p style={{margin:0}}>Open real completed analyzed calls that have no recorded caller-request workflow, existing routed work, or current no-ticket decision. Review the call before creating the chosen native or external request. No automatic ticket is created.</p>
+  <h3 style={{margin:0}}>Calls waiting for ticket review</h3><p style={{margin:0}}>Open completed calls with no existing routed work or current no-ticket decision. Calls without analysis may need a human review and a chosen native app. Review the call before creating a request. No automatic ticket is created.</p>
   <button type="button" style={button} disabled={disabled||busy} onClick={()=>void load()}>Load actual ticket review workday</button>
   {views&&<><h4 style={{margin:0}}>Analyzed calls</h4><p>{views.length} displayed {truncated?'(more may remain)':''}.</p>{views.map(v=><article key={v.callId} style={{...cardStyle,padding:9,display:'grid',gap:5}}>
    <strong>{v.lineName}{v.lineRetired?' (historical retired line)':''}</strong><span>{v.priority} / {new Date(v.createdAt).toLocaleString()}</span><span>{options.find(x=>x[0]===v.destination)?.[1]}</span><a style={button} href={hrefFor('/calls/'+encodeURIComponent(v.callId))}>Review original call and ticket destination</a>
   </article>)}</>}{manual&&<><h4 style={{margin:0}}>Completed carrier calls without AI analysis</h4>
    <p style={{margin:0}}>{manual.length} eligible for human native intake {manualTruncated?'(earlier calls may remain)':''}. Review the original call and supply your own redacted note; no AI analysis, identity or caller follow-up request is inferred.</p>
-   {manual.map(v=><article key={'manual:'+v.callId} style={{...cardStyle,padding:9,display:'grid',gap:5}}><strong>{v.lineName}</strong><span>{new Date(v.createdAt).toLocaleString()} · {options.find(x=>x[0]===v.destination)?.[1]}</span><a style={button} href={hrefFor('/calls/'+encodeURIComponent(v.callId))}>Open original call for operator-reviewed native intake</a></article>)}</>}{note&&<p role="status">{note}</p>}
+   {manual.map(v=><article key={'manual:'+v.callId} style={{...cardStyle,padding:9,display:'grid',gap:5}}><strong>{v.lineName}</strong><span>{new Date(v.createdAt).toLocaleString()} · {v.destination===null?'Choose a native destination for this call':options.find(x=>x[0]===v.destination)?.[1]}</span><a style={button} href={hrefFor('/calls/'+encodeURIComponent(v.callId))}>{v.destination===null?'Review call and choose destination':'Open original call for operator-reviewed native intake'}</a></article>)}</>}{note&&<p role="status">{note}</p>}
  </section>;
 }
 type NativeResolutionWorkdayItem={callId:string;lineName:string;createdAt:string;kind:string;recordId:string;currentStatus:string;recordVersion:number;reviewDigest:string;operatorReviewedOnly?:boolean};

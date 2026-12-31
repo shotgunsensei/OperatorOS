@@ -1,6 +1,14 @@
 # OperatorOS active release brief
 
-## Current checkpoint: Dec. 30, 2026, 4:00 p.m. Eastern
+## Current checkpoint: Dec. 31, 2026, 2:30 p.m. Eastern
+
+- **Live:** [#923](https://github.com/shotgunsensei/OperatorOS/pull/923), main `9ef2e3d8cd122c551fb4a41093ea88e26628b2e7`, tree `c19ad57f579e577dcf08ccd93cdb62281eceb5d7`, runtime build `7060c5cc88d8852d91a00096` promoted Dec. 31 18:20:11 UTC. Canonical public, app and API hosts returned HTTP 200, DB 142/142. [Integrated qualification](https://github.com/shotgunsensei/OperatorOS/actions/runs/52905425490) passed all 14 gates (3,636 API, 213 integration, 1,043 primary and 35 secondary browser checks). This is not paid-customer acceptance.
+- **Trial:** Public pricing shows a 30-day included-platform trial after email verification, no card/automatic paid subscription, business annual prices $500/$1,000/$2,000; paid checkout is explicitly closed. Fresh anonymous signup/verified email/native entitlement and trial-only paid-tenant suppression require actual acceptance. The next branch improves first-view signup and confirms the award only after the existing verification transaction actually activates it.
+- **Stripe:** Separate test sandbox product/price catalog is aligned to all seven SKUs. Real provider test Checkout and signed settlement-to-entitlement remain pending a secure test-only key and isolated rehearsal. No real payment, live webhook activation, tax change, or price changes. Do not assume a successful return grants paid entitlement. Dedicated live signing/endpoint/account and separate activation authority remain gates.
+- **Database and rollback:** Schema remains v142; prior verified #922 `fa35ba29d9743f3977d56a72a841883b2ec2acd0` is the prior compatible application release. No new schema migration. Preserve protected recovery evidence and prior exact stage references.
+- **Daily publish:** Dec. 31 one ordinary paid deployment has already succeeded. NO second publish or preview/retry workaround today. Continue actual coding/checkpoints, then one integrated qualification of a cumulative successor for the next eligible Eastern day.
+
+## Prior checkpoint: Dec. 30, 2026, 4:00 p.m. Eastern
 
 Use this dated evidence to choose the next concrete customer outcome. Reconcile current production readiness and owner instructions before release. Stale checkpoints remain in Git history.
 

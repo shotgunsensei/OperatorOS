@@ -83,3 +83,51 @@ test('mobile TechDeck triage separates active breaches and keeps counts current'
   await page.screenshot({path:test.info().outputPath('techdeck-mobile-triage.png'),fullPage:true});
 });
 
+
+test('opening a CallCommand or other exact ticket link never substitutes a stale or different ticket', async ({ page }) => {
+  const web=resolve(import.meta.dirname,'..');
+  const bundle=await build({
+    stdin:{resolveDir:web,loader:'tsx',contents:`
+      import React from 'react';
+      import {createRoot} from 'react-dom/client';
+      import Queue from './src/components/module-shells/TechDeckTicketQueue';
+      createRoot(document.querySelector('main')).render(<Queue tenantKey="test-site" currentUserId="tech" canWriteTickets={false} canManageTickets recordId="target"/>);
+    `},bundle:true,write:false,outdir:resolve(web,'test-results/fixture'),jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"production"'},
+    plugins:[{name:'exact-ticket-fixture',setup(plugin){
+      plugin.onResolve({filter:/^@\/lib\/auth$|^\.\/OutcomeWorkflowAction$/},args=>({path:args.path,namespace:'fixture'}));
+      plugin.onLoad({filter:/.*/,namespace:'fixture'},args=>{
+        if(args.path==='./OutcomeWorkflowAction')return {contents:'export default function Outcome({aggregateId}){return "Training source: "+aggregateId;}'};
+        return {contents:`
+          const base={tenantId:'test-site',priority:'medium',status:'open',assignedToUserId:'tech',version:2,createdAt:'2026-12-06T08:00:00Z'};
+          const exact={...base,id:'target',number:42,title:'Exact call follow-up'};
+          const stale={...exact,title:'Stale call summary',version:1};
+          const other={...base,id:'other',number:43,title:'Different closed ticket',status:'resolved'};
+          export const getActiveTenantId=()=> 'test-site';
+          export const moduleShellApi={techdeck:{list:async()=>({tickets:[stale,other]}),get:async()=>{if(window.exactMode==='denied')throw Error('Forbidden');return window.exactMode==='wrong'?other:exact;}}};
+        `};
+      });
+    }}],
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.setContent('<main></main>');
+  await page.addScriptTag({content:bundle.outputFiles.find(f=>f.path.endsWith('.js'))!.text});
+  const context=page.getByTestId('techdeck-ticket-route-context'),list=page.getByTestId('techdeck-ticket-list');
+  await expect(context).toHaveAttribute('data-found','true');
+  await expect(list.getByText('Exact call follow-up',{exact:false})).toBeVisible();
+  await expect(list.getByText('Stale call summary')).toHaveCount(0);
+  await expect(page.getByText('Training source: other')).toHaveCount(0);
+  for(const mode of ['denied','wrong'] as const){
+    await page.evaluate(mode=>{(window as any).exactMode=mode;},mode);
+    await page.getByRole('button',{name:'Refresh ticket queue'}).click();
+    await expect(context).toHaveAttribute('data-found','false');
+    await expect(list.getByText('Stale call summary')).toHaveCount(0);
+    await expect(list.getByText('Exact call follow-up',{exact:false})).toHaveCount(0);
+    await expect(list.getByText('Different closed ticket',{exact:false})).toBeVisible();
+    await expect(page.getByText('Training source: other')).toHaveCount(0);
+  }
+  await page.evaluate(()=>{(window as any).exactMode='ok';});
+  await page.getByRole('button',{name:'Retry exact ticket'}).click();
+  await expect(context).toHaveAttribute('data-found','true');
+  await expect(list.getByText('Exact call follow-up',{exact:false})).toBeVisible();
+});

@@ -5,6 +5,7 @@ import { ArrowRight, CheckCircle2, KeyRound, Layers3, ShieldCheck } from 'lucide
 import { useAuth } from '../AuthProvider';
 import OperatorLogo from '../brand/OperatorLogo';
 import { brand } from '@/lib/brand';
+import VerificationRecoveryForm from './VerificationRecoveryForm';
 
 interface LoginPageProps {
   onSwitch: (page: 'register' | 'forgot-password') => void;
@@ -305,6 +306,11 @@ export default function LoginPage({ onSwitch }: LoginPageProps) {
                 : <>{mfaRequired ? 'Verify and continue' : 'Continue to OperatorOS'} <ArrowRight size={16} /></>}
             </button>
           </form>
+
+          {!mfaRequired && <details style={{ marginTop: 12, color: brand.accentCyan, fontSize: 13 }}>
+            <summary style={{ cursor: 'pointer', padding: '12px 0' }}>Missing your account verification email?</summary>
+            <VerificationRecoveryForm />
+          </details>}
 
           {!mfaRequired && <div style={{ marginTop: 24, paddingTop: 22, borderTop: `1px solid ${brand.borderSoft}`, textAlign: 'center', fontSize: 13, color: brand.textSecondary }}>
             New to OperatorOS?{' '}
