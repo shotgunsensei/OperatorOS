@@ -30,7 +30,11 @@ test('Phase 51 route contracts preserve focused loading, review boundaries, and 
   assert.match(brand, /if \(tab === 'dashboard'\)/);
   assert.match(study, /const legacyView =/);
   assert.match(launch, /view === 'review' \? 'execution'/);
-  assert.match(ninja, /if \(active === 'library' \|\| deepScriptId\) await loadLibrary/);
+  assert.match(ninja, /if \(active === 'library' \|\| deepScriptId\) \{/);
+  assert.match(ninja, /const id=selectedScript\.current\?\?deepScriptId/);
+  assert.match(ninja, /Promise\.allSettled\(\[loadLibrary\(page,filters\),\.\.\.\(id\?\[loadDetail\(id\)\]:\[\]\)\]\)/);
+  assert.match(ninja, /value\?\.script\?\.id!==id/);
+  assert.match(ninja, /Retry this script/);
   assert.match(pool, /Leave this active online room/);
   assert.doesNotMatch(pool, /window\.open/);
 });

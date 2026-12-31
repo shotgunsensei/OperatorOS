@@ -2950,8 +2950,16 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
       [identity.tenantId, scriptName],
     );
     expect(script.rows).toEqual([{ id: scriptId, status: 'draft' }]);
+    // Exact source recovery is independent of a failed paginated library read.
+    const listRoute = (url: URL) => url.pathname === '/api/modules/ninjamation/product/scripts';
+    await modulePage.route(listRoute, route => route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Synthetic library unavailable'})}));
     await modulePage.reload();
+    await expect(modulePage.locator('#ninjamation-editor').getByRole('heading',{name:scriptName,exact:true})).toBeVisible({timeout:30_000});
+    await expect(modulePage.getByRole('button',{name:'Retry the exact search'})).toBeVisible();
+    await modulePage.unroute(listRoute);
+    await modulePage.getByRole('button',{name:'Retry the exact search'}).click();
     await expect(modulePage.getByTestId(`button-ninjamation-script-${scriptId}`)).toContainText(scriptName, { timeout: 30_000 });
+    await expect(modulePage.locator('#ninjamation-editor').getByRole('heading',{name:scriptName,exact:true})).toBeVisible();
     await modulePage.getByTestId('button-ninjamation-submit-review').click();
     await expect(modulePage.getByTestId('text-ninjamation-notice')).toContainText('Submitted exact version for organization-admin review.');
     await modulePage.getByTestId('button-ninjamation-approve').click();
