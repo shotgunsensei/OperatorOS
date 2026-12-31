@@ -190,6 +190,20 @@ test('Pulse filter does not reopen previous URL ticket',async({page})=>{
   expect(await page.evaluate(()=>(window as any).calls.filter((c:any)=>c.kind==='getServiceTicket').length)).toBe(1);
 });
 
+test('Pulse explicit refresh and retry reopen only the selected current request',async({page})=>{
+  await setup(page,'pulse');await open(page,A);
+  await expect(page.getByTestId('pulsedesk-ticket-workspace')).toContainText('Alpha request');
+  await page.evaluate(B=>{const w=window as any;w.overrides.getServiceTicket=w.detail(B);},B);
+  await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  await expect(page.getByTestId('pulsedesk-ticket-workspace')).toHaveCount(0);
+  await expect(page.getByRole('alert').filter({hasText:'Exact current request could not be verified.'})).toBeVisible();
+  await page.evaluate(A=>{const w=window as any;const next=w.detail(A);next.ticket.version=2;next.ticket.summary='Updated Alpha request';w.overrides.getServiceTicket=next;},A);
+  await page.getByRole('button',{name:'Retry selected request'}).click();
+  await expect(page.getByTestId('pulsedesk-ticket-workspace')).toContainText('Updated Alpha request');
+  await expect(page.getByTestId('pulsedesk-ticket-workspace')).toContainText('v2');
+  expect(await page.evaluate(A=>(window as any).calls.filter((c:any)=>c.kind==='getServiceTicket').every((c:any)=>c.args[0]===A),A)).toBe(true);
+});
+
 test('Trade revenue failure preserves successful operations metrics',async({page})=>{
   await setup(page,'trade');await holds(page,['revenue']);await change(page,{view:'dashboard'});await count(page,'revenue',1);await settle(page,'revenue',0,true);
   await expect(page.getByTestId('tradeflowkit-workday-error')).toBeVisible();await expect(page.getByTestId('tradeflowkit-operations-loading')).toHaveCount(0);await expect(page.getByRole('button',{name:'Refresh',exact:true})).toBeEnabled();
