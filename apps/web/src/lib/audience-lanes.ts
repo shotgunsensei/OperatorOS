@@ -56,7 +56,7 @@ export const AUDIENCE_LANES: readonly AudienceLane[] = [
     },
     faq: [
       { question: 'Will I have to enter the same customer again?', answer: 'Save the customer in your organization’s shared directory, then select that record in TradeFlowKit, BrandForge OS, or SnapProofOS when you have access. Linked customer details stay current. Existing separate records need review before linking, and historical reports keep their approved details.' },
-      { question: 'Can I start with the tools for my trade?', answer: 'Yes. Start with TradeFlowKit and choose the eligible companion that helps your team most. You can review current pricing and additional tools before purchasing.', v2Answer: 'Review the TradeFlowKit workflow and current OperatorOS plans and availability before choosing tools for your team. New-plan checkout is not open to the public.' },
+      { question: 'Can I start with the tools for my trade?', answer: 'Yes. Start with TradeFlowKit and choose the eligible companion that helps your team most. You can review current pricing and additional tools before purchasing.', v2Answer: 'Review the TradeFlowKit workflow and current OperatorOS plans, then choose the subscription that fits your team. Available checkout options are confirmed in your workspace.' },
       { question: 'Is QuickBooks already connected?', answer: 'No. Accounting exports are available. Direct QuickBooks Online sync is planned and is not included as a live connection today.' },
     ],
   },

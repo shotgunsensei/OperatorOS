@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '../db.js';
 import { emailVerificationTokens, users } from '../schema.js';
+import { activateReservedPlatformTrial } from './core-suite-trial.js';
 
 export const EMAIL_VERIFICATION_TTL_HOURS = 24;
 
@@ -46,6 +47,7 @@ export async function confirmEmailVerificationToken(token: string): Promise<{
   userId: string;
   email: string;
   verifiedAt: Date;
+  trialActivated: boolean;
 } | null> {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{40,100}$/.test(token)) return null;
   const tokenHash = hashVerificationToken(token);
@@ -97,7 +99,8 @@ export async function confirmEmailVerificationToken(token: string): Promise<{
       eq(emailVerificationTokens.userId, user.id),
       isNull(emailVerificationTokens.usedAt),
     ));
-    return { userId: user.id, email: user.email, verifiedAt: user.emailVerifiedAt };
+    const trialActivated = await activateReservedPlatformTrial(tx, user.id, user.email);
+    return { userId: user.id, email: user.email, verifiedAt: user.emailVerifiedAt, trialActivated };
   });
 }
 

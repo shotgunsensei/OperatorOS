@@ -36,7 +36,7 @@ export function primaryCtaTarget(signedIn: boolean): CtaTarget {
  * Pricing CTA targeting — used by the pricing teaser strip and any
  * "See pricing" / "Manage billing" affordances on marketing pages.
  *
- * Signed-out → /login (so they can come back to billing afterwards)
+ * Signed-out → /pricing (review real plan choices before sign-in)
  * Signed-in  → /app (the console entry; the in-console sidebar exposes
  *              the Billing page from there). There is no top-level
  *              Next route at /app/billing — billing lives inside the
@@ -49,7 +49,7 @@ export function primaryCtaTarget(signedIn: boolean): CtaTarget {
 export function billingCtaTarget(signedIn: boolean): CtaTarget {
   return signedIn
     ? { href: DEFAULT_OPERATOROS_NAVIGATION_URLS.billingUrl, label: 'Manage billing' }
-    : { href: '/login', label: 'See pricing' };
+    : { href: '/pricing', label: 'See pricing' };
 }
 
 export function moduleCtaTarget(

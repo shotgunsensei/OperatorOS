@@ -647,7 +647,7 @@ export async function resolveTenantModuleAccess(
       moduleId: module.id,
       hasAccess: true,
       source: 'trial',
-      accessLevel: tenantViewer ? 'viewer' : 'user',
+      accessLevel: tenantViewer ? 'viewer' : trial.platformTrial && tenantRoleToEffective(membership.role) === 'owner' ? 'manager' : 'user',
       tenantModule: null,
       userModuleAccess,
       viaPlatformRole: false,

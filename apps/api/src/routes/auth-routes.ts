@@ -60,6 +60,7 @@ import {
 import { issuePasswordResetForAddress, consumePasswordReset } from '../lib/password-reset.js';
 import { isOperatorOSDeterministicProviderTestEnvironment } from '../lib/shared-service-safety.js';
 import { resolveTenantModuleAccess } from '../lib/tenant-entitlements.js';
+import { reservePlatformTrialForNewSignup, PLATFORM_TRIAL_OFFER_CODE } from '../lib/core-suite-trial.js';
 
 const AUTH_IP_RATE_LIMIT = 10;
 const AUTH_RATE_WINDOW_MS = 15 * 60 * 1000;
@@ -181,6 +182,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
 
         const { tenant } = await ensurePersonalTenantWithDatabase(tx, createdUser);
         await ensureFreeAccountAppsWithDatabase(tx, tenant.id, createdUser.id);
+        await reservePlatformTrialForNewSignup(tx, createdUser.id, tenant.id);
         return createdUser;
       });
       if (user) {
@@ -234,6 +236,11 @@ export async function registerAuthRoutes(app: FastifyInstance) {
     await logAudit(confirmed.userId, 'email_verified', confirmed.userId, {
       verifiedAt: confirmed.verifiedAt.toISOString(),
     }, request.ip);
+    if (confirmed.trialActivated) {
+      await logAudit(confirmed.userId, 'platform_trial_activated', confirmed.userId, {
+        offerCode: PLATFORM_TRIAL_OFFER_CODE, verifiedAt: confirmed.verifiedAt.toISOString(),
+      }, request.ip);
+    }
     return { ok: true, verifiedAt: confirmed.verifiedAt.toISOString() };
   });
 

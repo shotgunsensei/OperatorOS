@@ -27,12 +27,14 @@ test.beforeAll(async () => {
       plugins: [{ name: 'private-billing-fixture', setup(plugin) {
         plugin.onResolve({ filter: /(?:^|[\\/])SaasLayout(?:\.tsx)?$/ }, () => ({ path: 'palette', namespace: 'palette' }));
         plugin.onLoad({ filter: /.*/, namespace: 'palette' }, () => ({ contents: `export ${palette}`, loader: 'js' }));
-        plugin.onResolve({ filter: /(?:^@\/lib\/(?:auth|launch)$|(?:^|[\\/])TenantProvider(?:\.tsx)?$)/ }, args => ({ path: args.path, namespace: 'fixture' }));
+        plugin.onResolve({ filter: /(?:^@\/lib\/(?:auth|launch)$|(?:^|[\\/])(?:TenantProvider|AuthProvider)(?:\.tsx)?$)/ }, args => ({ path: args.path, namespace: 'fixture' }));
         plugin.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ contents: args.path.endsWith('/auth')
-          ? 'export const billingApi=window.billingFixture.api; export const meApi={tenants:window.billingFixture.tenants};'
+          ? 'export const billingApi=window.billingFixture.api; export const meApi={tenants:window.billingFixture.tenants}; export const getActiveTenantId=()=>"synthetic-tenant";'
           : args.path.endsWith('/launch')
             ? 'export async function openExternalDocument(url){window.billingFixture.opened.push(url);}'
-            : 'export const useTenant=()=>({activeRole:window.billingFixture.role,loading:false});', loader: 'js' }));
+            : args.path.includes('AuthProvider')
+              ? 'const user={id:"synthetic-user"}; export const useAuth=()=>({user,loading:false,captureIdentity:expected=>()=>expected===user});'
+              : 'export const useTenant=()=>({activeRole:window.billingFixture.role,loading:false,activeTenant:{id:"synthetic-tenant",name:"Synthetic organization"},tenants:[{id:"synthetic-tenant",name:"Synthetic organization",role:window.billingFixture.role,status:"active"}]});', loader: 'js' }));
       } }],
     });
     bundles.set(view, result.outputFiles[0].text);

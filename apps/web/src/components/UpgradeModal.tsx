@@ -4,6 +4,8 @@ import { useEffect, type ReactNode } from 'react';
 import Link from 'next/link';
 import { ArrowRight, CheckCircle2, Layers3, ShieldCheck, Users, X } from 'lucide-react';
 import { useTenant } from '@/components/TenantProvider';
+import { useActiveTrial } from './TrialConversionNotice';
+import { DEFAULT_OPERATOROS_NAVIGATION_URLS } from '../../../../packages/modules/navigation.js';
 import { colors } from './SaasLayout';
 import OperatorMark from './brand/OperatorMark';
 import { brand } from '@/lib/brand';
@@ -29,6 +31,8 @@ export default function UpgradeModal({
 }: UpgradeModalProps) {
   const { activeRole } = useTenant();
   const isOwner = activeRole === 'owner';
+  const trial = useActiveTrial();
+  const trialScoped = Boolean(trial);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -71,17 +75,17 @@ export default function UpgradeModal({
             <OperatorMark size={40} glow />
             <div>
               <div style={{ color: brand.accentCyan, fontSize: 10, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '.08em' }}>
-                One monthly business subscription
+                {trialScoped ? 'Monthly or annual platform subscriptions' : 'One monthly business subscription'}
               </div>
               <h2 id="upgrade-modal-title" style={{ fontSize: 22, fontWeight: 800, color: '#fff', margin: '4px 0 0' }}>
-                Build an Application Stack
+                {trialScoped ? 'Choose an OperatorOS subscription' : 'Build an Application Stack'}
               </h2>
             </div>
           </div>
           <button
             onClick={onClose}
             data-testid="button-close-upgrade-modal"
-            aria-label="Close Application Stack details"
+            aria-label={trialScoped ? "Close subscription details" : "Close Application Stack details"}
             style={{ minWidth: 40, minHeight: 40, display: 'grid', placeItems: 'center', background: 'none', border: 'none', color: colors.textDim, cursor: 'pointer', padding: 4 }}
           >
             <X size={20} aria-hidden="true" />
@@ -89,7 +93,7 @@ export default function UpgradeModal({
         </div>
 
         <p style={{ color: colors.textMuted, fontSize: 13, lineHeight: 1.6, margin: '18px 0 0' }}>
-          {message ?? 'Application Stack is the only offer available for a new paid subscription. Legacy Starter, Pro, Elite, and per-application purchases are closed to new sales.'}
+          {trialScoped ? 'Review the available platform subscriptions for this trial workspace. Selecting a plan does not automatically charge you, and billed provider services remain separate.' : message ?? 'Application Stack is the only offer available for a new paid subscription. Legacy Starter, Pro, Elite, and per-application purchases are closed to new sales.'}
         </p>
         {resource && (
           <div style={{ marginTop: 10, color: brand.accentCyan, fontSize: 12, fontWeight: 700 }}>
@@ -108,13 +112,10 @@ export default function UpgradeModal({
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 9, color: '#fff', fontSize: 16, fontWeight: 800 }}>
-            <Layers3 size={19} color={brand.accentCyan} /> One flagship application per organization
+            <Layers3 size={19} color={brand.accentCyan} /> {trialScoped ? 'Choose the seats your workspace needs' : 'One flagship application per organization'}
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10, marginTop: 16 }}>
-            <OfferItem icon={<Users size={15} />} text="Five seats included" />
-            <OfferItem icon={<CheckCircle2 size={15} />} text="One eligible companion included" />
-            <OfferItem icon={<Layers3 size={15} />} text="Extra companions: $29/month" />
-            <OfferItem icon={<Users size={15} />} text="Extra seats: $15/month" />
+            {trialScoped ? <><OfferItem icon={<Users size={15} />} text="Solo or teams of 10, 25 or 50 users" /><OfferItem icon={<CheckCircle2 size={15} />} text="Included native platform applications" /><OfferItem icon={<Layers3 size={15} />} text="Annual savings for tenant plans" /><OfferItem icon={<Users size={15} />} text="Billing owner selects the plan" /></> : <><OfferItem icon={<Users size={15} />} text="Five seats included" /><OfferItem icon={<CheckCircle2 size={15} />} text="One eligible companion included" /><OfferItem icon={<Layers3 size={15} />} text="Extra companions: $29/month" /><OfferItem icon={<Users size={15} />} text="Extra seats: $15/month" /></>}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginTop: 14, color: colors.textMuted, fontSize: 12 }}>
             <ShieldCheck size={14} color={brand.accentCyan} /> Final price is shown by secure checkout before any charge.
@@ -137,11 +138,11 @@ export default function UpgradeModal({
           </button>
           {isOwner ? (
             <Link
-              href="/pricing#build-stack"
+              href={trialScoped ? DEFAULT_OPERATOROS_NAVIGATION_URLS.billingUrl : "/pricing#build-stack"}
               onClick={onClose}
               style={{ minHeight: 42, padding: '9px 15px', borderRadius: 9, background: `linear-gradient(135deg, ${brand.accentCyan}, ${brand.accentViolet})`, color: brand.accentInk, fontSize: 13, fontWeight: 800, textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 7, boxSizing: 'border-box' }}
             >
-              Review Application Stack <ArrowRight size={14} />
+              {trialScoped ? 'Review subscription plans' : 'Review Application Stack'} <ArrowRight size={14} />
             </Link>
           ) : (
             <Link

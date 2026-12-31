@@ -23,7 +23,7 @@ test.beforeAll(async () => {
       plugin.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ contents: {
         SaasLayout: `export ${palette}`,
         AuthProvider: `import{useSyncExternalStore}from'react';export const useAuth=()=>{useSyncExternalStore(window.fixture.subscribe,window.fixture.snapshot);return{user:window.fixture.user,captureIdentity:window.fixture.captureIdentity}};`,
-        TenantProvider: `import{useSyncExternalStore}from'react';export const useTenant=()=>{useSyncExternalStore(window.fixture.subscribe,window.fixture.snapshot);return{activeTenant:{id:window.fixture.tenantId,name:'Synthetic workspace'},activeRole:'member',tenants:[],allTenants:[],switchTenant:async tenant=>{window.fixture.switches.push(tenant)},loading:false}};`,
+        TenantProvider: `import{useSyncExternalStore}from'react';export const useTenant=()=>{useSyncExternalStore(window.fixture.subscribe,window.fixture.snapshot);return{activeTenant:{id:window.fixture.tenantId,name:'Synthetic workspace',role:window.fixture.role},activeRole:window.fixture.role,tenants:window.fixture.memberships,allTenants:[],switchTenant:async tenant=>{window.fixture.switches.push(tenant)},loading:window.fixture.tenantLoading}};`,
         Toast: `const toast=(...args)=>window.fixture.toasts.push(args);export const useToast=()=>({toast});`,
         'next/link': `import React from'react';export default function Link({children,...props}){return React.createElement('a',props,children)}`,
         'next/image': `import React from'react';export default function Image({src,fill,priority,unoptimized,...props}){return React.createElement('img',{...props,src:typeof src==='string'?src:src.src})}`,
@@ -50,11 +50,12 @@ async function mount(page: Page, standard = true) {
   await page.evaluate(() => {
     let revision = 0, identityEpoch = 0;
     const listeners = new Set<() => void>();
-    const fixture: any = { user: { id: 'user-a', currentTenantId: 'tenant-a' }, tenantId: 'tenant-a', requests: [], trials: [], actions: [], toasts: [], switches: [],
+    const fixture: any = { user: { id: 'user-a', currentTenantId: 'tenant-a' }, tenantId: 'tenant-a', role: 'member', memberships: [], tenantLoading: false, requests: [], trials: [], actions: [], toasts: [], switches: [],
       subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
       snapshot: () => revision,
       captureIdentity: (candidate: unknown) => { const version = identityEpoch; return () => candidate === fixture.user && version === identityEpoch; },
-      change: (tenantId: string, userId = 'user-a') => { fixture.tenantId = tenantId; fixture.user = { id: userId, currentTenantId: tenantId }; identityEpoch++; revision++; listeners.forEach(listener => listener()); },
+      change: (tenantId: string, userId = 'user-a') => { fixture.tenantId = tenantId; fixture.user = { id: userId, currentTenantId: tenantId }; fixture.memberships=[]; fixture.role='member'; identityEpoch++; revision++; listeners.forEach(listener => listener()); },
+      setMemberships: (memberships: unknown[], role='owner', loading=false) => { fixture.memberships=memberships; fixture.role=role; fixture.tenantLoading=loading; revision++; listeners.forEach(listener=>listener()); },
       changeTenantOnly: (tenantId: string) => { fixture.tenantId = tenantId; revision++; listeners.forEach(listener => listener()); },
       complete: (index: number, slug: string, reject = false) => { const request = fixture.requests[index]; if(reject) request.reject(new Error('Synthetic delayed failure')); else request.resolve({ modules: [{ module: { slug, name: slug, status: 'live' }, unlocked: true, cta: 'open', access_source: 'plan' }] }); },
       trial: (index: number, state: string, personalTenantId: string | null = null, reject = false) => { if(reject)fixture.trials[index].reject(new Error('Synthetic delayed trial failure'));else fixture.trials[index].resolve({trial:{state,personalTenantId}}); },
@@ -65,7 +66,7 @@ async function mount(page: Page, standard = true) {
   await page.addStyleTag({ content: desktopCss });
   await page.addScriptTag({ content: bundle });
   await expect.poll(() => page.evaluate(() => (window as any).fixture.requests.length)).toBe(1);
-  await expect.poll(() => page.evaluate(() => (window as any).fixture.trials.length)).toBe(1);
+  expect(await page.evaluate(() => (window as any).fixture.trials.length)).toBe(0);
 }
 
 for (const lateFailure of [false, true]) {
@@ -104,51 +105,80 @@ test('tenant-only replacement with unchanged accepted user rejects late module d
   await expect(page.getByTestId('button-launch-techdeck')).toHaveCount(0);
 });
 
-for(const lateFailure of [false,true])test(`previous identity trial ${lateFailure?'failure':'success'} cannot replace the current offer`,async({page})=>{
-  await mount(page);
-  await page.evaluate(()=>(window as any).fixture.change('tenant-b','user-b'));
-  await expect.poll(()=>page.evaluate(()=>(window as any).fixture.trials.length)).toBe(2);
-  await page.evaluate(()=>(window as any).fixture.trial(1,'eligible'));
-  await expect(page.getByText('Try the flagship applications for seven days',{exact:true})).toBeVisible();
-  await page.evaluate(failed=>(window as any).fixture.trial(0,'active','prior-personal-tenant',failed),lateFailure);
-  await expect(page.getByText('Try the flagship applications for seven days',{exact:true})).toBeVisible();
+async function setTrial(page: Page, tenantId = 'tenant-a', status: 'active'|'expired' = 'active', role = 'owner', loading = false) {
+  await page.evaluate(({tenantId,status,role,loading})=>{
+    const t=Date.now();
+    const day=86_400_000;
+    const endsAt=new Date(t+(status==='active' ? 2.3 : -0.5)*day).toISOString();
+    const startedAt=new Date(Date.parse(endsAt)-30*day).toISOString();
+    (window as any).fixture.setMemberships([{id:tenantId,name:'Trial workspace',role,trial:{status,durationDays:30,startedAt,endsAt}}],role,loading);
+  },{tenantId,status,role,loading});
+}
+
+test('server-confirmed current trial shows countdown and subscription link without manual-start mutation',async({page})=>{
+  await mount(page); await setTrial(page);
+  const notice=page.getByTestId('workspace-trial-notice');
+  await expect(notice.getByText('30-day platform trial',{exact:true})).toBeVisible();
+  await expect(notice.getByText('3 days left',{exact:true})).toBeVisible();
+  await expect(notice.getByRole('link',{name:'View subscription plans'})).toHaveAttribute('href','https://app.operatoros.net/?page=billing');
+  await expect(notice.locator('time')).toHaveAttribute('datetime', /T/);
+  expect(await page.evaluate(()=>(window as any).fixture.actions.length)).toBe(0);
 });
 
-test('same user ID reaccepted as a new identity clears trial state immediately',async({page})=>{
-  await mount(page);await page.evaluate(()=>(window as any).fixture.trial(0,'eligible'));
-  await expect(page.getByTestId('core-suite-trial-card')).toBeVisible();
+test('mixed tenant switch never displays a different tenant trial, and paid state suppresses the prompt',async({page})=>{
+  await mount(page); await setTrial(page);
+  const notice=page.getByTestId('workspace-trial-notice');
+  await expect(notice).toBeVisible();
+  await page.evaluate(()=>(window as any).fixture.changeTenantOnly('tenant-b'));
+  await expect(notice).toHaveCount(0);
+  await page.evaluate(()=>(window as any).fixture.changeTenantOnly('tenant-a'));
+  await expect(notice).toBeVisible();
+  await page.evaluate(()=>(window as any).fixture.setMemberships([{id:'tenant-a',name:'Paid workspace',role:'owner',trial:null}]));
+  await expect(notice).toHaveCount(0);
+});
+
+test('replacement identity, pending tenant read, and nonowner membership cannot show conversion',async({page})=>{
+  await mount(page); await setTrial(page);
+  const notice=page.getByTestId('workspace-trial-notice');
+  await expect(notice).toBeVisible();
   await page.evaluate(()=>(window as any).fixture.change('tenant-a','user-a'));
-  await expect(page.getByTestId('core-suite-trial-card')).toHaveCount(0);
-  await expect.poll(()=>page.evaluate(()=>(window as any).fixture.trials.length)).toBe(2);
-});
-
-for(const kind of ['start','verify'])test(`late ${kind} action cannot notify or switch the replacement identity`,async({page})=>{
-  await mount(page);await page.evaluate(state=>(window as any).fixture.trial(0,state),kind==='start'?'eligible':'verification_required');
-  await page.getByTestId('button-core-suite-trial-action').click();
-  await expect.poll(()=>page.evaluate(()=>(window as any).fixture.actions.length)).toBe(1);
-  await page.evaluate(()=>(window as any).fixture.change('tenant-b','user-b'));
-  await expect.poll(()=>page.evaluate(()=>(window as any).fixture.trials.length)).toBe(2);
-  await page.evaluate(()=>(window as any).fixture.trial(1,'eligible'));
-  await page.evaluate(()=>(window as any).fixture.action(0,'active','prior-personal-tenant'));
-  await expect(page.getByText('Try the flagship applications for seven days',{exact:true})).toBeVisible();
-  await expect.poll(()=>page.evaluate(()=>(window as any).fixture.switches.length)).toBe(0);
+  await expect(notice).toHaveCount(0);
+  await setTrial(page,'tenant-a','active','owner',true);
+  await expect(notice).toHaveCount(0);
+  await setTrial(page,'tenant-a','active','member');
+  await expect(notice).toHaveCount(0);
+  await setTrial(page,'tenant-a');
+  await expect(notice).toBeVisible();
+  await page.evaluate(()=>(window as any).fixture.change('tenant-a','user-b'));
+  await expect(notice).toHaveCount(0);
   expect(await page.evaluate(()=>(window as any).fixture.toasts)).toEqual([]);
 });
 
-test('previous action failure cannot clear a new identity action busy state',async({page})=>{
-  await mount(page);await page.evaluate(()=>(window as any).fixture.trial(0,'eligible'));
-  await page.getByTestId('button-core-suite-trial-action').click();
-  await page.evaluate(()=>(window as any).fixture.change('tenant-b','user-b'));
-  await expect.poll(()=>page.evaluate(()=>(window as any).fixture.trials.length)).toBe(2);
-  await page.evaluate(()=>(window as any).fixture.trial(1,'eligible'));
-  await expect(page.getByTestId('button-core-suite-trial-action')).toBeEnabled();
-  await page.getByTestId('button-core-suite-trial-action').click();
-  await expect.poll(()=>page.evaluate(()=>(window as any).fixture.actions.length)).toBe(2);
-  await page.evaluate(()=>(window as any).fixture.action(0,'active',null,true));
-  await expect(page.getByTestId('button-core-suite-trial-action')).toBeDisabled();
-  expect(await page.evaluate(()=>(window as any).fixture.toasts)).toEqual([]);
-  await page.evaluate(()=>(window as any).fixture.action(1,'active','tenant-b'));
-  await expect(page.getByText('Your flagship application trial is active',{exact:true})).toBeVisible();
+test('expired enrolled trial retains only the read-only subscription recovery path',async({page})=>{
+  await mount(page); await setTrial(page,'tenant-a','expired');
+  const notice=page.getByTestId('workspace-trial-notice');
+  await expect(notice.getByText('Trial ended',{exact:true})).toBeVisible();
+  await expect(notice.getByRole('link',{name:'Review subscriptions'})).toHaveAttribute('href','https://app.operatoros.net/?page=billing');
+  expect(await page.evaluate(()=>(window as any).fixture.actions.length)).toBe(0);
+});
+
+test('trial conversion remains visible in mobile desktop and Start search, disappears for paid tenant',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await mount(page,false);
+  await page.evaluate(()=>(window as any).fixture.complete(0,'techdeck'));
+  await setTrial(page);
+  const notice=page.getByTestId('desktop-trial-notice');
+  await expect(notice).toBeVisible();
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  const start=page.getByRole('button',{name:'Start',exact:true});
+  await start.click();
+  const link=page.getByTestId('start-trial-subscription');
+  await expect(link).toHaveAttribute('href','https://app.operatoros.net/?page=billing');
+  await page.getByRole('searchbox',{name:'Search workspace apps'}).fill('pricing');
+  await expect(link).toBeVisible();
+  await page.evaluate(()=>(window as any).fixture.setMemberships([{id:'tenant-a',name:'Paid workspace',role:'owner',trial:null}]));
+  await expect(notice).toHaveCount(0);
+  await expect(link).toHaveCount(0);
 });
 
 for (const width of [390, 1440]) {

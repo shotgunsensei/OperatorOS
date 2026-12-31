@@ -1,3 +1,4 @@
+import { wireInjectWS } from './support/wire-inject-websocket.js';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import cookie from '@fastify/cookie';
@@ -41,7 +42,7 @@ interface SocketHarness {
 async function openSocket(path: string, authCookie: string): Promise<SocketHarness> {
   const messages: Array<Record<string, any>> = [];
   const waiters: Array<{ type: string; resolve: (message: Record<string, any>) => void }> = [];
-  const ws = await app.injectWS(path, { headers: { cookie: authCookie } }, {
+  const ws = await wireInjectWS(app, path, { headers: { cookie: authCookie } }, {
     onInit(socket) {
       socket.on('message', (value) => {
         const message = JSON.parse(value.toString()) as Record<string, any>;
@@ -143,7 +144,7 @@ test('two authenticated clients play, reject stale/cross-tenant access, leave, r
   assert.equal((await guest.next('joined')).role, 'guest');
 
   await assert.rejects(
-    app.injectWS(socketPath, { headers: { cookie: outsiderCookie } }),
+    wireInjectWS(app, socketPath, { headers: { cookie: outsiderCookie } }),
     /Unexpected server response: 403/,
   );
 

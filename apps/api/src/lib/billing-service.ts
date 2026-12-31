@@ -831,6 +831,11 @@ export async function createStackCheckoutSession(
   let [existingStack] = await db.select().from(tenantApplicationSubscriptions)
     .where(eq(tenantApplicationSubscriptions.tenantId, input.tenantId))
     .limit(1);
+  if (process.env.OPERATOROS_V2_LIVE_CHECKOUT === '1' &&
+      (!existingStack || existingStack.status !== 'incomplete')) {
+    throw new CommercePolicyError('APPLICATION_STACK_NEW_SALES_CLOSED',
+      'New OperatorOS subscriptions use the workspace plan checkout. Existing contracts remain manageable.', 409);
+  }
   const stripe = getStripe();
   let retryPendingWithoutSession = false;
   let existingSnapshot = existingStack ? captureStackMutationSnapshot(existingStack) : undefined;

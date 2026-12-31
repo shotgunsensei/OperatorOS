@@ -13,7 +13,7 @@ import {
   ExternalLink,
   Loader2,
   Lock,
-  MailCheck,
+  CreditCard,
   Monitor,
   Pin,
   SlidersHorizontal,
@@ -50,7 +50,9 @@ import {
   space,
 } from '@/lib/design-tokens';
 import { isSuperAdmin, isTenantAdmin as hasTenantAdminRole } from '@/lib/rbac';
-import { authApi, modulesApi, tenantApi, trialApi, type CoreSuiteTrialStatus } from '@/lib/auth';
+import { modulesApi, tenantApi } from '@/lib/auth';
+import TrialConversionNotice, { useActiveTrial } from '@/components/TrialConversionNotice';
+import { DEFAULT_OPERATOROS_NAVIGATION_URLS } from '../../../../../packages/modules/navigation.js';
 import {
   COMMAND_CENTER_MODULES,
   type OperatorOSModuleRegistryEntry,
@@ -150,6 +152,8 @@ function WorkspaceStartMenu({ apps, recent, pinned, pinnedIds, onTogglePin, onLa
   const needle = query.trim().toLowerCase();
   const matchingApps = apps.filter(app => (app.name + ' ' + app.category).toLowerCase().includes(needle));
   const matchingTools = WORKSPACE_START_APPS.filter(([, label]) => label.toLowerCase().includes(needle));
+  const trial = useActiveTrial();
+  const showTrialPlans = Boolean(trial && (!needle || 'subscription plans pricing billing trial'.includes(needle)));
 
   useEffect(() => {
     if (open) searchField.current?.focus();
@@ -258,7 +262,11 @@ function WorkspaceStartMenu({ apps, recent, pinned, pinnedIds, onTogglePin, onLa
         ))}
       </div>
       </>}
-      {needle && matchingApps.length === 0 && matchingTools.length === 0 && <p role="status">No apps match this search.</p>}
+      {showTrialPlans && <nav className={desktopStyles.startList} aria-label="Trial subscription">
+        <a href={DEFAULT_OPERATOROS_NAVIGATION_URLS.billingUrl} data-testid="start-trial-subscription" data-workspace-search-result="Subscription plans"
+          style={workspaceTileStyle('operatoros', false)}><CreditCard size={22} aria-hidden="true"/><span>Subscription plans</span></a>
+      </nav>}
+      {needle && matchingApps.length === 0 && matchingTools.length === 0 && !showTrialPlans && <p role="status">No apps match this search.</p>}
       {(tool === 'documents' || tool === 'notes' || tool === 'sheets') &&
         <p style={{ color: semantic.textMuted }}>Drafts stay in this tab. Download a copy before navigating away.</p>}
       {(tool === 'documents' || tool === 'notes') && (
@@ -452,6 +460,7 @@ export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards,rec
           <button type="button" aria-pressed={gallery} onClick={toggleGallery}><ImageIcon size={16} aria-hidden="true"/> Artwork view</button>
           <button type="button" onClick={onClassic}><Monitor size={15} /> Classic view</button>
         </div>
+        <TrialConversionNotice compact testId="desktop-trial-notice" />
       </header>
       <div className={desktopStyles.launcherControls}>
         <label className={desktopStyles.launcherSearch}><Search size={18} aria-hidden="true"/><input type="search" value={deskQuery} maxLength={100} onChange={event=>changeDeskQuery(event.target.value)} onKeyDown={event=>{if(event.key==='Escape'&&deskQuery){event.preventDefault();changeDeskQuery('');}}} aria-label="Find apps on this desktop" placeholder="Find an app or service…"/>{deskQuery&&<button type="button" aria-label="Clear desktop app search" onClick={()=>changeDeskQuery('')}><X size={16}/></button>}</label>
@@ -586,7 +595,7 @@ function buildLaunchpadModule(
       source === 'admin_role' ? 'Administrator access'
       : source === 'addon' ? 'Paid access active'
       : source === 'override' ? 'Access granted'
-      : source === 'trial' ? '7-day evaluation access'
+      : source === 'trial' ? 'Trial access'
       : 'Included in your plan';
     return {
       registry,
@@ -715,13 +724,6 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
   const recentSlugs=pinScope&&recentState.scope===pinScope?recentState.slugs:[];
   const [switchingTenant, setSwitchingTenant] = useState(false);
   const [repairingTenant, setRepairingTenant] = useState(false);
-  const trialRead = useRef(0);
-  const trialAction = useRef(0);
-  const [trialState, setTrialState] = useState<{ owner: () => boolean; value: CoreSuiteTrialStatus | null }>(() => ({ owner: () => false, value: null }));
-  const [trialActionState, setTrialActionState] = useState<{ owner: () => boolean; busy: boolean }>(() => ({ owner: () => false, busy: false }));
-  const trial = trialState.owner() ? trialState.value : null;
-  const trialBusy = trialActionState.owner() && trialActionState.busy;
-
   const userIsPlatformAdmin = isSuperAdmin((user as any)?.platformRole);
   const userIsTenantAdmin = hasTenantAdminRole(activeRole, (user as any)?.platformRole);
   const userIsTenantOwner = activeRole === 'owner';
@@ -731,7 +733,7 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
 
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; accessRead.current++; trialRead.current++; trialAction.current++; };
+    return () => { mounted.current = false; accessRead.current++; };
   }, []);
 
   const load = useCallback(async () => {
@@ -758,25 +760,6 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
   }, [tenantId, user, captureIdentity, toast]);
 
   useEffect(()=>{const refresh=()=>setRecentState({scope:pinScope,slugs:pinScope?readWorkspaceRecents({getItem:key=>window.localStorage.getItem(key)},pinScope):[]});refresh();window.addEventListener('storage',refresh);return()=>window.removeEventListener('storage',refresh);},[pinScope]);
-
-  const loadTrial = useCallback(async () => {
-    const identityCurrent = captureIdentity(user);
-    if (!mounted.current || !user?.id || !identityCurrent()) return;
-    const read = ++trialRead.current;
-    const current = () => mounted.current && trialRead.current === read && identityCurrent();
-    setTrialState({ owner: current, value: null });
-    try {
-      const response = await trialApi.status();
-      if (current()) setTrialState({ owner: current, value: response.trial });
-    } catch {
-      if (current()) setTrialState({ owner: current, value: null });
-    }
-  }, [user, captureIdentity]);
-
-  useEffect(() => {
-    void loadTrial();
-    return () => { trialRead.current++; };
-  }, [loadTrial]);
 
   useEffect(() => {
     void load();
@@ -845,59 +828,6 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
   }
   const recordLaunch=(card:LaunchpadModule)=>recordRecent(card.registry.slug);
   function clearRecent(){if(!pinScope||!captureIdentity(user)())return;recentWrite.current++;saveWorkspaceRecents({setItem:(key,value)=>window.localStorage.setItem(key,value)},pinScope,[]);setRecentState({scope:pinScope,slugs:[]});}
-
-  const handleTrialAction = async () => {
-    if (!trial || trialBusy) return;
-    const identityCurrent = captureIdentity(user);
-    if (!mounted.current || !identityCurrent()) return;
-    if (trial.state === 'expired' || trial.state === 'revoked' || trial.state === 'already_used') {
-      onNavigate('billing');
-      return;
-    }
-    const action = ++trialAction.current;
-    const current = () => mounted.current && trialAction.current === action && identityCurrent();
-    setTrialActionState({ owner: current, busy: true });
-    try {
-      if (trial.state === 'verification_required') {
-        await authApi.requestEmailVerification(user?.email ?? '');
-        if (!current()) return;
-        toast('Verification email requested. Open the single-use link in your inbox, then return here.', 'success');
-        return;
-      }
-      if (trial.state === 'eligible') {
-        const response = await trialApi.start();
-        if (!current()) return;
-        const read = ++trialRead.current;
-        const trialCurrent = () => mounted.current && trialRead.current === read && identityCurrent();
-        setTrialState({ owner: trialCurrent, value: response.trial });
-        toast('Your seven-day flagship application trial is active.', 'success');
-        if (response.trial.personalTenantId && scope.current.tenantId !== response.trial.personalTenantId) {
-          await switchTenant(response.trial.personalTenantId);
-        } else {
-          await load();
-        }
-        return;
-      }
-      if (trial.state === 'active' && trial.personalTenantId && scope.current.tenantId !== trial.personalTenantId) {
-        await switchTenant(trial.personalTenantId);
-      }
-    } catch (error: any) {
-      if (!current()) return;
-      if (error?.code === 'EMAIL_VERIFICATION_REQUIRED') {
-        await loadTrial();
-        if (!current()) return;
-        toast('Verify your email address before starting the trial.', 'error');
-      } else if (error?.code === 'TRIAL_ALREADY_USED') {
-        await loadTrial();
-        if (!current()) return;
-        toast('This verified email has already used the evaluation trial.', 'error');
-      } else {
-        toast(error?.error || 'The trial action could not be completed. Nothing changed.', 'error');
-      }
-    } finally {
-      if (current()) setTrialActionState({ owner: current, busy: false });
-    }
-  };
 
   const handleTenantChange = async (tenantId: string) => {
     if (!tenantId || tenantId === activeTenant?.id) return;
@@ -1009,65 +939,6 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
         </div>
       </header>
 
-      {trial && trial.state !== 'unavailable' && (
-        <section
-          data-testid="core-suite-trial-card"
-          aria-label="Flagship application evaluation trial"
-          style={{
-            marginBottom: space.xl,
-            padding: '18px 20px',
-            borderRadius: radius.lg,
-            border: `1px solid ${trial.state === 'active' ? semantic.accentSuccess + '88' : semantic.accent + '66'}`,
-            background: trial.state === 'active'
-              ? 'linear-gradient(135deg, rgba(63,185,80,0.13), rgba(79,140,255,0.08)), #121820'
-              : 'linear-gradient(135deg, rgba(79,140,255,0.13), rgba(188,140,255,0.08)), #121820',
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))',
-            gap: space.lg,
-            alignItems: 'center',
-          }}
-        >
-          <div>
-            <div style={{ display: 'flex', gap: 9, alignItems: 'center', color: trial.state === 'active' ? semantic.accentSuccess : semantic.accent, fontSize: fontSize.xs, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
-              {trial.state === 'verification_required' ? <MailCheck size={15} /> : <Clock size={15} />}
-              No card required
-            </div>
-            <h2 style={{ color: '#fff', fontSize: 20, margin: '8px 0 5px' }}>
-              {trial.state === 'active' ? 'Your flagship application trial is active' : trial.state === 'eligible' ? 'Try the flagship applications for seven days' : trial.state === 'verification_required' ? 'Verify your email to start the trial' : 'Your evaluation period has ended'}
-            </h2>
-            <p style={{ color: semantic.textMuted, fontSize: fontSize.body, lineHeight: 1.55, margin: 0 }}>
-              TradeFlowKit, TechDeck, and PulseDesk {trial.state === 'active'
-                ? `are unlocked in your personal workspace${trial.endsAt ? ` until ${new Date(trial.endsAt).toLocaleString()}` : ''}.`
-                : trial.state === 'eligible'
-                  ? 'will unlock only in your personal workspace. Business add-ons follow their own plan or add-on access.'
-                  : trial.state === 'verification_required'
-                    ? 'A single-use email link proves the identity eligible for this one-time offer.'
-                  : 'Your records are preserved. The organization owner can restore paid access through Application Stack.'}
-            </p>
-          </div>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center' }}>
-            {(trial.state !== 'active' || activeTenant?.id !== trial.personalTenantId) && (
-              <button
-                type="button"
-                data-testid="button-core-suite-trial-action"
-                disabled={trialBusy}
-                onClick={() => void handleTrialAction()}
-                style={{ ...buttonStyles.primary, minHeight: 42, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8, background: 'linear-gradient(135deg, #58a6ff, #8b5cf6)' }}
-              >
-                {trialBusy && <Loader2 size={15} className="spin" />}
-                {trial.state === 'verification_required'
-                  ? 'Send verification email'
-                  : trial.state === 'eligible'
-                    ? 'Start my 7-day trial'
-                    : trial.state === 'active'
-                      ? 'Switch to trial workspace'
-                      : 'Review Application Stack'}
-              </button>
-            )}
-          </div>
-        </section>
-      )}
-
       {showSetup && <section
         data-testid="ecosystem-activation-path"
         aria-label="Workspace setup progress"
@@ -1151,6 +1022,7 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
     </>);
   return (
     <div className={desktopView ? desktopStyles.desktopPage : 'ops-page'} data-testid="page-my-apps" data-workspace-surface={desktopView ? 'desktop' : 'classic'}>
+      {!desktopView && <TrialConversionNotice testId="workspace-trial-notice" />}
       <PetHouseholdEntry />
       <ConsignorPortalEntry />
       <ChurchVolunteerInterestEntry />

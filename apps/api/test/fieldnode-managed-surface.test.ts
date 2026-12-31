@@ -1,3 +1,4 @@
+import { wireInjectWS } from './support/wire-inject-websocket.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -398,7 +399,7 @@ test('actual Fastify serial upgrade forwards only the sole fixed WSS path and cl
     assert.equal(sentHeaders.Origin, origin);
     return upstream;
   } });
-  const client = await f.app.injectWS(`${base}/nodes/${nodeId}/api/v1/serial/connect`, { headers });
+  const client = await wireInjectWS(f.app, `${base}/nodes/${nodeId}/api/v1/serial/connect`, { headers });
   t.after(() => client.terminate());
   assert.equal(captured, `wss://consumer.invalid/nodes/${nodeId}/api/v1/serial/connect`);
   const ended = once(client, 'close');
@@ -413,11 +414,11 @@ test('sixteen malformed actual handshakes release every reservation before a val
   const f = await fixture(t, { openSocket: () => { upstreamOpens++; return upstream; } });
   for (let i = 0; i < 16; i++) {
     f.app.server.prependOnceListener('upgrade', (request: IncomingMessage) => { request.headers['sec-websocket-key'] = 'invalid'; });
-    await assert.rejects(f.app.injectWS(`${base}/nodes/${nodeId}/api/v1/serial/connect`, { headers }), /Unexpected server response: 400/u);
+    await assert.rejects(wireInjectWS(f.app, `${base}/nodes/${nodeId}/api/v1/serial/connect`, { headers }), /Unexpected server response: 400/u);
     await new Promise<void>(resolve => setImmediate(resolve));
   }
   assert.equal(upstreamOpens, 0);
-  const client = await f.app.injectWS(`${base}/nodes/${nodeId}/api/v1/serial/connect`, { headers });
+  const client = await wireInjectWS(f.app, `${base}/nodes/${nodeId}/api/v1/serial/connect`, { headers });
   t.after(() => client.terminate());
   assert.equal(upstreamOpens, 1);
   const closed = once(client, 'close');
@@ -430,7 +431,7 @@ test('serial upgrades always require exact Origin; ordinary GET navigation keeps
   for (const sentOrigin of [undefined, 'null', 'https://app.operatoros.net']) {
     const sentHeaders: Record<string, string> = { host: headers.host, cookie: headers.cookie };
     if (sentOrigin !== undefined) sentHeaders.origin = sentOrigin;
-    await assert.rejects(f.app.injectWS(`${base}/nodes/${nodeId}/api/v1/serial/connect`, { headers: sentHeaders }), /Unexpected server response: 403/u);
+    await assert.rejects(wireInjectWS(f.app, `${base}/nodes/${nodeId}/api/v1/serial/connect`, { headers: sentHeaders }), /Unexpected server response: 403/u);
   }
   assert.equal(f.calls.length, 0);
   assert.equal((await f.app.inject({ method: 'GET', url: `${base}/api/auth/operatoros/status`, headers: { host: headers.host, cookie: headers.cookie } })).statusCode, 200);
@@ -441,7 +442,7 @@ test(`actual serial receiver rejects ${mode} 4097 bytes before relay delivery, w
   const upstream = fakeSocket();
   const f = await fixture(t, { openSocket: () => upstream });
   const previous = f.app.websocketServer.options.maxPayload;
-  const client = await f.app.injectWS(`${base}/nodes/${nodeId}/api/v1/serial/connect`, { headers });
+  const client = await wireInjectWS(f.app, `${base}/nodes/${nodeId}/api/v1/serial/connect`, { headers });
   t.after(() => client.terminate());
   const closed = once(client, 'close');
   if (mode === 'single') client.send('x'.repeat(4097));

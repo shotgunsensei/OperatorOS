@@ -1,3 +1,4 @@
+import { V2_LIVE_INTEGRATION } from '../src/lib/v2-live-checkout-policy.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -65,7 +66,7 @@ async function fixture(options: Options = {}) {
   };
   const module = { exports: {} as { handler: RouteHandlerMethod } };
   runInNewContext(compiled, {
-    module, exports: module.exports, Buffer,
+    module, exports: module.exports, Buffer, V2_LIVE_INTEGRATION,
     resolveBoundStackFailedPayment, STRIPE_MODE: 'test',
     console: { log() {}, warn() {}, error() {} },
     CALLCOMMAND_NUMBER_FEATURE_KEY: 'managed_phone_numbers',
@@ -115,10 +116,10 @@ async function fixture(options: Options = {}) {
   app.post('/v1/billing/webhook', module.exports.handler);
   await app.ready();
   return { app, calls, receipts, async send(type: string, metadata: object = {}, opts: {
-    missingSignature?: boolean; wrongSecret?: boolean; stale?: boolean; suffix?: string;
+    missingSignature?: boolean; wrongSecret?: boolean; stale?: boolean; suffix?: string; objectFields?: object;
   } = {}) {
     const payload = JSON.stringify({ id: `evt_observation_${opts.suffix ?? 'one'}`, type,
-      data: { object: { id: 'in_observation_only', status: 'draft', metadata } } });
+      data: { object: { id: 'in_observation_only', status: 'draft', metadata, ...opts.objectFields } } });
     const signature = stripe.webhooks.generateTestHeaderString({ payload,
       secret: opts.wrongSecret ? 'whsec_wrong_synthetic_only' : secret,
       ...(opts.stale ? { timestamp: Math.floor(Date.now() / 1000) - 301 } : {}),
@@ -219,5 +220,24 @@ for (const torquePending of [false, true]) {
     const response = await f.send('charge.refunded', { operatoros_kind: 'torque_assist_credit' });
     assert.equal(response.statusCode, torquePending ? 202 : 200);
     assert.equal(f.calls.torque, 1); assert.equal(f.calls.claim, 0); assert.equal(f.calls.processed, 0);
+  });
+}
+
+// Verify the actual signed legacy dispatcher refuses a V2 settlement before
+// any legacy, Torque or one-time purchase classification or mutation.
+for (const [name, metadata, objectFields] of [
+  ['direct', { integration: V2_LIVE_INTEGRATION }, {}],
+  ['subscription details', {}, { subscription_details: { metadata: { integration: V2_LIVE_INTEGRATION } } }],
+  ['invoice parent', {}, { parent: { subscription_details: { metadata: { integration: V2_LIVE_INTEGRATION } } } }],
+] as const) {
+  test(`signed V2 ${name} metadata routes only to dedicated settlement`, async t => {
+    const f = await fixture({ torque: true }); t.after(() => f.app.close());
+    const response = await f.send('invoice.paid', metadata, { objectFields });
+    assert.equal(response.statusCode, 200, response.body);
+    assert.equal(response.json().kind, 'v2_live_dedicated');
+    assert.equal(response.json().handled, false);
+    assert.equal(f.calls.verify, 1); assert.equal(f.calls.claim, 0);
+    assert.equal(f.calls.torque, 0); assert.equal(f.calls.processed, 0);
+    assert.deepEqual(f.calls.settlement, []); assert.equal(f.calls.providerHttp, 0);
   });
 }

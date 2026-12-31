@@ -3,6 +3,7 @@
 import React, { useId, useState } from 'react';
 import { CreditCard, Grid2X2, LifeBuoy, UserRound } from 'lucide-react';
 import OperatorOSAccountMenu from '@/components/OperatorOSAccountMenu';
+import TrialConversionNotice, { useActiveTrial } from '@/components/TrialConversionNotice';
 import { useAuth } from '@/components/AuthProvider';
 import OperatorLogo from '@/components/brand/OperatorLogo';
 import AppLogo from '@/components/AppLogo';
@@ -26,6 +27,7 @@ export default function OperatorOSEcosystemHeader({
 }) {
   const { user, logoutEverywhere } = useAuth();
   const { activeTenant } = useTenant();
+  const trial = useActiveTrial();
   const organization = activeTenant?.name ?? 'None selected';
   const signedInAs = user?.name || user?.email || 'Unknown user';
   const identity = getAppIdentity(moduleSlug);
@@ -163,11 +165,12 @@ export default function OperatorOSEcosystemHeader({
               </a>
             ))}
             <OperatorOSAccountMenu items={[
-              ...links.filter(item => item.label !== 'My Apps' && item.label !== 'Help and support').map(({ label, href }) => ({ label, href })),
+              ...links.filter(item => item.label !== 'My Apps' && item.label !== 'Help and support').map(({ label, href }) => ({ label: trial && label === 'Billing and plans' ? 'View subscription plans' : label, href })),
               { label: loggingOut ? 'Signing out…' : 'Sign out everywhere', disabled: loggingOut, onSelect: () => void globalLogout(), testId: `${moduleSlug}-global-logout` },
             ]} />
           </nav>
         </div>
+        <TrialConversionNotice compact inset testId="module-trial-notice" />
         {!compactWorkspaceContext && <details key={customerScope}
           onToggle={event => setCustomerScopeOpen(event.currentTarget.open ? customerScope : null)} style={{ maxWidth: 1320, margin: '8px auto 0' }}>
           <summary style={{ cursor: 'pointer', padding: '8px 0', fontSize: 13 }}>Shared customers</summary>

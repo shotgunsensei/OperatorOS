@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import OperatorOSAccountMenu from './OperatorOSAccountMenu';
+import TrialConversionNotice, { useActiveTrial } from './TrialConversionNotice';
 import { useWorkspaceLayout } from '@/lib/workspace-layout';
 import chrome from './OperatorOSChrome.module.css';
 import { Menu, X, ChevronLeft, LifeBuoy } from 'lucide-react';
@@ -61,6 +62,7 @@ interface SaasLayoutProps {
 
 export default function SaasLayout({ activePage, onNavigate, children, tenantRole }: SaasLayoutProps) {
   const { user, logout } = useAuth();
+  const trial = useActiveTrial();
   const [collapsed, setCollapsed] = useState(false);
   const [navigationSearch, setNavigationSearch] = useState('');
   const [logoutError, setLogoutError] = useState<string | null>(null);
@@ -257,7 +259,7 @@ export default function SaasLayout({ activePage, onNavigate, children, tenantRol
       <div style={{ padding: 12, borderTop: `1px solid ${colors.border}` }}>
         <OperatorOSAccountMenu triggerTestId="user-menu-button" compact={collapsed && !isMobile} label={user?.name || 'Account'} items={[
           { label: 'Profile and security', onSelect: () => handleNavigate('settings'), testId: 'menu-settings' },
-          { label: 'Workspace plan', onSelect: () => handleNavigate('billing') },
+          { label: trial ? 'View subscription plans' : 'Workspace plan', onSelect: () => handleNavigate('billing') },
           { label: 'Sign out', testId: 'menu-logout', onSelect: () => { void logout().then(() => { window.location.href = '/'; }).catch(() => setLogoutError('Sign out could not be confirmed. Please try again.')); } },
         ]} />
         {logoutError && <p role="alert" style={{ color: colors.accentRed, fontSize: 13 }}>{logoutError}</p>}
@@ -319,6 +321,8 @@ export default function SaasLayout({ activePage, onNavigate, children, tenantRol
         </div>
 
         <main id="workspace-main" tabIndex={-1} style={{ flex: 1, overflow: 'auto', background: colors.bg }}>
+          {activePage !== 'my-apps' && activePage !== 'billing' && activePage !== 'tenant-billing' &&
+            <TrialConversionNotice compact inset testId="console-trial-notice" />}
           {children}
         </main>
       </div>

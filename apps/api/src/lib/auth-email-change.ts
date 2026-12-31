@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { db } from '../db.js';
 import { adminAuditLogs } from '../schema.js';
+import { retainChangedTrialIdentity } from './core-suite-trial.js';
 
 const PREFIX = 'change_email_';
 const fingerprint = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -42,6 +43,7 @@ export async function confirmEmailChange(token: string) {
       const conflict = await tx.execute(sql`SELECT 1 FROM users WHERE lower(email)=lower(${String(change.new_email)}) AND id<>${userId}`);
       if (conflict.rows.length) return null;
       const updated = await tx.execute(sql`UPDATE users SET email=${String(change.new_email)},email_verified_at=NOW(),token_version=token_version+1,updated_at=NOW() WHERE id=${userId} RETURNING email_verified_at`);
+      await retainChangedTrialIdentity(tx, userId, String(change.new_email));
       await tx.execute(sql`UPDATE auth_pending_email_changes SET used_at=NOW() WHERE user_id=${userId} AND used_at IS NULL`);
       await tx.execute(sql`UPDATE email_verification_tokens SET used_at=NOW() WHERE user_id=${userId} AND used_at IS NULL`);
       await tx.insert(adminAuditLogs).values({ adminId: userId, action: 'email_changed', targetUserId: userId, details: { verifiedNewAddress: true, revokedAllSessions: true } });

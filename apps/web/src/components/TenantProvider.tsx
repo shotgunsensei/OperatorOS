@@ -14,6 +14,14 @@ export interface TenantSummary {
   // super-admin "all tenants" surface for a tenant the user is not a
   // member of.
   role?: 'owner' | 'admin' | 'member' | 'viewer' | null;
+  // Only the server may attach an unpaid trial to an enrolled membership.
+  // An absent field, null or failed membership read must never imply a trial.
+  trial?: {
+    status: 'active' | 'expired';
+    startedAt: string;
+    endsAt: string;
+    durationDays: number;
+  } | null;
 }
 
 interface TenantContextValue {
@@ -24,6 +32,7 @@ interface TenantContextValue {
   activeTenant: TenantSummary | null;
   activeRole: 'owner' | 'admin' | 'member' | 'viewer' | null;
   loading: boolean;
+  trialLoading: boolean;
   // Switches the active tenant: writes users.current_tenant_id server-side,
   // updates localStorage so the X-Tenant-Id header tracks, and reloads the
   // page so every panel rehydrates against the new tenant context.
@@ -37,6 +46,7 @@ const TenantContext = createContext<TenantContextValue>({
   activeTenant: null,
   activeRole: null,
   loading: true,
+  trialLoading: true,
   switchTenant: async () => {},
   refresh: async () => {},
 });
@@ -51,6 +61,7 @@ export default function TenantProvider({ children }: { children: React.ReactNode
   const [allTenants, setAllTenants] = useState<TenantSummary[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [trialCheck, setTrialCheck] = useState<{ current: () => boolean; checking: boolean }>({ current: () => false, checking: false });
   const [ownsState, setOwnsState] = useState<() => boolean>(() => () => false);
   const mounted = useRef(true);
   const requestVersion = useRef(0);
@@ -147,6 +158,46 @@ export default function TenantProvider({ children }: { children: React.ReactNode
     visibleTenants.find((t) => t.id === activeId) ?? null;
   const activeRole = (activeTenant?.role ?? null) as TenantContextValue['activeRole'];
 
+  // A payment completed in another tab may change the plan. Recheck only
+  // conversion metadata when returning to a trial workspace, so paid users
+  // aren't nagged and in-flight business work isn't unmounted by a full
+  // tenant refresh. Failed reads leave this exact offer hidden until retry.
+  const hasTrialMembership = !!activeTenant && memberTenants.some(t => t.id === activeTenant.id && t.role === 'owner' && t.trial);
+  const trialTenantId = activeTenant?.id;
+  useEffect(() => {
+    if (!hasTrialMembership || !trialTenantId) return;
+    let lastRefresh = 0;
+    let read = 0;
+    let disposed = false;
+    const identityCurrent = captureIdentity(user);
+    const revalidate = () => {
+      if (document.visibilityState !== 'visible' || Date.now() - lastRefresh < 500) return;
+      const operation = ++read;
+      const membershipVersion = requestVersion.current;
+      const current = () => !disposed && mounted.current && operation === read &&
+        identityCurrent() && requestVersion.current === membershipVersion &&
+        getActiveTenantId() === trialTenantId;
+      if (!current()) return;
+      lastRefresh = Date.now();
+      setTrialCheck({ current, checking: true });
+      void meApi.tenants().then(response => {
+        if (!current()) return;
+        const members: TenantSummary[] = response?.tenants ?? [];
+        const freshTrial = members.find(t => t.id === trialTenantId && t.role === 'owner')?.trial ?? null;
+        setTenants(previous => current() ? previous.map(t => t.id === trialTenantId
+          ? { ...t, trial: freshTrial } : t) : previous);
+        setTrialCheck({ current, checking: false });
+      }).catch(() => { /* Fail closed; current trial details need a fresh successful read. */ });
+    };
+    window.addEventListener('focus', revalidate);
+    document.addEventListener('visibilitychange', revalidate);
+    return () => {
+      disposed = true;
+      window.removeEventListener('focus', revalidate);
+      document.removeEventListener('visibilitychange', revalidate);
+    };
+  }, [hasTrialMembership, trialTenantId, user, captureIdentity]);
+
   return (
     <TenantContext.Provider value={{
       tenants: memberTenants,
@@ -154,6 +205,7 @@ export default function TenantProvider({ children }: { children: React.ReactNode
       activeTenant,
       activeRole,
       loading: stateCurrent ? loading : Boolean(user),
+      trialLoading: trialCheck.current() && trialCheck.checking,
       switchTenant,
       refresh,
     }}>

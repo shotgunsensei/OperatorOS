@@ -2,6 +2,9 @@ import type { FastifyInstance } from 'fastify';
 import { registerV2CheckoutFixture } from './v2-checkout-fixture-routes.js';
 import { registerV2StripeSandboxCheckout } from './v2-stripe-sandbox-routes.js';
 import { registerV2OwnerTestCheckout } from './v2-owner-test-checkout-routes.js';
+import { registerV2LiveCheckout } from './v2-live-checkout-routes.js';
+import { V2_LIVE_INTEGRATION } from '../lib/v2-live-checkout-policy.js';
+import { getTenantV2Subscription } from '../lib/v2-subscription-access.js';
 import { BillingWebhookBindingError } from '../lib/billing-webhook-binding.js';
 import { db } from '../db.js';
 import { subscriptions, subscriptionPlans, billingEvents, modules, tenantEntitlements, tenants, tenantApplicationSubscriptions, addonSubscriptions } from '../schema.js';
@@ -68,6 +71,7 @@ export async function registerBillingRoutes(app: FastifyInstance) {
   registerV2CheckoutFixture(app);
   registerV2StripeSandboxCheckout(app);
   registerV2OwnerTestCheckout(app);
+  registerV2LiveCheckout(app);
   app.get('/v1/billing/catalog', async () => ({
     operatorOsMonthlyPriceCents: 0,
     coreProducts: CORE_PRODUCTS,
@@ -91,7 +95,7 @@ export async function registerBillingRoutes(app: FastifyInstance) {
     const ctx = await resolveTenantContext(request);
     if (!ctx) return reply.code(404).send({ error: 'Tenant not found', code: 'TENANT_NOT_FOUND' });
     if (billingReadRequired(ctx, reply)) return;
-    const [tenant] = await db.select({ seatLimit: tenants.seatLimit })
+    const [tenant] = await db.select({ id: tenants.id, ownerUserId: tenants.ownerUserId, seatLimit: tenants.seatLimit })
       .from(tenants)
       .where(eq(tenants.id, ctx.tenantId))
       .limit(1);
@@ -145,6 +149,8 @@ export async function registerBillingRoutes(app: FastifyInstance) {
     return {
       tenantId: ctx.tenantId,
       seatLimit: tenant?.seatLimit ?? 0,
+      v2OfferMode: process.env.OPERATOROS_V2_PRICING === '1' || process.env.OPERATOROS_V2_LIVE_CHECKOUT === '1',
+      v2Subscription: tenant ? await getTenantV2Subscription(tenant) : null,
       entitlements,
       applicationSubscription: applicationSubscription ?? null,
       legacyContract: {
@@ -569,6 +575,14 @@ export async function registerBillingRoutes(app: FastifyInstance) {
         return reply.code(400).send({ error: 'Raw body unavailable for signature verification' });
       }
       const event = await paymentAdapter.verifyWebhook(rawBody, signature) as any;
+      // V2 subscriptions are exclusively fulfilled at their dedicated
+      // independently signed webhook. Never apply legacy grants to a V2 event.
+      const object = event.data?.object;
+      if ([object?.metadata, object?.subscription_details?.metadata,
+        object?.parent?.subscription_details?.metadata].some(metadata => metadata?.integration === V2_LIVE_INTEGRATION)) {
+        return reply.code(200).send({received:true,kind:'v2_live_dedicated',handled:false});
+      }
+
 
       // Independent one-time tenant products own their immutable order receipt.
       // Classify locally before Torque's provider correlation or legacy grants.

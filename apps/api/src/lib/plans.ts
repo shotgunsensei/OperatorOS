@@ -4,6 +4,7 @@ import {
   saasTasks, notes, workspaceMemberships, usageTracking,
 } from '../schema.js';
 import { eq, and, count, desc, gte, lte, sql } from 'drizzle-orm';
+import { getTrialConversionSummary, PLATFORM_TRIAL_DURATION_DAYS } from './core-suite-trial.js';
 
 export interface PlanConfig {
   slug: string;
@@ -162,12 +163,27 @@ export async function getUserPlanConfig(
   return { config, subscription: sub };
 }
 
+/** Trial grants only local native capacity and local capabilities. Actual
+ * billing identity, provider AI quotas, integrations and team seats stay on
+ * their original paths. The exact verified actor/personal tenant must qualify. */
+export async function withNativeTrialPlanAccess(config: PlanConfig, userId: string, tenantId?: string): Promise<PlanConfig> {
+  if (!tenantId) return config;
+  const trial = await getTrialConversionSummary(userId, tenantId);
+  if (trial?.status !== 'active' || trial.durationDays !== PLATFORM_TRIAL_DURATION_DAYS) return config;
+  return {
+    ...config,
+    limits: { ...config.limits, maxWorkspaces: 9999, maxProjects: 9999, maxTasks: 9999 },
+    features: { ...config.features, exports: true, templates: true, advancedAnalytics: true },
+  };
+}
+
 // Gate 2: usage is now metered per (user, tenant). Every counter filters
 // by tenantId; team-member count includes only workspaces owned within the
 // active tenant. Plan limits remain user-level for now (one plan per user)
 // — caps apply per-tenant against the user's plan.
 export async function getUserUsageSummary(userId: string, tenantId: string): Promise<UsageSummary> {
-  const { config } = await getUserPlanConfig(userId, tenantId);
+  const { config: baseConfig } = await getUserPlanConfig(userId, tenantId);
+  const config = await withNativeTrialPlanAccess(baseConfig, userId, tenantId);
 
   const [{ value: wsCount }] = await db.select({ value: count() }).from(saasWorkspaces)
     .where(and(eq(saasWorkspaces.ownerId, userId), eq(saasWorkspaces.tenantId, tenantId)));
@@ -245,7 +261,8 @@ export async function checkFeatureAccess(
   tenantId: string,
   feature: keyof PlanFeatures,
 ): Promise<PlanCheckResult> {
-  const { config } = await getUserPlanConfig(userId, tenantId);
+  const { config: baseConfig } = await getUserPlanConfig(userId, tenantId);
+  const config = await withNativeTrialPlanAccess(baseConfig, userId, tenantId);
 
   if (!config.features[feature]) {
     const nextPlan = getNextUpgradePlan(config.slug);
