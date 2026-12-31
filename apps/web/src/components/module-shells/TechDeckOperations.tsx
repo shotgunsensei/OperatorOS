@@ -27,6 +27,7 @@ const assetTypes: TechDeckAssetType[] = ['server', 'workstation', 'firewall', 's
 const healthOptions: TechDeckAssetHealth[] = ['unknown', 'healthy', 'warning', 'critical', 'offline'];
 const blankItem = { name: '', type: 'server' as TechDeckAssetType, hostname: '', ipAddress: '', cidr: '', vlanNumber: '', directoryOrganizationId: '' };
 const blankDocument = { title: '', pageType: 'documentation', content: '', summary: '', directoryOrganizationId: '' };
+const documentPath = (row: Pick<TechDeckDocument, 'id' | 'pageType'>) => `${row.pageType === 'runbook' ? '/runbooks/' : '/documentation/'}${encodeURIComponent(row.id)}`;
 const blankEvidence = { title: '', evidenceType: 'observation', summary: '', configurationItemId: '' };
 type RequestedRecord = { kind: 'configuration' | 'document' | 'evidence' | 'report'; id: string };
 type RequestedRecordValue = TechDeckAsset | TechDeckDocument | TechDeckEvidence | TechDeckReport;
@@ -125,7 +126,8 @@ export default function TechDeckOperations({ tenantKey, canWrite, canApprove, ar
   const [busy, setBusy] = useState<string | null>(null);
   const [item, setItem] = useState({ ...blankItem });
   const [relationship, setRelationship] = useState({ sourceAssetId: '', targetAssetId: '', relationshipType: 'depends_on' });
-  const [document, setDocument] = useState({ ...blankDocument });
+  const [document, setDocument] = useState(() => ({ ...blankDocument, pageType: area === 'runbooks' ? 'runbook' : 'documentation' }));
+  const [savedDocument, setSavedDocument] = useState<Pick<TechDeckDocument, 'id' | 'title' | 'pageType'> | null>(null);
   const [evidence, setEvidence] = useState({ ...blankEvidence });
   const [report, setReport] = useState({ name: 'Managed infrastructure inventory', reportType: 'asset_inventory' });
   const [time, setTime] = useState(initialTimeEntry);
@@ -241,7 +243,13 @@ export default function TechDeckOperations({ tenantKey, canWrite, canApprove, ar
   function createDocument(event: React.FormEvent) {
     event.preventDefault();
     if(!directoryReady||loading)return;
-    void action('document-create', () => moduleShellApi.techdeck.createDocument({ ...document, directoryOrganizationId: document.directoryOrganizationId || undefined }), () => setDocument({ ...blankDocument }));
+    setSavedDocument(null);
+    void action('document-create', () => moduleShellApi.techdeck.createDocument({ ...document, directoryOrganizationId: document.directoryOrganizationId || undefined }), () => setDocument({ ...blankDocument, pageType: area === 'runbooks' ? 'runbook' : 'documentation' }))
+      .then(created => {
+        if (created && exactOpenedDocument(created.pageType === 'runbook' ? 'runbooks' : 'documentation', created.id, created)) {
+          setSavedDocument({ id: created.id, title: created.title, pageType: created.pageType });
+        }
+      });
   }
 
   function createEvidence(event: React.FormEvent) {
@@ -358,9 +366,10 @@ export default function TechDeckOperations({ tenantKey, canWrite, canApprove, ar
           <textarea required aria-label="Document procedure content" placeholder="Markdown or plain-text procedure. This content is never executed." value={document.content} onChange={event => setDocument({ ...document, content: event.target.value })} />
           <button className="td-button" disabled={busy === 'document-create'||!directoryReady||loading}><Plus size={14} />Save draft</button>
         </form>}
+        {savedDocument && resolutionHrefFor && <p role="status" data-testid="techdeck-document-saved">Draft saved: <a className="td-document-link" href={resolutionHrefFor(documentPath(savedDocument))}>Open saved {savedDocument.pageType === 'runbook' ? 'runbook' : 'document'}: {savedDocument.title}</a></p>}
         <div className="td-doc-columns">
-          {area === 'documentation' && <DocumentList title="Documentation" rows={docs} requestedDocumentId={requestedRecord?.kind === 'document' ? requestedRecord.id : null} canWrite={canWrite} canApprove={canApprove} busy={busy} onTransition={transitionDocument} />}
-          {area === 'runbooks' && <DocumentList title="Runbooks (never executed)" rows={runbooks} requestedDocumentId={requestedRecord?.kind === 'document' ? requestedRecord.id : null} canWrite={canWrite} canApprove={canApprove} busy={busy} onTransition={transitionDocument} />}
+          {area === 'documentation' && <DocumentList title="Documentation" rows={docs} requestedDocumentId={requestedRecord?.kind === 'document' ? requestedRecord.id : null} canWrite={canWrite} canApprove={canApprove} busy={busy} onTransition={transitionDocument} hrefFor={resolutionHrefFor} />}
+          {area === 'runbooks' && <DocumentList title="Runbooks (never executed)" rows={runbooks} requestedDocumentId={requestedRecord?.kind === 'document' ? requestedRecord.id : null} canWrite={canWrite} canApprove={canApprove} busy={busy} onTransition={transitionDocument} hrefFor={resolutionHrefFor} />}
         </div>
       </Panel>}
 
@@ -423,15 +432,17 @@ function ReportViewer({ report, busy, onDownload }: { report: TechDeckReport; bu
     <details><summary>Technical details</summary><code>Snapshot verification: {report.sha256}</code></details>
   </article>;
 }
-function DocumentList({ title, rows, requestedDocumentId, canWrite, canApprove, busy, onTransition }: { title: string; rows: TechDeckDocument[]; requestedDocumentId: string | null; canWrite: boolean; canApprove: boolean; busy: string | null; onTransition: (row: TechDeckDocument) => void }) {
+function DocumentList({ title, rows, requestedDocumentId, canWrite, canApprove, busy, onTransition, hrefFor }: { title: string; rows: TechDeckDocument[]; requestedDocumentId: string | null; canWrite: boolean; canApprove: boolean; busy: string | null; onTransition: (row: TechDeckDocument) => void; hrefFor?: (path: string) => string }) {
   return <div className="td-stack"><h4>{title}</h4><div className="td-list">{rows.map(row => {
     const allowed = row.status === 'draft' ? canWrite : ['in_review', 'approved'].includes(row.status) ? canApprove : false;
     const label = row.status === 'draft' ? 'Submit review' : row.status === 'in_review' ? 'Approve' : row.status === 'approved' ? 'Publish' : null;
-    return <article className="td-row td-doc" key={row.id} data-record-id={row.id} data-active={requestedDocumentId === row.id}><div><strong>{row.title}</strong><small>{row.pageType.replaceAll('_', ' ')}</small><p>{row.summary || row.content.slice(0, 140)}</p></div><div className="td-actions"><Status value={row.status} />{allowed && label && <button className="td-button" disabled={busy === `doc-${row.id}`} onClick={() => onTransition(row)}>{label}</button>}</div></article>;
+    return <article className="td-row td-doc" key={row.id} data-record-id={row.id} data-active={requestedDocumentId === row.id}><div><strong>{hrefFor ? <a className="td-document-link" href={hrefFor(documentPath(row))}>{row.title}</a> : row.title}</strong><small>{row.pageType.replaceAll('_', ' ')}</small><p>{row.summary || row.content.slice(0, 140)}</p></div><div className="td-actions"><Status value={row.status} />{allowed && label && <button className="td-button" disabled={busy === `doc-${row.id}`} onClick={() => onTransition(row)}>{label}</button>}</div></article>;
   })}{!rows.length && <Empty text={`No ${title.toLowerCase()} saved.`} />}</div></div>;
 }
 
 const css = `
+.td-document-link{color:var(--os-accent,#38bdf8);text-decoration:underline;text-underline-offset:3px;overflow-wrap:anywhere}.td-document-link:focus-visible{outline:2px solid currentColor;outline-offset:3px}
+
 .td-workspace{padding:18px;display:grid;gap:16px}.td-state{padding:20px;display:flex;gap:10px;align-items:center;color:#8fa3bd}.td-head{display:flex;justify-content:space-between;gap:14px;align-items:flex-start}.td-head h2{margin:3px 0 4px;font-size:21px}.td-head p{margin:0;color:#8fa3bd;font-size:13px;max-width:820px}.td-kicker{text-transform:uppercase;letter-spacing:.12em;color:#38bdf8;font-size:11px;font-weight:800}
 .td-button{border:1px solid rgba(56,189,248,.5);background:rgba(14,165,233,.15);color:#e5eefc;border-radius:6px;padding:8px 11px;font-weight:750;display:inline-flex;gap:7px;align-items:center;justify-content:center;cursor:pointer}.td-button:disabled{opacity:.55;cursor:not-allowed}.td-secondary{background:#101826;border-color:rgba(148,163,184,.25)}.td-error,.td-boundary,.td-route-context,.td-read-only{display:flex;gap:8px;align-items:center;border-radius:6px;padding:10px 12px;font-size:13px}.td-error{color:#fecaca;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.35)}.td-boundary{color:#bae6fd;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.2)}.td-read-only{color:#cbd5e1;background:#101826;border:1px solid rgba(148,163,184,.32)}.td-read-only svg{color:#7dd3fc;flex:none}.td-route-context{color:#cbd5e1;background:#101826;border:1px solid rgba(148,163,184,.24)}.td-route-context[data-found=true]{color:#bae6fd;border-color:rgba(56,189,248,.45)}
 .td-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.td-summary-card{display:flex;gap:10px;align-items:center;background:#080d16;border:1px solid rgba(148,163,184,.16);padding:12px;border-radius:7px;color:#38bdf8}.td-summary-card strong,.td-summary-card small{display:block}.td-summary-card strong{font-size:18px;color:#e5eefc}.td-summary-card small{font-size:11px;color:#8fa3bd}.td-warn{color:#f59e0b;border-color:rgba(245,158,11,.4)}
