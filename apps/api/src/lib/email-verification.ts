@@ -53,6 +53,24 @@ export async function confirmEmailVerificationToken(token: string): Promise<{
   const tokenHash = hashVerificationToken(token);
 
   return db.transaction(async tx => {
+    // Discover the owning row without locking the token. Both issuance
+    // and confirmation must acquire the user lock before any token locks.
+    // Otherwise a resend and click on the previous link can deadlock.
+    const candidateResult = await tx.execute(sql<{ user_id: string }>
+      `SELECT user_id FROM email_verification_tokens
+        WHERE token_hash = ${tokenHash}
+          AND used_at IS NULL AND expires_at > clock_timestamp()`);
+    const candidate = candidateResult.rows[0] as { user_id: string } | undefined;
+    if (!candidate) return null;
+
+    const lockedUser = await tx.execute(sql<{
+      id: string;
+      email: string;
+      status: string;
+    }>`SELECT id,email,status FROM users WHERE id = ${candidate.user_id} FOR UPDATE`);
+    const currentUser = lockedUser.rows[0] as { id: string; email: string; status: string } | undefined;
+    // Recheck the exact same token after acquiring the owner lock: it may
+    // have been consumed, superseded, expired or removed meanwhile.
     const lockedVerification = await tx.execute(sql<{
       id: string;
       user_id: string;
@@ -60,8 +78,9 @@ export async function confirmEmailVerificationToken(token: string): Promise<{
     }>`SELECT id,user_id,email_fingerprint
         FROM email_verification_tokens
         WHERE token_hash = ${tokenHash}
+          AND user_id = ${candidate.user_id}
           AND used_at IS NULL
-          AND expires_at > NOW()
+          AND expires_at > clock_timestamp()
         FOR UPDATE`);
     const verification = lockedVerification.rows[0] as {
       id: string;
@@ -70,12 +89,6 @@ export async function confirmEmailVerificationToken(token: string): Promise<{
     } | undefined;
     if (!verification) return null;
 
-    const lockedUser = await tx.execute(sql<{
-      id: string;
-      email: string;
-      status: string;
-    }>`SELECT id,email,status FROM users WHERE id = ${verification.user_id} FOR UPDATE`);
-    const currentUser = lockedUser.rows[0] as { id: string; email: string; status: string } | undefined;
     if (
       !currentUser
       || currentUser.status !== 'active'
