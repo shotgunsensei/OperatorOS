@@ -1,3 +1,4 @@
+import { wireInjectWS } from './support/wire-inject-websocket.js';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { eq, sql } from 'drizzle-orm';
@@ -44,7 +45,7 @@ interface SocketHarness {
 async function openSocket(path: string, headers: Record<string, string>): Promise<SocketHarness> {
   const messages: Array<Record<string, any>> = [];
   const waiters: Array<{ type: string; resolve: (message: Record<string, any>) => void }> = [];
-  const ws = await app.injectWS(path, { headers }, {
+  const ws = await wireInjectWS(app, path, { headers }, {
     onInit(socket: WebSocket) {
       socket.on('message', value => {
         const message = JSON.parse(value.toString()) as Record<string, any>;
@@ -366,7 +367,7 @@ test('P53-MUTATION-001: only the sender can edit/delete and version conflicts fa
 
 test('P53-REALTIME-001: tenant sockets publish presence and saved incoming messages without crossing tenants', async () => {
   const socketPath = `/v1/tenants/${owner.currentTenantId}/messenger/socket`;
-  await assert.rejects(app.injectWS(socketPath, { headers: bearer(foreign) }), /Unexpected server response: 404/);
+  await assert.rejects(wireInjectWS(app, socketPath, { headers: bearer(foreign) }), /Unexpected server response: 404/);
 
   const ownerSocket = await openSocket(socketPath, bearer(owner, true));
   let memberSocket: SocketHarness | undefined;
@@ -423,7 +424,7 @@ test('P53-REVOCATION-001: removed tenant members stop receiving messages on an a
     await assert.rejects(revokedSocket.next('message.created', 300), /Timed out waiting for message\.created/);
 
     await assert.rejects(
-      app.injectWS(socketPath, { headers: bearer(secondMember, true) }),
+      wireInjectWS(app, socketPath, { headers: bearer(secondMember, true) }),
       /Unexpected server response: 404/,
     );
   } finally {
