@@ -22,6 +22,8 @@ for(const product of products)test('390px '+product.name+' header keeps workspac
    builder.onResolve({filter:/^(@\/|\.\/SharedCustomerPicker$)/},args=>({path:args.path,namespace:'header-fixture'}));
    builder.onLoad({filter:/.*/,namespace:'header-fixture'},({path})=>{
     if(path.endsWith('/TenantProvider'))return {contents:'export const useTenant=()=>({activeTenant:window.fixtureOrganization?{id:"fixture",name:window.fixtureOrganization}:null});'};
+    // No signed active trial is present in this layout-only fixture.
+    if(path.endsWith('/TrialConversionNotice'))return {contents:'export const useActiveTrial=()=>null; export default ()=>null;'};
     if(path.endsWith('/AuthProvider'))return {contents:'export const useAuth=()=>({user:{name:"Synthetic field operator"}});'};
     if(path.endsWith('/app-logos'))return {contents:'export const getAppIdentity=()=>null;'};
     const label=path.endsWith('/TenantMessenger')?'Messages':path.endsWith('/OperatorOSAccountMenu')?'Account':null;
