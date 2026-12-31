@@ -17,9 +17,10 @@ concurrency:
 jobs:
   verify-release:
     runs-on: ubuntu-24.04
-    # Full first-pass browser evidence now includes more role workflows; keep a
-    # bounded margin for CI runner variance without changing required checks.
-    timeout-minutes: 105
+    # Dec 30 full qualification passed 3,636 API and 1,043 primary browser
+    # checks but the 105-minute runner limit canceled the last exact-host cases.
+    # Allow bounded runner variance without changing or skipping any check.
+    timeout-minutes: 135
     env:
       CI: "true"
       PARITY_DATABASE_IS_DISPOSABLE: "1"
