@@ -4,10 +4,13 @@ import AudienceHome from '@/components/marketing/AudienceHome';
 import { serializeJsonLd, softwareApplicationJsonLd } from '@/lib/seo';
 import { isPublicTrialAvailable } from '@/lib/public-pricing-mode';
 
-// Evaluate the enrollment flag in the deployed server, not at static build time.
-export const dynamic = 'force-dynamic';
+import { connection } from 'next/server';
 
-export default function MarketingHomePage() {
+export default async function MarketingHomePage() {
+  // The browser-hosted offer follows runtime configuration. A static Android
+  // export has no server secret or enrollment flag and must not advertise it.
+  const mobileExport = process.env.MOBILE_BUILD === '1';
+  if (!mobileExport) await connection();
   return (
     <MarketingLayout testId="page-marketing-home">
       <script
@@ -15,7 +18,7 @@ export default function MarketingHomePage() {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: serializeJsonLd(softwareApplicationJsonLd) }}
       />
-      <AudienceHome trialAvailable={isPublicTrialAvailable()} />
+      <AudienceHome trialAvailable={!mobileExport && isPublicTrialAvailable()} />
     </MarketingLayout>
   );
 }
