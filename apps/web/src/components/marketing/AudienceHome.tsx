@@ -3,6 +3,7 @@
 import React, { useEffect } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
+import MarketingLink from './MarketingLink';
 import { ArrowRight, Check, LockKeyhole, Users, Layers3 } from 'lucide-react';
 import { useAuth } from '@/components/AuthProvider';
 import ShadowDucksDiscovery from '@/components/ShadowDucksDiscovery';
@@ -10,8 +11,9 @@ import { AUDIENCE_LANES, lanePath } from '@/lib/audience-lanes';
 import { DEFAULT_OPERATOROS_NAVIGATION_URLS } from '../../../../../packages/modules/navigation.js';
 import styles from './AudiencePages.module.css';
 
-export default function AudienceHome() {
+export default function AudienceHome({ trialAvailable = false }: { trialAvailable?: boolean }) {
   const { user, loading } = useAuth();
+  const showTrial = trialAvailable && !loading && !user;
   useEffect(() => {
     if (!loading && user) window.location.replace(DEFAULT_OPERATOROS_NAVIGATION_URLS.appsUrl);
   }, [loading, user]);
@@ -27,10 +29,11 @@ export default function AudienceHome() {
           <div className={styles.homePitch}>
             <p className={styles.lead}>Customer work, service requests, and your team&apos;s next steps. Bring them into one workspace, with tools that fit the way you work.</p>
             <div className={styles.homeActions}>
-              <Link href="/modules" className={styles.primaryButton}>Explore the apps <ArrowRight size={18} aria-hidden="true" /></Link>
+              {showTrial && <MarketingLink href="/login?mode=register&amp;next=%2Fapp" className={styles.primaryButton} data-testid="public-home-trial-cta">Start your free 30-day trial <ArrowRight size={18} aria-hidden="true" /></MarketingLink>}
+              <Link href="/modules" className={showTrial ? styles.secondaryButton : styles.primaryButton}>Explore the apps <ArrowRight size={18} aria-hidden="true" /></Link>
               <Link href="/pricing" className={styles.secondaryButton}>Compare plans</Link>
             </div>
-            <p className={styles.homeAccessNote}><LockKeyhole size={14} aria-hidden="true" />One account. Access set by your organization.</p>
+            <p className={styles.homeAccessNote}><LockKeyhole size={14} aria-hidden="true" />{showTrial ? "Try included apps after email verification. No card or automatic paid subscription." : "One account. Access set by your organization."}</p>
           </div>
         </div>
         <div className={styles.laneSectionHeading}>

@@ -1,7 +1,7 @@
 import type { CSSProperties } from 'react';
 import { getV2PlanQuote, V2_PLAN_KEYS } from '@operatoros/sdk';
 import { Check, ChevronRight, Clock3, LockKeyhole, Mail, UserRound, Users } from 'lucide-react';
-import { V2_PUBLIC_CHECKOUT_NOTICE, V2_PUBLIC_PLAN_SCOPE } from '@/lib/public-pricing-mode';
+import { V2_PUBLIC_CHECKOUT_NOTICE, V2_PUBLIC_PLAN_SCOPE, isPublicTrialAvailable } from '@/lib/public-pricing-mode';
 import { publicInquiry } from '@/lib/audience-lanes';
 import MarketingLink from '../MarketingLink';
 import { DEFAULT_OPERATOROS_NAVIGATION_URLS } from '../../../../../../packages/modules/navigation.js';
@@ -19,7 +19,7 @@ function subscriptionPath(plan?: string, interval?: 'month'|'year') {
 export default function V2PricingSection({ product }: { product?: string | string[] } = {}) {
   const inquiry = publicInquiry(product);
   // Public copy must not promise a trial while enrollment is intentionally disabled.
-  const trialAvailable = ['1','true'].includes(String(process.env.OPERATOROS_SELF_SERVICE_TRIALS_ENABLED).toLowerCase()) && (process.env.OPERATOROS_TRIAL_IDENTITY_HMAC_SECRET?.trim().length ?? 0) >= 32;
+  const trialAvailable = isPublicTrialAvailable();
   return <section id="build-stack" className={styles.pricing} aria-labelledby="operatoros-v2-price-heading">
     <header className={styles.hero}>
       <div className={styles.heroText}>
