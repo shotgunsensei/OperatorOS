@@ -225,7 +225,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
  const manualKey=(callId:string)=>callId+':operator-reviewed-native-intake:v1';
  const manualNoActionKind='operator_reviewed_no_native_intake_v1';
  const noActionReason=z.enum(['information-only','no-business-followup-needed','unrelated-to-business']);
- const manualNoActionCommand=z.object({sourceVersion,destination:nativeDestination,manualDestination:z.literal(true).optional(),routeDigest:z.string().regex(/^[a-f0-9]{64}$/),reason:noActionReason,confirmed:z.literal(true)}).strict();
+ const manualNoActionCommand=z.object({sourceVersion,destination:nativeDestination.nullable(),manualDestination:z.literal(true).optional(),routeDigest:z.string().regex(/^[a-f0-9]{64}$/),reason:noActionReason,confirmed:z.literal(true)}).strict().refine(v=>v.destination!==null||v.manualDestination===true);
  async function manualNoAction(tx:Tx,a:Actor,callId:string,source:string,routeDigest:string){
    const rows=await tx.execute(sql`SELECT id,status,created_at,data FROM module_workflow_items WHERE tenant_id=${a.tenantId} AND module_slug='callcommand-ticket-routing-private'
      AND item_type=${manualNoActionKind} AND deleted_at IS NULL AND data->>'callId'=${callId}
@@ -380,12 +380,16 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
    const a=actor(req,true),{id:callId}=z.object({id}).strict().parse(req.params),input=manualNoActionCommand.parse(req.body);
    return await transaction(a,callId,async tx=>{
      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'callcommand-native-reviewed-request:'+a.tenantId+':'+callId},0))`);
-     const current=await manualIntakeView(tx,a,callId,true,false,input.manualDestination?input.destination:undefined),commandDigest=createHash('sha256').update(JSON.stringify([a.tenantId,a.userId,callId,input])).digest('hex');
+     const selected=input.manualDestination?input.destination??undefined:undefined;
+     const current=await manualIntakeView(tx,a,callId,true,false,selected),commandDigest=createHash('sha256').update(JSON.stringify([a.tenantId,a.userId,callId,input])).digest('hex');
      if(current.noAction){
        const saved=(await tx.execute(sql`SELECT data->>'commandDigest' AS digest FROM module_workflow_items WHERE tenant_id=${a.tenantId} AND id=${current.noAction.receiptId}`)).rows[0];
        if(saved?.digest!==commandDigest)throw stale();return current;
      }
-     if(!current.eligible||current.sourceVersion!==input.sourceVersion||current.destination!==input.destination||current.routeDigest!==input.routeDigest)throw stale();
+     const exactNoWorkScope=input.destination===null
+       ? current.manualSelectionAvailable&&current.manualDestination&&current.destination===null&&current.noActionDigest===input.routeDigest
+       : current.eligible&&current.destination===input.destination&&current.routeDigest===input.routeDigest;
+     if(!exactNoWorkScope||current.sourceVersion!==input.sourceVersion)throw stale();
      // The exact call/route rows were already locked by manualIntakeView.
      // Persist their scalar versions so a completed decision cannot consume
      // every bounded discovery slot, and a changed route/source is a new review.
@@ -401,7 +405,7 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
         sourceStamp:String(stamp.source_stamp),lineVersion:Number(stamp.line_version),flowId:String(stamp.flow_id),flowVersion:Number(stamp.flow_version),routeId:stamp.route_id==null?null:String(stamp.route_id),routeVersion:Number(stamp.route_version??0)}}).returning();
      if(!saved)throw stale();
      await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'callcommand.operator_review.no_native_work',entityType:'callcommand_call',entityId:callId,metadata:{receiptId:saved.id,reason:input.reason}});
-     const readback=await manualIntakeView(tx,a,callId,false,false,input.manualDestination?input.destination:undefined);if(readback.noAction?.receiptId!==saved.id)throw stale();
+     const readback=await manualIntakeView(tx,a,callId,false,false,selected);if(readback.noAction?.receiptId!==saved.id)throw stale();
      return readback;
    });
  }catch(e){return fail(reply,e);}});
