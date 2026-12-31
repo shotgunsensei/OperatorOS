@@ -61,7 +61,7 @@ overrides:
   "fastify>find-my-way": ">=9.7.0"
   flatted: ">=3.4.2"
   follow-redirects: "1.16.2"
-  "js-yaml@^4": ">=4.3.2 <5"
+  "js-yaml@^4": ">=4.3.3 <5"
   "minimatch>brace-expansion": "5.0.12"
   'metro@^0.84.3': '0.84.5'
   'metro-config@^0.84.3': '0.84.5'
@@ -85,7 +85,7 @@ overrides:
   "uuid@<11.1.1": "11.1.1"
   vite: "7.3.8"
   "vite>esbuild": ">=0.28.1"
-  ws: "8.23.0"
+  ws: "8.23.2"
 patchedDependencies:
   '@expo/plist@0.8.2': patches/@expo__plist@0.8.2.patch
   braces@3.0.3: patches/braces@3.0.3.patch
