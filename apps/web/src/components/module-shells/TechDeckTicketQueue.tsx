@@ -188,26 +188,26 @@ export default function TechDeckTicketQueue({
     Promise.all([
       moduleShellApi.techdeck.list({...(serverSearch?{search:serverSearch}:{}),...(statusFilter!=='all'?{status:statusFilter}:{}),...(priorityFilter!=='all'?{priority:priorityFilter}:{}),...(assignmentFilter!=='all'?{assignment:assignmentFilter}:{})}),
       requestedTicketId
-        ? moduleShellApi.techdeck.get(requestedTicketId)
-          .then((ticket) => ({ ticket, unavailable: false }))
-          .catch(() => ({ ticket: null, unavailable: true }))
-        : Promise.resolve({ ticket: null, unavailable: false }),
+        ? moduleShellApi.techdeck.get(requestedTicketId).catch(() => null)
+        : Promise.resolve(null),
     ])
       .then(([response, requested]) => {
         if (cancelled||getActiveTenantId()!==tenantKey) return;
         const listed = Array.isArray(response?.tickets) ? response.tickets.filter(t=>t.tenantId===tenantKey) : [];
-        if(requested.ticket?.tenantId!==tenantKey)requested.ticket=null;
-        // The exact requested native record wins over its list summary.
-        // Keep it first in the current queue; do not claim it was opened on failure.
-        setTickets(requested.ticket
-          ? [requested.ticket, ...listed.filter(ticket=>ticket.id!==requested.ticket?.id)]
-          : listed);
-        if (requested.unavailable) {
-          setLoadError('The requested ticket is not available in this organization. It may have been removed, or your role may not allow access.');
-        }
+        const exact = requestedTicketId && requested?.id === requestedTicketId && requested.tenantId === tenantKey &&
+          typeof requested.title === 'string' && Number.isSafeInteger(requested.version) && Number.isSafeInteger(requested.number)
+          ? requested : null;
+        // An exact deep link is independent of the list. A failed or wrong
+        // detail must remove even a matching stale list row; other tickets
+        // remain usable instead of failing the entire queue.
+        const other = requestedTicketId ? listed.filter(ticket=>ticket.id!==requestedTicketId) : listed;
+        setTickets(exact ? [exact, ...other] : other);
       })
       .catch((requestError) => {
-        if (!cancelled) setLoadError(errorMessage(requestError, 'Could not load the technician ticket queue.'));
+        if (!cancelled && getActiveTenantId()===tenantKey) {
+          if (requestedTicketId) setTickets(previous => previous.filter(ticket=>ticket.id!==requestedTicketId));
+          setLoadError(errorMessage(requestError, 'Could not load the technician ticket queue.'));
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -263,8 +263,8 @@ export default function TechDeckTicketQueue({
   const requestedTicket = requestedTicketId
     ? tickets.find((ticket) => ticket.id === requestedTicketId)
     : undefined;
-  const trainingTicket = requestedTicket && ['resolved', 'closed'].includes(requestedTicket.status)
-    ? requestedTicket
+  const trainingTicket = requestedTicketId
+    ? requestedTicket && ['resolved', 'closed'].includes(requestedTicket.status) ? requestedTicket : undefined
     : tickets.find(ticket => ['resolved', 'closed'].includes(ticket.status));
 
   function clearFilters() {
@@ -385,8 +385,8 @@ export default function TechDeckTicketQueue({
       {requestedTicketId && !loading && (
         <div className="techdeck-ticket-route-context" data-testid="techdeck-ticket-route-context" data-found={Boolean(requestedTicket)&&!loadError}>
           {requestedTicket&&!loadError
-            ? <><CheckCircle2 size={17} aria-hidden="true" /><span>Opened ticket: <strong>#{requestedTicket.number} {requestedTicket.title}</strong></span></>
-            : <><AlertTriangle size={17} aria-hidden="true" /><span>The requested ticket is not available for this organization.</span></>}
+            ? <><CheckCircle2 size={17} aria-hidden="true" /><span>Opened ticket: <strong>#{requestedTicket.number} {requestedTicket.title}</strong></span>{!visibleTickets.some(ticket=>ticket.id===requestedTicket.id)&&<button type="button" onClick={clearFilters}>Show opened ticket</button>}</>
+            : <><AlertTriangle size={17} aria-hidden="true" /><span>The requested ticket is not available for this organization. Other tickets below are separate records.</span><button type="button" onClick={() => setReloadVersion(v=>v+1)}>Retry exact ticket</button></>}
         </div>
       )}
 
@@ -798,7 +798,9 @@ const ticketQueueCss = `
   .techdeck-ticket-read-only > div { display: grid; gap: 3px; }
   .techdeck-ticket-read-only span { color: #8fa3bd; line-height: 1.45; }
   .techdeck-ticket-route-context { border: 1px solid rgba(148,163,184,.24); background: #101826; color: #cbd5e1; border-radius: 7px; padding: 10px 12px; display: flex; gap: 9px; align-items: center; font-size: 13px; }
-  .techdeck-ticket-route-context[data-found=true] { border-color: rgba(56,189,248,.45); color: #bae6fd; }
+  .techdeck-ticket-route-context { flex-wrap: wrap; }
+.techdeck-ticket-route-context > button { min-height: 44px; padding: 6px 10px; border-radius: 7px; border: 1px solid #54778a; background: #142738; color: #d6edf7; font-size: 13px; cursor: pointer; }
+.techdeck-ticket-route-context[data-found=true] { border-color: rgba(56,189,248,.45); color: #bae6fd; }
   .techdeck-ticket-error > div { flex: 1; display: grid; gap: 3px; }
   .techdeck-ticket-error span { color: #fca5a5; }
   .techdeck-ticket-error button, .techdeck-ticket-empty button { border: 1px solid rgba(56,189,248,.3); background: #101826; color: #e5eefc; border-radius: 6px; padding: 8px 10px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; font: inherit; font-weight: 800; cursor: pointer; }
