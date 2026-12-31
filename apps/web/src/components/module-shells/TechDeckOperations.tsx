@@ -71,8 +71,29 @@ function getRequestedRecord(record: RequestedRecord): Promise<RequestedRecordVal
   return moduleShellApi.techdeck.getReport(record.id);
 }
 
-function prependUnique<T extends { id: string }>(rows: T[], requested: T | null): T[] {
-  return requested && !rows.some((row) => row.id === requested.id) ? [requested, ...rows] : rows;
+// An exact detail response is the authority for an opened record. Never
+// substitute a list summary when that detail is refused, stale or mismatched.
+function replaceExactRecord<T extends { id: string }>(rows: T[], id: string, detail: T | null): T[] {
+  const rest = rows.filter(row => row.id !== id);
+  return detail ? [detail, ...rest] : rest;
+}
+function openedAsset(value: RequestedRecordValue | null, id: string, tenant: string): TechDeckAsset | null {
+  if (!value || value.id !== id || !('tenantId' in value) || value.tenantId !== tenant || !('name' in value) ||
+      !('type' in value) || !('health' in value) || !('version' in value) || typeof value.name !== 'string' ||
+      typeof value.type !== 'string' || typeof value.health !== 'string' || !Number.isSafeInteger(value.version)) return null;
+  return value as TechDeckAsset;
+}
+function openedEvidence(value: RequestedRecordValue | null, id: string): TechDeckEvidence | null {
+  if (!value || value.id !== id || !('evidenceType' in value) || !('title' in value) ||
+      typeof value.evidenceType !== 'string' || typeof value.title !== 'string' ||
+      !('createdAt' in value) || typeof value.createdAt !== 'string') return null;
+  return value as TechDeckEvidence;
+}
+function openedReport(value: RequestedRecordValue | null, id: string): TechDeckReport | null {
+  if (!value || value.id !== id || !('reportType' in value) || !('snapshot' in value) ||
+      !('name' in value) || typeof value.name !== 'string' || typeof value.reportType !== 'string' ||
+      !value.snapshot || typeof value.snapshot !== 'object' || Array.isArray(value.snapshot)) return null;
+  return value as TechDeckReport;
 }
 
 function localWorkMinute(date: Date): string {
@@ -134,18 +155,29 @@ export default function TechDeckOperations({ tenantKey, canWrite, canApprove, ar
       if(sequence!==loadSequence.current)return;
       const merged = { ...workspace };
       let unavailable=exact.unavailable;
-      if (exact.value && requested?.kind === 'configuration') {
-        merged.configurationItems = prependUnique(workspace.configurationItems, exact.value as TechDeckAsset);
+      if (requested?.kind === 'configuration') {
+        const detail = openedAsset(exact.value, requested.id, tenantKey);
+        unavailable = !detail;
+        merged.configurationItems = replaceExactRecord(workspace.configurationItems, requested.id, detail);
+        if (!detail) {
+          merged.alerts = workspace.alerts.filter(row => row.id !== requested.id);
+          merged.lifecycleDue = workspace.lifecycleDue.filter(row => row.id !== requested.id);
+          merged.incomplete = workspace.incomplete.filter(row => row.id !== requested.id);
+        }
       } else if (requested?.kind === 'document') {
         // A workspace summary is not proof of access to the requested exact document.
         const exactDocument=exactOpenedDocument(area,requested.id,exact.value)?exact.value:null;
         unavailable=!exactDocument;
         if (isScriptOpsRunbookDetail(area, recordId, exactDocument)) setExactRunbookDetail(exactDocument);
         merged.documents=replaceRequestedDocument(workspace.documents,requested.id,exactDocument);
-      } else if (exact.value && requested?.kind === 'evidence') {
-        merged.evidence = prependUnique(workspace.evidence, exact.value as TechDeckEvidence);
-      } else if (exact.value && requested?.kind === 'report') {
-        merged.reports = prependUnique(workspace.reports, exact.value as TechDeckReport);
+      } else if (requested?.kind === 'evidence') {
+        const detail = openedEvidence(exact.value, requested.id);
+        unavailable = !detail;
+        merged.evidence = replaceExactRecord(workspace.evidence, requested.id, detail);
+      } else if (requested?.kind === 'report') {
+        const detail = openedReport(exact.value, requested.id);
+        unavailable = !detail;
+        merged.reports = replaceExactRecord(workspace.reports, requested.id, detail);
       }
       setData(merged); setOrganizations(directory.organizations);setDirectoryReady(directory.ready);
       if (unavailable) {
@@ -162,7 +194,7 @@ export default function TechDeckOperations({ tenantKey, canWrite, canApprove, ar
   const docs = useMemo(() => data?.documents.filter(row => row.pageType !== 'runbook') ?? [], [data]);
   const selectedReport = useMemo(() => {
     if (!data?.reports.length) return null;
-    return data.reports.find(row => row.id === selectedReportId) ?? data.reports[0];
+    return selectedReportId ? data.reports.find(row => row.id === selectedReportId) ?? null : data.reports[0];
   }, [data, selectedReportId]);
   const organizationName = (id: string | null) => organizations.find(row => row.id === id)?.name ?? (id ? 'Linked client' : 'Unassigned');
   const requestedRecordState = useMemo(() => {
@@ -341,7 +373,8 @@ export default function TechDeckOperations({ tenantKey, canWrite, canApprove, ar
           {canWrite && <form className="td-form" onSubmit={createReport} data-testid="techdeck-report-create-form"><input required aria-label="Report name" value={report.name} onChange={event => setReport({ ...report, name: event.target.value })} /><select aria-label="Report type" value={report.reportType} onChange={event => setReport({ ...report, reportType: event.target.value })}>{['asset_inventory', 'network_inventory', 'lifecycle', 'ticket_summary', 'evidence_register', 'time_summary'].map(value => <option key={value} value={value}>{value.replaceAll('_', ' ')}</option>)}</select><button className="td-button" disabled={busy === 'report-create'}>Generate</button></form>}
           <div className="td-report-layout">
             <div className="td-list">{data?.reports.map(row => <button type="button" className="td-row td-report-choice" key={row.id} data-record-id={row.id} data-active={selectedReport?.id === row.id} aria-pressed={selectedReport?.id === row.id} onClick={() => setSelectedReportId(row.id)}><div><strong>{row.name}</strong><small>{row.reportType.replaceAll('_', ' ')} · created {new Date(row.createdAt).toLocaleString()}</small></div><span>View report</span></button>)}{!data?.reports.length && <Empty text="No operations reports have been created yet." />}</div>
-            {selectedReport && <ReportViewer report={selectedReport} busy={busy} onDownload={downloadReportFile} />}
+            {selectedReport ? <ReportViewer report={selectedReport} busy={busy} onDownload={downloadReportFile} />
+              : requestedRecord?.kind === 'report' && <p role="status">The requested report could not be opened. Select another available report explicitly.</p>}
           </div>
       </Panel>}
 
