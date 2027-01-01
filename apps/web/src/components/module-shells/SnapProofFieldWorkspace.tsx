@@ -179,7 +179,10 @@ export default function SnapProofFieldWorkspace({
   const [events, setEvents] = useState<Row[]>([]);
   const [branding, setBranding] = useState<Row>({});
   const [exports, setExports] = useState<Row[]>([]);
-  const [detail, setDetail] = useState<Row | null>(null);
+  const [savedDetail, setDetail] = useState<Row | null>(null);
+  const detail = savedDetail?.job?.id === selectedJobId ? savedDetail : null;
+  const detailReadVersion = useRef(0);
+  const [detailUnavailable, setDetailUnavailable] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -227,21 +230,29 @@ export default function SnapProofFieldWorkspace({
     }
   }, [selectedJobId, onSelectJob, tab, captureScope]);
   const loadDetail = useCallback(async () => {
+    const version=++detailReadVersion.current;
+    setDetailUnavailable(false);
     if (!selectedJobId || !['jobs', 'capture', 'work', 'costs', 'templates', 'reports', 'share', 'exports'].includes(tab)) {
       setDetail(null);
       return;
     }
+    const requestedTenant=getActiveTenantId();
+    const current=()=>mounted.current&&detailReadVersion.current===version&&reportView.current.selectedJobId===selectedJobId&&reportView.current.tab===tab&&getActiveTenantId()===requestedTenant&&(captureScope===null?currentScope.current===null:sameSnapProofCaptureScope(captureScope,currentScope.current));
     try {
-      setDetail(await moduleShellApi.snapproofos.job(selectedJobId));
+      const result=await moduleShellApi.snapproofos.job(selectedJobId);
+      if(!current())return;
+      if(result?.job?.id!==selectedJobId)throw Error('The requested job could not be verified.');
+      setDetail(result);
     } catch (reason) {
-      setError(errorText(reason));
+      if(current()){setDetail(null);setDetailUnavailable(true);setError(errorText(reason));}
     }
-  }, [selectedJobId, tab]);
+  }, [selectedJobId, tab, captureScope]);
   useEffect(() => {
     void load();
   }, [load]);
   useEffect(() => {
     void loadDetail();
+    return ()=>{detailReadVersion.current++;};
   }, [loadDetail]);
   useEffect(() => {
     if (!selectedReportId || !detail?.reports?.some((item: Row) => item.id === selectedReportId)) return;
@@ -365,6 +376,7 @@ export default function SnapProofFieldWorkspace({
           {error}
         </div>
       )}
+      {selectedJobId&&detailUnavailable&&!detail&&<div role="status" style={{...card,marginBottom:14}}>The selected job is unavailable. No other job was opened instead. <button type="button" style={quiet} onClick={()=>void loadDetail()}>Retry selected job</button></div>}
       {!canWrite && (
         <div data-testid="snapproofos-field-read-only" role="status" style={{ ...card, borderColor: '#64748b', background: '#172033', color: '#e2e8f0', marginBottom: 14 }}>
           <strong>Read-only field workspace</strong>

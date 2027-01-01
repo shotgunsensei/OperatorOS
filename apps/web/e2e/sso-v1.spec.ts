@@ -978,7 +978,12 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await documentForm.locator('input[placeholder="Summary"]').fill('Validated, documentation-only firewall recovery sequence.');
     await documentForm.locator('textarea').fill('1. Verify current configuration.\\n2. Capture evidence.\\n3. Apply the approved manual recovery plan.');
     await documentForm.getByRole('button', { name: 'Save draft' }).click();
+    const savedRunbook = page.getByTestId('techdeck-document-saved').getByRole('link', { name: `Open saved runbook: ${runbookTitle}` });
+    await expect(savedRunbook).toBeVisible({ timeout: 30_000 });
+    await savedRunbook.click();
+    await expect(page.getByTestId('techdeck-document-editor')).toContainText(runbookTitle);
     await page.goto('https://techdeck.operatoros.net/runbooks');
+    await expect(page.getByTestId('techdeck-document-create-form').getByLabel('Document type')).toHaveValue('runbook');
     const runbookRow = page.locator('.td-doc').filter({ hasText: runbookTitle });
     await expect(runbookRow).toBeVisible({ timeout: 30_000 });
 
@@ -988,7 +993,9 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     });
     const runbook = workspaceAfterDocument.documents.find((row: { title: string }) => row.title === runbookTitle);
     expect(runbook?.id).toBeTruthy();
-    await page.goto(`https://techdeck.operatoros.net/runbooks/${runbook.id}`);
+    const reopenRunbook = runbookRow.getByRole('link', { name: runbookTitle, exact: true });
+    await expect(reopenRunbook).toHaveAttribute('href', `/runbooks/${runbook.id}`);
+    await reopenRunbook.click();
     await expect(page.getByTestId('techdeck-route-record-context')).toHaveAttribute('data-found', 'true');
     await expect(page.locator(`.td-doc[data-record-id="${runbook.id}"][data-active="true"]`)).toBeVisible();
 
@@ -2943,8 +2950,16 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
       [identity.tenantId, scriptName],
     );
     expect(script.rows).toEqual([{ id: scriptId, status: 'draft' }]);
+    // Exact source recovery is independent of a failed paginated library read.
+    const listRoute = (url: URL) => url.pathname === '/api/modules/ninjamation/product/scripts';
+    await modulePage.route(listRoute, route => route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Synthetic library unavailable'})}));
     await modulePage.reload();
+    await expect(modulePage.locator('#ninjamation-editor').getByRole('heading',{name:scriptName,exact:true})).toBeVisible({timeout:30_000});
+    await expect(modulePage.getByRole('button',{name:'Retry the exact search'})).toBeVisible();
+    await modulePage.unroute(listRoute);
+    await modulePage.getByRole('button',{name:'Retry the exact search'}).click();
     await expect(modulePage.getByTestId(`button-ninjamation-script-${scriptId}`)).toContainText(scriptName, { timeout: 30_000 });
+    await expect(modulePage.locator('#ninjamation-editor').getByRole('heading',{name:scriptName,exact:true})).toBeVisible();
     await modulePage.getByTestId('button-ninjamation-submit-review').click();
     await expect(modulePage.getByTestId('text-ninjamation-notice')).toContainText('Submitted exact version for organization-admin review.');
     await modulePage.getByTestId('button-ninjamation-approve').click();

@@ -226,6 +226,7 @@ export default function NinjamationShell({
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [library, setLibrary] = useState<Library | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
+  const selectedScript=useRef<string|null>(null),[detailLoading,setDetailLoading]=useState(false),[detailFailed,setDetailFailed]=useState<string|null>(null);
   const librarySequence=useRef(0),detailSequence=useRef(0);
   const [libraryLoading,setLibraryLoading]=useState(false);
   const [libraryFailed,setLibraryFailed]=useState(false);
@@ -313,22 +314,34 @@ export default function NinjamationShell({
     }
   }, [query]);
   const loadDetail = useCallback(async (id: string) => {
-    const sequence=++detailSequence.current,tenant=getActiveTenantId();
-    setDetail(null);
-    const value = (await moduleShellApi.ninjamation.productDetail(id)) as Detail;
-    if(sequence!==detailSequence.current||tenant!==getActiveTenantId())return value;
-    if(value?.script?.id!==id)throw new Error('The requested script could not be verified.');
-    setDetail(value);
-    setActive('library');
-    return value;
-  }, []);
+    const sequence=++detailSequence.current,tenant=getActiveTenantId(),identity=captureIdentity(user);
+    const current=()=>sequence===detailSequence.current&&tenant===getActiveTenantId()&&identity();
+    selectedScript.current=id;
+    setDetail(null);setDetailLoading(true);setDetailFailed(null);setActive('library');
+    try {
+      const value = (await moduleShellApi.ninjamation.productDetail(id)) as Detail;
+      if(!current())return value;
+      if(value?.script?.id!==id||typeof value.script.displayName!=='string'||!value.script.displayName||!Number.isSafeInteger(value.script.currentVersionNumber)||value.script.currentVersionNumber<1||!Array.isArray(value.versions)||!Array.isArray(value.reviews)||!Array.isArray(value.downloads)||!Array.isArray(value.syncHistory))throw new Error('The requested script could not be verified.');
+      setDetail(value);
+      return value;
+    } catch(caught) {
+      if(current())setDetailFailed(id);
+      throw caught;
+    } finally {
+      if(current())setDetailLoading(false);
+    }
+  }, [user,captureIdentity]);
   const refresh = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       await loadWorkspace();
-      if (active === 'library' || deepScriptId) await loadLibrary();
-      if (deepScriptId) await loadDetail(deepScriptId);
+      if (active === 'library' || deepScriptId) {
+        const id=selectedScript.current??deepScriptId;
+        const {page,filters}=lastLibraryRequest.current;
+        // A failed library search must not hide an authorized exact script or receipt.
+        await Promise.allSettled([loadLibrary(page,filters),...(id?[loadDetail(id)]:[])]);
+      }
     } catch (caught) {
       setError(errorMessage(caught, 'Could not load Script Ops'));
     } finally {
@@ -364,7 +377,7 @@ export default function NinjamationShell({
   async function browseLibrary(page: number, filters = query) {
     setBusy('search');
     setError(null);setNotice(null);
-    detailSequence.current++;setDetail(null);
+    detailSequence.current++;selectedScript.current=null;setDetail(null);setDetailFailed(null);setDetailLoading(false);
     try {
       await loadLibrary(page, filters);
     } catch (caught) {
@@ -718,7 +731,7 @@ export default function NinjamationShell({
               title="Script Ops request failed"
               description={error}
               action={
-                <button style={secondary} onClick={() => {if(libraryFailed){setQuery(lastLibraryRequest.current.filters);void browseLibrary(lastLibraryRequest.current.page,lastLibraryRequest.current.filters);}else void refresh();}}>
+                <button style={secondary} onClick={() => {if(detailFailed){setError(null);void loadDetail(detailFailed).catch(()=>undefined);}else if(libraryFailed){const {page,filters}=lastLibraryRequest.current;setError(null);void loadLibrary(page,filters).catch(()=>undefined);}else void refresh();}}>
                   Try again
                 </button>
               }
@@ -1050,7 +1063,7 @@ export default function NinjamationShell({
                       <h2 style={{ marginTop: 0 }}>{query.source ? 'AutomationPacks' : 'Script library'}</h2>
                       <span style={{ color: colors.muted }}>{library?.total ?? 0}</span>
                     </div>
-                    {libraryLoading?<LoadingState label="Loading scripts"/>:libraryFailed?<p role="status">Library results unavailable. Retry the exact search.</p>:(library?.scripts.length ?? 0) === 0 ? (
+                    {libraryLoading?<LoadingState label="Loading scripts"/>:libraryFailed?<div role="status"><p>Library results unavailable. Your opened script is independent of these results.</p><button type="button" style={secondary} onClick={()=>{const {page,filters}=lastLibraryRequest.current;void loadLibrary(page,filters).catch(()=>undefined);}}>Retry the exact search</button></div>:(library?.scripts.length ?? 0) === 0 ? (
                       <EmptyState
                         title="No matching scripts"
                         description="Change the filters or have an organization administrator synchronize the allowlisted catalog."
@@ -1115,7 +1128,7 @@ export default function NinjamationShell({
                     )}
                   </aside>
                   <article id="ninjamation-editor" style={{ ...card, minWidth: 0 }}>
-                    {!detail ? (
+                    {detailLoading ? <LoadingState label="Opening exact script"/> : detailFailed ? <ErrorState title="Requested script unavailable" description="The original source could not be confirmed. No other script was substituted." action={<button type="button" style={secondary} onClick={()=>{setError(null);void loadDetail(detailFailed).catch(()=>undefined);}}>Retry this script</button>}/> : !detail ? (
                       <EmptyState
                         title="Select a script"
                         description="Open a script to review what it does, its safety checks, approval status, prior versions, and download history."

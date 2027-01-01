@@ -107,11 +107,22 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
         setScheduleUnresolved(false);setScheduleStorageBlocked(false);
         initializedScheduleProfile.current=true;setScheduleProfile(initialCallbackProfile(next.profiles));setRunAt('');setQuickRunAt(null);
       }
-      if (recordId && !next.calls.some(call => call.id === recordId)) {
-        const record = await moduleShellApi.outcall.callRecord(recordId) as { call: Row };
+      if (recordId) {
+        // Opening a record must reread its own owner-scoped detail even when it
+        // is included in the recent list. Never leave a stale summary actionable.
+        let exactCall: Row | null = null;
+        try {
+          const record = await moduleShellApi.outcall.callRecord(recordId) as { call?: Row };
+          const call = record?.call;
+          if (call?.id === recordId && typeof call.destinationMasked === 'string' &&
+              typeof call.scheduledAt === 'string' && Number.isFinite(Date.parse(call.scheduledAt)) &&
+              ['scheduled','processing','completed','failed','canceled'].includes(call.status)) exactCall=call;
+        } catch { /* The owner-scoped result is unavailable; preserve other workspace data. */ }
         if(loadGeneration.current!==generation)return;
-        if(getActiveTenantId()!==requestedTenant||pendingOwnerKey.current!==ownerKey||record.call?.id!==recordId)throw Error('Exact call ownership changed. Reopen the workspace.');
-        setOlderCalls([record.call]);
+        if(getActiveTenantId()!==requestedTenant||pendingOwnerKey.current!==ownerKey)throw Error('Exact call ownership changed. Reopen the workspace.');
+        next.calls=next.calls.filter(call=>call.id!==recordId);
+        if(exactCall)next.calls.unshift(exactCall);
+        setOlderCalls(previous=>previous.filter(call=>call.id!==recordId));
       }
       if(ownerKey){
         const saved=readPendingOutCall(outCallTabStorage(),ownerKey);
@@ -132,6 +143,10 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
     } catch (e) {
       if(loadGeneration.current!==generation)return;
       latestSettings.current=null;
+      if(recordId){
+        setWorkspace(previous=>previous?{...previous,calls:previous.calls.filter(call=>call.id!==recordId)}:null);
+        setOlderCalls(previous=>previous.filter(call=>call.id!==recordId));
+      }
       if(quiet)setWorkspaceWarning('Current callback readiness could not be refreshed. Refresh before requesting new work.');
       else setError(errorMessage(e));
       setWorkspaceWarning('Current callback readiness could not be refreshed. Refresh before requesting new work.');
@@ -404,7 +419,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
       {['overview','schedules','delivery','history','calls'].includes(view)&&!recordId&&workspace.settings?.tenantId===getActiveTenantId()&&typeof workspace.settings?.userId==='string'&&
         <OutCallWorkQueue tenantId={workspace.settings.tenantId} userId={workspace.settings.userId} openRecord={id=>router.push(hrefFor('/calls/'+encodeURIComponent(id)))}/>}
       {['delivery','history','calls'].includes(view)&&workspace.settings?.tenantId===getActiveTenantId()&&typeof workspace.settings?.userId==='string'&&
-        <OutCallDeliveryOutcome key={workspace.settings.tenantId+':'+workspace.settings.userId+':'+(recordId??'')} tenantId={workspace.settings.tenantId} userId={workspace.settings.userId} calls={calls.map(c=>({id:String(c.id),scheduledAt:String(c.scheduledAt),status:String(c.status)}))} recordId={recordId} onRefresh={load} canWrite={canWrite}/>}
+        <OutCallDeliveryOutcome key={workspace.settings.tenantId+':'+workspace.settings.userId+':'+(recordId??'')} tenantId={workspace.settings.tenantId} userId={workspace.settings.userId} calls={(recordId?calls.filter(c=>c.id===recordId):calls).map(c=>({id:String(c.id),scheduledAt:String(c.scheduledAt),status:String(c.status)}))} recordId={recordId} onRefresh={load} canWrite={canWrite}/>}
       {view==='delivery'&&<p><Link href={hrefFor('/history')}>Open complete call history and older requests</Link></p>}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,300px),1fr))', gap: space.lg }}>
         {view === 'verification' && <section id="outcall-setup" tabIndex={-1} style={cardStyle}>
@@ -630,11 +645,12 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
             }, 'Durable call request scheduled.')}>
             {runAt ? <CalendarClock size={16} /> : <PhoneCall size={16} />} {confirmed?'Callback request accepted':scheduleUnresolved ? 'Retry same call request' : runAt ? 'Schedule call' : 'Call me now'}
           </button></>}
-          {selectedCall && <article data-testid="outcall-call-record" style={{ ...cardStyle, marginTop: 12 }}><strong>{selectedCall.destinationMasked}</strong><p style={{ color: semantic.textMuted }}>{callStatus(selectedCall)} · scheduled {new Date(selectedCall.scheduledAt).toLocaleString()}</p><small>Delivery status: {callStatus(selectedCall)}. A call appears as completed only after the calling service confirms it. Test-adapter records are labeled separately.</small></article>}
+          {selectedCall && <article data-testid="outcall-call-record" style={{ ...cardStyle, marginTop: 12 }}><strong>{selectedCall.destinationMasked}</strong><p style={{ color: semantic.textMuted }}>{callStatus(selectedCall)} · scheduled {new Date(selectedCall.scheduledAt).toLocaleString()}</p><small>Delivery status: {callStatus(selectedCall)}. A call appears as completed only after the calling service confirms it. Test-adapter records are labeled separately.</small><div style={{marginTop:8}}><button type="button" style={button} disabled={!!busy} onClick={()=>void load()}>Refresh callback record</button></div></article>}
           {selectedCall&&workspace.settings?.tenantId===getActiveTenantId()&&typeof workspace.settings?.userId==='string'&&
             <OutCallExactCancellation key={workspace.settings.userId+':'+selectedCall.id} tenantId={workspace.settings.tenantId} userId={workspace.settings.userId}
               id={String(selectedCall.id)} canWrite={canWrite} profileName={workspace.profiles.find(p=>p.id===selectedCall.profileId)?.name}
               onConfirmed={call=>{reflectCallStatus(call);void load();}}/>}
+          {recordId&&!selectedCall&&<div role="status" style={{...cardStyle,marginTop:12}}><strong>The requested callback could not be opened.</strong><p>Check the same saved record again. This lookup makes no new call or cancellation.</p><button type="button" style={button} disabled={!!busy} onClick={()=>void load()}>Retry this callback record</button></div>}
           {recordId&&<Link href={hrefFor('/calls')} style={{color:outCallLink}}>Back to all callback requests</Link>}
           {view!=='overview'&&!recordId&&<ActionList rows={calls} empty="No call requests yet." render={row => `${row.destinationMasked} · ${callStatus(row)} · ${new Date(row.scheduledAt).toLocaleString()}`}
             secondaryActionLabel="Open call record" onSecondaryAction={row => router.push(hrefFor(`/calls/${row.id}`))}

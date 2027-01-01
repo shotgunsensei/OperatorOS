@@ -87,6 +87,7 @@ export default function TradeFlowKitLeadCenter({
   const ownIdentity=useMemo(()=>captureIdentity(currentUser),[captureIdentity,currentUser]);
   const [leads, setLeads] = useState<TradeFlowKitLead[]>([]);
   const [loading, setLoading] = useState(true);
+  const [reloadVersion,setReloadVersion]=useState(0);
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState(initialForm);
   const [submitting, setSubmitting] = useState(false);
@@ -105,7 +106,7 @@ export default function TradeFlowKitLeadCenter({
     setLoading(true);
     setError(null);
     Promise.all([
-      moduleShellApi.tradeflowkit.list(),
+      moduleShellApi.tradeflowkit.list().catch(() => null),
       deepLeadId
         ? moduleShellApi.tradeflowkit.get(deepLeadId)
           .then((lead) => ({ lead: lead as TradeFlowKitLead, unavailable: false }))
@@ -115,22 +116,27 @@ export default function TradeFlowKitLeadCenter({
       .then(([response, requested]) => {
         if (cancelled||!ownIdentity()||getActiveTenantId()!==tenantKey) return;
         const listed = Array.isArray((response as any)?.leads) ? ((response as any).leads as TradeFlowKitLead[]).filter(lead=>lead.tenantId===tenantKey) : [];
-        const exactLead=requested.lead?.tenantId===tenantKey&&requested.lead.id===deepLeadId?requested.lead:null;
+        const exactLead=requested.lead?.tenantId===tenantKey&&requested.lead.id===deepLeadId&&typeof requested.lead.name==="string"&&Number.isSafeInteger(requested.lead.version)&&requested.lead.version>0&&STATUS_OPTIONS.some(option=>option.value===requested.lead?.status)?requested.lead:null;
         setLeads(exactLead
           ? [exactLead, ...listed.filter(lead=>lead.id!==exactLead.id)]
-          : listed);
+          : deepLeadId ? listed.filter(lead=>lead.id!==deepLeadId) : listed);
         if (requested.unavailable || (deepLeadId && !exactLead)) {
-          setError('The requested lead is not available in this organization. It may have been removed, or your role may not allow access.');
+          setError('The requested lead is not available in this organization. Other leads are separate records.');
+        } else if (!Array.isArray((response as any)?.leads)) {
+          setError(exactLead ? 'The exact lead is open, but the rest of the lead queue could not be loaded.' : 'Could not load organization leads.');
         }
       })
       .catch((requestError) => {
-        if (!cancelled) setError(errorMessage(requestError, 'Could not load organization leads.'));
+        if (!cancelled&&ownIdentity()&&getActiveTenantId()===tenantKey) {
+          if(deepLeadId)setLeads(previous=>previous.filter(lead=>lead.id!==deepLeadId));
+          setError(errorMessage(requestError, 'Could not load organization leads.'));
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
     return () => { cancelled = true; };
-  }, [deepLeadId, tenantKey,ownIdentity]);
+  }, [deepLeadId, tenantKey,ownIdentity,reloadVersion]);
 
   const visibleLeads = useMemo(() => {
     const needle = search.trim().toLowerCase();
@@ -141,6 +147,8 @@ export default function TradeFlowKitLeadCenter({
         .some((value) => value?.toLowerCase().includes(needle));
     });
   }, [leads, search, statusFilter]);
+
+  const openedLead=deepLeadId?leads.find(lead=>lead.id===deepLeadId):undefined;
 
   const metrics = useMemo(() => ({
     open: leads.filter((lead) => !['lost', 'converted'].includes(lead.status)).length,
@@ -281,7 +289,7 @@ export default function TradeFlowKitLeadCenter({
         <div className="tfk-lead-error" role="alert" data-testid="tradeflowkit-lead-error">
           <AlertTriangle size={17} aria-hidden="true" />
           <span>{error}</span>
-          <button type="button" onClick={() => setError(null)} aria-label="Dismiss lead error">Dismiss</button>
+          <button type="button" disabled={loading||submitting||!!updatingId||!!messagingId} onClick={()=>setReloadVersion(value=>value+1)}>Refresh leads</button><button type="button" onClick={() => setError(null)} aria-label="Dismiss lead error">Dismiss</button>
         </div>
       )}
       {notice && <div className="tfk-lead-notice" role="status" data-testid="tradeflowkit-lead-message-status">{notice}</div>}
@@ -403,6 +411,9 @@ export default function TradeFlowKitLeadCenter({
         </label>
       </div>
 
+      {deepLeadId&&!loading&&<div className={openedLead?'tfk-lead-notice':'tfk-lead-error'} role="status" data-testid="tradeflowkit-lead-route-context" style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}} data-found={Boolean(openedLead)}>
+        {openedLead?<><strong>Opened lead: {openedLead.name}</strong>{!visibleLeads.some(lead=>lead.id===openedLead.id)&&<button type="button" onClick={()=>{setSearch('');setStatusFilter('all');}}>Show opened lead</button>}</>:<><span>Requested lead is not available. Other leads are separate records.</span><button type="button" disabled={submitting||!!updatingId||!!messagingId} onClick={()=>setReloadVersion(value=>value+1)}>Retry exact lead</button></>}
+      </div>}
       {loading ? (
         <div className="tfk-lead-state" aria-busy="true" data-testid="tradeflowkit-lead-loading">
           <Loader2 className="tfk-spin" size={19} aria-hidden="true" />

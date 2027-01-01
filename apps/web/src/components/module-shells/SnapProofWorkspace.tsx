@@ -134,6 +134,11 @@ export default function SnapProofWorkspace({ view, recordId, tenantKey, hrefFor 
   const [error, setError] = useState<string | null>(null);
 
   const chooseCase = useCallback((caseId: string | null) => {
+    if (selectedCaseIdRef.current !== caseId) {
+      detailReadVersion.current++;
+      setDetail(null);
+      setCustody([]);
+    }
     selectedCaseIdRef.current = caseId;
     setSelectedCaseId(caseId);
   }, []);
@@ -158,7 +163,8 @@ export default function SnapProofWorkspace({ view, recordId, tenantKey, hrefFor 
           return;
         }
         const current = selectedCaseIdRef.current;
-        chooseCase(current && caseRows.items.some(item => item.id === current) ? current : caseRows.items[0]?.id ?? null);
+        // The recent list is capped; absence is not authorization to substitute another case.
+        chooseCase(current ?? caseRows.items[0]?.id ?? null);
       }));
       if (['dashboard', 'evidence', 'review'].includes(tab)) tasks.push(moduleShellApi.snapproofos.listEvidence('limit=100').then(rows => setEvidence(rows.items)));
       if (['dashboard', 'review', 'reports'].includes(tab)) tasks.push(moduleShellApi.snapproofos.listReports('limit=100').then(rows => {
@@ -189,6 +195,9 @@ export default function SnapProofWorkspace({ view, recordId, tenantKey, hrefFor 
         tab === 'custody' ? moduleShellApi.snapproofos.custody(caseId) : Promise.resolve({ events: [] }),
       ]);
       if (!current()) return;
+      if (caseDetail?.case?.id !== caseId || !Number.isSafeInteger(caseDetail.case.version) || typeof caseDetail.case.title !== 'string') {
+        throw new Error('The requested case could not be verified.');
+      }
       setDetail(caseDetail);
       setCustody(chain.events);
     } catch (err) {
@@ -232,7 +241,10 @@ export default function SnapProofWorkspace({ view, recordId, tenantKey, hrefFor 
     }
   }
 
-  const selectedCase = detail?.case as SnapProofCase | undefined;
+  const exactDetail = detail?.case?.id === selectedCaseId ? detail : null;
+  const selectedCase = exactDetail?.case as SnapProofCase | undefined;
+  const visibleCases = selectedCase ? [selectedCase, ...cases.filter(row => row.id !== selectedCase.id)] : cases;
+  const caseReady = Boolean(selectedCase);
   const fieldTab: SnapProofFieldTab | null = fieldTabs.has(tab)
     ? (tab === 'projects' ? 'jobs' : tab as SnapProofFieldTab)
     : null;
@@ -269,13 +281,14 @@ export default function SnapProofWorkspace({ view, recordId, tenantKey, hrefFor 
         <>
           {tab === 'dashboard' && <Dashboard counts={dashboard.counts || {}} cases={cases} evidence={evidence} reports={reports} onOpen={selectCase} navigate={navigate} hrefFor={hrefFor} canWrite={canWrite} />}
           {fieldTab && <SnapProofFieldWorkspace tab={fieldTab} selectedJobId={selectedCaseId} selectedReportId={selectedReportId} onSelectJob={chooseCase} onOpenJob={selectCase} onOpenCapture={id => router.push(hrefFor(`/capture/${encodeURIComponent(id)}`))} canWrite={canWrite} canManage={canManage} />}
-          {tab === 'cases' && <CasesPanel cases={cases} detail={detail} selectedCaseId={selectedCaseId} saving={saving} onSelect={selectEvidenceCase} mutate={mutate} canWrite={canWrite} />}
-          {tab === 'evidence' && <EvidencePanel cases={cases} evidence={evidence} selectedCaseId={selectedCaseId} saving={saving} onSelectCase={chooseCase} mutate={mutate} canWrite={canWrite} />}
-          {tab === 'review' && <ReviewPanel caseDetail={detail} evidence={evidence} reports={reports} saving={saving} mutate={mutate} canManage={canManage} />}
-          {tab === 'findings' && <FindingsPanel cases={cases} detail={detail} selectedCaseId={selectedCaseId} saving={saving} onSelectCase={chooseCase} mutate={mutate} canWrite={canWrite} />}
-          {tab === 'reports' && <ReportsPanel cases={cases} reports={reports} selectedCaseId={selectedCaseId} selectedReportId={selectedReportId} saving={saving} onSelectCase={chooseCase} mutate={mutate} canWrite={canWrite} />}
-          {tab === 'custody' && <CustodyPanel cases={cases} selectedCaseId={selectedCaseId} events={custody} onSelectCase={chooseCase} />}
-          {tab === 'retention' && <RetentionPanel cases={cases} selectedCase={selectedCase} onSelectCase={chooseCase} saving={saving} mutate={mutate} canManage={canManage} />}
+          {!fieldTab && selectedCaseId && !caseReady && ['cases','evidence','review','findings','custody','retention'].includes(tab) && <div role="status" style={{...cardStyle,marginBottom:space.md}}>The selected case is not verified. <button type="button" style={subtleButton} onClick={()=>void loadDetail(selectedCaseId)}>Retry selected case</button></div>}
+          {tab === 'cases' && <CasesPanel cases={visibleCases} detail={exactDetail} selectedCaseId={selectedCaseId} saving={saving} onSelect={selectEvidenceCase} mutate={mutate} canWrite={canWrite} />}
+          {tab === 'evidence' && <EvidencePanel cases={visibleCases} evidence={evidence} selectedCaseId={selectedCaseId} caseReady={caseReady} saving={saving} onSelectCase={chooseCase} mutate={mutate} canWrite={canWrite} />}
+          {tab === 'review' && <ReviewPanel caseDetail={exactDetail} evidence={evidence} reports={reports} saving={saving} mutate={mutate} canManage={canManage} />}
+          {tab === 'findings' && <FindingsPanel cases={visibleCases} detail={exactDetail} selectedCaseId={selectedCaseId} caseReady={caseReady} saving={saving} onSelectCase={chooseCase} mutate={mutate} canWrite={canWrite} />}
+          {tab === 'reports' && <ReportsPanel cases={visibleCases} reports={reports} selectedCaseId={selectedCaseId} caseReady={caseReady} selectedReportId={selectedReportId} saving={saving} onSelectCase={chooseCase} mutate={mutate} canWrite={canWrite} />}
+          {tab === 'custody' && <CustodyPanel cases={visibleCases} selectedCaseId={selectedCaseId} events={caseReady ? custody : []} onSelectCase={chooseCase} />}
+          {tab === 'retention' && <RetentionPanel cases={visibleCases} selectedCase={selectedCase} onSelectCase={chooseCase} saving={saving} mutate={mutate} canManage={canManage} />}
           {tab === 'settings' && <SettingsPanel />}
         </>
       )}
@@ -364,7 +377,7 @@ function CasesPanel({ cases, detail, selectedCaseId, saving, onSelect, mutate, c
   </Panel>;
 }
 
-function EvidencePanel({ cases, evidence, selectedCaseId, saving, onSelectCase, mutate, canWrite }: { cases: SnapProofCase[]; evidence: SnapProofEvidence[]; selectedCaseId: string | null; saving: boolean; onSelectCase: (id: string) => void; mutate: (task: () => Promise<unknown>) => Promise<void>; canWrite: boolean }) {
+function EvidencePanel({ cases, evidence, selectedCaseId, caseReady, saving, onSelectCase, mutate, canWrite }: { cases: SnapProofCase[]; evidence: SnapProofEvidence[]; selectedCaseId: string | null; caseReady: boolean; saving: boolean; onSelectCase: (id: string) => void; mutate: (task: () => Promise<unknown>) => Promise<void>; canWrite: boolean }) {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [sourceType, setSourceType] = useState('field_capture');
@@ -372,7 +385,7 @@ function EvidencePanel({ cases, evidence, selectedCaseId, saving, onSelectCase, 
   const [file, setFile] = useState<File | null>(null);
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!canWrite || !selectedCaseId) return;
+    if (!canWrite || !selectedCaseId || !caseReady) return;
     void mutate(async () => {
       const contentBase64 = file ? await fileBase64(file) : null;
       await moduleShellApi.snapproofos.createEvidence(selectedCaseId, {
@@ -398,7 +411,7 @@ function EvidencePanel({ cases, evidence, selectedCaseId, saving, onSelectCase, 
       <Field label="Where it came from" value={sourceType} onChange={setSourceType} required />
       <Field label="Description / note" value={description} onChange={setDescription} multiline={evidenceType === 'note'} required={evidenceType === 'note'} />
       {evidenceType !== 'note' && <label style={labelStyle}>Private file<input aria-label="Private file" type="file" required onChange={event => setFile(event.target.files?.[0] || null)} accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.json,.txt,.csv" style={{ ...inputStyle, marginTop: 5 }} /></label>}
-      <Submit saving={saving} label={evidenceType === 'note' ? 'Add evidence note' : 'Upload evidence'} Icon={Upload} />
+      <Submit saving={saving} disabled={!caseReady} label={evidenceType === 'note' ? 'Add evidence note' : 'Upload evidence'} Icon={Upload} />
     </Form>}
     <CardGrid>{evidence.length ? evidence.map(item => <article key={item.id} style={{ ...cardStyle, background: '#0f172a', borderLeft: `3px solid ${item.status === 'verified' ? '#14b8a6' : '#0ea5e9'}` }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}><h3 style={{ marginTop: 0 }}>{item.title}</h3><Status value={item.status} /></div>
@@ -427,24 +440,24 @@ function ReviewPanel({ caseDetail, evidence, reports, saving, mutate, canManage 
   </Panel>;
 }
 
-function FindingsPanel({ cases, detail, selectedCaseId, saving, onSelectCase, mutate, canWrite }: { cases: SnapProofCase[]; detail: any; selectedCaseId: string | null; saving: boolean; onSelectCase: (id: string) => void; mutate: (task: () => Promise<unknown>) => Promise<void>; canWrite: boolean }) {
+function FindingsPanel({ cases, detail, selectedCaseId, caseReady, saving, onSelectCase, mutate, canWrite }: { cases: SnapProofCase[]; detail: any; selectedCaseId: string | null; caseReady: boolean; saving: boolean; onSelectCase: (id: string) => void; mutate: (task: () => Promise<unknown>) => Promise<void>; canWrite: boolean }) {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [severity, setSeverity] = useState('medium');
   const [comment, setComment] = useState('');
-  const createFinding = (event: FormEvent) => { event.preventDefault(); if (!canWrite || !selectedCaseId) return; void mutate(async () => { await moduleShellApi.snapproofos.createFinding(selectedCaseId, { title, description, severity }); setTitle(''); setDescription(''); }); };
-  const addComment = (event: FormEvent) => { event.preventDefault(); if (!canWrite || !selectedCaseId) return; void mutate(async () => { await moduleShellApi.snapproofos.createComment(selectedCaseId, { body: comment, commentType: 'internal' }); setComment(''); }); };
+  const createFinding = (event: FormEvent) => { event.preventDefault(); if (!canWrite || !selectedCaseId || !caseReady) return; void mutate(async () => { await moduleShellApi.snapproofos.createFinding(selectedCaseId, { title, description, severity }); setTitle(''); setDescription(''); }); };
+  const addComment = (event: FormEvent) => { event.preventDefault(); if (!canWrite || !selectedCaseId || !caseReady) return; void mutate(async () => { await moduleShellApi.snapproofos.createComment(selectedCaseId, { body: comment, commentType: 'internal' }); setComment(''); }); };
   return <Panel id="snapproofos-findings" title="Findings and internal review notes" description="Record what the team found and keep internal notes in the case history so the next reviewer sees the full story.">
     <Select label="Active case" value={selectedCaseId || ''} onChange={onSelectCase} required options={cases.map(item => [item.id, `${item.reference} · ${item.title}`])} />
     <div style={{ height: 12 }} />
-    {canWrite && <><Form onSubmit={createFinding}><Field label="Finding title" value={title} onChange={setTitle} required /><Field label="Description" value={description} onChange={setDescription} required multiline /><Select label="Severity" value={severity} onChange={setSeverity} required options={['info', 'low', 'medium', 'high', 'critical'].map(value => [value, value])} /><Submit saving={saving} label="Record finding" /></Form>
-    <Form onSubmit={addComment}><Field label="Internal note" value={comment} onChange={setComment} required multiline /><Submit saving={saving} label="Add internal note" /></Form></>}
+    {canWrite && <><Form onSubmit={createFinding}><Field label="Finding title" value={title} onChange={setTitle} required /><Field label="Description" value={description} onChange={setDescription} required multiline /><Select label="Severity" value={severity} onChange={setSeverity} required options={['info', 'low', 'medium', 'high', 'critical'].map(value => [value, value])} /><Submit saving={saving} disabled={!caseReady} label="Record finding" /></Form>
+    <Form onSubmit={addComment}><Field label="Internal note" value={comment} onChange={setComment} required multiline /><Submit saving={saving} disabled={!caseReady} label="Add internal note" /></Form></>}
     <h3>Findings</h3><CardGrid>{detail?.findings?.length ? detail.findings.map((item: any) => <article key={item.id} style={{ ...cardStyle, background: '#0f172a' }}><strong>{item.title}</strong><Status value={item.severity} /><p style={{ color: '#94a3b8' }}>{item.description}</p></article>) : <Empty text="No findings recorded for this case." />}</CardGrid>
     <h3>Internal notes</h3><div style={{ display: 'grid', gap: 8 }}>{detail?.comments?.length ? detail.comments.map((item: any) => <div key={item.id} style={{ ...cardStyle, background: '#0f172a' }}><small style={{ color: '#5eead4' }}>{item.commentType} · {new Date(item.createdAt).toLocaleString()}</small><p style={{ marginBottom: 0 }}>{item.body}</p></div>) : <Empty text="No internal notes recorded." />}</div>
   </Panel>;
 }
 
-function ReportsPanel({ cases, reports, selectedCaseId, selectedReportId, saving, onSelectCase, mutate, canWrite }: { cases: SnapProofCase[]; reports: SnapProofReport[]; selectedCaseId: string | null; selectedReportId: string | null; saving: boolean; onSelectCase: (id: string) => void; mutate: (task: () => Promise<unknown>) => Promise<void>; canWrite: boolean }) {
+function ReportsPanel({ cases, reports, selectedCaseId, caseReady, selectedReportId, saving, onSelectCase, mutate, canWrite }: { cases: SnapProofCase[]; reports: SnapProofReport[]; selectedCaseId: string | null; caseReady: boolean; selectedReportId: string | null; saving: boolean; onSelectCase: (id: string) => void; mutate: (task: () => Promise<unknown>) => Promise<void>; canWrite: boolean }) {
   const [title, setTitle] = useState('');
   const [pending,setPending]=useState<{id:string;caseId:string;expectedVersion:number;expectedContentHash:string;requestId:string}>();const submitLock=useRef(false);
   function submit(item:SnapProofReport){if(!canWrite||saving||submitLock.current||pending&&pending.id!==item.id)return;
@@ -452,10 +465,10 @@ function ReportsPanel({ cases, reports, selectedCaseId, selectedReportId, saving
     if(command.id!==item.id||command.caseId!==item.caseId||command.expectedVersion!==item.version||command.expectedContentHash!==item.contentHash)return;
     setPending(command);submitLock.current=true;void mutate(async()=>{try{const receipt=await moduleShellApi.snapproofos.submitReport(command.id,{expectedVersion:command.expectedVersion,expectedContentHash:command.expectedContentHash,requestId:command.requestId});if(receipt.id!==command.id||receipt.caseId!==command.caseId||receipt.status!=='in_review'||receipt.version!==command.expectedVersion+1||receipt.contentHash!==command.expectedContentHash||receipt.requestId!==command.requestId||!receipt.submissionReceiptId)throw Error('Exact report submission unconfirmed. Recover the original request.');setPending(undefined);}finally{submitLock.current=false;}});
   }
-  const create = (event: FormEvent) => { event.preventDefault(); if (!canWrite || !selectedCaseId) return; void mutate(async () => { await moduleShellApi.snapproofos.createReport(selectedCaseId, title); setTitle(''); }); };
+  const create = (event: FormEvent) => { event.preventDefault(); if (!canWrite || !selectedCaseId || !caseReady) return; void mutate(async () => { await moduleShellApi.snapproofos.createReport(selectedCaseId, title); setTitle(''); }); };
   const download = (item: SnapProofReport, format: 'json' | 'csv') => void mutate(async () => downloadBlob(await moduleShellApi.snapproofos.downloadReport(item.id, format), `snapproof-${item.id}.${format}`));
   return <Panel id="snapproofos-case-report-history" title="Approved reports and exports" description="Reports preserve the photos, notes, findings, and costs selected for a case. Only approved reports can create tamper-evident files with a clear creation history.">
-    {canWrite && <Form onSubmit={create}><Select label="Case" value={selectedCaseId || ''} onChange={onSelectCase} required options={cases.map(item => [item.id, `${item.reference} · ${item.title}`])} /><Field label="Report title" value={title} onChange={setTitle} required /><Submit saving={saving} label="Create report snapshot" /></Form>}
+    {canWrite && <Form onSubmit={create}><Select label="Case" value={selectedCaseId || ''} onChange={onSelectCase} required options={cases.map(item => [item.id, `${item.reference} · ${item.title}`])} /><Field label="Report title" value={title} onChange={setTitle} required /><Submit saving={saving} disabled={!caseReady} label="Create report snapshot" /></Form>}
     <CardGrid>{reports.length ? reports.map(item => {
       const highlighted = item.id === selectedReportId;
       return <article
@@ -519,8 +532,8 @@ function Field({ label, value, onChange, required, multiline }: { label: string;
 function Select({ label, value, onChange, options, required }: { label: string; value: string; onChange: (value: string) => void; options: string[][]; required?: boolean }) {
   return <label style={labelStyle}>{label}<select aria-label={label} required={required} value={value} onChange={event => onChange(event.target.value)} style={{ ...inputStyle, marginTop: 5 }}><option value="">Select…</option>{options.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>;
 }
-function Submit({ saving, label, Icon = Plus }: { saving: boolean; label: string; Icon?: typeof Plus }) {
-  return <button type="submit" disabled={saving} style={{ ...buttonStyle, opacity: saving ? .55 : 1, display: 'inline-flex', justifyContent: 'center', alignItems: 'center', gap: 7 }}><Icon size={15} /> {saving ? 'Saving…' : label}</button>;
+function Submit({ saving, label, Icon = Plus, disabled = false }: { saving: boolean; label: string; Icon?: typeof Plus; disabled?: boolean }) {
+  return <button type="submit" disabled={saving || disabled} style={{ ...buttonStyle, opacity: saving || disabled ? .55 : 1, display: 'inline-flex', justifyContent: 'center', alignItems: 'center', gap: 7 }}><Icon size={15} /> {saving ? 'Saving…' : label}</button>;
 }
 function Empty({ text }: { text: string }) {
   return <div style={{ ...cardStyle, background: '#0f172a', color: '#94a3b8', fontSize: fontSize.sm }}>{text}</div>;

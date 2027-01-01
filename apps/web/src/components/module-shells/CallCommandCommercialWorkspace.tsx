@@ -178,10 +178,10 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
       channelId: alertLines.some(line=>String(line.id)===current.channelId)?current.channelId:
         alertLines.some(line=>String(line.id)===requestedLine)?requestedLine:alertLines.length===1?String(alertLines[0].id):'',
     }));
-    setSelectedCallId(current => {
-      const candidate = current || recordId || '';
-      return recordId || (generalCalls.some(item => String(item.id) === candidate) ? candidate : String(generalCalls[0]?.id ?? ''));
-    });
+    // The recent snapshot is capped. Refreshing must never silently switch a
+    // selected history record to an unrelated recent call. Exact detail still
+    // revalidates the selected record against current tenant access.
+    setSelectedCallId(current => current || recordId || String(generalCalls[0]?.id ?? ''));
     const fresh = commercialResult.status === 'fulfilled' ? commercialResult.value as Row : null;
     if (!fresh || typeof fresh.capabilities?.canWrite !== 'boolean' || typeof fresh.capabilities?.canAdmin !== 'boolean') {
       setCommercial(null); setCommercialUnavailable(true);
@@ -1122,7 +1122,7 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
 
       {detailLoading && <section style={panel} role="status"><Loader2 size={16} style={{ verticalAlign: -3, marginRight: 8 }}/>Loading the selected call…</section>}
 
-      {selectedCallId&&!detailLoading&&!call&&historyVerified&&<p role="status">This live call record is not available.</p>}
+      {selectedCallId&&!detailLoading&&!call&&historyVerified&&<div role="status"><p>This live call record is not available. No different call has been selected.</p><button type="button" style={{...quiet,minHeight:44}} disabled={!!busy} onClick={onRefresh}>Retry selected call</button></div>}
       {detail && call && realCall && (
         <section style={panel} tabIndex={-1} ref={focusReview} aria-label="Selected recorded call review">
           {!recordId&&<a href={hrefFor('/calls/'+encodeURIComponent(callId))} style={{...quiet,minHeight:44,textDecoration:'none'}}>Open selected call as a standalone record</a>}

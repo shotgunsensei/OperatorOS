@@ -452,6 +452,16 @@ test('390px outstanding callback queue finds older requests without contacting a
 
 test('390px exact callback cancellation reviews one request and checks lost reply without another write',async({page})=>{
  await page.setViewportSize({width:390,height:844});await mount(page,'calls',true,true,false,{recordId:'call-1'});
+ await expect(page.getByTestId('outcall-call-record')).toBeVisible();
+ expect(await page.evaluate(()=>(window as any).callReads)).toContain('call-1');
+ await page.evaluate(()=>{(window as any).recordMismatch=true;});
+ await page.getByRole('button',{name:'Refresh callback record',exact:true}).click();
+ await expect(page.getByText('The requested callback could not be opened.')).toBeVisible();
+ await expect(page.getByTestId('outcall-call-record')).toHaveCount(0);
+ await expect(page.getByRole('region',{name:'Manage this exact callback'})).toHaveCount(0);
+ await page.evaluate(()=>{(window as any).recordMismatch=false;});
+ await page.getByRole('button',{name:'Retry this callback record'}).click();
+ await expect(page.getByTestId('outcall-call-record')).toBeVisible();
  const desk=page.getByRole('region',{name:'Manage this exact callback'});
  await desk.getByRole('button',{name:'Review exact callback cancellation'}).click();
  await desk.getByRole('button',{name:'Confirm cancellation of this exact callback'}).click();
