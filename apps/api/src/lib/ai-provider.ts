@@ -1,4 +1,5 @@
 import { generateStudyForgeCompleteMaterial } from './studyforge-phase33.js';
+import { openAiChatGenerationOptions, resolveOpenAiChatModel } from './openai-chat-model.js';
 import { isOperatorOSDeterministicProviderTestEnvironment } from './shared-service-safety.js';
 
 export interface AiCompletionRequest {
@@ -59,8 +60,7 @@ export class OpenAiProvider implements AiProvider {
           { role: 'system', content: request.systemPrompt },
           { role: 'user', content: request.userPrompt },
         ],
-        max_tokens: request.maxTokens || 2000,
-        temperature: request.temperature ?? 0.7,
+        ...openAiChatGenerationOptions(this.model, request.maxTokens || 2000, request.temperature ?? 0.7),
         ...(request.responseFormat === 'json' ? { response_format: { type: 'json_object' } } : {}),
       }),
       signal: AbortSignal.timeout(Math.max(1_000, Math.min(30_000, request.timeoutMs ?? 30_000))),
@@ -495,7 +495,7 @@ let currentApiKey: string | undefined;
 export function getAiProvider(): AiProvider {
   const testEnvironment = isOperatorOSDeterministicProviderTestEnvironment();
   const apiKey = testEnvironment ? undefined : process.env.OPENAI_API_KEY?.trim();
-  const model = process.env.OPENAI_MODEL?.trim() || 'gpt-4o-mini';
+  const model = resolveOpenAiChatModel('shared');
   const providerKey = testEnvironment ? 'test' : (apiKey ? `openai:${model}` : 'disabled');
   if (currentProvider && currentProviderKey === providerKey && currentApiKey === apiKey) return currentProvider;
 

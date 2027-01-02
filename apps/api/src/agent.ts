@@ -1,6 +1,7 @@
 import OpenAI from 'openai';
 import type { ChatCompletionMessageParam, ChatCompletionTool } from 'openai/resources/chat/completions';
 import { isOperatorOSProductionArtifactTestEnvironment } from './lib/shared-service-safety.js';
+import { openAiChatGenerationOptions, resolveOpenAiChatModel } from './lib/openai-chat-model.js';
 
 const AGENT_TOOLS: ChatCompletionTool[] = [
   {
@@ -105,6 +106,7 @@ export async function runAgentLoop(
   }
 
   const openai = new OpenAI({ apiKey });
+  const model = resolveOpenAiChatModel('agent');
   const limits = { ...DEFAULT_BUDGET, ...budget };
   let totalTokens = 0;
   let iterations = 0;
@@ -125,12 +127,11 @@ export async function runAgentLoop(
 
     try {
       const response = await openai.chat.completions.create({
-        model: 'gpt-4o',
+        model,
         messages,
         tools: AGENT_TOOLS,
         tool_choice: 'auto',
-        max_tokens: 4096,
-        temperature: 0.2,
+        ...openAiChatGenerationOptions(model, 4096, 0.2),
       });
 
       const usage = response.usage;

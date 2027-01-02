@@ -72,6 +72,7 @@ import {
   stopSharedServiceWorker,
 } from './lib/shared-service-worker.js';
 import { runAgentLoop } from './agent.js';
+import { openAiChatGenerationOptions, resolveOpenAiChatModel } from './lib/openai-chat-model.js';
 import type { AgentEvent } from './agent.js';
 import { analyzeWorkspace, generatePlan, generateArtifacts, runProof } from './publish/index.js';
 import type { DetectionResult } from './publish/types.js';
@@ -1562,8 +1563,9 @@ app.post<{ Body: { workspaceId: string; planId: string } }>(
     const { default: OpenAI } = await import('openai');
     const openai = new OpenAI({ apiKey });
 
+    const model = resolveOpenAiChatModel('publish-explain');
     const response = await openai.chat.completions.create({
-      model: 'gpt-4o',
+      model,
       messages: [
         {
           role: 'system',
@@ -1574,7 +1576,7 @@ app.post<{ Body: { workspaceId: string; planId: string } }>(
           content: `Explain this deployment plan for a ${detection.detected.framework} project:\n\nDetection: ${JSON.stringify(detection.detected, null, 2)}\nRisks: ${JSON.stringify(detection.risks)}\nPlan: ${JSON.stringify(plan, null, 2)}`,
         },
       ],
-      max_tokens: 800,
+      ...openAiChatGenerationOptions(model, 800),
     });
 
     const text = response.choices[0]?.message?.content ?? 'No explanation generated';
